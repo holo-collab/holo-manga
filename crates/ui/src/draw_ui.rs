@@ -87,7 +87,7 @@ pub fn draw_app(
     // `st.motion`; the renderer finds which glass the pointer is on).
     // (Classic in a computer's window has no glass to press: nothing grows or lights.)
     let modern = palette(st).round && !palette(st).square;
-    let press_anim = modern && !st.desktop;
+    let press_anim = modern;
     let down = press_anim && st.touch.active && !st.touch.moved;
     r.press = manga_platform::render::GlassPress {
         down,
@@ -100,9 +100,9 @@ pub fn draw_app(
     // Switches and the marks of segmented controls find their own springs by where they sit.
     manga_core::motion::set_frame(st.motion.reduced || !st.animate_ui(), manga_core::ui::page_key(&st.screen), st.scroll_y);
     // Where the pointer is held (the page's own positions) and whether switches and segmented
-    // controls may take on glass: Modern with Frosted glass on (on mobile/touch devices).
+    // controls may take on glass: Modern with Frosted glass on across mobile and desktop.
     manga_core::motion::set_touch(if st.animate_ui() && st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
-    manga_core::motion::set_lens(glass_on(st) && !st.desktop);
+    manga_core::motion::set_lens(glass_on(st));
     // Modern draws its small icons rounded; Classic keeps its own.
     glass::set_round_icons(modern);
     manga_draw::batch::set_square(palette(st).square);
@@ -119,8 +119,8 @@ pub fn draw_app(
     }
     manga_draw::batch::set_square(false);
     crate::grow::idle(st);
-    // The tab mark slides only if the bar was already on screen (not after the reader, say).
-    st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && (st.floating_bar() || st.rail_on());
+    // The tab mark slides only if the bar, rail, or sidebar was already on screen (not after the reader, say).
+    st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && (st.floating_bar() || st.rail_on() || st.desktop_sidebar_shown());
     st.press_over = if press_anim { r.pressed_glass() } else { None };
 }
 
@@ -2219,30 +2219,56 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let modern = pal.round;
     let square = pal.square;
     let panel = st.sidebar_rect();
+    let glass_panel = Rect::new(
+        panel.x + 8.0 * d,
+        panel.y + 10.0 * d,
+        (panel.w - 16.0 * d).max(1.0),
+        (panel.h - 20.0 * d).max(1.0),
+    );
     if square {
         // Classic's own panel colour and line, in the column the Modern layout leaves for it.
         let edge = panel.w.ceil();
         batch.rect(Rect::new(0.0, 0.0, edge, st.height), Rgba::hex(pal.bar), 0.0);
         batch.rect(Rect::new(edge - d.round().max(1.0), 0.0, d.round().max(1.0), st.height), Rgba::hex(pal.div), 0.0);
     } else if modern {
-        // Apple's sidebar: a flat column from the top of the window to the bottom in its own
-        // tone, a hairline where it meets the page. No card, no rounded corners, no shadow, no
-        // glass. It runs to the next whole pixel (the page starts at a fraction of one on most
-        // screens) and the hairline is the last whole pixel of it.
-        let tone = crate::settings_draw::side_tone(pal, bg(st));
+        // Mask the sidebar strip with the page background (so sliding pages never bleed through),
+        // then float a rounded Liquid Glass sidebar card with soft shadow, glass surface, and rim.
         let edge = panel.w.ceil();
-        let line_w = d.round().max(1.0);
-        batch.rect(Rect::new(0.0, 0.0, edge, st.height), Rgba::hex(tone), 0.0);
-        batch.rect(Rect::new(edge - line_w, 0.0, line_w, st.height), Rgba::hex(crate::settings_draw::side_hairline(pal, tone)), 0.0);
+        batch.rect(Rect::new(0.0, 0.0, edge, st.height), Rgba::hex(bg(st)), 0.0);
+        let radius = 22.0 * d;
+        let dark = glass::is_dark(pal);
+        if glass_on(st) {
+            let strength = if dark { 1.0 } else { 0.4 };
+            glass::shadow_sized(batch, pal, d, glass_panel, radius, strength, glass_panel.w / d);
+            batch.glass_flat(glass_panel, radius, Rgba::hex(pal.glass).0, dark, d, glass::live());
+            batch.outline(
+                glass_panel,
+                if dark { Rgba::hex(0xFFFFFF).with_alpha(0.16) } else { Rgba::hex(0x000000).with_alpha(0.08) },
+                radius,
+                d,
+            );
+        } else {
+            batch.rect(glass_panel, Rgba::hex(pal.card), radius);
+            batch.outline(
+                glass_panel,
+                if dark { Rgba::hex(0xFFFFFF).with_alpha(0.08) } else { Rgba::hex(0x000000).with_alpha(0.06) },
+                radius,
+                d,
+            );
+        }
     } else {
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
         batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
     }
-    // The mark: an open page and a filled one (Modern: on an accent-tinted rounded square, 44
-    // across, 16 in from the panel's edge; the name 12 past it).
-    let (lx, ly) = if modern { (panel.x + ui_parts_side_inset(d), panel.y + 20.0 * d) } else { (20.0 * d, 22.0 * d) };
+    // The mark: an open page and a filled one (Modern: on an accent-tinted rounded glass badge,
+    // 44 across, 16 in from the panel's edge; the name 12 past it).
+    let (lx, ly) = if modern { (panel.x + ui_parts_side_inset(d), panel.y + 24.0 * d) } else { (20.0 * d, 22.0 * d) };
     if modern {
-        batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
+        let badge = Rect::new(lx, ly, 44.0 * d, 44.0 * d);
+        batch.rect(badge, Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
+        if !square && glass_on(st) {
+            batch.outline(badge, Rgba::hex(pal.accent).with_alpha(0.32), 12.0 * d, d);
+        }
         let (mx, my) = (lx + 9.0 * d, ly + 8.0 * d);
         batch.outline(Rect::new(mx + 3.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(mx + 15.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
@@ -2254,16 +2280,77 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         r.text(gl, batch, "Holo Manga", lx + 40.0 * d, ly + 20.0 * d, pal.px(Role::Wordmark, d), w - 72.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
     }
     let (start, item_h) = st.sidebar_layout();
-    for (i, t) in MainTab::ALL.iter().enumerate() {
-        let y0 = start + i as f32 * item_h;
-        let on = *t == active;
-        if modern {
-            // Rows are 44 high capsules inset in the column; the chosen one is a neutral capsule
-            // with round ends. The icon is the accent colour whichever row it is, and the name
-            // stays the normal text colour (Apple's sidebar).
-            let _ = y0;
+    if modern && !square {
+        // Spring-animated active capsule with velocity stretch; lifts into a clear Liquid Glass
+        // refractive droplet over the icons and labels while pressed, dragged, or travelling.
+        let place = st.tab_mark_place();
+        let r0 = st.side_row(0);
+        let stretch = st.tab_mark_stretch_dp(item_h / d) * d;
+        let mut mark = Rect::new(r0.x, r0.y + place * item_h, r0.w, r0.h);
+        mark.y -= stretch * 0.5;
+        mark.h += stretch;
+        let mut lens_draw: Option<(Rect, f32)> = None;
+        if glass_on(st) && manga_core::motion::lens_on() {
+            let lift = manga_core::motion::lift_nav((glass_panel.x, glass_panel.y, glass_panel.w, glass_panel.h), st.tab_mark_lifting());
+            let rest_a = 1.0 - manga_core::motion::sstep(0.0, 0.25, lift);
+            if rest_a > 0.003 {
+                batch.rect(mark, glass::chosen_capsule(pal).with_alpha(rest_a), mark.h * 0.5);
+            }
+            if lift > glass::MARK_LIFT_MIN {
+                lens_draw = Some((mark, lift));
+            }
+        } else {
+            batch.rect(mark, glass::chosen_capsule(pal), mark.h * 0.5);
+        }
+        let unread_updates = st.updates.iter().filter(|u| !u.read).count();
+        for (i, t) in MainTab::ALL.iter().enumerate() {
             let row = st.side_row(i);
-            if square {
+            let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
+            let (ink, chosen) = (glass::tab_ink(pal, false), glass::tab_ink(pal, true));
+            let mix = |a: f32, b: f32| a + (b - a) * near;
+            let col = if *t == active && near > 0.999 {
+                chosen
+            } else {
+                Rgba([mix(ink.0[0], chosen.0[0]), mix(ink.0[1], chosen.0[1]), mix(ink.0[2], chosen.0[2]), 1.0])
+            };
+            draw_tab_icon_filled(batch, *t, row.x + 23.0 * d, row.y + row.h * 0.5, d, 21.0, col);
+            let badge_room = if *t == MainTab::Updates && unread_updates > 0 { 38.0 * d } else { 0.0 };
+            let role = if near > 0.5 { Role::SideItemOn } else { Role::SideItem };
+            let em = pal.px(role, d);
+            r.text(
+                gl,
+                batch,
+                st.tr(t.label()),
+                row.x + 46.0 * d,
+                label_baseline(row.y, row.h, em),
+                em,
+                (row.w - 58.0 * d - badge_room).max(8.0),
+                col,
+                pal.weight(role),
+            );
+            if *t == MainTab::Updates && unread_updates > 0 {
+                let mut buf = [0; 4];
+                let text = manga_core::ui::badge_str(unread_updates.min(i32::MAX as usize) as i32, &mut buf);
+                let bem = pal.px(Role::Badge, d);
+                let bw_weight = pal.weight(Role::Badge);
+                let tw = r.measure(text, bem, 40.0 * d, bw_weight);
+                let bh = 18.0 * d;
+                let bw = (tw + 10.0 * d).max(bh);
+                let badge = Rect::new(row.x + row.w - bw - 10.0 * d, row.y + (row.h - bh) * 0.5, bw, bh);
+                batch.rect(badge, Rgba::hex(pal.accent), bh * 0.5);
+                r.text(gl, batch, text, badge.x + (bw - tw) * 0.5, label_baseline(badge.y, bh, bem), bem, bw, Rgba::hex(pal.on_main), bw_weight);
+            }
+        }
+        if let Some((mark, lift)) = lens_draw {
+            glass::draw_tab_lens_overlay(batch, pal, d, mark, lift, 1.0);
+        }
+    } else {
+        for (i, t) in MainTab::ALL.iter().enumerate() {
+            let y0 = start + i as f32 * item_h;
+            let on = *t == active;
+            if modern {
+                let _ = y0;
+                let row = st.side_row(i);
                 // Classic: a flat accent wash on the chosen row, accent icon and name on it,
                 // the others in the idle grey; the row is the same rectangle as Modern's.
                 if on {
@@ -2277,25 +2364,20 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 continue;
             }
             if on {
-                let tone = crate::settings_draw::side_tone(pal, bg(st));
-                batch.rect(row, Rgba::hex(crate::settings_draw::side_capsule(pal, tone)), row.h * 0.5);
+                batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
             }
-            draw_tab_icon(batch, *t, row.x + 23.0 * d, row.y + (row.h - 16.0 * d) * 0.5, d, Rgba::hex(pal.accent), true);
-            let em = pal.px(Role::SideItem, d);
-            r.text(gl, batch, st.tr(t.label()), row.x + 46.0 * d, label_baseline(row.y, row.h, em), em, row.w - 58.0 * d, Rgba::hex(pal.text), pal.weight(Role::SideItem));
-            continue;
+            let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
+            draw_tab_icon(batch, *t, 30.0 * d, y0 + (item_h - 16.0 * d) * 0.5, d, col, false);
+            r.text(gl, batch, st.tr(t.label()), 30.0 * d + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(if on { Role::SideItemOn } else { Role::SideItem }, d), w - 70.0 * d, col, pal.weight(if on { Role::SideItemOn } else { Role::SideItem }));
         }
-        if on {
-            batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
-        }
-        let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
-        draw_tab_icon(batch, *t, 30.0 * d, y0 + (item_h - 16.0 * d) * 0.5, d, col, false);
-        r.text(gl, batch, st.tr(t.label()), 30.0 * d + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(if on { Role::SideItemOn } else { Role::SideItem }, d), w - 70.0 * d, col, pal.weight(if on { Role::SideItemOn } else { Role::SideItem }));
     }
     // What's installed, along the bottom.
     let extensions = st.sources.iter().filter(|s| s.id != manga_core::model::LOCAL_SOURCE_ID && !manga_core::addons::is_torrentio_source(s.id)).map(|s| s.pkg_name.as_str()).filter(|p| !p.is_empty()).collect::<std::collections::HashSet<_>>().len();
-    let foot = panel.y + panel.h - 56.0 * d;
-    if !modern {
+    let foot = if modern && !square { glass_panel.y + glass_panel.h - 46.0 * d } else { panel.y + panel.h - 56.0 * d };
+    if modern && !square {
+        let div_col = if glass::is_dark(pal) { Rgba::hex(0xFFFFFF).with_alpha(0.10) } else { Rgba::hex(0x000000).with_alpha(0.07) };
+        batch.rect(Rect::new(glass_panel.x + 14.0 * d, foot, glass_panel.w - 28.0 * d, d.round().max(1.0)), div_col, 0.0);
+    } else if !modern {
         batch.rect(Rect::new(0.0, foot, w - d, d), Rgba::hex(pal.div), 0.0);
     }
     let note = match extensions {
@@ -2303,7 +2385,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         1 => st.tr("1 extension installed").to_string(),
         n => st.tr("{n} extensions installed").replace("{n}", &n.to_string()),
     };
-    r.text(gl, batch, &note, panel.x + if modern { 28.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(glass::field_hint_ink(pal)), pal.weight(Role::Meta));
+    r.text(gl, batch, &note, panel.x + if modern { 24.0 } else { 20.0 } * d, foot + if modern && !square { 28.0 } else { 32.0 } * d, pal.px(Role::Meta, d), (panel.w - 48.0 * d).max(20.0), Rgba::hex(glass::field_hint_ink(pal)), pal.weight(Role::Meta));
 }
 
 /// Modern's rail on an unfolded phone: Apple's upright tab bar. One capsule (glass with Frosted

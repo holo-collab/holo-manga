@@ -11,7 +11,7 @@ use crate::palette::palette;
 use std::cell::RefCell;
 
 thread_local! {
-    static OLD_PAGE: RefCell<Vec<Instance>> = const { RefCell::new(Vec::new()) };
+    static OLD_PAGE: RefCell<(f32, Vec<Instance>)> = const { RefCell::new((0.0, Vec::new())) };
     /// The header's trailing capsule as drawn last frame (before any slide): its place and
     /// everything drawn on it.
     /// The tab bar as drawn last frame (before any slide): its place and everything drawn on it.
@@ -125,13 +125,14 @@ fn flatten_glass(i: &mut Instance) {
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
     batch.mark_controls();
     let pal = palette(st);
-    if !pal.round || pal.square || st.desktop {
+    if !pal.round || pal.square {
         return;
     }
     OLD_PAGE.with(|old| match st.page_slide_now(st.width) {
         Some(s) => {
             let old = old.borrow();
-            batch.slide_page(&old, s.old_dx, s.old_a, s.new_dx, s.new_a);
+            let shift_adj = old.0 - st.frame_shift();
+            batch.slide_page(&old.1, s.old_dx + shift_adj, s.old_a, s.new_dx, s.new_a);
             if !st.motion.tab_enter.is_moving() {
                 if st.search_field_rect().is_none() {
                     trailing_change(batch, st, st.header_rects().trailing.filter(|_| header_on(st)), st.page_change_progress());
@@ -145,12 +146,13 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
         }
         None => {
             let mut old = old.borrow_mut();
-            old.clear();
-            old.extend_from_slice(batch.page_part());
+            old.0 = st.frame_shift();
+            old.1.clear();
+            old.1.extend_from_slice(batch.page_part());
             // The sliding-out snapshot sits in front of the incoming page: flatten any glass/frost
             // in `old` so it keeps its capsule/tint look without triggering backdrop capture
             // before the incoming page is rendered.
-            for inst in &mut *old {
+            for inst in &mut old.1 {
                 flatten_glass(inst);
             }
             OLD_BAR.with(|o| {
@@ -238,15 +240,22 @@ mod tests {
             finish(&mut rest, &st);
             assert_eq!(rest.len(), 2, "no outgoing page or animation drawing remains");
         }
-        // Desktop produces no slide at all in Modern or Classic.
+        // Desktop Modern also animates tab transitions smoothly; Classic stays instant.
         st.desktop = true;
         st.switch_main_tab(MainTab::Browse, &db);
         st.page_change_seen();
         let mut b = draw();
         finish(&mut b, &st);
-        assert_eq!(b.len(), 2);
-        assert_eq!(b.instances()[0].rect, [content.x, content.y, content.w, content.h]);
-        assert_eq!(b.instances()[0].color[3], 1.0);
+        assert!(b.len() > 2, "desktop Modern slides tabs like mobile");
+        st.advance_motion_ms(400.0);
+        st.settings.look = Look::Classic;
+        st.switch_main_tab(MainTab::Library, &db);
+        st.page_change_seen();
+        let mut c = draw();
+        finish(&mut c, &st);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c.instances()[0].rect, [content.x, content.y, content.w, content.h]);
+        assert_eq!(c.instances()[0].color[3], 1.0);
     }
 
     #[test]

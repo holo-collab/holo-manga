@@ -34,8 +34,21 @@ fn actions() -> Vec<(&'static str, Box<dyn Fn(&mut AppState, &MangaDb)>)> {
         })),
         ("a switch", Box::new(|st, db| {
             st.screen = Screen::Main(MainTab::More);
-            let r = st.more_row_y(MoreRow::Incognito);
-            tap(st, db, Rect::new(st.content_left(), r.0, st.content_width(), r.1));
+            st.fit_frame();
+            let rect = if st.more_two_col() {
+                st.more_list_rows()
+                    .into_iter()
+                    .find(|row| row.item == MoreItem::Switch(MoreRow::Incognito))
+                    .map(|row| row.rect)
+                    .unwrap_or_else(|| {
+                        let r = st.more_row_y(MoreRow::Incognito);
+                        Rect::new(st.content_left(), r.0, st.content_width(), r.1)
+                    })
+            } else {
+                let r = st.more_row_y(MoreRow::Incognito);
+                Rect::new(st.content_left(), r.0, st.content_width(), r.1)
+            };
+            tap(st, db, rect);
         })),
         ("the title menu", Box::new(|st, db| {
             let m = st.library[0].clone();
@@ -66,22 +79,34 @@ fn classic_changes_are_instant_at_every_size() {
 }
 
 #[test]
-fn desktop_changes_are_instant_in_modern_and_classic() {
-    for look in [Look::Modern, Look::Classic] {
-        for w in [691.0_f32, 880.0, 1280.0] {
-            for (name, act) in actions() {
-                let (db, mut st) = room(w.max(800.0), look, Screen::Main(MainTab::Library));
-                fit(&mut st, w);
-                st.desktop = true;
-                st.settings.reduce_motion = false;
-                st.settings.reduce_chosen = true;
-                assert!(rests(&mut st), "{look:?} {w}: at rest before {name}");
-                act(&mut st, &db);
-                assert!(!st.needs_scroll_frame(), "{look:?} {w}: {name}: desktop asks for no animation frame");
-                assert!(rests(&mut st), "{look:?} {w}: {name}: desktop is still moving after the one redraw");
-            }
+fn desktop_classic_is_instant_and_desktop_modern_animates() {
+    for w in [691.0_f32, 880.0, 1280.0] {
+        for (name, act) in actions() {
+            let (db, mut st) = room(w.max(800.0), Look::Classic, Screen::Main(MainTab::Library));
+            fit(&mut st, w);
+            st.desktop = true;
+            st.settings.reduce_motion = false;
+            st.settings.reduce_chosen = true;
+            assert!(rests(&mut st), "Classic {w}: at rest before {name}");
+            act(&mut st, &db);
+            assert!(!st.needs_scroll_frame(), "Classic {w}: {name}: desktop Classic asks for no animation frame");
+            assert!(rests(&mut st), "Classic {w}: {name}: desktop Classic is still moving after the one redraw");
         }
     }
+    let mut moved = 0;
+    for (_name, act) in actions() {
+        let (db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Library));
+        fit(&mut st, 1280.0);
+        st.desktop = true;
+        st.settings.reduce_motion = false;
+        st.settings.reduce_chosen = true;
+        st.advance_motion_ms(1000.0);
+        act(&mut st, &db);
+        if st.needs_scroll_frame() {
+            moved += 1;
+        }
+    }
+    assert!(moved >= 4, "Desktop Modern runs its springs for most changes ({moved})");
 }
 
 #[test]

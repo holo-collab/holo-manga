@@ -5193,6 +5193,12 @@ impl AppState {
         self.desktop && self.use_nav_rail() && self.window_w() / self.density.max(0.01) >= 900.0
     }
 
+    /// True whenever the desktop sidebar is visible alongside the current page (both main tabs
+    /// and subpages like More/Settings or Title detail).
+    pub fn desktop_sidebar_shown(&self) -> bool {
+        self.desktop && (self.wide_sidebar() || self.side_frame() > 0.0)
+    }
+
     /// Returns `(start_y, item_h)` for the 5 vertically centered navigation rail tabs.
     pub fn nav_rail_layout(&self) -> (f32, f32) {
         let d = self.density;
@@ -8624,8 +8630,15 @@ impl AppState {
                     if self.nav_drag_scrubbed || (y - self.touch.start_y).abs() > slop * 0.6 {
                         self.nav_drag_scrubbed = true;
                         self.touch.moved = true;
-                        let r0 = self.rail_tab_rect(0);
-                        self.nav_drag_place = Some(Self::scrub_place_along(y, r0.y + r0.h * 0.5, r0.h, (MainTab::ALL.len() - 1) as f32, 0.12));
+                        let (first_cy, step) = if self.rail_on() {
+                            let r0 = self.rail_tab_rect(0);
+                            (r0.y + r0.h * 0.5, r0.h)
+                        } else {
+                            let r0 = self.side_row(0);
+                            let (_, item) = self.sidebar_layout();
+                            (r0.y + r0.h * 0.5, item)
+                        };
+                        self.nav_drag_place = Some(Self::scrub_place_along(y, first_cy, step, (MainTab::ALL.len() - 1) as f32, 0.12));
                         self.last_frame = Instant::now();
                     }
                 } else if kind == 2 {
@@ -8634,8 +8647,13 @@ impl AppState {
                     self.nav_drag_active = false;
                     self.nav_drag_place = None;
                     if was_scrub {
-                        let r0 = self.rail_tab_rect(0);
-                        let idx = (((y - r0.y) / r0.h.max(1.0)).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
+                        let (top_y, step) = if self.rail_on() {
+                            let r0 = self.rail_tab_rect(0);
+                            (r0.y, r0.h)
+                        } else {
+                            self.sidebar_layout()
+                        };
+                        let idx = (((y - top_y) / step.max(1.0)).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
                         let tab = MainTab::ALL[idx];
                         if self.tab_owner() != Some(tab) {
                             self.switch_main_tab(tab, db);
@@ -9094,7 +9112,19 @@ impl AppState {
     }
 
     fn can_scrub_glass_rail(&self, x: f32, y: f32) -> bool {
-        self.animate_ui() && self.rail_glass() && self.settings.frosted_glass && !self.modal_open() && !self.jump_open && self.rail_panel_rect().contains(x, y)
+        if !self.animate_ui() || !self.settings.frosted_glass || self.modal_open() || self.jump_open {
+            return false;
+        }
+        if self.rail_glass() {
+            return self.rail_panel_rect().contains(x, y);
+        }
+        if self.desktop_sidebar_shown() {
+            let first = self.side_row(0);
+            let last = self.side_row(MainTab::ALL.len() - 1);
+            let band = Rect::new(first.x, first.y, first.w, (last.y + last.h - first.y).max(0.0));
+            return band.contains(x, y);
+        }
+        false
     }
 
     fn can_scrub_glass_nav(&self, x: f32, y: f32) -> bool {

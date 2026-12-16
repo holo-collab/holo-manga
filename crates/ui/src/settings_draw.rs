@@ -485,6 +485,7 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
 
 /// The tone of the computer's side panel: the page's own colour mixed a little toward the text
 /// colour (Apple's sidebar: a few shades lighter than a dark page, soft grey beside a pale one).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn side_tone(pal: &crate::palette::Palette, page: u32) -> u32 {
     let k = if glass::is_dark(pal) { SIDE_TONE_DARK } else { SIDE_TONE_LIGHT };
     mix_rgb(page, pal.text, k)
@@ -502,7 +503,9 @@ pub(crate) fn side_hairline(pal: &crate::palette::Palette, base: u32) -> u32 {
     mix_rgb(base, pal.text, 0.14)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 const SIDE_TONE_DARK: f32 = 0.045;
+#[cfg_attr(not(test), allow(dead_code))]
 const SIDE_TONE_LIGHT: f32 = 0.08;
 
 /// The two-column More page's list, left of the section's column (at negative page positions,

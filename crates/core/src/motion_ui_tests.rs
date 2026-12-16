@@ -426,22 +426,20 @@ fn classic_has_no_motion_anywhere() {
 }
 
 #[test]
-fn a_mobile_press_grows_glass_and_a_desktop_press_does_not_animate() {
+fn a_mouse_press_grows_glass_half_as_much_as_a_finger() {
     let (db, mut st) = base(Look::Modern);
     st.on_touch(0, 300.0, 200.0, 1000, &db);
     st.press_over = Some(false);
     st.desktop = false;
     st.advance_motion_ms(400.0);
     let finger = st.motion.scale[0].x - 1.0;
-    assert!(finger > 0.02, "mobile finger grows glass: {finger}");
     let (db, mut st) = base(Look::Modern);
     st.desktop = true;
     st.on_touch(0, 300.0, 200.0, 1000, &db);
     st.press_over = Some(false);
     st.advance_motion_ms(400.0);
-    assert_eq!(st.motion.scale[0].x, 1.0, "desktop has no glass press growth");
-    assert_eq!(st.motion.press[0].x, 0.0, "desktop has no glass press light spring");
-    assert!(!st.needs_scroll_frame());
+    let mouse = st.motion.scale[0].x - 1.0;
+    assert!(finger > 0.02 && (mouse - finger * 0.5).abs() < 0.004, "finger {finger}, mouse {mouse}");
 }
 
 #[test]
@@ -745,12 +743,11 @@ fn phone_tab_motion_restarts_on_another_tab_and_stops_for_reduce_motion() {
 }
 
 #[test]
-fn tab_entry_does_not_change_desktop_wide_or_big_navigation() {
-    for mode in 0..3 {
+fn tab_entry_does_not_change_unfolded_wide_or_big_navigation() {
+    for mode in 0..2 {
         let (db, mut st) = library_seen(Look::Modern);
         match mode {
-            0 => st.desktop = true,
-            1 => st.set_window_width(700.0 * st.density),
+            0 => st.set_window_width(700.0 * st.density),
             _ => st.big.on = true,
         }
         for to in MainTab::ALL.into_iter().skip(1) {
@@ -759,6 +756,24 @@ fn tab_entry_does_not_change_desktop_wide_or_big_navigation() {
             assert!(st.page_slide_now(W).is_none());
         }
     }
+    // Desktop Modern animates both tab entry and the glass sidebar's sliding active capsule.
+    let (db, mut st) = library_seen(Look::Modern);
+    st.desktop = true;
+    st.width = 1280.0 * st.density;
+    st.height = 800.0 * st.density;
+    st.set_window_width(st.width);
+    st.fit_frame();
+    st.bar_seen = true;
+    st.advance_motion_ms(1000.0);
+    st.switch_main_tab(MainTab::Browse, &db);
+    st.page_change_seen();
+    assert!(st.page_slide_now(st.width).is_some(), "desktop Modern slides on tab switch");
+    st.advance_motion_ms(40.0);
+    let place = st.tab_mark_place();
+    assert!(place > 0.0 && place < 3.0, "desktop glass sidebar capsule springs smoothly toward Browse: {place}");
+    assert!(st.tab_mark_lifting(), "desktop glass sidebar lifts lens while travelling");
+    run_to_rest(&mut st);
+    assert!((st.tab_mark_place() - 3.0).abs() < 0.01);
 }
 
 #[test]
@@ -773,26 +788,24 @@ fn the_slide_comes_to_rest_and_idle_costs_nothing() {
 }
 
 #[test]
-fn back_button_forms_in_place_while_a_page_opens_and_desktop_stays_instant() {
-    let (db, mut st) = library_seen(Look::Modern);
-    assert_eq!(st.back_form(), 1.0);
-    let m = st.library[0].clone();
-    st.open_manga_detail(m, &db);
-    st.page_change_seen();
-    assert_eq!(st.back_form(), 0.0, "nothing of it yet");
-    run_to_rest(&mut st);
-    assert_eq!(st.back_form(), 1.0);
-    // Desktop (Modern or Classic) does not animate page transitions.
-    let (_db, mut st) = library_seen(Look::Modern);
-    st.desktop = true;
-    st.width = 1280.0 * st.density;
-    st.set_window_width(st.width);
-    st.screen = Screen::Main(MainTab::More);
-    st.page_change_seen();
-    st.screen = Screen::Settings;
-    assert!(st.page_change_seen().is_none(), "desktop never slides pages");
-    assert!(st.page_slide_now(st.width).is_none());
-    assert_eq!(st.back_form(), 1.0);
+fn back_button_forms_in_place_while_a_page_opens_on_mobile_and_desktop() {
+    for desktop in [false, true] {
+        let (db, mut st) = library_seen(Look::Modern);
+        if desktop {
+            st.desktop = true;
+            st.width = 1280.0 * st.density;
+            st.set_window_width(st.width);
+            st.fit_frame();
+            st.page_change_seen();
+        }
+        assert_eq!(st.back_form(), 1.0);
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        st.page_change_seen();
+        assert_eq!(st.back_form(), 0.0, "desktop={desktop}: nothing of it yet");
+        run_to_rest(&mut st);
+        assert_eq!(st.back_form(), 1.0);
+    }
 }
 
 #[test]
@@ -839,14 +852,10 @@ fn the_mouse_light_on_a_menu_line_is_never_outside_the_glass_opening_or_closing(
         st2.open_title_menu(TitleMenu::More);
         st2.advance_motion_ms(0.0);
         let first = st2.title_menu_rows()[0].0;
-        if wide {
-            assert_eq!(st2.menu_light(first), (first, 1.0), "desktop opens its menu at once");
-        } else {
-            // On mobile Modern at 30 and 60 ms of the opening none of it shows yet.
-            for ms in [30.0, 30.0] {
-                st2.advance_motion_ms(ms);
-                assert_eq!(st2.menu_light(first).1, 0.0);
-            }
+        // At 30 and 60 ms of the opening none of it shows yet (both mobile and desktop Modern).
+        for ms in [30.0, 30.0] {
+            st2.advance_motion_ms(ms);
+            assert_eq!(st2.menu_light(first).1, 0.0);
         }
     }
 }
@@ -875,48 +884,44 @@ fn on_a_wide_window_the_light_under_the_mouse_is_the_menu_line_moved_by_the_side
     st.on_pointer_hover(row.x + shift + row.w * 0.5, row.y + row.h * 0.5, 0);
     let lit = st.hover.expect("the line is a spot").0.rect;
     let (page_rect, gate) = st.menu_light(Rect::new(lit.x - shift, lit.y, lit.w, lit.h));
-    assert_eq!(gate, 1.0, "desktop menu is already open with full light immediately");
-    assert_eq!(page_rect, row);
+    assert_eq!(gate, 0.0, "desktop menu starts animating from its anchor before lines appear");
+    run_to_rest(&mut st);
+    let (page_rect_settled, gate_settled) = st.menu_light(Rect::new(lit.x - shift, lit.y, lit.w, lit.h));
+    assert_eq!(gate_settled, 1.0, "settled desktop menu has full light");
+    assert_eq!(page_rect_settled, row);
+    let _ = page_rect;
 }
 
 #[test]
 fn no_light_on_a_page_that_is_still_sliding_but_the_controls_that_stay_are_lit_throughout() {
-    // Mobile / unfolded touch rail still animates and gates hover light until settled.
-    let (db, mut st) = library_seen(Look::Modern);
-    st.unfolded_rail = true;
-    st.set_window_width(900.0 * st.density);
-    st.fit_frame();
-    st.page_change_seen();
-    let m = st.library[0].clone();
-    st.open_manga_detail(m, &db);
-    st.page_change_seen();
-    st.detail_loading = false;
-    st.advance_motion_ms(40.0);
-    assert!(st.page_slide_now(st.width).is_some(), "still sliding");
-    let shift = st.frame_shift();
-    let row = st.detail_row_rect(0).expect("a chapter row");
-    let on_row = Rect::new(row.x + shift, row.y, row.w, row.h);
-    assert!(!st.hover_light_allowed(on_row), "a row of the moving page is not lit");
-    let back = st.back_rect().unwrap();
-    assert!(st.hover_light_allowed(Rect::new(back.x + shift, back.y, back.w, back.h)), "Back stays still and is lit");
-    assert!(st.hover_light_allowed(Rect::new(10.0, 300.0, 100.0, 40.0)) || st.side_frame() == 0.0, "the side panel is lit");
-    run_to_rest(&mut st);
-    assert!(st.hover_light_allowed(on_row), "once it has settled the row can be lit");
-
-    // Desktop does not slide pages and allows hover light immediately.
-    let (db, mut desk) = library_seen(Look::Modern);
-    desk.desktop = true;
-    desk.width = 1280.0 * desk.density;
-    desk.set_window_width(desk.width);
-    desk.fit_frame();
-    desk.page_change_seen();
-    let m2 = desk.library[0].clone();
-    desk.open_manga_detail(m2, &db);
-    assert!(desk.page_change_seen().is_none());
-    desk.detail_loading = false;
-    assert!(desk.page_slide_now(desk.width).is_none());
-    let drow = desk.detail_row_rect(0).expect("a chapter row");
-    assert!(desk.hover_light_allowed(Rect::new(drow.x + desk.frame_shift(), drow.y, drow.w, drow.h)));
+    for desktop in [false, true] {
+        let (db, mut st) = library_seen(Look::Modern);
+        if desktop {
+            st.desktop = true;
+            st.width = 1280.0 * st.density;
+            st.set_window_width(st.width);
+        } else {
+            st.unfolded_rail = true;
+            st.set_window_width(900.0 * st.density);
+        }
+        st.fit_frame();
+        st.page_change_seen();
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        st.page_change_seen();
+        st.detail_loading = false;
+        st.advance_motion_ms(40.0);
+        assert!(st.page_slide_now(st.width).is_some(), "desktop={desktop}: still sliding");
+        let shift = st.frame_shift();
+        let row = st.detail_row_rect(0).expect("a chapter row");
+        let on_row = Rect::new(row.x + shift, row.y, row.w, row.h);
+        assert!(!st.hover_light_allowed(on_row), "desktop={desktop}: a row of the moving page is not lit");
+        let back = st.back_rect().unwrap();
+        assert!(st.hover_light_allowed(Rect::new(back.x + shift, back.y, back.w, back.h)), "desktop={desktop}: Back stays still and is lit");
+        assert!(st.hover_light_allowed(Rect::new(10.0, 300.0, 100.0, 40.0)) || st.side_frame() == 0.0, "the side panel is lit");
+        run_to_rest(&mut st);
+        assert!(st.hover_light_allowed(on_row), "desktop={desktop}: once it has settled the row can be lit");
+    }
 }
 
 #[test]

@@ -30,10 +30,10 @@ pub struct PageGo {
 }
 
 impl AppState {
-    /// Whether UI springs and transitions animate: Modern on mobile/touch devices only.
-    /// Classic and all Desktop platforms (both Modern and Classic) settle UI changes instantly.
+    /// Whether UI springs and transitions animate: Modern look across mobile and desktop.
+    /// Classic and Reduce motion settle UI changes instantly.
     pub fn animate_ui(&self) -> bool {
-        self.modern_look() && !self.desktop
+        self.modern_look()
     }
 
     fn finish_page_motion(&mut self) {
@@ -42,10 +42,10 @@ impl AppState {
         self.motion.tab_enter.finish();
     }
 
-    /// A phone tab press has already restored its content. Record that page now so a kept
+    /// A tab press has already restored its content. Record that page now so a kept
     /// subpage does not also start the ordinary navigation slide on the next draw.
     pub(crate) fn enter_tab_motion(&mut self, from: Option<MainTab>, tab: MainTab) {
-        if !self.animate_ui() || self.is_unfolded_wide() || self.big_on() {
+        if !self.animate_ui() || (!self.desktop && self.is_unfolded_wide()) || self.big_on() {
             return;
         }
         let seen = self.page_seen.is_some();
@@ -234,8 +234,8 @@ impl AppState {
         if let Some(p) = self.nav_drag_place {
             return Some(p);
         }
-        // The rail's mark is on the tab the page was opened from, on every page beside the rail.
-        let t = self.bar_tab().or_else(|| self.rail_on().then(|| self.home_tab()))?;
+        // The rail or desktop sidebar mark is on the tab the page was opened from, on every page beside it.
+        let t = self.bar_tab().or_else(|| (self.rail_on() || self.desktop_sidebar_shown()).then(|| self.home_tab()))?;
         MainTab::ALL.iter().position(|x| *x == t).map(|i| i as f32)
     }
 
@@ -256,7 +256,7 @@ impl AppState {
         if self.motion.reduced {
             self.finish_page_motion();
         }
-        if !live || self.motion.reduced || self.is_unfolded_wide() || self.big_on() {
+        if !live || self.motion.reduced || (!self.desktop && self.is_unfolded_wide()) || self.big_on() {
             self.motion.tab_enter.finish();
         }
         if live {
@@ -300,10 +300,10 @@ impl AppState {
         if lg != self.motion.lib_pill.to {
             self.motion.lib_pill.go(lg);
         }
-        // The mark slides only while the bar is on screen; coming back to a screen with the bar,
+        // The mark slides only while the bar/rail/sidebar is on screen; coming back to a screen with it,
         // it is already on its tab.
         if let Some(g) = self.tab_goal() {
-            if (self.floating_bar() || self.rail_on()) && self.bar_seen {
+            if (self.floating_bar() || self.rail_on() || self.desktop_sidebar_shown()) && self.bar_seen {
                 if g != self.motion.tab_x.to {
                     self.motion.tab_x.go(g);
                 }
@@ -385,7 +385,7 @@ impl AppState {
             || self.search_goal() != self.motion.search.to
             || self.search_wait.is_some()
             || (if self.tray_on() { 1.0 } else { 0.0 }) != self.motion.pick.to
-            || ((self.floating_bar() || self.rail_on()) && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
+            || ((self.floating_bar() || self.rail_on() || self.desktop_sidebar_shown()) && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }
 
     /// Testing: moves everything on by exactly `ms` milliseconds, however long the frames
