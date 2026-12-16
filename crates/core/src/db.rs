@@ -225,7 +225,8 @@ impl MangaDb {
             "CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);
              CREATE INDEX IF NOT EXISTS idx_chapters_agg ON chapters(manga_id, read, last_page_read, date_upload);
              CREATE INDEX IF NOT EXISTS idx_chapters_dedup ON chapters(manga_id, chapter_number, read);
-             CREATE INDEX IF NOT EXISTS idx_chapters_updates ON chapters(date_fetch DESC, source_order ASC) WHERE date_fetch > 0;",
+             CREATE INDEX IF NOT EXISTS idx_chapters_updates ON chapters(date_fetch DESC, source_order ASC) WHERE date_fetch > 0;
+             CREATE INDEX IF NOT EXISTS idx_chapters_manga_fetch ON chapters(manga_id, date_fetch DESC) WHERE date_fetch > 0;",
         )?;
         // Tracking links a Mihon backup carried: kept and written back out, shown nowhere.
         self.conn.execute_batch(
@@ -892,15 +893,33 @@ impl MangaDb {
             return Ok(0);
         }
         let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
+        let in_library: bool = self
+            .conn
+            .query_row("SELECT in_library FROM manga WHERE id = ?1", params![manga_id], |r| r.get::<_, i32>(0))
+            .map(|v| v != 0)
+            .unwrap_or(false);
         let before = self.list_chapters(manga_id)?;
-        let fresh_urls: HashSet<&str> = chapters.iter().map(|c| c.url.as_str()).collect();
-        let known: HashSet<&str> = before.iter().map(|c| c.url.as_str()).collect();
-        let stale: Vec<&ChapterItem> = before.iter().filter(|c| !fresh_urls.contains(c.url.as_str())).collect();
-        let inserted = self.sync_chapters_inner(manga_id, chapters, now_ms)?;
+        // Browsing a title outside the library loads its back-catalog: do not stamp those
+        // historical chapters with `now_ms`, or tapping "Add to library" immediately floods Updates.
+        let non_library_initial = !in_library && before.is_empty();
+        let mut old_fetch_dates: HashMap<i64, i64> = HashMap::new();
+        if !before.is_empty() {
+            let mut stmt = self.conn.prepare_cached("SELECT id, date_fetch FROM chapters WHERE manga_id = ?1 AND date_fetch > 0")?;
+            let rows = stmt.query_map(params![manga_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for r in rows {
+                let (cid, df) = r?;
+                old_fetch_dates.insert(cid, df);
+            }
+        }
+        let fresh_plain: HashSet<&str> = chapters.iter().map(|c| plain_chapter_url(&c.url)).collect();
+        let known_plain: HashSet<&str> = before.iter().map(|c| plain_chapter_url(&c.url)).collect();
+        let stale: Vec<&ChapterItem> = before.iter().filter(|c| !fresh_plain.contains(plain_chapter_url(&c.url))).collect();
+        let new_date_fetch = if non_library_initial { 0 } else { now_ms };
+        let inserted = self.sync_chapters_with_fetch(manga_id, chapters, now_ms, new_date_fetch)?;
         let mut replaced: HashSet<i64> = HashSet::new();
         if !stale.is_empty() {
             let now = self.list_chapters(manga_id)?;
-            let fresh: Vec<&ChapterItem> = now.iter().filter(|c| fresh_urls.contains(c.url.as_str())).collect();
+            let fresh: Vec<&ChapterItem> = now.iter().filter(|c| fresh_plain.contains(plain_chapter_url(&c.url))).collect();
             for old in stale {
                 let numbered = old.chapter_number >= 0.0;
                 let target = if numbered {
@@ -912,30 +931,55 @@ impl MangaDb {
                     fresh.iter().find(|c| c.name == old.name)
                 };
                 match target {
+                    Some(new) if new.id == old.id => continue,
                     Some(new) => {
-                        self.conn.execute(
-                            "UPDATE chapters SET read = MAX(read, ?2),
-                                 last_page_read = CASE WHEN last_page_read = 0 THEN ?3 ELSE last_page_read END,
-                                 total_pages = CASE WHEN total_pages = 0 THEN ?4 ELSE total_pages END,
-                                 position_ms = CASE WHEN position_ms = 0 THEN ?5 ELSE position_ms END,
-                                 duration_ms = CASE WHEN duration_ms = 0 THEN ?6 ELSE duration_ms END,
-                                 downloaded_path = CASE WHEN downloaded_path = '' THEN ?7 ELSE downloaded_path END
-                             WHERE id = ?1",
-                            params![
-                                new.id,
-                                old.read as i32,
-                                old.last_page_read,
-                                old.total_pages,
-                                old.position_ms,
-                                old.duration_ms,
-                                old.downloaded_path
-                            ],
-                        )?;
+                        let old_df = old_fetch_dates.get(&old.id).copied().unwrap_or(0);
+                        let is_fresh_replacement = !known_plain.contains(plain_chapter_url(&new.url)) && replaced.insert(new.id);
+                        if is_fresh_replacement {
+                            self.conn.execute(
+                                "UPDATE chapters SET read = MAX(read, ?2),
+                                     last_page_read = CASE WHEN last_page_read = 0 THEN ?3 ELSE last_page_read END,
+                                     total_pages = CASE WHEN total_pages = 0 THEN ?4 ELSE total_pages END,
+                                     position_ms = CASE WHEN position_ms = 0 THEN ?5 ELSE position_ms END,
+                                     duration_ms = CASE WHEN duration_ms = 0 THEN ?6 ELSE duration_ms END,
+                                     downloaded_path = CASE WHEN downloaded_path = '' THEN ?7 ELSE downloaded_path END,
+                                     date_fetch = ?8
+                                 WHERE id = ?1",
+                                params![
+                                    new.id,
+                                    old.read as i32,
+                                    old.last_page_read,
+                                    old.total_pages,
+                                    old.position_ms,
+                                    old.duration_ms,
+                                    old.downloaded_path,
+                                    old_df
+                                ],
+                            )?;
+                        } else {
+                            self.conn.execute(
+                                "UPDATE chapters SET read = MAX(read, ?2),
+                                     last_page_read = CASE WHEN last_page_read = 0 THEN ?3 ELSE last_page_read END,
+                                     total_pages = CASE WHEN total_pages = 0 THEN ?4 ELSE total_pages END,
+                                     position_ms = CASE WHEN position_ms = 0 THEN ?5 ELSE position_ms END,
+                                     duration_ms = CASE WHEN duration_ms = 0 THEN ?6 ELSE duration_ms END,
+                                     downloaded_path = CASE WHEN downloaded_path = '' THEN ?7 ELSE downloaded_path END,
+                                     date_fetch = MAX(date_fetch, ?8)
+                                 WHERE id = ?1",
+                                params![
+                                    new.id,
+                                    old.read as i32,
+                                    old.last_page_read,
+                                    old.total_pages,
+                                    old.position_ms,
+                                    old.duration_ms,
+                                    old.downloaded_path,
+                                    old_df
+                                ],
+                            )?;
+                        }
                         self.conn.execute("UPDATE OR IGNORE history SET chapter_id = ?2 WHERE chapter_id = ?1", params![old.id, new.id])?;
                         self.conn.execute("UPDATE translate_runs SET chapter_id = ?2 WHERE chapter_id = ?1", params![old.id, new.id])?;
-                        if !known.contains(new.url.as_str()) {
-                            replaced.insert(new.id);
-                        }
                     }
                     None if !old.downloaded_path.is_empty() => continue,
                     None => {}
@@ -947,7 +991,7 @@ impl MangaDb {
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(inserted.saturating_sub(replaced.len()))
+        Ok(if non_library_initial { 0 } else { inserted.saturating_sub(replaced.len()) })
     }
 
     fn sync_chapters_inner(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
@@ -1257,13 +1301,28 @@ impl MangaDb {
     }
 
     pub fn list_updates(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<UpdateEntry>> {
+        // Cap by recent (series, day) groups rather than raw chapter rows, so a single series
+        // adding 120+ chapters on one day never pushes older Updates history off the page.
         let mut stmt = self.conn.prepare_cached(
-            "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
+            "WITH recent_groups AS (
+                 SELECT c.manga_id,
+                        (c.date_fetch / 86400000) AS day_bucket,
+                        MAX(c.date_fetch) AS max_fetch
+                 FROM chapters c
+                 JOIN manga m ON m.id = c.manga_id
+                 WHERE m.in_library = 1 AND m.is_private = 0 AND m.kind = ?2 AND c.date_fetch > 0
+                 GROUP BY c.manga_id, day_bucket
+                 ORDER BY max_fetch DESC
+                 LIMIT ?1
+             )
+             SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.date_fetch, c.read, c.downloaded_path <> ''
-             FROM chapters c
+             FROM recent_groups g
+             JOIN chapters c ON c.manga_id = g.manga_id
+                            AND c.date_fetch > 0
+                            AND (c.date_fetch / 86400000) = g.day_bucket
              JOIN manga m ON m.id = c.manga_id
-             WHERE m.in_library = 1 AND m.is_private = 0 AND m.kind = ?2 AND c.date_fetch > 0
-             ORDER BY c.date_fetch DESC, c.source_order ASC LIMIT ?1",
+             ORDER BY c.date_fetch DESC, c.source_order ASC",
         )?;
         let rows = stmt.query_map(params![limit as i64, kind], |r| {
             Ok(UpdateEntry {
@@ -2117,6 +2176,115 @@ mod tests {
             "genuine recent update on migrated manga keeps its original date_fetch: {updates:?}"
         );
         assert_eq!(updates.len(), 2, "old 199 chapters must not flood list_updates: {}", updates.len());
+    }
+
+    #[test]
+    fn refresh_chapters_preserves_date_fetch_when_site_changes_chapter_urls() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let other = db.upsert_manga(&MangaItem { source_id: 5, url: "/other".into(), title: "Other".into(), in_library: true, ..Default::default() }).unwrap();
+        db.sync_chapters(other.id, &[ChapterItem { url: "/other/10".into(), name: "Ch. 10".into(), chapter_number: 10.0, ..Default::default() }], 5_000).unwrap();
+
+        let big = db.upsert_manga(&MangaItem { source_id: 5, url: "/secret-class".into(), title: "Secret Class".into(), in_library: true, ..Default::default() }).unwrap();
+        let old_chs: Vec<ChapterItem> = (1..=200)
+            .rev()
+            .map(|n| ChapterItem { url: format!("/old-slug/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        // Chapters 1..=199 had date_fetch = 0 (back-catalog), chapter 200 was fetched at 6_000.
+        db.sync_chapters_with_fetch(big.id, &old_chs[1..], 1_000, 0).unwrap();
+        db.sync_chapters(big.id, &old_chs, 6_000).unwrap();
+        for ch in db.list_chapters(big.id).unwrap() {
+            db.set_chapter_read(ch.id, true).unwrap();
+        }
+
+        // Site re-addresses all 200 chapters and adds 1 genuinely new chapter 201.
+        let new_chs: Vec<ChapterItem> = (1..=201)
+            .rev()
+            .map(|n| ChapterItem { url: format!("/new-slug/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        let added = db.refresh_chapters(big.id, &new_chs, 9_999).unwrap();
+        assert_eq!(added, 1, "only chapter 201 is genuinely new");
+
+        let updates = db.list_updates(120, 0).unwrap();
+        assert_eq!(updates.len(), 3, "re-addressed chapters must not flood Updates: {updates:?}");
+        assert_eq!(updates[0].chapter_url, "/new-slug/201");
+        assert_eq!(updates[0].date_fetch_ms, 9_999);
+        assert!(!updates[0].read);
+        assert_eq!(updates[1].chapter_url, "/new-slug/200");
+        assert_eq!(updates[1].date_fetch_ms, 6_000);
+        assert!(updates[1].read);
+        assert_eq!(updates[2].chapter_url, "/other/10");
+    }
+
+    #[test]
+    fn refresh_chapters_initial_backcatalog_does_not_flood_updates() {
+        let db = MangaDb::open_in_memory().unwrap();
+        // Browsing a title outside the library loads its back-catalog, then the user adds it.
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/fresh".into(), title: "Fresh".into(), in_library: false, ..Default::default() }).unwrap();
+        let back: Vec<ChapterItem> = (1..=200)
+            .rev()
+            .map(|n| ChapterItem { url: format!("/fresh/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        assert_eq!(db.refresh_chapters(m.id, &back, 5_000).unwrap(), 0, "browsed back-catalog is not a new update");
+        db.set_in_library(m.id, true, 0).unwrap();
+        assert!(db.list_updates(120, 0).unwrap().is_empty(), "adding a browsed title must not flood Updates");
+
+        // Next refresh adds chapter 201: this genuine update appears in Updates.
+        let next: Vec<ChapterItem> = (1..=201)
+            .rev()
+            .map(|n| ChapterItem { url: format!("/fresh/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        assert_eq!(db.refresh_chapters(m.id, &next, 6_000).unwrap(), 1);
+        let updates = db.list_updates(120, 0).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].chapter_url, "/fresh/201");
+        assert_eq!(updates[0].date_fetch_ms, 6_000);
+    }
+
+    #[test]
+    fn refresh_chapters_plain_url_readdress_keeps_chapter_and_date_fetch() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/memo".into(), title: "Memo".into(), in_library: true, ..Default::default() }).unwrap();
+        let old = [ChapterItem { url: "/ch/1#holo_memo=old".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }];
+        db.sync_chapters(m.id, &old, 4_000).unwrap();
+        let id = db.list_chapters(m.id).unwrap()[0].id;
+        db.set_chapter_read(id, true).unwrap();
+
+        let fresh = [ChapterItem { url: "/ch/1#holo_memo=new".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }];
+        assert_eq!(db.refresh_chapters(m.id, &fresh, 9_000).unwrap(), 0);
+        let rows = db.list_chapters(m.id).unwrap();
+        assert_eq!(rows.len(), 1, "in-place readdress must not delete the chapter");
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].url, "/ch/1#holo_memo=new");
+        assert!(rows[0].read);
+        let updates = db.list_updates(120, 0).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].date_fetch_ms, 4_000);
+    }
+
+    #[test]
+    fn list_updates_limits_by_series_day_so_bulk_release_never_hides_older_history() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let day = 86_400_000i64;
+        let today = 1_796_328_000_000i64;
+
+        let older = db.upsert_manga(&MangaItem { source_id: 5, url: "/older".into(), title: "Older".into(), in_library: true, ..Default::default() }).unwrap();
+        db.sync_chapters(older.id, &[ChapterItem { url: "/older/1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }], today - day).unwrap();
+
+        let single = db.upsert_manga(&MangaItem { source_id: 5, url: "/single".into(), title: "Single".into(), in_library: true, ..Default::default() }).unwrap();
+        db.sync_chapters(single.id, &[ChapterItem { url: "/single/41".into(), name: "Ch 41.5".into(), chapter_number: 41.5, ..Default::default() }], today).unwrap();
+
+        let bulk = db.upsert_manga(&MangaItem { source_id: 5, url: "/bulk".into(), title: "Secret Class".into(), in_library: true, ..Default::default() }).unwrap();
+        let bulk_chs: Vec<ChapterItem> = (1..=250)
+            .rev()
+            .map(|n| ChapterItem { url: format!("/bulk/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        db.sync_chapters(bulk.id, &bulk_chs, today - 1_000).unwrap();
+
+        let updates = db.list_updates(120, 0).unwrap();
+        assert_eq!(updates.len(), 252, "1 single + 250 bulk + 1 older");
+        assert!(updates.iter().any(|u| u.manga_id == older.id), "older history stays visible despite 250-chapter bulk entry");
+        assert!(updates.iter().any(|u| u.manga_id == single.id));
+        assert_eq!(updates.iter().filter(|u| u.manga_id == bulk.id).count(), 250);
     }
 }
 
