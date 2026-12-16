@@ -5,6 +5,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_2.h>
 #ifndef D3D11_RESOURCE_MISC_SHARED_NTHANDLE
 #define D3D11_RESOURCE_MISC_SHARED_NTHANDLE 0x800
@@ -13,6 +14,7 @@
 #define DXGI_SHARED_RESOURCE_READ 0x80000000L
 #endif
 static const GUID HOLO_IID_IDXGIResource1 = {0x30961379, 0x4609, 0x4a41, {0x99,0x8e,0x54,0xfe,0x56,0x7e,0xe0,0xc1}};
+static const GUID HOLO_IID_ID3D11VideoContext1 = {0xa7f026da, 0xa5f8, 0x4487, {0xa5,0x64,0x15,0xe3,0x43,0x57,0x65,0x1e}};
 #endif
 
 #include <libavcodec/avcodec.h>
@@ -29,7 +31,13 @@ static const GUID HOLO_IID_IDXGIResource1 = {0x30961379, 0x4609, 0x4a41, {0x99,0
 #include <CoreVideo/CoreVideo.h>
 #include <IOSurface/IOSurface.h>
 #elif defined(__linux__)
+#include <dlfcn.h>
 #include <unistd.h>
+#include <ffnvcodec/dynlink_cuda.h>
+#ifndef CUDA_VERSION
+#define CUDA_VERSION 10000
+#endif
+#include <libavutil/hwcontext_cuda.h>
 #include <libavutil/hwcontext_vaapi.h>
 #include <va/va.h>
 #include <va/va_drmcommon.h>
@@ -1734,6 +1742,7 @@ struct HoloD3D11Blitter {
     ID3D11DeviceContext* dctx;
     ID3D11VideoDevice* vdev;
     ID3D11VideoContext* vctx;
+    ID3D11VideoContext1* vctx1;
     ID3D11VideoProcessorEnumerator* vpenum;
     ID3D11VideoProcessor* vp;
     ID3D11Texture2D* vp_tex;
@@ -1746,6 +1755,7 @@ struct HoloD3D11Blitter {
     int cur_slot;
     int w;
     int h;
+    int is_hdr;
 };
 
 static void blitter_reset(HoloD3D11Blitter* b) {
@@ -1760,6 +1770,7 @@ static void blitter_reset(HoloD3D11Blitter* b) {
     if (b->vp_tex) { ID3D11Texture2D_Release(b->vp_tex); b->vp_tex = NULL; }
     if (b->vp) { ID3D11VideoProcessor_Release(b->vp); b->vp = NULL; }
     if (b->vpenum) { ID3D11VideoProcessorEnumerator_Release(b->vpenum); b->vpenum = NULL; }
+    if (b->vctx1) { ID3D11VideoContext1_Release(b->vctx1); b->vctx1 = NULL; }
     if (b->vctx) { ID3D11VideoContext_Release(b->vctx); b->vctx = NULL; }
     if (b->vdev) { ID3D11VideoDevice_Release(b->vdev); b->vdev = NULL; }
     if (b->dctx) { ID3D11DeviceContext_Release(b->dctx); b->dctx = NULL; }
@@ -1767,6 +1778,7 @@ static void blitter_reset(HoloD3D11Blitter* b) {
     b->cur_slot = 0;
     b->w = 0;
     b->h = 0;
+    b->is_hdr = 0;
 }
 
 HoloD3D11Blitter* holo_ff_d3d11_blitter_create(void) {
@@ -1781,10 +1793,10 @@ void holo_ff_d3d11_blitter_destroy(HoloD3D11Blitter* b) {
     free(b);
 }
 
-int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
-                               int bt2020, int full_range,
-                               void** out_device, void** out_tex,
-                               int* out_w, int* out_h) {
+int holo_ff_d3d11_blitter_blit_ex(HoloD3D11Blitter* b, void* hw_frame,
+                                  int color_space, int color_trc, int full_range,
+                                  void** out_device, void** out_tex,
+                                  int* out_w, int* out_h) {
     if (!b || !hw_frame || !out_device || !out_tex || !out_w || !out_h) return -1;
     AVFrame* f = (AVFrame*)hw_frame;
     if (f->format != AV_PIX_FMT_D3D11 || !f->hw_frames_ctx || !f->data[0] || f->width <= 0 || f->height <= 0) {
@@ -1797,6 +1809,8 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
 
     int w = f->width;
     int h = f->height;
+    int want_hdr = (color_trc > 0) ? 1 : 0;
+    DXGI_FORMAT out_fmt = want_hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     int lock_taken = 0;
     if (d3d->lock) {
         d3d->lock(d3d->lock_ctx);
@@ -1806,7 +1820,7 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
     int rc = -1;
     ID3D11VideoProcessorInputView* in_view = NULL;
 
-    if (b->dev != d3d->device || b->w != w || b->h != h) {
+    if (b->dev != d3d->device || b->w != w || b->h != h || b->is_hdr != want_hdr) {
         blitter_reset(b);
         b->dev = d3d->device;
         b->dctx = d3d->device_context;
@@ -1816,6 +1830,10 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
         ID3D11DeviceContext_AddRef(b->dctx);
         ID3D11VideoDevice_AddRef(b->vdev);
         ID3D11VideoContext_AddRef(b->vctx);
+        (void)ID3D11VideoContext_QueryInterface(b->vctx, &HOLO_IID_ID3D11VideoContext1, (void**)&b->vctx1);
+        if (want_hdr && !b->vctx1) {
+            goto fail_cleanup;
+        }
 
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc;
         memset(&cdesc, 0, sizeof(cdesc));
@@ -1843,7 +1861,7 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
         vdesc.Height = (UINT)h;
         vdesc.MipLevels = 1;
         vdesc.ArraySize = 1;
-        vdesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        vdesc.Format = out_fmt;
         vdesc.SampleDesc.Count = 1;
         vdesc.Usage = D3D11_USAGE_DEFAULT;
         vdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -1866,7 +1884,7 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
             tdesc.Height = (UINT)h;
             tdesc.MipLevels = 1;
             tdesc.ArraySize = 1;
-            tdesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            tdesc.Format = out_fmt;
             tdesc.SampleDesc.Count = 1;
             tdesc.Usage = D3D11_USAGE_DEFAULT;
             tdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -1907,6 +1925,7 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
         b->cur_slot = 0;
         b->w = w;
         b->h = h;
+        b->is_hdr = want_hdr;
     } else {
         b->cur_slot = (b->cur_slot + 1) & 1;
     }
@@ -1924,22 +1943,35 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
     ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(b->vctx, b->vp, 0, FALSE);
     ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(b->vctx, b->vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
 
-    D3D11_VIDEO_PROCESSOR_COLOR_SPACE scs;
-    memset(&scs, 0, sizeof(scs));
-    scs.Usage = 0;
-    scs.RGB_Range = 0;
-    scs.YCbCr_Matrix = (bt2020 || classify_color_space(f->colorspace, w, h) != HOLO_FF_CS_BT601) ? 1 : 0;
-    scs.YCbCr_xvYCC = 0;
-    scs.Nominal_Range = full_range ? 2 : 1;
-    ID3D11VideoContext_VideoProcessorSetStreamColorSpace(b->vctx, b->vp, 0, &scs);
+    if (want_hdr && b->vctx1) {
+        DXGI_COLOR_SPACE_TYPE in_cs = (color_trc == HOLO_FF_TRC_HLG)
+            ? DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020
+            : DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
+        // Preserve full 10-bit BT.2020 PQ in R10G10B10A2 so our Vulkan WGSL shader applies our
+        // exact PQ/BT.2020->BT.709 tone-mapping curve; for HLG let D3D11 convert to sRGB/BT.709.
+        DXGI_COLOR_SPACE_TYPE out_cs = (color_trc == HOLO_FF_TRC_HLG)
+            ? DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+            : DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        ID3D11VideoContext1_VideoProcessorSetStreamColorSpace1(b->vctx1, b->vp, 0, in_cs);
+        ID3D11VideoContext1_VideoProcessorSetOutputColorSpace1(b->vctx1, b->vp, out_cs);
+    } else {
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE scs;
+        memset(&scs, 0, sizeof(scs));
+        scs.Usage = 0;
+        scs.RGB_Range = 0;
+        scs.YCbCr_Matrix = (color_space != HOLO_FF_CS_BT601) ? 1 : 0;
+        scs.YCbCr_xvYCC = 0;
+        scs.Nominal_Range = full_range ? 2 : 1;
+        ID3D11VideoContext_VideoProcessorSetStreamColorSpace(b->vctx, b->vp, 0, &scs);
 
-    D3D11_VIDEO_PROCESSOR_COLOR_SPACE ocs;
-    memset(&ocs, 0, sizeof(ocs));
-    ocs.Usage = 0;
-    ocs.RGB_Range = 0;
-    ocs.YCbCr_Matrix = 1;
-    ocs.Nominal_Range = 2; // full 0-255 RGB
-    ID3D11VideoContext_VideoProcessorSetOutputColorSpace(b->vctx, b->vp, &ocs);
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE ocs;
+        memset(&ocs, 0, sizeof(ocs));
+        ocs.Usage = 0;
+        ocs.RGB_Range = 0;
+        ocs.YCbCr_Matrix = 1;
+        ocs.Nominal_Range = 2; // full 0-255 RGB
+        ID3D11VideoContext_VideoProcessorSetOutputColorSpace(b->vctx, b->vp, &ocs);
+    }
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd;
     memset(&ivd, 0, sizeof(ivd));
@@ -1993,6 +2025,16 @@ fail_cleanup:
     return rc;
 }
 
+int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
+                               int bt2020, int full_range,
+                               void** out_device, void** out_tex,
+                               int* out_w, int* out_h) {
+    return holo_ff_d3d11_blitter_blit_ex(
+        b, hw_frame, bt2020 ? HOLO_FF_CS_BT2020 : HOLO_FF_CS_BT709, HOLO_FF_TRC_SDR, full_range,
+        out_device, out_tex, out_w, out_h
+    );
+}
+
 void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b) {
     return b ? (void*)b->shared_handle[b->cur_slot & 1] : NULL;
 }
@@ -2010,8 +2052,197 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame, int bt2020, 
     (void)out_device; (void)out_tex; (void)out_w; (void)out_h;
     return -1;
 }
+int holo_ff_d3d11_blitter_blit_ex(HoloD3D11Blitter* b, void* hw_frame,
+                                  int color_space, int color_trc, int full_range,
+                                  void** out_device, void** out_tex, int* out_w, int* out_h) {
+    (void)b; (void)hw_frame; (void)color_space; (void)color_trc; (void)full_range;
+    (void)out_device; (void)out_tex; (void)out_w; (void)out_h;
+    return -1;
+}
 void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b) { (void)b; return NULL; }
 uint64_t holo_ff_d3d11_blitter_shared_handle_gen(HoloD3D11Blitter* b) { (void)b; return 0; }
+#endif
+
+#ifdef __linux__
+typedef CUresult (*PfnCuCtxPushCurrent)(CUcontext);
+typedef CUresult (*PfnCuCtxPopCurrent)(CUcontext*);
+typedef CUresult (*PfnCuImportExternalMemory)(CUexternalMemory*, const CUDA_EXTERNAL_MEMORY_HANDLE_DESC*);
+typedef CUresult (*PfnCuExternalMemoryGetMappedBuffer)(CUdeviceptr*, CUexternalMemory, const CUDA_EXTERNAL_MEMORY_BUFFER_DESC*);
+typedef CUresult (*PfnCuDestroyExternalMemory)(CUexternalMemory);
+typedef CUresult (*PfnCuMemFree)(CUdeviceptr);
+typedef CUresult (*PfnCuMemcpy2DAsync)(const CUDA_MEMCPY2D*, CUstream);
+typedef CUresult (*PfnCuStreamSynchronize)(CUstream);
+
+struct HoloCudaBridge {
+    void* dl;
+    PfnCuCtxPushCurrent push_ctx;
+    PfnCuCtxPopCurrent pop_ctx;
+    PfnCuImportExternalMemory import_ext_mem;
+    PfnCuExternalMemoryGetMappedBuffer map_ext_buf;
+    PfnCuDestroyExternalMemory destroy_ext_mem;
+    PfnCuMemFree mem_free;
+    PfnCuMemcpy2DAsync memcpy2d_async;
+    PfnCuStreamSynchronize stream_sync;
+
+    CUcontext cuda_ctx;
+    CUexternalMemory ext_mem;
+    CUdeviceptr dev_ptr;
+    uint64_t vk_gen;
+    uint64_t mapped_size;
+};
+
+static void cuda_bridge_release_mapping(HoloCudaBridge* b) {
+    if (!b || !b->cuda_ctx) return;
+    CUcontext old_ctx = NULL;
+    if (b->push_ctx(b->cuda_ctx) == CUDA_SUCCESS) {
+        if (b->dev_ptr) {
+            b->mem_free(b->dev_ptr);
+            b->dev_ptr = 0;
+        }
+        if (b->ext_mem) {
+            b->destroy_ext_mem(b->ext_mem);
+            b->ext_mem = NULL;
+        }
+        b->pop_ctx(&old_ctx);
+    }
+    b->cuda_ctx = NULL;
+    b->vk_gen = 0;
+    b->mapped_size = 0;
+}
+
+HoloCudaBridge* holo_ff_cuda_bridge_create(void) {
+    void* dl = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
+    if (!dl) dl = dlopen("libcuda.so.1", RTLD_LAZY);
+    if (!dl) return NULL;
+    HoloCudaBridge* b = (HoloCudaBridge*)calloc(1, sizeof(HoloCudaBridge));
+    if (!b) {
+        dlclose(dl);
+        return NULL;
+    }
+    b->dl = dl;
+    b->push_ctx = (PfnCuCtxPushCurrent)dlsym(dl, "cuCtxPushCurrent_v2");
+    b->pop_ctx = (PfnCuCtxPopCurrent)dlsym(dl, "cuCtxPopCurrent_v2");
+    b->import_ext_mem = (PfnCuImportExternalMemory)dlsym(dl, "cuImportExternalMemory");
+    b->map_ext_buf = (PfnCuExternalMemoryGetMappedBuffer)dlsym(dl, "cuExternalMemoryGetMappedBuffer");
+    b->destroy_ext_mem = (PfnCuDestroyExternalMemory)dlsym(dl, "cuDestroyExternalMemory");
+    b->mem_free = (PfnCuMemFree)dlsym(dl, "cuMemFree_v2");
+    b->memcpy2d_async = (PfnCuMemcpy2DAsync)dlsym(dl, "cuMemcpy2DAsync_v2");
+    b->stream_sync = (PfnCuStreamSynchronize)dlsym(dl, "cuStreamSynchronize");
+    if (!b->push_ctx || !b->pop_ctx || !b->import_ext_mem || !b->map_ext_buf ||
+        !b->destroy_ext_mem || !b->mem_free || !b->memcpy2d_async || !b->stream_sync) {
+        dlclose(dl);
+        free(b);
+        return NULL;
+    }
+    return b;
+}
+
+void holo_ff_cuda_bridge_destroy(HoloCudaBridge* b) {
+    if (!b) return;
+    cuda_bridge_release_mapping(b);
+    if (b->dl) dlclose(b->dl);
+    free(b);
+}
+
+int holo_ff_cuda_bridge_copy(HoloCudaBridge* b, void* hw_frame,
+                             int vk_opaque_fd, uint64_t vk_mem_size, uint64_t vk_gen,
+                             uint32_t y_pitch, uint64_t uv_offset, uint32_t uv_pitch) {
+    if (!b || !hw_frame || vk_opaque_fd < 0 || vk_mem_size == 0 || vk_gen == 0) return -1;
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f->format != AV_PIX_FMT_CUDA || !f->hw_frames_ctx || !f->data[0] || !f->data[1]) return -1;
+    AVHWFramesContext* fc = (AVHWFramesContext*)f->hw_frames_ctx->data;
+    if (!fc || !fc->device_ctx || !fc->device_ctx->hwctx) return -1;
+    AVCUDADeviceContext* cctx = (AVCUDADeviceContext*)fc->device_ctx->hwctx;
+    if (!cctx->cuda_ctx) return -1;
+
+    int bpp = (fc->sw_format == AV_PIX_FMT_P010LE) ? 2 : 1;
+    int w = f->width;
+    int h = f->height;
+    int uv_w = (w + 1) / 2;
+    int uv_h = (h + 1) / 2;
+    if (w <= 0 || h <= 0) return -1;
+    if (uv_offset + (uint64_t)uv_pitch * (uint64_t)uv_h > vk_mem_size) return -1;
+
+    if (b->vk_gen != vk_gen || b->cuda_ctx != cctx->cuda_ctx || b->mapped_size != vk_mem_size) {
+        cuda_bridge_release_mapping(b);
+        CUcontext old_ctx = NULL;
+        if (b->push_ctx(cctx->cuda_ctx) != CUDA_SUCCESS) return -1;
+        int dup_fd = dup(vk_opaque_fd);
+        if (dup_fd < 0) {
+            b->pop_ctx(&old_ctx);
+            return -1;
+        }
+        CUDA_EXTERNAL_MEMORY_HANDLE_DESC hdesc;
+        memset(&hdesc, 0, sizeof(hdesc));
+        hdesc.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+        hdesc.handle.fd = dup_fd;
+        hdesc.size = vk_mem_size;
+        CUexternalMemory em = NULL;
+        if (b->import_ext_mem(&em, &hdesc) != CUDA_SUCCESS || !em) {
+            close(dup_fd);
+            b->pop_ctx(&old_ctx);
+            return -1;
+        }
+        // CUDA owns `dup_fd` after a successful cuImportExternalMemory.
+        CUDA_EXTERNAL_MEMORY_BUFFER_DESC bdesc;
+        memset(&bdesc, 0, sizeof(bdesc));
+        bdesc.offset = 0;
+        bdesc.size = vk_mem_size;
+        CUdeviceptr dptr = 0;
+        if (b->map_ext_buf(&dptr, em, &bdesc) != CUDA_SUCCESS || !dptr) {
+            b->destroy_ext_mem(em);
+            b->pop_ctx(&old_ctx);
+            return -1;
+        }
+        b->pop_ctx(&old_ctx);
+        b->cuda_ctx = cctx->cuda_ctx;
+        b->ext_mem = em;
+        b->dev_ptr = dptr;
+        b->vk_gen = vk_gen;
+        b->mapped_size = vk_mem_size;
+    }
+
+    CUcontext old_ctx = NULL;
+    if (b->push_ctx(cctx->cuda_ctx) != CUDA_SUCCESS) return -1;
+
+    CUDA_MEMCPY2D cpy;
+    memset(&cpy, 0, sizeof(cpy));
+    cpy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+    cpy.srcDevice = (CUdeviceptr)f->data[0];
+    cpy.srcPitch = (size_t)f->linesize[0];
+    cpy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+    cpy.dstDevice = b->dev_ptr;
+    cpy.dstPitch = (size_t)y_pitch;
+    cpy.WidthInBytes = (size_t)w * (size_t)bpp;
+    cpy.Height = (size_t)h;
+    CUresult r0 = b->memcpy2d_async(&cpy, cctx->stream);
+
+    memset(&cpy, 0, sizeof(cpy));
+    cpy.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+    cpy.srcDevice = (CUdeviceptr)f->data[1];
+    cpy.srcPitch = (size_t)f->linesize[1];
+    cpy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+    cpy.dstDevice = b->dev_ptr + uv_offset;
+    cpy.dstPitch = (size_t)uv_pitch;
+    cpy.WidthInBytes = (size_t)uv_w * 2u * (size_t)bpp;
+    cpy.Height = (size_t)uv_h;
+    CUresult r1 = (r0 == CUDA_SUCCESS) ? b->memcpy2d_async(&cpy, cctx->stream) : r0;
+    CUresult r2 = (r1 == CUDA_SUCCESS) ? b->stream_sync(cctx->stream) : r1;
+
+    b->pop_ctx(&old_ctx);
+    return (r2 == CUDA_SUCCESS) ? 0 : -1;
+}
+#else
+struct HoloCudaBridge { int dummy; };
+HoloCudaBridge* holo_ff_cuda_bridge_create(void) { return NULL; }
+void holo_ff_cuda_bridge_destroy(HoloCudaBridge* b) { (void)b; }
+int holo_ff_cuda_bridge_copy(HoloCudaBridge* b, void* hw_frame,
+                             int vk_opaque_fd, uint64_t vk_mem_size, uint64_t vk_gen,
+                             uint32_t y_pitch, uint64_t uv_offset, uint32_t uv_pitch) {
+    (void)b; (void)hw_frame; (void)vk_opaque_fd; (void)vk_mem_size; (void)vk_gen;
+    (void)y_pitch; (void)uv_offset; (void)uv_pitch;
+    return -1;
+}
 #endif
 
 static int ensure_swr(HoloFf* ctx, AVFrame* af) {
@@ -2130,9 +2361,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
             if (r == 0) {
 #ifdef _WIN32
                 int trc = classify_color_trc(ctx->vframe->color_trc);
-                // Keep HDR10 (PQ/HLG) on the P010 YUV path so the Vulkan WGSL shader applies proper EOTF + tone-mapping.
                 if (ctx->vframe->format == AV_PIX_FMT_D3D11 &&
-                    trc == HOLO_FF_TRC_SDR &&
                     InterlockedCompareExchange(&ctx->d3d11_zero_copy, 0, 0) != 0) {
                     AVFrame* cloned = av_frame_clone(ctx->vframe);
                     if (cloned) {
@@ -2152,7 +2381,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                         out->h = cloned->height;
                         out->bpc = bpc;
                         out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
-                        out->color_trc = HOLO_FF_TRC_SDR;
+                        out->color_trc = trc;
                         out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
                         out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
                         out->hw_frame = (void*)cloned;
@@ -2195,7 +2424,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                     }
                 }
 #elif defined(__linux__)
-                if (ctx->vframe->format == AV_PIX_FMT_VAAPI &&
+                if ((ctx->vframe->format == AV_PIX_FMT_VAAPI || ctx->vframe->format == AV_PIX_FMT_CUDA) &&
                     __atomic_load_n(&ctx->d3d11_zero_copy, __ATOMIC_SEQ_CST) != 0) {
                     AVFrame* cloned = av_frame_clone(ctx->vframe);
                     if (cloned) {
@@ -2209,7 +2438,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                             if (fc && fc->sw_format == AV_PIX_FMT_P010LE) bpc = 10;
                         }
                         memset(out, 0, sizeof(*out));
-                        out->kind = HOLO_FF_EVENT_VIDEO_DMABUF;
+                        out->kind = (cloned->format == AV_PIX_FMT_CUDA) ? HOLO_FF_EVENT_VIDEO_CUDA : HOLO_FF_EVENT_VIDEO_DMABUF;
                         out->pts_ms = ms;
                         out->w = cloned->width;
                         out->h = cloned->height;

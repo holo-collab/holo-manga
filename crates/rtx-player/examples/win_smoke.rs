@@ -71,7 +71,7 @@ fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), Stri
                 pool.put(u);
                 pool.put(v);
             }
-            FfEvent::VideoD3D11 { .. } | FfEvent::VideoDmaBuf { .. } | FfEvent::VideoIoSurface { .. } => {
+            FfEvent::VideoD3D11 { .. } | FfEvent::VideoCuda { .. } | FfEvent::VideoDmaBuf { .. } | FfEvent::VideoIoSurface { .. } => {
                 yuv_frames += 1;
             }
             FfEvent::VideoAv1 { pts_ms, data } => {
@@ -151,7 +151,7 @@ fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), Stri
                 post_seek_frames += 1;
                 break;
             }
-            FfEvent::VideoD3D11 { .. } | FfEvent::VideoDmaBuf { .. } | FfEvent::VideoIoSurface { .. } => {
+            FfEvent::VideoD3D11 { .. } | FfEvent::VideoCuda { .. } | FfEvent::VideoDmaBuf { .. } | FfEvent::VideoIoSurface { .. } => {
                 post_seek_frames += 1;
                 break;
             }
@@ -403,7 +403,10 @@ fn check_url(
                 pool.put(u);
                 pool.put(v);
             }
-            FfEvent::VideoD3D11 { w, h, .. } | FfEvent::VideoDmaBuf { w, h, .. } | FfEvent::VideoIoSurface { w, h, .. } => {
+            FfEvent::VideoD3D11 { w, h, .. }
+            | FfEvent::VideoCuda { w, h, .. }
+            | FfEvent::VideoDmaBuf { w, h, .. }
+            | FfEvent::VideoIoSurface { w, h, .. } => {
                 if w == 0 || h == 0 {
                     return Err(format!("{url}: zero hw frame size"));
                 }
@@ -444,6 +447,7 @@ fn check_url(
                     break;
                 }
                 FfEvent::VideoD3D11 { .. }
+                | FfEvent::VideoCuda { .. }
                 | FfEvent::VideoDmaBuf { .. }
                 | FfEvent::VideoIoSurface { .. }
                 | FfEvent::VideoAv1 { .. } => {

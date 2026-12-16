@@ -2076,6 +2076,7 @@ dependencies = [
 name = "holo-rtx-player"
 version = "0.0.2-beta"
 dependencies = [
+ "ash",
  "glow 0.18.0",
  "glutin",
  "holo-av1",

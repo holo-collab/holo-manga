@@ -9,12 +9,12 @@ use crate::anime4k_wgpu::Anime4kWgpu;
 use crate::engine::{
     Ctl, Frame, In, Note, Options, OutputStage, Shared, TrackKind, init_rtx_only, screen_pace, wait_until,
 };
-use crate::ff::{BufferPool, FfD3D11Blitter, FfEvent, FfLibrary, FfTrack};
+use crate::ff::{BufferPool, FfCudaBridge, FfD3D11Blitter, FfEvent, FfLibrary, FfTrack};
 use crate::holo_backend::{
     DecodedVideo, DemuxCmd, DemuxMeta, DemuxPipe, SubStore, ToldState, apply_look_opts, build_track_list, demux_main,
     drain_to_pool, fnv1a_bytes, parse_opts,
 };
-use crate::hw_interop::{self, ImportedYuv};
+use crate::hw_interop::{self, ImportedYuv, VkCudaStagingBuffer};
 use crate::libass_win::{LibassWin, composite_bitmap_cues};
 use crate::smooth_wgpu::SmoothWgpu;
 use crate::video_wgpu::{OutputRing, VideoWgpu};
@@ -116,6 +116,10 @@ pub(crate) fn run(
     let any_zc_supported = d3d_vk_supported || unix_zc_supported;
     let mut vk_importer = d3d_vk_supported.then(VkD3D11Importer::new);
     let mut d3d11_blitter: Option<FfD3D11Blitter> = None;
+    let mut cuda_bridge: Option<FfCudaBridge> = None;
+    let mut cuda_vk_buf: Option<VkCudaStagingBuffer> = None;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut, unused_variables))]
+    let mut cuda_vk_gen: u64 = 0;
     let mut hw_in_flight: VecDeque<ImportedYuv> = VecDeque::with_capacity(3);
     let zero_copy_flag = Arc::new(AtomicBool::new(any_zc_supported));
     let mut zero_copy_active = false;
@@ -537,6 +541,131 @@ pub(crate) fn run(
                 let (dw, dh) = video_size;
                 let rot_quad = ((rotation_deg % 360) / 90) as u32;
                 let uploaded = match frame {
+                    DecodedVideo::Cuda {
+                        w,
+                        h,
+                        bpc,
+                        color_space,
+                        color_trc,
+                        full_range,
+                        frame: hw_frame,
+                        ..
+                    } => {
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = (w, h, bpc, color_space, color_trc, full_range);
+                        #[cfg(target_os = "linux")]
+                        let cuda_ok = {
+                            if cuda_bridge.is_none() {
+                                cuda_bridge = FfCudaBridge::new(&ff_lib).ok();
+                            }
+                            let copy_res = if let Some(br) = cuda_bridge.as_mut() {
+                                match VkCudaStagingBuffer::ensure(&mut cuda_vk_buf, &mut cuda_vk_gen, &device, w, h, bpc) {
+                                    Ok(buf) => br
+                                        .copy_to_vk(
+                                            &hw_frame,
+                                            buf.fd_raw(),
+                                            buf.mem_size,
+                                            buf.generation,
+                                            buf.y_pitch,
+                                            buf.uv_offset,
+                                            buf.uv_pitch,
+                                        )
+                                        .map(|()| (buf.y_pitch, buf.uv_offset, buf.uv_pitch)),
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                Err("CUDA->Vulkan bridge unavailable".into())
+                            };
+                            match copy_res {
+                                Ok((y_pitch, uv_offset, uv_pitch)) => {
+                                    if color_trc > 0 && !told_hdr_tonemap {
+                                        told_hdr_tonemap = true;
+                                        let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
+                                        note(Note::Said(format!(
+                                            "wgpu zero-copy HDR tone-mapping active ({trc_name}, {bpc}-bit, semiplanar=true)"
+                                        )));
+                                    }
+                                    if told_hwaccel_mode != Some("nvdec-vk-zerocopy") {
+                                        told_hwaccel_mode = Some("nvdec-vk-zerocopy");
+                                        note(Note::Said("wgpu zero-copy active: nvdec-vk-zerocopy".into()));
+                                    }
+                                    let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", dw, dh);
+                                    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                        label: Some("wgpu-cuda-vk-blit"),
+                                    });
+                                    video.copy_nv12_p010_from_buffer(
+                                        &mut enc,
+                                        cuda_vk_buf.as_ref().unwrap().buffer(),
+                                        w,
+                                        h,
+                                        bpc,
+                                        color_space,
+                                        color_trc,
+                                        full_range,
+                                        y_pitch,
+                                        uv_offset,
+                                        uv_pitch,
+                                    );
+                                    video.draw_yuv(&mut enc, &dst.view);
+                                    queue.submit([enc.finish()]);
+                                    zero_copy_active = true;
+                                    have_yuv_uploaded = false;
+                                    true
+                                }
+                                Err(e) => {
+                                    log::warn!("CUDA->Vulkan zero-copy failed ({e}), falling back to hw-yuv copy");
+                                    note(Note::Said(format!("zero-copy unavailable ({e}), switched to hw-yuv copy")));
+                                    false
+                                }
+                            }
+                        };
+                        #[cfg(not(target_os = "linux"))]
+                        let cuda_ok = false;
+
+                        if cuda_ok {
+                            true
+                        } else {
+                            zero_copy_flag.store(false, Ordering::Release);
+                            drop(cuda_bridge.take());
+                            drop(cuda_vk_buf.take());
+                            zero_copy_active = false;
+                            match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
+                                Ok(FfEvent::VideoYuv {
+                                    w,
+                                    h,
+                                    uv_w,
+                                    uv_h,
+                                    bpc,
+                                    color_space,
+                                    color_trc,
+                                    full_range,
+                                    semiplanar,
+                                    y_stride_px,
+                                    uv_stride_px,
+                                    y,
+                                    u,
+                                    v,
+                                    ..
+                                }) => {
+                                    if semiplanar {
+                                        video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
+                                    } else {
+                                        video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
+                                    }
+                                    pool.put(y);
+                                    pool.put(u);
+                                    pool.put(v);
+                                    have_yuv_uploaded = true;
+                                    true
+                                }
+                                Ok(_) => false,
+                                Err(err) => {
+                                    log::warn!("{err}");
+                                    false
+                                }
+                            }
+                        }
+                    }
                     DecodedVideo::DmaBuf {
                         color_space,
                         color_trc,
@@ -651,7 +780,8 @@ pub(crate) fn run(
                     DecodedVideo::D3D11 {
                         w,
                         h,
-                        bt2020,
+                        color_space,
+                        color_trc,
                         full_range,
                         frame: hw_frame,
                         ..
@@ -662,17 +792,29 @@ pub(crate) fn run(
                                 d3d11_blitter = FfD3D11Blitter::new(&ff_lib).ok();
                             }
                             if let Some(blitter) = d3d11_blitter.as_mut() {
-                                match blitter.blit(&hw_frame, bt2020, full_range) {
+                                match blitter.blit_ex(&hw_frame, color_space, color_trc, full_range) {
                                     Ok((_dev, _tex, bw, bh)) => {
                                         if let Some((handle, hgen)) = blitter.shared_handle() {
-                                            match imp.import(&device, handle, hgen, bw.max(w), bh.max(h)) {
+                                            let hdr_10bit = color_trc > 0;
+                                            match imp.import(&device, handle, hgen, bw.max(w), bh.max(h), hdr_10bit) {
                                                 Ok(imported_tex) => {
+                                                    if color_trc > 0 && !told_hdr_tonemap {
+                                                        told_hdr_tonemap = true;
+                                                        let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
+                                                        note(Note::Said(format!(
+                                                            "wgpu zero-copy HDR tone-mapping active ({trc_name}, 10-bit R10G10B10A2)"
+                                                        )));
+                                                    }
                                                     let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", dw, dh);
                                                     let iv = imported_tex.create_view(&wgpu::TextureViewDescriptor::default());
                                                     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                                         label: Some("vk-d3d11-blit"),
                                                     });
-                                                    video.draw_rgba_tex_rotated(&mut enc, &iv, &dst.view, rot_quad);
+                                                    if color_trc == 1 {
+                                                        video.draw_rgba_tex_hdr_pq(&mut enc, &iv, &dst.view, rot_quad);
+                                                    } else {
+                                                        video.draw_rgba_tex_rotated(&mut enc, &iv, &dst.view, rot_quad);
+                                                    }
                                                     queue.submit([enc.finish()]);
                                                     zero_copy_active = true;
                                                     have_yuv_uploaded = false;
@@ -697,6 +839,8 @@ pub(crate) fn run(
                         } else {
                             zero_copy_flag.store(false, Ordering::Release);
                             hw_in_flight.clear();
+    drop(cuda_bridge.take());
+    drop(cuda_vk_buf.take());
     if let Some(mut imp) = vk_importer.take() {
                                 imp.clear();
                             }
@@ -1196,6 +1340,8 @@ pub(crate) fn run(
     drop(audio_out);
 
     hw_in_flight.clear();
+    drop(cuda_bridge.take());
+    drop(cuda_vk_buf.take());
     if let Some(mut imp) = vk_importer.take() {
         imp.clear();
     }

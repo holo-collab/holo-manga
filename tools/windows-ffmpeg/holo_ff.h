@@ -23,6 +23,7 @@ extern "C" {
 #define HOLO_FF_EVENT_SUB_BITMAP      7
 #define HOLO_FF_EVENT_VIDEO_DMABUF    8
 #define HOLO_FF_EVENT_VIDEO_IOSURFACE 9
+#define HOLO_FF_EVENT_VIDEO_CUDA      10
 
 #define HOLO_FF_TRACK_AUDIO 0
 #define HOLO_FF_TRACK_SUB   1
@@ -40,6 +41,7 @@ extern "C" {
 
 typedef struct HoloFf HoloFf;
 typedef struct HoloD3D11Blitter HoloD3D11Blitter;
+typedef struct HoloCudaBridge HoloCudaBridge;
 
 typedef struct {
     int64_t dur_ms;
@@ -151,8 +153,18 @@ HOLO_FF_API int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
                                            int bt2020, int full_range,
                                            void** out_device, void** out_tex,
                                            int* out_w, int* out_h);
+HOLO_FF_API int holo_ff_d3d11_blitter_blit_ex(HoloD3D11Blitter* b, void* hw_frame,
+                                              int color_space, int color_trc, int full_range,
+                                              void** out_device, void** out_tex,
+                                              int* out_w, int* out_h);
 HOLO_FF_API void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b);
 HOLO_FF_API uint64_t holo_ff_d3d11_blitter_shared_handle_gen(HoloD3D11Blitter* b);
+
+HOLO_FF_API HoloCudaBridge* holo_ff_cuda_bridge_create(void);
+HOLO_FF_API void holo_ff_cuda_bridge_destroy(HoloCudaBridge* b);
+HOLO_FF_API int holo_ff_cuda_bridge_copy(HoloCudaBridge* b, void* hw_frame,
+                                         int vk_opaque_fd, uint64_t vk_mem_size, uint64_t vk_gen,
+                                         uint32_t y_pitch, uint64_t uv_offset, uint32_t uv_pitch);
 
 #ifdef __cplusplus
 }

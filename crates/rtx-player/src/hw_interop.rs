@@ -281,3 +281,220 @@ pub fn import_dmabuf(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Impor
 pub fn import_dmabuf(_device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
     Err((hw_frame, "VAAPI DMA-BUF->Vulkan interop is Linux-only".into()))
 }
+
+/// Persistent `DEVICE_LOCAL` Vulkan buffer exported via `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`
+/// for pure VRAM-to-VRAM Linux NVIDIA NVDEC (`CUDA`) -> Vulkan transfers (0 bytes in CPU RAM).
+#[cfg(target_os = "linux")]
+pub struct VkCudaStagingBuffer {
+    device: wgpu::Device,
+    wgpu_buf: Option<wgpu::Buffer>,
+    vk_buf: ash::vk::Buffer,
+    vk_mem: ash::vk::DeviceMemory,
+    opaque_fd: std::os::unix::io::OwnedFd,
+    pub w: u32,
+    pub h: u32,
+    pub bpc: u8,
+    pub y_pitch: u32,
+    pub uv_offset: u64,
+    pub uv_pitch: u32,
+    pub mem_size: u64,
+    pub generation: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl VkCudaStagingBuffer {
+    pub fn ensure<'a>(
+        slot: &'a mut Option<Self>,
+        next_gen: &mut u64,
+        device: &wgpu::Device,
+        w: u32,
+        h: u32,
+        bpc: u8,
+    ) -> Result<&'a Self, String> {
+        if let Some(cur) = slot.as_ref()
+            && cur.w == w
+            && cur.h == h
+            && cur.bpc == bpc
+        {
+            return Ok(slot.as_ref().unwrap());
+        }
+        *slot = None;
+        let created = Self::create(device, w, h, bpc, next_gen)?;
+        *slot = Some(created);
+        Ok(slot.as_ref().unwrap())
+    }
+
+    fn create(device: &wgpu::Device, w: u32, h: u32, bpc: u8, next_gen: &mut u64) -> Result<Self, String> {
+        use ash::vk;
+        use std::os::unix::io::{FromRawFd, OwnedFd};
+
+        if w == 0 || h == 0 {
+            return Err("invalid dimensions for CUDA->Vulkan staging buffer".into());
+        }
+        let bpp: u32 = if bpc > 8 { 2 } else { 1 };
+        let uv_w = w.div_ceil(2);
+        let uv_h = h.div_ceil(2);
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let y_pitch = (w * bpp).div_ceil(align) * align;
+        let uv_pitch = (uv_w * 2 * bpp).div_ceil(align) * align;
+        let y_bytes = u64::from(y_pitch) * u64::from(h);
+        let uv_offset = y_bytes.div_ceil(512) * 512;
+        let buf_size = uv_offset + u64::from(uv_pitch) * u64::from(uv_h);
+
+        let (vk_buf, vk_mem, mem_size, opaque_fd, hal_buf) = {
+            let vk_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
+                .ok_or_else(|| "not a Vulkan wgpu device".to_string())?;
+            if !vk_dev
+                .enabled_device_extensions()
+                .iter()
+                .any(|e| *e == ash::khr::external_memory_fd::NAME)
+            {
+                return Err("VK_KHR_external_memory_fd not enabled on Vulkan device".into());
+            }
+            let raw_dev = vk_dev.raw_device();
+            let raw_inst = vk_dev.shared_instance().raw_instance();
+            let phys = vk_dev.raw_physical_device();
+
+            let mut ext_buf_info = vk::ExternalMemoryBufferCreateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+            let buf_info = vk::BufferCreateInfo::default()
+                .size(buf_size)
+                .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .push_next(&mut ext_buf_info);
+            let vk_buf = unsafe { raw_dev.create_buffer(&buf_info, None) }
+                .map_err(|e| format!("vkCreateBuffer(external): {e:?}"))?;
+
+            let req = unsafe { raw_dev.get_buffer_memory_requirements(vk_buf) };
+            let mem_props = unsafe { raw_inst.get_physical_device_memory_properties(phys) };
+            let mem_type_idx = (0..mem_props.memory_type_count)
+                .find(|&i| {
+                    (req.memory_type_bits & (1 << i)) != 0
+                        && mem_props.memory_types[i as usize]
+                            .property_flags
+                            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                })
+                .ok_or_else(|| {
+                    unsafe { raw_dev.destroy_buffer(vk_buf, None) };
+                    "no DEVICE_LOCAL memory type for external CUDA buffer".to_string()
+                })?;
+
+            let mut export_info = vk::ExportMemoryAllocateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(vk_buf);
+            let alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(req.size)
+                .memory_type_index(mem_type_idx)
+                .push_next(&mut export_info)
+                .push_next(&mut dedicated);
+            let vk_mem = match unsafe { raw_dev.allocate_memory(&alloc_info, None) } {
+                Ok(m) => m,
+                Err(e) => {
+                    unsafe { raw_dev.destroy_buffer(vk_buf, None) };
+                    return Err(format!("vkAllocateMemory(external): {e:?}"));
+                }
+            };
+            if let Err(e) = unsafe { raw_dev.bind_buffer_memory(vk_buf, vk_mem, 0) } {
+                unsafe {
+                    raw_dev.free_memory(vk_mem, None);
+                    raw_dev.destroy_buffer(vk_buf, None);
+                }
+                return Err(format!("vkBindBufferMemory: {e:?}"));
+            }
+
+            let ext_fd_fn = ash::khr::external_memory_fd::Device::new(raw_inst, raw_dev);
+            let get_fd_info = vk::MemoryGetFdInfoKHR::default()
+                .memory(vk_mem)
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD);
+            let raw_fd = match unsafe { ext_fd_fn.get_memory_fd(&get_fd_info) } {
+                Ok(fd) if fd >= 0 => fd,
+                Ok(_) => {
+                    unsafe {
+                        raw_dev.free_memory(vk_mem, None);
+                        raw_dev.destroy_buffer(vk_buf, None);
+                    }
+                    return Err("vkGetMemoryFdKHR returned negative fd".into());
+                }
+                Err(e) => {
+                    unsafe {
+                        raw_dev.free_memory(vk_mem, None);
+                        raw_dev.destroy_buffer(vk_buf, None);
+                    }
+                    return Err(format!("vkGetMemoryFdKHR: {e:?}"));
+                }
+            };
+            let opaque_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            let hal_buf = unsafe { wgpu::hal::vulkan::Buffer::from_raw(vk_buf) };
+            (vk_buf, vk_mem, req.size, opaque_fd, hal_buf)
+        };
+
+        let wgpu_buf = unsafe {
+            device.create_buffer_from_hal::<wgpu::hal::api::Vulkan>(
+                hal_buf,
+                &wgpu::BufferDescriptor {
+                    label: Some("cuda-vk-ext-staging"),
+                    size: buf_size,
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                },
+            )
+        };
+        *next_gen = next_gen.wrapping_add(1).max(1);
+        Ok(Self {
+            device: device.clone(),
+            wgpu_buf: Some(wgpu_buf),
+            vk_buf,
+            vk_mem,
+            opaque_fd,
+            w,
+            h,
+            bpc,
+            y_pitch,
+            uv_offset,
+            uv_pitch,
+            mem_size,
+            generation: *next_gen,
+        })
+    }
+
+    pub fn fd_raw(&self) -> i32 {
+        use std::os::unix::io::AsRawFd;
+        self.opaque_fd.as_raw_fd()
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        self.wgpu_buf.as_ref().unwrap()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for VkCudaStagingBuffer {
+    fn drop(&mut self) {
+        self.wgpu_buf.take();
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(vk_dev) = unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() } {
+            let raw_dev = vk_dev.raw_device();
+            unsafe {
+                raw_dev.destroy_buffer(self.vk_buf, None);
+                raw_dev.free_memory(self.vk_mem, None);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct VkCudaStagingBuffer;
+
+#[cfg(not(target_os = "linux"))]
+impl VkCudaStagingBuffer {
+    pub fn ensure<'a>(
+        _slot: &'a mut Option<Self>,
+        _next_gen: &mut u64,
+        _device: &wgpu::Device,
+        _w: u32,
+        _h: u32,
+        _bpc: u8,
+    ) -> Result<&'a Self, String> {
+        Err("CUDA->Vulkan staging buffer is Linux-only".into())
+    }
+}

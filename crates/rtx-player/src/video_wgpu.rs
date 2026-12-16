@@ -497,6 +497,88 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const RGBA_HDR_PQ_WGSL: &str = r#"
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = c;
+    return out;
+}
+
+@vertex
+fn vs_rot90(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(c.y, 1.0 - c.x);
+    return out;
+}
+
+@vertex
+fn vs_rot180(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(1.0 - c.x, 1.0 - c.y);
+    return out;
+}
+
+@vertex
+fn vs_rot270(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(1.0 - c.y, c.x);
+    return out;
+}
+
+fn pq_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let vp = pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.0 / m2));
+    let num = max(vp - vec3<f32>(c1), vec3<f32>(0.0));
+    let den = max(vec3<f32>(c2) - vec3<f32>(c3) * vp, vec3<f32>(1e-6));
+    return pow(num / den, vec3<f32>(1.0 / m1));
+}
+
+fn bt2020_to_bt709(c: vec3<f32>) -> vec3<f32> {
+    let r =  1.6604910 * c.x - 0.5876411 * c.y - 0.0728499 * c.z;
+    let g = -0.1245505 * c.x + 1.1328999 * c.y - 0.0083494 * c.z;
+    let b = -0.0181508 * c.x - 0.1005789 * c.y + 1.1187297 * c.z;
+    return max(vec3<f32>(r, g, b), vec3<f32>(0.0));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = cl * 12.92;
+    let hi = 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, cl <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let pq = textureSampleLevel(tex, samp, in.uv, 0.0).rgb;
+    let lin = bt2020_to_bt709(pq_to_linear(pq) * (10000.0 / 203.0));
+    let lum = max(dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
+    let mapped_lum = lum * (1.0 + lum / 16.0) / (1.0 + lum);
+    let tm = lin * (mapped_lum / lum);
+    return vec4<f32>(linear_to_srgb(tm), 1.0);
+}
+"#;
+
 const SUB_WGSL: &str = r#"
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -683,6 +765,7 @@ pub struct VideoWgpu {
     yuv8_pipe: wgpu::RenderPipeline,
     yuv10_pipe: wgpu::RenderPipeline,
     rgba_opaque_pipes: [wgpu::RenderPipeline; 4],
+    rgba_hdr_pq_pipes: [wgpu::RenderPipeline; 4],
     sub_pipe: wgpu::RenderPipeline,
 
     // Persistent plane textures (reallocated only when dimensions/format change).
@@ -846,6 +929,10 @@ impl VideoWgpu {
             label: Some("video-rgba-opaque"),
             source: wgpu::ShaderSource::Wgsl(RGBA_OPAQUE_WGSL.into()),
         });
+        let rgba_hdr_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("video-rgba-hdr-pq"),
+            source: wgpu::ShaderSource::Wgsl(RGBA_HDR_PQ_WGSL.into()),
+        });
         let sub_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("video-sub"),
             source: wgpu::ShaderSource::Wgsl(SUB_WGSL.into()),
@@ -875,6 +962,12 @@ impl VideoWgpu {
             pipeline_for_vs(&device, "rgba-opaque-180", &tex_pl, &rgba_mod, "vs_rot180", None),
             pipeline_for_vs(&device, "rgba-opaque-270", &tex_pl, &rgba_mod, "vs_rot270", None),
         ];
+        let rgba_hdr_pq_pipes = [
+            pipeline_for_vs(&device, "rgba-hdr-pq-0", &tex_pl, &rgba_hdr_mod, "vs", None),
+            pipeline_for_vs(&device, "rgba-hdr-pq-90", &tex_pl, &rgba_hdr_mod, "vs_rot90", None),
+            pipeline_for_vs(&device, "rgba-hdr-pq-180", &tex_pl, &rgba_hdr_mod, "vs_rot180", None),
+            pipeline_for_vs(&device, "rgba-hdr-pq-270", &tex_pl, &rgba_hdr_mod, "vs_rot270", None),
+        ];
         let sub_pipe = pipeline_for_vs(&device, "sub-pipe", &tex_pl, &sub_mod, "vs", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
 
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
@@ -892,6 +985,7 @@ impl VideoWgpu {
             yuv8_pipe,
             yuv10_pipe,
             rgba_opaque_pipes,
+            rgba_hdr_pq_pipes,
             sub_pipe,
             y8: None,
             u8: None,
@@ -1296,8 +1390,143 @@ impl VideoWgpu {
         rp.draw(0..3, 0..1);
     }
 
+    /// Copies NV12 / P010 planes from a GPU-resident `wgpu::Buffer` (e.g. CUDA->Vulkan external
+    /// memory buffer) directly into internal Y/UV textures (100% VRAM-to-VRAM, 0 bytes CPU RAM).
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_nv12_p010_from_buffer(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        buf: &wgpu::Buffer,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        y_pitch: u32,
+        uv_offset: u64,
+        uv_pitch: u32,
+    ) {
+        let uv_w = w.div_ceil(2);
+        let uv_h = h.div_ceil(2);
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        if bpc > 8 {
+            let ty = TexSlot::ensure(&mut self.y16, &self.device, "y16", w, h, wgpu::TextureFormat::R16Uint, usage);
+            let tu = TexSlot::ensure(&mut self.u16, &self.device, "uv16", uv_w, uv_h, wgpu::TextureFormat::Rg16Uint, usage);
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(y_pitch), rows_per_image: Some(h) },
+                },
+                ty.as_image_copy(),
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: uv_offset, bytes_per_row: Some(uv_pitch), rows_per_image: Some(uv_h) },
+                },
+                tu.as_image_copy(),
+                wgpu::Extent3d { width: uv_w, height: uv_h, depth_or_array_layers: 1 },
+            );
+            self.mode = Some(UploadedMode::Yuv10);
+            self.uniform_state = UniformData {
+                uv_scale_y: [1.0, 1.0],
+                uv_scale_uv: [1.0, 1.0],
+                y_size: [w as i32, h as i32],
+                uv_size: [uv_w as i32, uv_h as i32],
+                apply_cdef: 0,
+                grain_seed: 0,
+                grain_amp: 0.0,
+                bt2020: u32::from(color_space == 2),
+                full_range: u32::from(full_range),
+                semiplanar: 1,
+                max_val: 1023.0,
+                bd_shift: 2,
+                sample_shift: 6,
+                color_space: u32::from(color_space),
+                color_trc: u32::from(color_trc),
+                rotation_quad: self.rotation_quad,
+            };
+        } else {
+            let ty = TexSlot::ensure(&mut self.y8, &self.device, "y8", w, h, wgpu::TextureFormat::R8Unorm, usage);
+            let tu = TexSlot::ensure(&mut self.u8, &self.device, "uv8", uv_w, uv_h, wgpu::TextureFormat::Rg8Unorm, usage);
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(y_pitch), rows_per_image: Some(h) },
+                },
+                ty.as_image_copy(),
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: uv_offset, bytes_per_row: Some(uv_pitch), rows_per_image: Some(uv_h) },
+                },
+                tu.as_image_copy(),
+                wgpu::Extent3d { width: uv_w, height: uv_h, depth_or_array_layers: 1 },
+            );
+            self.mode = Some(UploadedMode::Yuv8);
+            self.uniform_state = UniformData {
+                uv_scale_y: [1.0, 1.0],
+                uv_scale_uv: [1.0, 1.0],
+                y_size: [w as i32, h as i32],
+                uv_size: [uv_w as i32, uv_h as i32],
+                apply_cdef: 0,
+                grain_seed: 0,
+                grain_amp: 0.0,
+                bt2020: u32::from(color_space == 2),
+                full_range: u32::from(full_range),
+                semiplanar: 1,
+                max_val: 255.0,
+                bd_shift: 0,
+                sample_shift: 0,
+                color_space: u32::from(color_space),
+                color_trc: u32::from(color_trc),
+                rotation_quad: self.rotation_quad,
+            };
+        }
+    }
+
     pub fn draw_rgba_tex(&self, encoder: &mut wgpu::CommandEncoder, src_view: &wgpu::TextureView, dst_view: &wgpu::TextureView) {
         self.draw_rgba_tex_rotated(encoder, src_view, dst_view, 0);
+    }
+
+    pub fn draw_rgba_tex_hdr_pq(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        rotation_quad: u32,
+    ) {
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rgba-hdr-pq-bg"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src_view) },
+            ],
+        });
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("video-rgba-hdr-pq"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&self.rgba_hdr_pq_pipes[(rotation_quad & 3) as usize]);
+        rp.set_bind_group(0, &bg, &[]);
+        rp.draw(0..3, 0..1);
     }
 
     pub fn draw_rgba_tex_rotated(

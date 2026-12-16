@@ -17,6 +17,7 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
 glow = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

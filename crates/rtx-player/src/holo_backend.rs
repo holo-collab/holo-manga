@@ -173,6 +173,18 @@ pub enum DecodedVideo {
         w: u32,
         h: u32,
         bt2020: bool,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
+    Cuda {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
         full_range: bool,
         frame: FfHwFrame,
     },
@@ -204,6 +216,7 @@ impl DecodedVideo {
             DecodedVideo::Yuv { pts_ms, .. }
             | DecodedVideo::Av1 { pts_ms, .. }
             | DecodedVideo::D3D11 { pts_ms, .. }
+            | DecodedVideo::Cuda { pts_ms, .. }
             | DecodedVideo::DmaBuf { pts_ms, .. }
             | DecodedVideo::IoSurface { pts_ms, .. } => *pts_ms,
         }
@@ -213,6 +226,7 @@ impl DecodedVideo {
         match self {
             DecodedVideo::Yuv { w, h, .. }
             | DecodedVideo::D3D11 { w, h, .. }
+            | DecodedVideo::Cuda { w, h, .. }
             | DecodedVideo::DmaBuf { w, h, .. }
             | DecodedVideo::IoSurface { w, h, .. } => (*w, *h),
             DecodedVideo::Av1 { frame, .. } => (frame.width(), frame.height()),
@@ -298,7 +312,7 @@ impl DecodedVideo {
                 );
                 true
             }
-            DecodedVideo::D3D11 { .. } | DecodedVideo::DmaBuf { .. } | DecodedVideo::IoSurface { .. } => false,
+            DecodedVideo::D3D11 { .. } | DecodedVideo::Cuda { .. } | DecodedVideo::DmaBuf { .. } | DecodedVideo::IoSurface { .. } => false,
         }
     }
 }
@@ -961,7 +975,9 @@ pub(crate) fn run(
                     stage.fit(&gl, &mut opts, video_size, note)?;
                 }
                 let uploaded = match frame {
-                    DecodedVideo::DmaBuf { frame: hw_frame, .. } | DecodedVideo::IoSurface { frame: hw_frame, .. } => {
+                    DecodedVideo::Cuda { frame: hw_frame, .. }
+                    | DecodedVideo::DmaBuf { frame: hw_frame, .. }
+                    | DecodedVideo::IoSurface { frame: hw_frame, .. } => {
                         zero_copy_flag.store(false, Ordering::Release);
                         zero_copy_rgba_ready = false;
                         match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
@@ -1904,6 +1920,8 @@ pub(crate) fn demux_main(
                 w,
                 h,
                 bt2020,
+                color_space,
+                color_trc,
                 full_range,
                 frame,
                 ..
@@ -1914,10 +1932,35 @@ pub(crate) fn demux_main(
                     w,
                     h,
                     bt2020,
+                    color_space,
+                    color_trc,
                     full_range,
                     frame,
                 };
                 push_decoded_frame(&pipe, &pool, d3d_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
+            }
+            Ok(crate::ff::FfEvent::VideoCuda {
+                pts_ms,
+                w,
+                h,
+                bpc,
+                color_space,
+                color_trc,
+                full_range,
+                frame,
+            }) => {
+                last_video_pts = pts_ms;
+                let cuda_frame = DecodedVideo::Cuda {
+                    pts_ms,
+                    w,
+                    h,
+                    bpc,
+                    color_space,
+                    color_trc,
+                    full_range,
+                    frame,
+                };
+                push_decoded_frame(&pipe, &pool, cuda_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
             }
             Ok(crate::ff::FfEvent::VideoDmaBuf {
                 pts_ms,

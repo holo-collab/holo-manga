@@ -17,6 +17,7 @@ pub const HOLO_FF_EVENT_VIDEO_D3D11: i32 = 6;
 pub const HOLO_FF_EVENT_SUB_BITMAP: i32 = 7;
 pub const HOLO_FF_EVENT_VIDEO_DMABUF: i32 = 8;
 pub const HOLO_FF_EVENT_VIDEO_IOSURFACE: i32 = 9;
+pub const HOLO_FF_EVENT_VIDEO_CUDA: i32 = 10;
 
 pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
 pub const HOLO_FF_TRACK_SUB: i32 = 1;
@@ -171,8 +172,12 @@ struct Calls {
     d3d11_blitter_create: unsafe extern "C" fn() -> *mut c_void,
     d3d11_blitter_destroy: unsafe extern "C" fn(*mut c_void),
     d3d11_blitter_blit: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, *mut *mut c_void, *mut *mut c_void, *mut c_int, *mut c_int) -> c_int,
+    d3d11_blitter_blit_ex: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, c_int, *mut *mut c_void, *mut *mut c_void, *mut c_int, *mut c_int) -> c_int>,
     d3d11_blitter_shared_handle: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     d3d11_blitter_shared_handle_gen: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    cuda_bridge_create: Option<unsafe extern "C" fn() -> *mut c_void>,
+    cuda_bridge_destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+    cuda_bridge_copy: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, u64, u64, u32, u64, u32) -> c_int>,
 }
 
 #[derive(Clone)]
@@ -209,8 +214,12 @@ impl FfLibrary {
             d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
             d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
             d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
+            d3d11_blitter_blit_ex: sym(&lib, "holo_ff_d3d11_blitter_blit_ex").ok(),
             d3d11_blitter_shared_handle: sym(&lib, "holo_ff_d3d11_blitter_shared_handle").ok(),
             d3d11_blitter_shared_handle_gen: sym(&lib, "holo_ff_d3d11_blitter_shared_handle_gen").ok(),
+            cuda_bridge_create: sym(&lib, "holo_ff_cuda_bridge_create").ok(),
+            cuda_bridge_destroy: sym(&lib, "holo_ff_cuda_bridge_destroy").ok(),
+            cuda_bridge_copy: sym(&lib, "holo_ff_cuda_bridge_copy").ok(),
         };
         Ok(Self { _lib: Arc::new(ManuallyDrop::new(lib)), calls })
     }
@@ -470,6 +479,36 @@ impl FfD3D11Blitter {
         Ok((dev, tex, w as u32, h as u32))
     }
 
+    pub fn blit_ex(&mut self, frame: &FfHwFrame, color_space: u8, color_trc: u8, full_range: bool) -> Result<(*mut c_void, *mut c_void, u32, u32), String> {
+        let Some(f) = self.lib.calls.d3d11_blitter_blit_ex else {
+            if color_trc > 0 {
+                return Err("D3D11 HDR blitter_blit_ex unavailable".into());
+            }
+            return self.blit(frame, color_space == HOLO_FF_CS_BT2020, full_range);
+        };
+        let mut dev: *mut c_void = std::ptr::null_mut();
+        let mut tex: *mut c_void = std::ptr::null_mut();
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let rc = unsafe {
+            f(
+                self.ptr,
+                frame.ptr,
+                i32::from(color_space),
+                i32::from(color_trc),
+                i32::from(full_range),
+                &mut dev,
+                &mut tex,
+                &mut w,
+                &mut h,
+            )
+        };
+        if rc != 0 || dev.is_null() || tex.is_null() || w <= 0 || h <= 0 {
+            return Err("D3D11 VideoProcessorBlt (ex) failed".into());
+        }
+        Ok((dev, tex, w as u32, h as u32))
+    }
+
     pub fn shared_handle(&self) -> Option<(*mut c_void, u64)> {
         let f = self.lib.calls.d3d11_blitter_shared_handle?;
         let h = unsafe { f(self.ptr) };
@@ -485,6 +524,60 @@ impl Drop for FfD3D11Blitter {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             unsafe { (self.lib.calls.d3d11_blitter_destroy)(self.ptr) };
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+pub struct FfCudaBridge {
+    lib: FfLibrary,
+    ptr: *mut c_void,
+}
+
+impl FfCudaBridge {
+    pub fn new(lib: &FfLibrary) -> Result<Self, String> {
+        let f = lib
+            .calls
+            .cuda_bridge_create
+            .ok_or_else(|| "holo_ff_cuda_bridge_create unavailable".to_string())?;
+        let ptr = unsafe { f() };
+        if ptr.is_null() {
+            return Err("CUDA->Vulkan bridge unavailable".into());
+        }
+        Ok(Self { lib: lib.clone(), ptr })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_to_vk(
+        &mut self,
+        frame: &FfHwFrame,
+        vk_opaque_fd: i32,
+        vk_mem_size: u64,
+        vk_gen: u64,
+        y_pitch: u32,
+        uv_offset: u64,
+        uv_pitch: u32,
+    ) -> Result<(), String> {
+        let f = self
+            .lib
+            .calls
+            .cuda_bridge_copy
+            .ok_or_else(|| "holo_ff_cuda_bridge_copy unavailable".to_string())?;
+        let rc = unsafe { f(self.ptr, frame.ptr, vk_opaque_fd, vk_mem_size, vk_gen, y_pitch, uv_offset, uv_pitch) };
+        if rc != 0 {
+            Err("CUDA->Vulkan VRAM copy failed".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for FfCudaBridge {
+    fn drop(&mut self) {
+        if !self.ptr.is_null()
+            && let Some(f) = self.lib.calls.cuda_bridge_destroy
+        {
+            unsafe { f(self.ptr) };
             self.ptr = std::ptr::null_mut();
         }
     }
@@ -555,6 +648,18 @@ pub enum FfEvent {
         h: u32,
         bpc: u8,
         bt2020: bool,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
+    VideoCuda {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
         full_range: bool,
         frame: FfHwFrame,
     },
@@ -851,6 +956,26 @@ impl FfStream {
                     h: raw.h.max(0) as u32,
                     bpc: raw.bpc as u8,
                     bt2020: raw.bt2020 != 0,
+                    color_space: raw.color_space as u8,
+                    color_trc: raw.color_trc as u8,
+                    full_range: raw.full_range != 0,
+                    frame: FfHwFrame {
+                        lib: self.lib.clone(),
+                        ptr: raw.hw_frame,
+                    },
+                })
+            }
+            HOLO_FF_EVENT_VIDEO_CUDA => {
+                if raw.hw_frame.is_null() {
+                    return Err("missing CUDA frame pointer".into());
+                }
+                Ok(FfEvent::VideoCuda {
+                    pts_ms: raw.pts_ms,
+                    w: raw.w.max(0) as u32,
+                    h: raw.h.max(0) as u32,
+                    bpc: raw.bpc as u8,
+                    color_space: raw.color_space as u8,
+                    color_trc: raw.color_trc as u8,
                     full_range: raw.full_range != 0,
                     frame: FfHwFrame {
                         lib: self.lib.clone(),
