@@ -53,7 +53,7 @@ fn main() {
             println!("cargo:rustc-link-lib={l}");
         }
     }
-    for f in ["AVFoundation", "CoreMedia", "CoreVideo", "Foundation", "UIKit", "WebKit", "Metal", "BackgroundTasks", "UserNotifications", "Network", "LocalAuthentication", "Security", "JavaScriptCore", "VideoToolbox", "Photos"] {
+    for f in ["AVFoundation", "CoreMedia", "CoreVideo", "Foundation", "UIKit", "WebKit", "Metal", "BackgroundTasks", "UserNotifications", "Network", "LocalAuthentication", "Security", "JavaScriptCore", "VideoToolbox", "Photos", "CoreText"] {
         println!("cargo:rustc-link-lib=framework={f}");
     }
 }

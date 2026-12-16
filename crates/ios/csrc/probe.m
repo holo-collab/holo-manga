@@ -1,6 +1,7 @@
 // Facts about the running app for the self-test (`--bench`, `--shot`): memory, heat, the device,
 // whether MetalFX is there, and a picture of the screen. Read-only; nothing here changes anything.
 #import <UIKit/UIKit.h>
+#import <CoreText/CoreText.h>
 #import <Metal/Metal.h>
 #import <os/proc.h>
 #import <mach/mach.h>
@@ -53,6 +54,32 @@ void hp_device_name(char *dst, size_t cap) {
     if (!name || name.length == 0) name = UIDevice.currentDevice.model;
     if (!name || name.length == 0) name = @"iPhone";
     strlcpy(dst, name.UTF8String, cap);
+}
+
+// Resolves an Apple system font's on-disk path via CoreText so our GPU font atlas
+// can memory-map Apple's built-in San Francisco / Hiragino / PingFang / AppleSDGothicNeo
+// without bundling multi-megabyte .ttf files inside HoloManga.app.
+// Pass "__system__" for the system UI font (SF Pro) or a PostScript name like "HiraginoSans-W3".
+int hp_sys_font_path(const char *query, char *dst, size_t cap) {
+    if (!query || !dst || cap == 0) return 0;
+    dst[0] = '\0';
+    CTFontRef font = NULL;
+    if (strcmp(query, "__system__") == 0) {
+        font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 16.0, NULL);
+    } else {
+        CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, query, kCFStringEncodingUTF8);
+        if (name) {
+            font = CTFontCreateWithName(name, 16.0, NULL);
+            CFRelease(name);
+        }
+    }
+    if (!font) return 0;
+    CFURLRef url = (CFURLRef)CTFontCopyAttribute(font, kCTFontURLAttribute);
+    CFRelease(font);
+    if (!url) return 0;
+    Boolean ok = CFURLGetFileSystemRepresentation(url, true, (UInt8 *)dst, (CFIndex)cap);
+    CFRelease(url);
+    return (ok && dst[0] != '\0') ? 1 : 0;
 }
 
 // MetalFX's spatial scaler answers for this chip (the framework is looked up at run time: the Simulator has none).

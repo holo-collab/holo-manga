@@ -1934,6 +1934,7 @@ pub fn start() {
         crate::bench::start(paths.documents.clone(), paths.data.clone(), crate::probe::age_s());
     }
     log::info!("data {} | caches {} | files {}", paths.data.display(), paths.caches.display(), paths.documents.display());
+    setup_ios_system_fonts(&paths.caches);
 
     #[cfg(feature = "samples")]
     let (db, mut state, on_file) = {
@@ -2231,28 +2232,85 @@ impl crate::playback::Screen for Ui {
     }
 }
 
-fn load_ios_ass_fonts(comp: &mut holo_media::ass_render::AssCompositor) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let Some(dir) = exe.parent() else { return false };
-    let fonts_dir = dir.join("fonts");
-    let Ok(rd) = std::fs::read_dir(&fonts_dir) else { return false };
-    let mut loaded = false;
-    for entry in rd.flatten() {
-        let p = entry.path();
-        let is_font = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
-        if !is_font {
+/// Links Apple's built-in system fonts (resolved via CoreText) into `<caches>/sysfonts` and
+/// points `HOLO_FONT_DIR` at it so `holo-glass-platform` memory-maps iOS's native San Francisco
+/// and CJK fonts directly without bundling multi-megabyte `.ttf` files inside `HoloManga.app`.
+fn setup_ios_system_fonts(caches: &std::path::Path) {
+    if std::env::var_os("HOLO_FONT_DIR").is_some() {
+        return;
+    }
+    let dir = caches.join("sysfonts");
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let queries: &[(&str, &str)] = &[
+        ("__system__", "SFNS.ttf"),
+        ("HiraginoSans-W3", "ヒラギノ角ゴシック W3.ttc"),
+        ("AppleSDGothicNeo-Regular", "AppleSDGothicNeo.ttc"),
+        ("PingFangSC-Regular", "Hiragino Sans GB.ttc"),
+        ("ArialUnicodeMS", "Arial Unicode.ttf"),
+    ];
+    let mut linked_primary = false;
+    for &(query, target_name) in queries {
+        let Some(src) = crate::probe::sys_font_path(query) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&src) else {
+            log::warn!("sysfonts: {query} -> {} not readable", src.display());
+            continue;
+        };
+        if meta.len() == 0 || std::fs::File::open(&src).is_err() {
+            log::warn!("sysfonts: {query} -> {} failed open", src.display());
             continue;
         }
-        if let Ok(bytes) = std::fs::read(&p) {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("Roboto.ttf");
-            comp.add_embedded_font(name, bytes.clone());
-            if !loaded {
-                comp.add_embedded_font("Roboto.ttf", bytes);
+        let dst = dir.join(target_name);
+        if std::os::unix::fs::symlink(&src, &dst).is_ok() {
+            log::info!("sysfonts: {} -> {} ({} KB)", target_name, src.display(), meta.len() / 1024);
+            if target_name == "SFNS.ttf" {
+                linked_primary = true;
             }
-            loaded = true;
+        }
+    }
+    if linked_primary {
+        // Safety: called single-threaded during startup before any worker thread reads env vars.
+        unsafe { std::env::set_var("HOLO_FONT_DIR", &dir) };
+    }
+}
+
+fn load_ios_ass_fonts(comp: &mut holo_media::ass_render::AssCompositor) -> bool {
+    let mut search_dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            search_dirs.push(dir.join("fonts"));
+        }
+    }
+    if let Some(sys) = std::env::var_os("HOLO_FONT_DIR") {
+        search_dirs.push(std::path::PathBuf::from(sys));
+    }
+    let mut loaded = false;
+    for fonts_dir in search_dirs {
+        let Ok(rd) = std::fs::read_dir(&fonts_dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let is_font = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
+            if !is_font {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&p) {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("Roboto.ttf");
+                comp.add_embedded_font(name, bytes.clone());
+                if !loaded {
+                    comp.add_embedded_font("Roboto.ttf", bytes);
+                }
+                loaded = true;
+            }
+        }
+        if loaded {
+            break;
         }
     }
     loaded
