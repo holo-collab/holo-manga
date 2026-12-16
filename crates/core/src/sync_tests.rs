@@ -416,13 +416,23 @@ fn offline_server_never_blocks_and_recovers_cleanly() {
 }
 
 #[test]
-fn settings_navigation_opens_diy_sync_subpage() {
+fn settings_navigation_opens_diy_sync_and_lan_transfer_subpages() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(1.0);
     st.load_from_db(&db);
     st.settings_row_tap(SettingsSection::DataStorage, DataRow::DiySync.index(), &db);
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DiySync));
-    assert_eq!(st.settings_rows(SettingsSection::DiySync).len(), ui_sync::SYNC_ROW_COUNT);
+    let sync_rows = st.settings_rows(SettingsSection::DiySync);
+    assert_eq!(sync_rows.len(), ui_sync::SYNC_ROW_COUNT);
+    assert!(sync_rows.iter().all(|(t, _, _)| !t.contains("QR") && !t.contains("Export") && !t.contains("Import")));
+
+    st.settings_row_tap(SettingsSection::DataStorage, DataRow::LanTransfer.index(), &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanTransfer));
+    let lan_rows = st.settings_rows(SettingsSection::LanTransfer);
+    assert_eq!(lan_rows.len(), ui_sync::LAN_TRANSFER_ROW_COUNT);
+    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_QR_ROW].0, "Export with QR");
+    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_CODE_ROW].0, "Export with Code");
+    assert_eq!(lan_rows[ui_sync::LAN_IMPORT_ROW].0, "Import (show QR and code)");
 }
 
 #[test]
@@ -655,11 +665,13 @@ fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(1.0);
     st.load_from_db(&db);
-    assert_eq!(ui_sync::SYNC_ROW_COUNT, 13);
-    assert_eq!(st.sync_rows().len(), 13);
+    assert_eq!(ui_sync::SYNC_ROW_COUNT, 8);
+    assert_eq!(st.sync_rows().len(), 8);
+    assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 5);
+    assert_eq!(st.lan_transfer_rows().len(), 5);
     st.take_cmds();
 
-    st.on_sync_row(ui_sync::SYNC_LAN_RECEIVE_ROW, &db);
+    st.on_lan_transfer_row(ui_sync::LAN_IMPORT_ROW, &db);
     assert!(st.lan_qr.is_some());
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStart))));
 
@@ -667,18 +679,18 @@ fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
     assert!(st.lan_qr.is_none());
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStop))));
 
-    st.on_sync_row(ui_sync::SYNC_LAN_SCAN_ROW, &db);
+    st.on_lan_transfer_row(ui_sync::LAN_EXPORT_QR_ROW, &db);
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ScanQrCode)));
 
-    st.on_sync_row(ui_sync::SYNC_LAN_CODE_ROW, &db);
+    st.on_lan_transfer_row(ui_sync::LAN_EXPORT_CODE_ROW, &db);
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_LAN_CODE, .. })));
 
     assert!(!st.lan_include_private);
-    st.on_sync_row(ui_sync::SYNC_LAN_PRIVATE_ROW, &db);
+    st.on_lan_transfer_row(ui_sync::LAN_PRIVATE_ROW, &db);
     assert!(st.lan_include_private);
 
     assert!(st.lan_include_sync);
-    st.on_sync_row(ui_sync::SYNC_LAN_CONFIG_ROW, &db);
+    st.on_lan_transfer_row(ui_sync::LAN_SYNC_SETTINGS_ROW, &db);
     assert!(!st.lan_include_sync);
 }
 

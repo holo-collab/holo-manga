@@ -170,6 +170,7 @@ mod tests {
         let mut pages = st.hub_sections();
         pages.push(SettingsSection::AiService);
         pages.push(SettingsSection::DiySync);
+        pages.push(SettingsSection::LanTransfer);
         for sec in pages {
             for idx in 0..st.settings_rows(sec).len() {
                 for cmd in st.settings_row_commands(sec, idx, &db) {

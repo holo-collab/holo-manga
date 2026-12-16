@@ -464,7 +464,7 @@ pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let pad = gp::DIALOG_PAD_DP * d;
     let room = (b.w - 2.0 * pad).max(40.0);
     let tem = pal.px(Role::Heading, d);
-    let title = st.tr("Sync from phone");
+    let title = st.tr("Import (show QR and code)");
     let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
     r.text(
         gl,
@@ -489,7 +489,7 @@ pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
     let status_txt: String = match &q.phase {
         LanQrPhase::Starting => st.tr("Starting local pairing server...").into(),
-        LanQrPhase::Waiting => st.tr("Scan with phone on the same Wi-Fi").into(),
+        LanQrPhase::Waiting => st.tr("Use Export with QR or Export with Code on the same Wi-Fi").into(),
         LanQrPhase::Done { titles, history, .. } => format!("Imported {titles} titles · {history} history"),
         LanQrPhase::Error(e) => e.clone(),
     };

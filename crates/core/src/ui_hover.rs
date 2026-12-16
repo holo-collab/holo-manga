@@ -702,6 +702,7 @@ impl AppState {
             SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::DiySync => self.sync_rows().len(),
+            SettingsSection::LanTransfer => self.lan_transfer_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::About => 7,

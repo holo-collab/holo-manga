@@ -781,7 +781,7 @@ impl App {
                 }
                 AppCmd::ScanQrCode => {
                     let opened = crate::qr::open(
-                        self.state.tr("Scan handheld QR code"),
+                        self.state.tr("Export with QR"),
                         self.state.tr("Cancel"),
                         self.state.tr("Enter code manually"),
                         self.state.tr("No camera found. Use manual code below."),

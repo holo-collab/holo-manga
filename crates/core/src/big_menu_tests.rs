@@ -48,7 +48,7 @@ fn the_menu_lists_its_entries_in_order_and_keeps_the_highlight_inside() {
     for (w, h) in SIZES {
         let (db, mut st) = big_sample(BigKind::Menu, big_setup(w, h)).unwrap();
         assert_eq!(st.big_layer(), Some(BigLayer::Menu));
-        let want = ["Search", "History", "Downloads", "Settings", "Add-ons", "Sync from phone (QR)", "Leave big-screen mode", "Close Holo Manga"];
+        let want = ["Search", "History", "Downloads", "Settings", "Add-ons", "Import (QR / Code)", "Leave big-screen mode", "Close Holo Manga"];
         let layout = st.big_panel_layout().expect("an open menu has a layout");
         assert_eq!(layout.rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), want, "{w}x{h}");
         assert_eq!(layout.head, "Menu");

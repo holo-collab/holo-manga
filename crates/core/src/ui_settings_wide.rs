@@ -378,10 +378,11 @@ impl AppState {
         let translation = match sec {
             SettingsSection::AiService => self.ai_service_rows(),
             SettingsSection::DiySync => self.sync_rows(),
+            SettingsSection::LanTransfer => self.lan_transfer_rows(),
             _ => self.translation_rows(),
         };
         let rows: Vec<(&str, String, SetRowKind)> = match sec {
-            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::DiySync => translation
+            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::DiySync | SettingsSection::LanTransfer => translation
                 .iter()
                 .map(|(t, s, end)| {
                     let k = match end {
@@ -561,6 +562,7 @@ impl AppState {
                         SetRowKind::Action("Clear"),
                     ),
                     DataRow::DiySync => ("DIY cloud sync", self.diy_sync_summary(), SetRowKind::Action("")),
+                    DataRow::LanTransfer => ("Wi-Fi transfer", self.lan_transfer_summary(), SetRowKind::Action("")),
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),
@@ -631,6 +633,7 @@ impl AppState {
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::DiySync => self.sync_rows().len(),
+            SettingsSection::LanTransfer => self.lan_transfer_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),

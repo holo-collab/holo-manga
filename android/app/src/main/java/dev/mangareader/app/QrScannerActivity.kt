@@ -83,7 +83,7 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
             setPadding((20 * d).toInt(), (42 * d).toInt(), (20 * d).toInt(), (18 * d).toInt())
         }
         topBox.addView(TextView(this).apply {
-            text = uiText("Scan handheld QR code")
+            text = uiText("Export with QR")
             setTextColor(Color.WHITE)
             textSize = 18f
             gravity = Gravity.CENTER

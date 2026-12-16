@@ -56,6 +56,7 @@ def template():
     keys.update(re.findall(r'"([A-Z][a-z]{2})"', calendar.split("const MONTHS:", 1)[1].split(";", 2)[1]))
     keys.update(re.findall(r'\btr\("([^"]+)"\)', calendar.split("fn day_words(", 1)[1].split("fn civil_from_days", 1)[0]))
     keys.update(["Now", "Didn't finish", "Undo", "Repos", "On failure",
+                 "Scan", "Export", "Import",
                  "Translation pack", "Read Japanese", "Read Korean", "Read Chinese",
                  "Read English, Indonesian and more", "Pages sent at once", "Send text pictures to the AI service",
                  "Show translated pages", "1. Service", "2. Address", "3. Key", "4. Model", "5. Reasoning", "6. Check connection"])

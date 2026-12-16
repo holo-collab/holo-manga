@@ -519,6 +519,8 @@ fn run_english_sweep(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, map: &mut 
                         SettingsSection::Player,
                         SettingsSection::Browse,
                         SettingsSection::DataStorage,
+                        SettingsSection::DiySync,
+                        SettingsSection::LanTransfer,
                         SettingsSection::Translation,
                         SettingsSection::Tracking,
                         SettingsSection::AiService,

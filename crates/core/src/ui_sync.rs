@@ -21,12 +21,14 @@ pub const SYNC_AUTO_ROW: usize = 4;
 pub const SYNC_CHECK_ROW: usize = 5;
 pub const SYNC_NOW_ROW: usize = 6;
 pub const SYNC_RESTORE_ROW: usize = 7;
-pub const SYNC_LAN_RECEIVE_ROW: usize = 8;
-pub const SYNC_LAN_SCAN_ROW: usize = 9;
-pub const SYNC_LAN_CODE_ROW: usize = 10;
-pub const SYNC_LAN_PRIVATE_ROW: usize = 11;
-pub const SYNC_LAN_CONFIG_ROW: usize = 12;
-pub const SYNC_ROW_COUNT: usize = 13;
+pub const SYNC_ROW_COUNT: usize = 8;
+
+pub const LAN_EXPORT_QR_ROW: usize = 0;
+pub const LAN_EXPORT_CODE_ROW: usize = 1;
+pub const LAN_IMPORT_ROW: usize = 2;
+pub const LAN_PRIVATE_ROW: usize = 3;
+pub const LAN_SYNC_SETTINGS_ROW: usize = 4;
+pub const LAN_TRANSFER_ROW_COUNT: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LanQrPhase {
@@ -121,11 +123,6 @@ impl AppState {
             self.tr("Ready").into()
         };
 
-        let send_note = if self.lan_sending {
-            self.tr("Sending...").into()
-        } else {
-            self.tr("Scan QR code on another device on the same Wi-Fi").into()
-        };
         let rows = vec![
             (
                 self.tr("Server address").into(),
@@ -167,34 +164,80 @@ impl AppState {
                 self.tr("Merge remote library and history into this device").into(),
                 RowEnd::Action("Restore"),
             ),
+        ];
+        debug_assert_eq!(rows.len(), SYNC_ROW_COUNT);
+        rows
+    }
+
+    pub fn lan_transfer_summary(&self) -> String {
+        if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Export or import over Wi-Fi").into()
+        }
+    }
+
+    pub fn lan_transfer_rows(&self) -> Vec<(String, String, RowEnd)> {
+        let send_qr_note = if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Scan the QR code on another device").into()
+        };
+        let send_code_note = if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Enter the code shown on the other device").into()
+        };
+        let rows = vec![
             (
-                self.tr("Receive from phone (QR)").into(),
-                self.tr("Show QR code to import library over Wi-Fi").into(),
-                RowEnd::Action("Show QR"),
-            ),
-            (
-                self.tr("Send to handheld (Scan QR)").into(),
-                send_note,
+                self.tr("Export with QR").into(),
+                send_qr_note,
                 RowEnd::Action("Scan"),
             ),
             (
-                self.tr("Send with pairing code").into(),
-                self.tr("Type the code shown below the QR if camera is unavailable").into(),
-                RowEnd::Action("Send"),
+                self.tr("Export with Code").into(),
+                send_code_note,
+                RowEnd::Action("Export"),
             ),
             (
-                self.tr("Transfer: Include Private Vault").into(),
+                self.tr("Import (show QR and code)").into(),
+                self.tr("Receive library over local Wi-Fi").into(),
+                RowEnd::Action("Import"),
+            ),
+            (
+                self.tr("Include Private Vault").into(),
                 String::new(),
                 RowEnd::Toggle(self.lan_include_private),
             ),
             (
-                self.tr("Transfer: Include Sync settings").into(),
+                self.tr("Include Sync settings").into(),
                 self.tr("Copy DIY sync URL, passphrase and access key").into(),
                 RowEnd::Toggle(self.lan_include_sync),
             ),
         ];
-        debug_assert_eq!(rows.len(), SYNC_ROW_COUNT);
+        debug_assert_eq!(rows.len(), LAN_TRANSFER_ROW_COUNT);
         rows
+    }
+
+    pub fn on_lan_transfer_row(&mut self, idx: usize, _db: &MangaDb) {
+        match idx {
+            LAN_EXPORT_QR_ROW => {
+                if self.lan_sending {
+                    self.toast(self.tr("Transfer already in progress"));
+                } else {
+                    self.cmds.push(AppCmd::ScanQrCode);
+                }
+            }
+            LAN_EXPORT_CODE_ROW => self.open_lan_code_prompt(),
+            LAN_IMPORT_ROW => self.open_lan_qr_receive(),
+            LAN_PRIVATE_ROW => {
+                self.lan_include_private = !self.lan_include_private;
+            }
+            LAN_SYNC_SETTINGS_ROW => {
+                self.lan_include_sync = !self.lan_include_sync;
+            }
+            _ => {}
+        }
     }
 
     pub fn on_sync_row(&mut self, idx: usize, db: &MangaDb) {
@@ -248,21 +291,6 @@ impl AppState {
                 self.trigger_sync(db, true, false);
             }
             SYNC_RESTORE_ROW => self.trigger_restore(db),
-            SYNC_LAN_RECEIVE_ROW => self.open_lan_qr_receive(),
-            SYNC_LAN_SCAN_ROW => {
-                if self.lan_sending {
-                    self.toast(self.tr("Transfer already in progress"));
-                } else {
-                    self.cmds.push(AppCmd::ScanQrCode);
-                }
-            }
-            SYNC_LAN_CODE_ROW => self.open_lan_code_prompt(),
-            SYNC_LAN_PRIVATE_ROW => {
-                self.lan_include_private = !self.lan_include_private;
-            }
-            SYNC_LAN_CONFIG_ROW => {
-                self.lan_include_sync = !self.lan_include_sync;
-            }
             _ => {}
         }
     }
@@ -715,7 +743,7 @@ impl AppState {
     pub fn open_lan_code_prompt(&mut self) {
         self.cmds.push(AppCmd::ShowTextPrompt {
             kind: PROMPT_LAN_CODE,
-            title: self.tr("Enter pairing code").into(),
+            title: self.tr("Export with Code").into(),
             hint: "192.168.1.50:48213-ABCD1234".into(),
             initial: String::new(),
         });

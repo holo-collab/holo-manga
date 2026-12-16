@@ -66,7 +66,7 @@ const MENU_ROWS: [(MenuEntry, &str); 8] = [
     (MenuEntry::Downloads, "Downloads"),
     (MenuEntry::Settings, "Settings"),
     (MenuEntry::Addons, "Add-ons"),
-    (MenuEntry::SyncFromPhone, "Sync from phone (QR)"),
+    (MenuEntry::SyncFromPhone, "Import (QR / Code)"),
     (MenuEntry::Leave, "Leave big-screen mode"),
     (MenuEntry::Close, "Close Holo Manga"),
 ];

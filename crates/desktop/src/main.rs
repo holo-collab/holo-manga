@@ -1639,7 +1639,7 @@ impl App {
                 AppCmd::ScanQrCode => {
                     self.prompt = Some(Prompt::dialog(
                         manga_core::ui::PROMPT_LAN_CODE,
-                        self.state.tr("Enter pairing code").into(),
+                        self.state.tr("Export with Code").into(),
                         "192.168.1.50:48213-ABCD1234".into(),
                         String::new(),
                     ));

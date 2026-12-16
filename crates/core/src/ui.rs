@@ -152,14 +152,16 @@ pub enum SettingsSection {
     Extension,
     /// Optional zero-knowledge DIY sync setup and controls; opened from Data and storage.
     DiySync,
+    /// Ephemeral local Wi-Fi QR/code transfer; opened from Data and storage.
+    LanTransfer,
     About,
 }
 
 impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
-    /// page): the AI service form, the Torrentio add-on's page, and DIY cloud sync.
+    /// page): the AI service form, the Torrentio add-on's page, DIY cloud sync, and Wi-Fi transfer.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync | SettingsSection::LanTransfer)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -193,6 +195,7 @@ impl SettingsSection {
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::Extension => "Extension settings",
             SettingsSection::DiySync => "DIY cloud sync",
+            SettingsSection::LanTransfer => "Wi-Fi transfer",
             SettingsSection::About => "About",
         }
     }
@@ -10348,6 +10351,7 @@ impl AppState {
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
         SettingsSection::Extension => self.on_ext_setting_row(idx),
         SettingsSection::DiySync => self.on_sync_row(idx, db),
+        SettingsSection::LanTransfer => self.on_lan_transfer_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -10364,6 +10368,7 @@ impl AppState {
             Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
             Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
             Some(DataRow::DiySync) => self.push_screen(Screen::SettingsSub(SettingsSection::DiySync)),
+            Some(DataRow::LanTransfer) => self.push_screen(Screen::SettingsSub(SettingsSection::LanTransfer)),
             Some(DataRow::ClearPrivate) => {
                 if self.private_count == 0 {
                     self.clear_private_armed = false;

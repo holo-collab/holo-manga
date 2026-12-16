@@ -24,10 +24,11 @@ pub enum DataRow {
     ClearDownloads,
     ClearPrivate,
     DiySync,
+    LanTransfer,
 }
 
 impl DataRow {
-    pub const ALL: [DataRow; 12] = [
+    pub const ALL: [DataRow; 13] = [
         DataRow::CreateBackup,
         DataRow::PrivateBackup,
         DataRow::RestoreBackup,
@@ -40,6 +41,7 @@ impl DataRow {
         DataRow::ClearDownloads,
         DataRow::ClearPrivate,
         DataRow::DiySync,
+        DataRow::LanTransfer,
     ];
 
     /// Where the row is on the page.

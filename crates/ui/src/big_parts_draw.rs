@@ -915,7 +915,7 @@ pub(crate) fn draw_lan_qr_layer(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st
         r,
         batch,
         s,
-        Line::new(BsText::MenuHead, st.tr("Sync from phone"), g.info_x, g.head_y + head_px * 0.93, g.info_w, TEXT).in_part(head_rect),
+        Line::new(BsText::MenuHead, st.tr("Import (show QR and code)"), g.info_x, g.head_y + head_px * 0.93, g.info_w, TEXT).in_part(head_rect),
     );
     batch.rect(Rect::new(g.info_x, g.head_line_y, g.info_w, hl), col(TILE_LINE), 0.0);
 
@@ -923,8 +923,8 @@ pub(crate) fn draw_lan_qr_layer(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st
     let steps_text = format!(
         "{}\n{}\n{}",
         st.tr("1. Connect both devices to the same Wi-Fi."),
-        st.tr("2. Open Settings -> Data and storage -> DIY cloud sync on your phone."),
-        st.tr("3. Tap Send to handheld and scan this QR code.")
+        st.tr("2. Open Settings -> Data and storage -> Wi-Fi transfer on the other device."),
+        st.tr("3. Tap Export with QR to scan, or Export with Code to type the code below.")
     );
     wrapped_words(gl, r, batch, st, steps_area, &steps_text);
 
@@ -951,7 +951,7 @@ pub(crate) fn draw_lan_qr_layer(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st
 
     let status_txt: String = match &q.phase {
         LanQrPhase::Starting => st.tr("Starting local pairing server...").into(),
-        LanQrPhase::Waiting => st.tr("Waiting for phone to connect on Wi-Fi...").into(),
+        LanQrPhase::Waiting => st.tr("Waiting for the other device on Wi-Fi...").into(),
         LanQrPhase::Done { titles, history, installing, .. } => {
             if *installing > 0 {
                 format!("Imported {titles} titles · {history} history · installing {installing} extensions")

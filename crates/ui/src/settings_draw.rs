@@ -403,7 +403,7 @@ fn section_line_icon(sec: manga_core::ui::SettingsSection) -> LineIcon {
         S::Reader => LineIcon::Reader,
         S::Player => LineIcon::Player,
         S::Browse => LineIcon::Compass,
-        S::DataStorage | S::DiySync => LineIcon::Data,
+        S::DataStorage | S::DiySync | S::LanTransfer => LineIcon::Data,
         S::Translation | S::AiService => LineIcon::Translate,
         S::Tracking => LineIcon::Retry,
         S::Torrentio | S::Extension => LineIcon::Player,

@@ -410,7 +410,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
         }
         ModalKind::LanQr => {
             let (db, mut st) = base(s);
-            st.screen = Screen::SettingsSub(SettingsSection::DiySync);
+            st.screen = Screen::SettingsSub(SettingsSection::LanTransfer);
             let uri = "hololan1://192.168.1.50:48213#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
             let (qr_size, qr_modules) = match holo_sync_client::QrMatrix::encode(uri) {
                 Ok(m) => (m.size, m.dark),
