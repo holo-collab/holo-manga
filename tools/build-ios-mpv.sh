@@ -174,9 +174,9 @@ fi
 # 4. freetype (minimal, required by libass)
 if [ ! -f "$PREFIX/lib/libfreetype.a" ]; then
     echo "== Building freetype 2.13.3"
-    fetch_tar "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz" "freetype-2.13.3" "freetype.tar.xz"
+    fetch_tar "https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz" "freetype-VER-2-13-3" "freetype-2.13.3.tar.gz"
     rm -rf "$WORK/build-freetype"
-    meson setup "$WORK/build-freetype" "$SRC/freetype-2.13.3" \
+    meson setup "$WORK/build-freetype" "$SRC/freetype-VER-2-13-3" \
         --cross-file "$CROSS_FILE" --prefix="$PREFIX" \
         --default-library=static --buildtype=minsize \
         -Dzlib=system -Dbzip2=disabled -Dpng=disabled -Dharfbuzz=disabled -Dbrotli=disabled -Dtests=disabled
