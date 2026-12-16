@@ -40,6 +40,21 @@ const MAX_VIDEO_QUEUE: usize = 6;
 const MAX_VIDEO_QUEUE_HARD: usize = 12;
 const MAX_AUDIO_QUEUE_MS: i64 = 2000;
 
+/// Resolution- and platform-aware decoded video queue caps `(soft, hard)`.
+/// Caps 4K+ frame buffering tightly on mobile (especially 4 GB iPhones where Jetsam limits
+/// app memory and each 4K 10-bit `IOSurface` holds ~25 MB).
+pub(crate) fn video_queue_limits(w: u32, h: u32) -> (usize, usize) {
+    let pixels = u64::from(w) * u64::from(h);
+    let is_uhd = pixels > 2_500_000;
+    if cfg!(target_os = "ios") {
+        if is_uhd { (2, 4) } else { (4, 8) }
+    } else if cfg!(target_os = "android") {
+        if is_uhd { (3, 6) } else { (MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD) }
+    } else {
+        (MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD)
+    }
+}
+
 pub(crate) struct ParsedOpts {
     pub user_agent: String,
     pub referer: String,
@@ -1810,6 +1825,7 @@ pub(crate) fn demux_main(
         }
     };
 
+    let (max_q, max_q_hard) = video_queue_limits(info.w, info.h);
     let mut av1_color_trc = 0u8;
     while !pipe.stop.load(Ordering::Acquire) {
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -1844,6 +1860,8 @@ pub(crate) fn demux_main(
                 && should_wait_backpressure(
                     q.eof,
                     q.frames.len(),
+                    max_q,
+                    max_q_hard,
                     clock.queued_ms(),
                     selected_audio > 0,
                     ext_eof_flag.load(Ordering::Acquire),
@@ -1886,7 +1904,7 @@ pub(crate) fn demux_main(
         }
 
         let q_len = pipe.queue.lock().unwrap().frames.len();
-        if !should_read_primary_video(q_len, has_ext_audio) {
+        if !should_read_primary_video(q_len, max_q, max_q_hard, has_ext_audio) {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
@@ -2168,6 +2186,8 @@ pub(crate) fn demux_main(
 fn should_wait_backpressure(
     q_eof: bool,
     q_len: usize,
+    max_q: usize,
+    max_q_hard: usize,
     audio_queued_ms: i64,
     need_audio: bool,
     ext_audio_eof: bool,
@@ -2177,14 +2197,14 @@ fn should_wait_backpressure(
         return false;
     }
     if has_ext_audio {
-        q_len >= MAX_VIDEO_QUEUE && (!need_audio || ext_audio_eof || audio_queued_ms >= MAX_AUDIO_QUEUE_MS)
+        q_len >= max_q && (!need_audio || ext_audio_eof || audio_queued_ms >= MAX_AUDIO_QUEUE_MS)
     } else {
-        (q_len >= MAX_VIDEO_QUEUE && (!need_audio || audio_queued_ms >= MAX_AUDIO_QUEUE_MS)) || q_len >= MAX_VIDEO_QUEUE_HARD
+        (q_len >= max_q && (!need_audio || audio_queued_ms >= MAX_AUDIO_QUEUE_MS)) || q_len >= max_q_hard
     }
 }
 
-fn should_read_primary_video(q_len: usize, has_ext_audio: bool) -> bool {
-    if has_ext_audio { q_len < MAX_VIDEO_QUEUE } else { q_len < MAX_VIDEO_QUEUE_HARD }
+fn should_read_primary_video(q_len: usize, max_q: usize, max_q_hard: usize, has_ext_audio: bool) -> bool {
+    if has_ext_audio { q_len < max_q } else { q_len < max_q_hard }
 }
 
 fn push_decoded_frame(
@@ -2270,16 +2290,16 @@ mod tests {
     fn ext_audio_caps_primary_video_reads_without_deadlocking_audio() {
         // When external audio is active and still filling (< MAX_AUDIO_QUEUE_MS),
         // demux_main must NOT wait on cv, yet MUST refuse unbounded primary video reads.
-        assert!(!should_wait_backpressure(false, MAX_VIDEO_QUEUE, 0, true, false, true));
-        assert!(!should_read_primary_video(MAX_VIDEO_QUEUE, true));
-        assert!(should_read_primary_video(MAX_VIDEO_QUEUE - 1, true));
+        assert!(!should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, 0, true, false, true));
+        assert!(!should_read_primary_video(MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, true));
+        assert!(should_read_primary_video(MAX_VIDEO_QUEUE - 1, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, true));
         // Once external audio hits EOF or fills up, wait cleanly.
-        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, 0, true, true, true));
-        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_AUDIO_QUEUE_MS, true, false, true));
+        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, 0, true, true, true));
+        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, MAX_AUDIO_QUEUE_MS, true, false, true));
         // Interleaved audio keeps reading until MAX_VIDEO_QUEUE_HARD, then stops.
-        assert!(should_read_primary_video(MAX_VIDEO_QUEUE, false));
-        assert!(!should_read_primary_video(MAX_VIDEO_QUEUE_HARD, false));
-        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE_HARD, 0, true, false, false));
+        assert!(should_read_primary_video(MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, false));
+        assert!(!should_read_primary_video(MAX_VIDEO_QUEUE_HARD, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, false));
+        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE_HARD, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, 0, true, false, false));
     }
 
     #[test]

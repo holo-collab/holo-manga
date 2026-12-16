@@ -724,7 +724,9 @@ impl OutputRing {
         let h = h.max(1);
         if self.textures.is_empty() || (self.w, self.h) != (w, h) {
             self.textures.clear();
-            for _ in 0..4 {
+            // Double-buffer on iOS (strict 4 GB Jetsam budget) and triple-buffer elsewhere.
+            let slots = if cfg!(target_os = "ios") { 2 } else { 3 };
+            for _ in 0..slots {
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("video-out-ring"),
                     size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },

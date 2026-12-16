@@ -745,7 +745,8 @@ pub(crate) fn run(
                                 );
                                 queue.submit([enc.finish()]);
                                 hw_in_flight.push_back(imported);
-                                while hw_in_flight.len() > 2 {
+                                let max_in_flight = if cfg!(target_os = "ios") && u64::from(dw) * u64::from(dh) > 2_500_000 { 1 } else { 2 };
+                                while hw_in_flight.len() > max_in_flight {
                                     hw_in_flight.pop_front();
                                 }
                                 zero_copy_active = true;
@@ -858,9 +859,9 @@ pub(crate) fn run(
                         } else {
                             zero_copy_flag.store(false, Ordering::Release);
                             hw_in_flight.clear();
-    drop(cuda_bridge.take());
-    drop(cuda_vk_buf.take());
-    if let Some(mut imp) = vk_importer.take() {
+                            drop(cuda_bridge.take());
+                            drop(cuda_vk_buf.take());
+                            if let Some(mut imp) = vk_importer.take() {
                                 imp.clear();
                             }
                             drop(d3d11_blitter.take());
@@ -1217,6 +1218,19 @@ pub(crate) fn run(
             } else if use_anime4k {
                 let want_x2 = !opts.app_scales && (opts.size.0 as f32) > (vw as f32) * 1.2 && (opts.size.1 as f32) > (vh as f32) * 1.2;
                 if want_x2 { (vw * 2, vh * 2) } else { (vw, vh) }
+            } else if cfg!(any(target_os = "ios", target_os = "android")) && opts.size.0 > 0 && opts.size.1 > 0 {
+                // On mobile, cap oversized 4K+ output textures to the display's long edge (preserving
+                // aspect ratio) so YUV->RGB downscales in one pass without wasting 4K RGBA8 VRAM.
+                let max_edge = opts.size.0.max(opts.size.1).max(1920);
+                let long_v = vw.max(vh);
+                if long_v > max_edge {
+                    let scale = f64::from(max_edge) / f64::from(long_v);
+                    let ow = ((f64::from(vw) * scale).round() as u32).max(2) & !1;
+                    let oh = ((f64::from(vh) * scale).round() as u32).max(2) & !1;
+                    (ow, oh)
+                } else {
+                    (vw, vh)
+                }
             } else {
                 (vw, vh)
             };

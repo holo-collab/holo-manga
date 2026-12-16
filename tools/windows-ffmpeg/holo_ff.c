@@ -30,6 +30,8 @@ static const GUID HOLO_IID_ID3D11VideoContext1 = {0xa7f026da, 0xa5f8, 0x4487, {0
 #elif defined(__APPLE__)
 #include <CoreVideo/CoreVideo.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <TargetConditionals.h>
+#include <VideoToolbox/VideoToolbox.h>
 #elif defined(__ANDROID__)
 #include <libavcodec/jni.h>
 #include <libavutil/opt.h>
@@ -604,6 +606,21 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
         const char* mc_name = android_mediacodec_name(st->codecpar->codec_id);
         if (mc_name) dec = avcodec_find_decoder_by_name(mc_name);
     }
+#elif defined(__APPLE__)
+    if (st->codecpar->codec_id == AV_CODEC_ID_AV1) {
+        // Prefer VideoToolbox HW `av1` decoder on M3+/A17+. On macOS (separate two-level
+        // dylib), use C `libdav1d` 1.5.1 for SW AV1 on M1/M2. On iOS (statically linked
+        // into the same binary as Rust `rav1d` which exports `#[no_mangle] dav1d_*`),
+        // never call FFmpeg's `libdav1d` wrapper — `holo_ff_open` routes SW AV1 to Rust
+        // `holo-av1` (`video_is_av1 = 1`) instead.
+        if (use_hw) {
+            dec = avcodec_find_decoder_by_name("av1");
+        } else {
+#if !TARGET_OS_IPHONE
+            dec = avcodec_find_decoder_by_name("libdav1d");
+#endif
+        }
+    }
 #endif
     if (!dec) {
         dec = avcodec_find_decoder(st->codecpar->codec_id);
@@ -1130,7 +1147,13 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                 }
 #elif defined(__APPLE__)
                 if (!hwdec_disabled() && unix_codec_hw_candidate(vst->codecpar)) {
-                    if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
+                    int apple_hw_ok = 1;
+                    if (vst->codecpar->codec_id == AV_CODEC_ID_AV1) {
+                        // 'av01' == kCMVideoCodecType_AV1 (M3+/A17 Pro+ only; false on M1/M2/A15).
+                        apple_hw_ok = VTIsHardwareDecodeSupported(0x61763031u) ? 1 : 0;
+                    }
+                    if (apple_hw_ok &&
+                        av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
                         ctx->hw_device_ctx) {
                         ctx->hw_pix_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
                         want_hw = 1;
@@ -1169,6 +1192,12 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                     if (want_hw && open_video_decoder(ctx, best_v, 1, err, err_len) == 0) {
                         ctx->video_is_av1 = 0;
                         ctx->hwaccel_active = 1;
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+                    } else if (avcodec_find_decoder_by_name("libdav1d") != NULL &&
+                               open_video_decoder(ctx, best_v, 0, err, err_len) == 0) {
+                        ctx->video_is_av1 = 0;
+                        ctx->hwaccel_active = 0;
+#endif
                     } else {
                         ctx->video_is_av1 = 1;
                         ctx->hwaccel_active = 0;
