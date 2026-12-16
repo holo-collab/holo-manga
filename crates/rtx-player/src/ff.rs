@@ -183,45 +183,109 @@ struct Calls {
 #[derive(Clone)]
 pub struct FfLibrary {
     // Keep DLL resident (matching mpv.rs) so Windows threadpool/D3D11/WinHTTP callbacks never race FreeLibrary.
-    _lib: Arc<ManuallyDrop<Library>>,
+    _lib: Option<Arc<ManuallyDrop<Library>>>,
     calls: Calls,
+}
+
+#[cfg(has_static_ff)]
+unsafe extern "C" {
+    fn holo_ff_version() -> *const c_char;
+    fn holo_ff_open(url: *const c_char, ua: *const c_char, referer: *const c_char, headers: *const c_char, start_ms: i64, hwdec: c_int, err: *mut c_char, err_cap: c_int) -> *mut c_void;
+    fn holo_ff_abort(h: *mut c_void);
+    fn holo_ff_close(h: *mut c_void);
+    fn holo_ff_info(h: *mut c_void, out: *mut RawInfo) -> c_int;
+    fn holo_ff_track(h: *mut c_void, kind: c_int, idx: c_int, out: *mut RawTrack) -> c_int;
+    fn holo_ff_attachment(h: *mut c_void, idx: c_int, name: *mut *const c_char, data: *mut *const u8, len: *mut c_int) -> c_int;
+    fn holo_ff_select_audio(h: *mut c_void, id: c_int) -> c_int;
+    fn holo_ff_select_sub(h: *mut c_void, id: c_int) -> c_int;
+    fn holo_ff_seek(h: *mut c_void, ms: i64) -> c_int;
+    fn holo_ff_read(h: *mut c_void, ev: *mut RawEvent, err: *mut c_char, err_cap: c_int) -> c_int;
+    fn holo_ff_set_d3d11_zero_copy(h: *mut c_void, on: c_int);
+    fn holo_ff_hw_frame_unref(f: *mut c_void);
+    fn holo_ff_hw_frame_copy_yuv(f: *mut c_void, out: *mut RawEvent, sw_out: *mut *mut c_void) -> c_int;
+    fn holo_ff_vt_export_iosurface(f: *mut c_void, out: *mut RawVtSurface) -> c_int;
+    fn holo_ff_vaapi_export_dmabuf(f: *mut c_void, out: *mut RawDmaBuf) -> c_int;
+    fn holo_ff_d3d11_blitter_create() -> *mut c_void;
+    fn holo_ff_d3d11_blitter_destroy(b: *mut c_void);
+    fn holo_ff_d3d11_blitter_blit(b: *mut c_void, f: *mut c_void, cs: c_int, fr: c_int, dev: *mut *mut c_void, tex: *mut *mut c_void, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn holo_ff_d3d11_blitter_blit_ex(b: *mut c_void, f: *mut c_void, cs: c_int, trc: c_int, fr: c_int, dev: *mut *mut c_void, tex: *mut *mut c_void, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn holo_ff_d3d11_blitter_shared_handle(b: *mut c_void) -> *mut c_void;
+    fn holo_ff_d3d11_blitter_shared_handle_gen(b: *mut c_void) -> u64;
+    fn holo_ff_cuda_bridge_create() -> *mut c_void;
+    fn holo_ff_cuda_bridge_destroy(b: *mut c_void);
+    fn holo_ff_cuda_bridge_copy(b: *mut c_void, f: *mut c_void, fd: c_int, total: u64, y_off: u64, y_stride: u32, uv_off: u64, uv_stride: u32) -> c_int;
 }
 
 impl FfLibrary {
     pub fn load(at: Option<&Path>) -> Result<Self, String> {
-        let lib = open_library(at).ok_or_else(|| "holo-ffmpeg.dll is missing".to_string())?;
-        fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
-            let n = format!("{name}\0");
-            unsafe { lib.get::<T>(n.as_bytes()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
+        #[cfg(has_static_ff)]
+        {
+            let _ = at;
+            let calls = Calls {
+                version: holo_ff_version,
+                open: holo_ff_open,
+                abort: holo_ff_abort,
+                close: holo_ff_close,
+                info: holo_ff_info,
+                track: holo_ff_track,
+                attachment: holo_ff_attachment,
+                select_audio: holo_ff_select_audio,
+                select_sub: holo_ff_select_sub,
+                seek: holo_ff_seek,
+                read: holo_ff_read,
+                set_d3d11_zero_copy: holo_ff_set_d3d11_zero_copy,
+                hw_frame_unref: holo_ff_hw_frame_unref,
+                hw_frame_copy_yuv: holo_ff_hw_frame_copy_yuv,
+                vt_export_iosurface: Some(holo_ff_vt_export_iosurface),
+                vaapi_export_dmabuf: Some(holo_ff_vaapi_export_dmabuf),
+                d3d11_blitter_create: holo_ff_d3d11_blitter_create,
+                d3d11_blitter_destroy: holo_ff_d3d11_blitter_destroy,
+                d3d11_blitter_blit: holo_ff_d3d11_blitter_blit,
+                d3d11_blitter_blit_ex: Some(holo_ff_d3d11_blitter_blit_ex),
+                d3d11_blitter_shared_handle: Some(holo_ff_d3d11_blitter_shared_handle),
+                d3d11_blitter_shared_handle_gen: Some(holo_ff_d3d11_blitter_shared_handle_gen),
+                cuda_bridge_create: Some(holo_ff_cuda_bridge_create),
+                cuda_bridge_destroy: Some(holo_ff_cuda_bridge_destroy),
+                cuda_bridge_copy: Some(holo_ff_cuda_bridge_copy),
+            };
+            return Ok(Self { _lib: None, calls });
         }
-        let calls = Calls {
-            version: sym(&lib, "holo_ff_version")?,
-            open: sym(&lib, "holo_ff_open")?,
-            abort: sym(&lib, "holo_ff_abort")?,
-            close: sym(&lib, "holo_ff_close")?,
-            info: sym(&lib, "holo_ff_info")?,
-            track: sym(&lib, "holo_ff_track")?,
-            attachment: sym(&lib, "holo_ff_attachment")?,
-            select_audio: sym(&lib, "holo_ff_select_audio")?,
-            select_sub: sym(&lib, "holo_ff_select_sub")?,
-            seek: sym(&lib, "holo_ff_seek")?,
-            read: sym(&lib, "holo_ff_read")?,
-            set_d3d11_zero_copy: sym(&lib, "holo_ff_set_d3d11_zero_copy")?,
-            hw_frame_unref: sym(&lib, "holo_ff_hw_frame_unref")?,
-            hw_frame_copy_yuv: sym(&lib, "holo_ff_hw_frame_copy_yuv")?,
-            vt_export_iosurface: sym(&lib, "holo_ff_vt_export_iosurface").ok(),
-            vaapi_export_dmabuf: sym(&lib, "holo_ff_vaapi_export_dmabuf").ok(),
-            d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
-            d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
-            d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
-            d3d11_blitter_blit_ex: sym(&lib, "holo_ff_d3d11_blitter_blit_ex").ok(),
-            d3d11_blitter_shared_handle: sym(&lib, "holo_ff_d3d11_blitter_shared_handle").ok(),
-            d3d11_blitter_shared_handle_gen: sym(&lib, "holo_ff_d3d11_blitter_shared_handle_gen").ok(),
-            cuda_bridge_create: sym(&lib, "holo_ff_cuda_bridge_create").ok(),
-            cuda_bridge_destroy: sym(&lib, "holo_ff_cuda_bridge_destroy").ok(),
-            cuda_bridge_copy: sym(&lib, "holo_ff_cuda_bridge_copy").ok(),
-        };
-        Ok(Self { _lib: Arc::new(ManuallyDrop::new(lib)), calls })
+        #[cfg(not(has_static_ff))]
+        {
+            let lib = open_library(at).ok_or_else(|| "holo-ffmpeg library is missing".to_string())?;
+            fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
+                let n = format!("{name}\0");
+                unsafe { lib.get::<T>(n.as_bytes()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
+            }
+            let calls = Calls {
+                version: sym(&lib, "holo_ff_version")?,
+                open: sym(&lib, "holo_ff_open")?,
+                abort: sym(&lib, "holo_ff_abort")?,
+                close: sym(&lib, "holo_ff_close")?,
+                info: sym(&lib, "holo_ff_info")?,
+                track: sym(&lib, "holo_ff_track")?,
+                attachment: sym(&lib, "holo_ff_attachment")?,
+                select_audio: sym(&lib, "holo_ff_select_audio")?,
+                select_sub: sym(&lib, "holo_ff_select_sub")?,
+                seek: sym(&lib, "holo_ff_seek")?,
+                read: sym(&lib, "holo_ff_read")?,
+                set_d3d11_zero_copy: sym(&lib, "holo_ff_set_d3d11_zero_copy")?,
+                hw_frame_unref: sym(&lib, "holo_ff_hw_frame_unref")?,
+                hw_frame_copy_yuv: sym(&lib, "holo_ff_hw_frame_copy_yuv")?,
+                vt_export_iosurface: sym(&lib, "holo_ff_vt_export_iosurface").ok(),
+                vaapi_export_dmabuf: sym(&lib, "holo_ff_vaapi_export_dmabuf").ok(),
+                d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
+                d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
+                d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
+                d3d11_blitter_blit_ex: sym(&lib, "holo_ff_d3d11_blitter_blit_ex").ok(),
+                d3d11_blitter_shared_handle: sym(&lib, "holo_ff_d3d11_blitter_shared_handle").ok(),
+                d3d11_blitter_shared_handle_gen: sym(&lib, "holo_ff_d3d11_blitter_shared_handle_gen").ok(),
+                cuda_bridge_create: sym(&lib, "holo_ff_cuda_bridge_create").ok(),
+                cuda_bridge_destroy: sym(&lib, "holo_ff_cuda_bridge_destroy").ok(),
+                cuda_bridge_copy: sym(&lib, "holo_ff_cuda_bridge_copy").ok(),
+            };
+            Ok(Self { _lib: Some(Arc::new(ManuallyDrop::new(lib))), calls })
+        }
     }
 
     pub fn version(&self) -> String {
@@ -281,7 +345,15 @@ fn open_library(at: Option<&Path>) -> Option<Library> {
 }
 
 pub fn available(at: Option<&Path>) -> bool {
-    open_library(at).is_some()
+    #[cfg(has_static_ff)]
+    {
+        let _ = at;
+        true
+    }
+    #[cfg(not(has_static_ff))]
+    {
+        open_library(at).is_some()
+    }
 }
 
 fn c_str_bytes(buf: &[u8]) -> String {
@@ -716,7 +788,7 @@ pub enum FfEvent {
 /// Safe non-owning abort handle that clears cleanly before `HoloFf` is closed.
 #[derive(Clone)]
 pub struct FfAbortHandle {
-    _lib: Arc<ManuallyDrop<Library>>,
+    _lib: Option<Arc<ManuallyDrop<Library>>>,
     ptr: Arc<Mutex<usize>>,
     abort_fn: unsafe extern "C" fn(*mut c_void),
 }

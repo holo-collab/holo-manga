@@ -29,7 +29,7 @@ static const GUID HOLO_IID_ID3D11VideoContext1 = {0xa7f026da, 0xa5f8, 0x4487, {0
 #include <libavutil/hwcontext_d3d11va.h>
 #elif defined(__APPLE__)
 #include <CoreVideo/CoreVideo.h>
-#include <IOSurface/IOSurface.h>
+#include <IOSurface/IOSurfaceRef.h>
 #elif defined(__linux__)
 #include <dlfcn.h>
 #include <unistd.h>

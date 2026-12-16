@@ -16,14 +16,18 @@ wgpu = { version = "30", default-features = false, features = ["std", "parking_l
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
 glow = "0.18"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 ash = "0.38"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+objc2-metal = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 glutin = { version = "0.32", default-features = false }
-objc2 = "0.6"
-objc2-metal = "0.3"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]

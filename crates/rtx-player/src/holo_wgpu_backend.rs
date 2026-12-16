@@ -184,6 +184,7 @@ pub(crate) fn run(
     let mut fps = 0.0f64;
     let mut speed = 1.0f32;
     let mut paused = false;
+    let mut backgrounded = false;
     let mut has_first_frame = false;
     let mut want_seek_preview = false;
     let mut have_uploaded_frame = false;
@@ -322,6 +323,17 @@ pub(crate) fn run(
                     stage.fit_rtx_stages(&mut opts, video_size, note);
                     needs_redraw = true;
                 }
+                Ctl::Background(bg) => {
+                    backgrounded = bg;
+                    if bg {
+                        let _ = device.poll(wgpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: None,
+                        });
+                    } else {
+                        needs_redraw = true;
+                    }
+                }
                 Ctl::GiveWay(w) => {
                     if opts.give_way != w {
                         opts.give_way = w;
@@ -409,9 +421,9 @@ pub(crate) fn run(
                         "d3d11va-vk-zerocopy"
                     } else if info.hwaccel && cfg!(windows) {
                         "d3d11va-copy"
-                    } else if info.hwaccel && cfg!(target_os = "macos") && zero_copy_flag.load(Ordering::Acquire) {
+                    } else if info.hwaccel && cfg!(any(target_os = "macos", target_os = "ios")) && zero_copy_flag.load(Ordering::Acquire) {
                         "videotoolbox-metal-zerocopy"
-                    } else if info.hwaccel && cfg!(target_os = "macos") {
+                    } else if info.hwaccel && cfg!(any(target_os = "macos", target_os = "ios")) {
                         "videotoolbox-yuv"
                     } else if info.hwaccel && cfg!(target_os = "linux") && zero_copy_flag.load(Ordering::Acquire) {
                         "vaapi/nvdec-auto"
@@ -500,10 +512,15 @@ pub(crate) fn run(
         clock.set_buffering(buffering);
 
         // 4. Consume next video frame whose PTS has arrived (with seek-while-paused preview & late-frame catch-up).
+        // Never submit GPU work while mobile app is in the background (iOS Metal kills background submissions).
         let now_ms = clock.clock_ms();
-        let should_pop = match next_pts_ms {
-            Some(pts) => !has_first_frame || want_seek_preview || (!paused && pts <= now_ms + 4),
-            None => false,
+        let should_pop = if backgrounded {
+            false
+        } else {
+            match next_pts_ms {
+                Some(pts) => !has_first_frame || want_seek_preview || (!paused && pts <= now_ms + 4),
+                None => false,
+            }
         };
         let popped = if should_pop {
             let mut q = pipe.queue.lock().unwrap();
@@ -680,7 +697,7 @@ pub(crate) fn run(
                         frame: hw_frame,
                         ..
                     } => {
-                        let import_res = if cfg!(target_os = "macos") {
+                        let import_res = if cfg!(any(target_os = "macos", target_os = "ios")) {
                             hw_interop::import_iosurface(&device, hw_frame)
                         } else {
                             hw_interop::import_dmabuf(&device, hw_frame)
@@ -695,7 +712,7 @@ pub(crate) fn run(
                                         imported.bpc
                                     )));
                                 }
-                                let zc_label = if cfg!(target_os = "macos") {
+                                let zc_label = if cfg!(any(target_os = "macos", target_os = "ios")) {
                                     "videotoolbox-metal-zerocopy"
                                 } else {
                                     "vaapi-vk-zerocopy"
@@ -1129,7 +1146,7 @@ pub(crate) fn run(
         };
 
         let mut did_pace_sleep = false;
-        if have_uploaded_frame && (fresh_frame || needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
+        if !backgrounded && have_uploaded_frame && (fresh_frame || needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
             let begin = Instant::now();
             stage.check_chain(note);
             let (vw, vh) = video_size;
@@ -1317,7 +1334,9 @@ pub(crate) fn run(
                 pending_ctl = Some(c);
             }
         } else {
-            let wait_ms = if smooth_tick {
+            let wait_ms = if backgrounded {
+                100
+            } else if smooth_tick {
                 pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
             } else if let Some(pts) = next_pts_ms && !paused && !buffering {
                 let delta = pts - clock.clock_ms();

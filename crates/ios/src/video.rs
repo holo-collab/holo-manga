@@ -1,8 +1,13 @@
-//! The video player of the iPhone: AVPlayer (see `csrc/video.m`) behind the app's own player
-//! screens. The shared screens decide what to play and draw the controls; this plays it, tells
-//! them where it is, and hands over each picture to draw under them.
+//! The video player of the iPhone: primarily `holo-player` (`wgpu` Metal zero-copy with
+//! VideoToolbox IOSurface import, CoreAudio AudioQueue, dav1d NEON AV1, and libass CoreText),
+//! with Apple's AVPlayer (`csrc/video.m`) kept as an optional fallback (`--no-fallback` or builds
+//! without static FFmpeg).
 
+use holo_rtx_player::engine::{Ctl, Engine as HoloEngine, GiveWay, GlHost, Note, Options, TrackInfo, TrackKind, WgpuHost};
+use serde_json::{Value, json};
 use std::ffi::{CString, c_char, c_int, c_void};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -28,6 +33,7 @@ unsafe extern "C" {
     fn hv_speed(h: *mut c_void, speed: f32);
     fn hv_volume(h: *mut c_void, vol: f32);
     fn hv_state(h: *mut c_void, out: *mut HvState);
+    fn hv_audio_session(active: c_int);
     fn hm_available() -> c_int;
     fn hm_open(url: *const c_char, headers: *const c_char, resume_ms: i64, audio: *const c_char) -> *mut c_void;
     fn hm_tracks_raw(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
@@ -45,33 +51,289 @@ unsafe extern "C" {
 
 pub use crate::playback::State;
 
-/// One picture, as RGBA.
+/// One picture, as RGBA (fallback CPU path).
 pub struct Frame {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
 }
 
-pub struct Video {
+/// One finished picture: zero-copy Metal `wgpu::Texture` (from `holo-player`) or CPU RGBA (AVPlayer).
+pub enum VideoOutput {
+    Texture { w: u32, h: u32, tex: wgpu::Texture },
+    Rgba(Frame),
+}
+
+struct HoloShared {
+    state: State,
+    tracks: Vec<TrackInfo>,
+    tracks_ready: bool,
+    frames_shown: u64,
+    backend_note: String,
+}
+
+struct HoloVideo {
+    engine: HoloEngine,
+    shared: Arc<Mutex<HoloShared>>,
+    audio_names: Vec<String>,
+}
+
+impl Drop for HoloVideo {
+    fn drop(&mut self) {
+        self.engine.send(Ctl::Stop);
+        unsafe { hv_audio_session(0) };
+    }
+}
+
+struct LegacyVideo {
     h: *mut c_void,
-    /// The fallback player (libmpv) is playing this, not Apple's.
     mpv: bool,
     audio_names: Vec<String>,
-    /// The buffer pictures are copied into (kept between pictures).
     buf: Vec<u8>,
 }
 
-/// The most a picture may be: 4K, in bytes.
+impl Drop for LegacyVideo {
+    fn drop(&mut self) {
+        unsafe { hv_close(self.h) };
+    }
+}
+
+enum Inner {
+    Holo(HoloVideo),
+    Legacy(LegacyVideo),
+}
+
+pub struct Video {
+    inner: Inner,
+}
+
+/// The most a CPU-copied picture may be: 4K, in bytes.
 const MAX_FRAME: usize = 3840 * 2160 * 4;
 
+fn language_name(code: &str) -> Option<&'static str> {
+    Some(match code.to_lowercase().as_str() {
+        "ja" | "jpn" | "jp" => "Japanese",
+        "en" | "eng" => "English",
+        "it" | "ita" => "Italian",
+        "es" | "spa" => "Spanish",
+        "fr" | "fre" | "fra" => "French",
+        "de" | "ger" | "deu" => "German",
+        "pt" | "por" => "Portuguese",
+        "id" | "ind" => "Indonesian",
+        "ru" | "rus" => "Russian",
+        "ko" | "kor" => "Korean",
+        "zh" | "chi" | "zho" => "Chinese",
+        "ar" | "ara" => "Arabic",
+        _ => return None,
+    })
+}
+
+fn code_for_name(name: &str) -> &'static str {
+    ["ja", "en", "es", "pt", "fr", "de", "it", "ru", "ar", "ko", "zh", "id", "th", "vi", "tr", "pl"]
+        .into_iter()
+        .find(|c| language_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .unwrap_or("")
+}
+
+fn holo_tracks_json(list: &[TrackInfo], external_names: &[String]) -> String {
+    let (mut tracks, mut audio, mut sub) = (Vec::new(), Value::Null, Value::Null);
+    let (mut ai, mut si, mut ext) = (0i64, 0i64, 0usize);
+    for t in list {
+        let (id, k) = match t.kind {
+            TrackKind::Audio => {
+                ai += 1;
+                (1000 + ai - 1, "audio")
+            }
+            TrackKind::Sub => {
+                if t.external {
+                    continue;
+                }
+                si += 1;
+                (2000 + si - 1, "sub")
+            }
+        };
+        let mut lang = t.lang.clone();
+        let named = (k == "audio" && t.external).then(|| {
+            ext += 1;
+            external_names.get(ext - 1).filter(|n| !n.is_empty()).cloned()
+        });
+        let label = if let Some(Some(n)) = named {
+            if lang.is_empty() {
+                lang = code_for_name(&n).to_string();
+            }
+            n
+        } else {
+            match (
+                (!t.title.is_empty()).then_some(t.title.as_str()),
+                language_name(&lang),
+            ) {
+                (Some(title), _) => title.to_string(),
+                (None, Some(name)) => name.to_string(),
+                (None, None) => format!("Track {}", if k == "audio" { ai } else { si }),
+            }
+        };
+        if t.selected {
+            if k == "audio" {
+                audio = json!(id);
+            } else {
+                sub = json!(id);
+            }
+        }
+        tracks.push(json!({"id": id, "kind": k, "lang": lang, "label": label}));
+    }
+    json!({"sub": sub, "audio": audio, "tracks": tracks}).to_string()
+}
+
+fn holo_engine_track_id(list: &[TrackInfo], subtitles: bool, app_id: i64) -> Option<i64> {
+    let want = if subtitles { TrackKind::Sub } else { TrackKind::Audio };
+    let base = if subtitles { 2000 } else { 1000 };
+    if app_id < base {
+        return None;
+    }
+    let pos = (app_id - base) as usize;
+    list.iter()
+        .filter(|t| t.kind == want && !(subtitles && t.external))
+        .nth(pos)
+        .map(|t| t.id)
+}
+
 impl Video {
-    /// Starts playing `url` (an address or a file's path) with the request headers the source asked for.
+    /// True when the native `holo-player` (`wgpu` Metal zero-copy + static FFmpeg/libass) is linked in.
+    pub fn holo_built() -> bool {
+        holo_rtx_player::ff::available(None)
+    }
+
+    /// Starts the primary `holo-player` (`wgpu` Metal zero-copy) engine on `url`.
+    pub fn open_holo(
+        wgpu: WgpuHost,
+        url: &str,
+        headers: &[(String, String)],
+        resume_ms: i64,
+        audio: &[String],
+        audio_names: &[String],
+        size: (u32, u32),
+    ) -> Option<Video> {
+        if url.trim().is_empty() {
+            return None;
+        }
+        unsafe { hv_audio_session(1) };
+
+        let mut set: Vec<(String, String)> = Vec::new();
+        let mut lists: Vec<(String, String, String)> = Vec::new();
+        for (k, v) in headers {
+            let clean_k = k.replace(['\n', '\r', '\0'], " ");
+            let clean_v = v.replace(['\n', '\r', '\0'], " ");
+            if clean_k.eq_ignore_ascii_case("user-agent") {
+                set.push(("user-agent".into(), clean_v));
+            } else if clean_k.eq_ignore_ascii_case("referer") || clean_k.eq_ignore_ascii_case("referrer") {
+                set.push(("referrer".into(), clean_v));
+            } else if !clean_k.is_empty() {
+                lists.push(("http-header-fields".into(), "append".into(), format!("{clean_k}: {clean_v}")));
+            }
+        }
+        for a in audio {
+            let clean = a.replace(['\n', '\r', '\0'], "");
+            if !clean.is_empty() {
+                lists.push(("audio-files".into(), "append".into(), clean));
+            }
+        }
+
+        let shared = Arc::new(Mutex::new(HoloShared {
+            state: State {
+                playing: true,
+                buffering: true,
+                pos_ms: resume_ms.max(0),
+                ..State::default()
+            },
+            tracks: Vec::new(),
+            tracks_ready: false,
+            frames_shown: 0,
+            backend_note: String::new(),
+        }));
+        let shared_cb = shared.clone();
+
+        let opts = Options {
+            url: url.to_string(),
+            title: String::new(),
+            start_ms: resume_ms.max(0),
+            set,
+            lists,
+            rtx: None,
+            quality: 0,
+            vsr: false,
+            hdr: None,
+            frames: 0,
+            mpv_lib: None,
+            holo_ffmpeg_lib: None,
+            size: (size.0.max(1), size.1.max(1)),
+            app_scales: true,
+            give_way: GiveWay::default(),
+            host: GlHost {},
+            wgpu: Some(wgpu),
+        };
+
+        let engine = HoloEngine::start(opts, move |note| match note {
+            Note::State { playing, buffering, pos_ms, dur_ms, w, h } => {
+                let mut g = shared_cb.lock().unwrap();
+                g.state.playing = playing;
+                g.state.buffering = buffering;
+                g.state.pos_ms = pos_ms;
+                g.state.dur_ms = dur_ms;
+                g.state.w = w as i32;
+                g.state.h = h as i32;
+            }
+            Note::Frame => {
+                let mut g = shared_cb.lock().unwrap();
+                g.frames_shown = g.frames_shown.saturating_add(1);
+            }
+            Note::Tracks(t) => {
+                let has_audio = t.iter().any(|x| x.kind == TrackKind::Audio);
+                let mut g = shared_cb.lock().unwrap();
+                g.state.sound = Some(has_audio);
+                g.tracks = t;
+                g.tracks_ready = true;
+            }
+            Note::Ended => {
+                let mut g = shared_cb.lock().unwrap();
+                g.state.ended = true;
+                g.state.playing = false;
+                g.state.buffering = false;
+            }
+            Note::Failed(msg) => {
+                log::warn!("video: holo-player failed: {msg}");
+                let mut g = shared_cb.lock().unwrap();
+                g.state.failed = Some(msg);
+                g.state.playing = false;
+                g.state.buffering = false;
+            }
+            Note::Said(msg) => {
+                log::info!("video: holo-player: {msg}");
+                let mut g = shared_cb.lock().unwrap();
+                g.state.note = msg.clone();
+                if msg.contains("wgpu zero-copy") || msg.contains("wgpu video ready") {
+                    g.backend_note = msg;
+                }
+            }
+            Note::Lowered(msg) => {
+                log::info!("video: holo-player lowered: {msg}");
+            }
+        });
+
+        Some(Video {
+            inner: Inner::Holo(HoloVideo {
+                engine,
+                shared,
+                audio_names: audio_names.to_vec(),
+            }),
+        })
+    }
+
+    /// Starts Apple's AVPlayer on `url` with request headers.
     pub fn open(url: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
         Self::open_with(url, headers, resume_ms, None)
     }
 
-    /// Starts playing a master playlist the app made (`master` is its text): it names the picture and the
-    /// separate sound together, and every address in it is complete.
+    /// Starts Apple's AVPlayer on a synthesized HLS master playlist.
     pub fn open_master(master: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
         Self::open_with("holo-master://stream/master.m3u8", headers, resume_ms, Some(master))
     }
@@ -80,161 +342,284 @@ impl Video {
         let m = CString::new(master.unwrap_or("").replace('\0', "")).ok()?;
         let u = CString::new(url.replace('\0', "")).ok()?;
         let hs = CString::new(crate::playback::header_lines(headers)).ok()?;
-        // Safety: called on the main thread with valid strings.
         let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) };
-        (!h.is_null()).then_some(Video { h, mpv: false, buf: Vec::new(), audio_names: Vec::new() })
+        (!h.is_null()).then_some(Video {
+            inner: Inner::Legacy(LegacyVideo {
+                h,
+                mpv: false,
+                buf: Vec::new(),
+                audio_names: Vec::new(),
+            }),
+        })
     }
 
-    /// True when this build holds the fallback player.
+    /// True when either `holo-player` or legacy `libmpv` fallback is linked into this build.
     pub fn fallback_built() -> bool {
-        unsafe { hm_available() != 0 }
+        Self::holo_built() || unsafe { hm_available() != 0 }
     }
 
-    /// Starts the fallback player (libmpv) on `url`, with the request headers and any separate sound files.
+    /// Starts the legacy libmpv fallback player on `url` (only when `HOLO_MPV_DIR` was linked).
     pub fn open_fallback(url: &str, headers: &[(String, String)], resume_ms: i64, audio: &[String]) -> Option<Video> {
         let u = CString::new(url.replace('\0', "")).ok()?;
         let hs = CString::new(crate::playback::header_lines(headers)).ok()?;
         let au = CString::new(audio.iter().map(|a| a.replace(['\n', '\r', '\0'], "")).collect::<Vec<_>>().join("\n")).ok()?;
-        // Safety: main thread, valid strings.
         let h = unsafe { hm_open(u.as_ptr(), hs.as_ptr(), resume_ms, au.as_ptr()) };
-        (!h.is_null()).then_some(Video { h, mpv: true, buf: Vec::new(), audio_names: Vec::new() })
+        (!h.is_null()).then_some(Video {
+            inner: Inner::Legacy(LegacyVideo {
+                h,
+                mpv: true,
+                buf: Vec::new(),
+                audio_names: Vec::new(),
+            }),
+        })
     }
 
-    /// The names of the separate sound lists, in the order they were given, for the sound rows.
     pub fn set_audio_names(&mut self, names: Vec<String>) {
-        self.audio_names = names;
-    }
-
-    /// Whether this is the fallback player.
-    pub fn is_fallback(&self) -> bool {
-        self.mpv
-    }
-
-    /// One line of numbers about the fallback player's work (dropped frames, decoder); None for Apple's.
-    pub fn stats(&self) -> Option<String> {
-        if !self.mpv {
-            return None;
+        match &mut self.inner {
+            Inner::Holo(h) => h.audio_names = names,
+            Inner::Legacy(l) => l.audio_names = names,
         }
-        let mut b = vec![0 as c_char; 512];
-        // Safety: the buffer is as long as said.
-        let got = unsafe { hm_stats(self.h, b.as_mut_ptr(), b.len()) };
-        (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
+    }
+
+    /// True when backed by `holo-player` (`wgpu` Metal zero-copy).
+    pub fn is_holo(&self) -> bool {
+        matches!(self.inner, Inner::Holo(_))
+    }
+
+    /// True when the engine renders ASS/SRT/VTT subtitles natively (either `holo-player` or legacy `libmpv`).
+    pub fn is_fallback(&self) -> bool {
+        match &self.inner {
+            Inner::Holo(_) => true,
+            Inner::Legacy(l) => l.mpv,
+        }
+    }
+
+    pub fn engine_name(&self) -> &'static str {
+        match &self.inner {
+            Inner::Holo(_) => "holo-player Metal zero-copy",
+            Inner::Legacy(l) if l.mpv => "fallback player (libmpv)",
+            Inner::Legacy(_) => "Apple's player",
+        }
+    }
+
+    pub fn stats(&self) -> Option<String> {
+        match &self.inner {
+            Inner::Holo(h) => {
+                let g = h.shared.lock().unwrap();
+                let info = if g.backend_note.is_empty() { "holo-player Metal" } else { g.backend_note.as_str() };
+                Some(format!("{info}, frames={}", g.frames_shown))
+            }
+            Inner::Legacy(l) => {
+                if !l.mpv {
+                    return None;
+                }
+                let mut b = vec![0 as c_char; 512];
+                let got = unsafe { hm_stats(l.h, b.as_mut_ptr(), b.len()) };
+                (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
+            }
+        }
     }
 
     fn raw_tracks(&self) -> Option<String> {
+        let Inner::Legacy(l) = &self.inner else { return None };
         let mut b = vec![0 as c_char; 64 * 1024];
-        // Safety: the buffer is as long as said.
-        let got = unsafe { hm_tracks_raw(self.h, b.as_mut_ptr(), b.len()) };
+        let got = unsafe { hm_tracks_raw(l.h, b.as_mut_ptr(), b.len()) };
         (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
     }
 
     pub fn play(&self, on: bool) {
-        unsafe { hv_play(self.h, on as c_int) }
+        match &self.inner {
+            Inner::Holo(h) => {
+                if on {
+                    unsafe { hv_audio_session(1) };
+                }
+                h.engine.send(Ctl::Pause(!on));
+            }
+            Inner::Legacy(l) => unsafe { hv_play(l.h, on as c_int) },
+        }
     }
 
     pub fn set_background(&self, bg: bool) {
-        unsafe { hv_set_background(self.h, bg as c_int) }
+        match &self.inner {
+            Inner::Holo(h) => h.engine.send(Ctl::Background(bg)),
+            Inner::Legacy(l) => unsafe { hv_set_background(l.h, bg as c_int) },
+        }
+    }
+
+    pub fn set_size(&self, w: u32, h: u32) {
+        if let Inner::Holo(hv) = &self.inner {
+            hv.engine.send(Ctl::Size(w.max(1), h.max(1)));
+        }
     }
 
     pub fn seek(&self, ms: i64) {
-        unsafe { hv_seek(self.h, ms) }
+        match &self.inner {
+            Inner::Holo(h) => h.engine.send(Ctl::Seek(ms.max(0))),
+            Inner::Legacy(l) => unsafe { hv_seek(l.h, ms) },
+        }
     }
 
     pub fn speed(&self, s: f32) {
-        unsafe { hv_speed(self.h, s) }
+        match &self.inner {
+            Inner::Holo(h) => h.engine.send(Ctl::Speed(s)),
+            Inner::Legacy(l) => unsafe { hv_speed(l.h, s) },
+        }
     }
 
     pub fn volume(&self, v: f32) {
-        unsafe { hv_volume(self.h, v) }
+        match &self.inner {
+            Inner::Holo(h) => h.engine.send(Ctl::Volume(v)),
+            Inner::Legacy(l) => unsafe { hv_volume(l.h, v) },
+        }
     }
 
     pub fn state(&self) -> State {
-        let mut o = std::mem::MaybeUninit::<HvState>::zeroed();
-        // Safety: the player fills the whole structure.
-        let o = unsafe {
-            hv_state(self.h, o.as_mut_ptr());
-            o.assume_init()
-        };
-        let err = unsafe { std::ffi::CStr::from_ptr(o.err.as_ptr()) }.to_string_lossy().into_owned();
-        State { playing: o.playing != 0, buffering: o.buffering != 0, pos_ms: o.pos_ms, dur_ms: o.dur_ms, w: o.w, h: o.h, ended: o.ended != 0, failed: (o.failed != 0).then(|| err.clone()), note: if o.failed == 0 { err } else { String::new() }, sound: match o.sound { 1 => Some(true), 2 => Some(false), _ => None } }
+        match &self.inner {
+            Inner::Holo(h) => h.shared.lock().unwrap().state.clone(),
+            Inner::Legacy(l) => {
+                let mut o = std::mem::MaybeUninit::<HvState>::zeroed();
+                let o = unsafe {
+                    hv_state(l.h, o.as_mut_ptr());
+                    o.assume_init()
+                };
+                let err = unsafe { std::ffi::CStr::from_ptr(o.err.as_ptr()) }.to_string_lossy().into_owned();
+                State {
+                    playing: o.playing != 0,
+                    buffering: o.buffering != 0,
+                    pos_ms: o.pos_ms,
+                    dur_ms: o.dur_ms,
+                    w: o.w,
+                    h: o.h,
+                    ended: o.ended != 0,
+                    failed: (o.failed != 0).then(|| err.clone()),
+                    note: if o.failed == 0 { err } else { String::new() },
+                    sound: match o.sound {
+                        1 => Some(true),
+                        2 => Some(false),
+                        _ => None,
+                    },
+                }
+            }
+        }
     }
 
-    /// The sound and subtitle tracks the stream or file holds, as the shared player reads them
-    /// (`on_file_tracks_json`); None until the player is ready.
     pub fn tracks_json(&self) -> Option<String> {
-        if self.mpv {
-            return self.raw_tracks().and_then(|r| crate::fallback::tracks_json(&r, &self.audio_names));
+        match &self.inner {
+            Inner::Holo(h) => {
+                let g = h.shared.lock().unwrap();
+                g.tracks_ready.then(|| holo_tracks_json(&g.tracks, &h.audio_names))
+            }
+            Inner::Legacy(l) => {
+                if l.mpv {
+                    return self.raw_tracks().and_then(|r| crate::fallback::tracks_json(&r, &l.audio_names));
+                }
+                let mut b = vec![0 as c_char; 16 * 1024];
+                let got = unsafe { hv_tracks(l.h, b.as_mut_ptr(), b.len()) };
+                (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
+            }
         }
-        let mut b = vec![0 as c_char; 16 * 1024];
-        // Safety: the buffer is as long as said.
-        let got = unsafe { hv_tracks(self.h, b.as_mut_ptr(), b.len()) };
-        (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
     }
 
-    /// Chooses a sound track (`subtitles` false) or a subtitle track by the number `tracks_json` gave; no id turns subtitles off.
     pub fn select_track(&self, subtitles: bool, id: Option<i64>) {
-        if self.mpv {
-            let mpv_id = id.and_then(|i| self.raw_tracks().and_then(|r| crate::fallback::mpv_track_id(&r, i))).unwrap_or(-1);
-            // Safety: a valid player.
-            unsafe { hm_set_track(self.h, subtitles as c_int, mpv_id as c_int) };
-            return;
+        match &self.inner {
+            Inner::Holo(h) => {
+                let kind = if subtitles { TrackKind::Sub } else { TrackKind::Audio };
+                let eng_id = id.and_then(|app_id| {
+                    let g = h.shared.lock().unwrap();
+                    holo_engine_track_id(&g.tracks, subtitles, app_id)
+                });
+                h.engine.send(Ctl::Track(kind, eng_id));
+            }
+            Inner::Legacy(l) => {
+                if l.mpv {
+                    let mpv_id = id.and_then(|i| self.raw_tracks().and_then(|r| crate::fallback::mpv_track_id(&r, i))).unwrap_or(-1);
+                    unsafe { hm_set_track(l.h, subtitles as c_int, mpv_id as c_int) };
+                    return;
+                }
+                unsafe { hv_select(l.h, subtitles as c_int, id.map_or(-1, |i| i as c_int)) }
+            }
         }
-        unsafe { hv_select(self.h, subtitles as c_int, id.map_or(-1, |i| i as c_int)) }
     }
 
-    /// Loads or removes an external subtitle file in the fallback player (libmpv + libass CoreText).
     pub fn set_ext_sub(&self, path: Option<&str>) {
-        if !self.mpv {
-            return;
-        }
-        match path.and_then(|p| CString::new(p.replace('\0', "")).ok()) {
-            Some(c) => unsafe { hm_set_ext_sub(self.h, c.as_ptr()) },
-            None => unsafe { hm_set_ext_sub(self.h, std::ptr::null()) },
+        match &self.inner {
+            Inner::Holo(h) => {
+                h.engine.send(Ctl::Subtitle(path.map(PathBuf::from)));
+            }
+            Inner::Legacy(l) => {
+                if !l.mpv {
+                    return;
+                }
+                match path.and_then(|p| CString::new(p.replace('\0', "")).ok()) {
+                    Some(c) => unsafe { hm_set_ext_sub(l.h, c.as_ptr()) },
+                    None => unsafe { hm_set_ext_sub(l.h, std::ptr::null()) },
+                }
+            }
         }
     }
 
-    /// The subtitle line on screen when it changed since the last call (`Some("")`: none now).
     pub fn cue(&self) -> Option<String> {
+        let Inner::Legacy(l) = &self.inner else { return None };
         let mut b = vec![0 as c_char; 4096];
-        // Safety: the buffer is as long as said.
-        let got = unsafe { hv_cue(self.h, b.as_mut_ptr(), b.len()) };
+        let got = unsafe { hv_cue(l.h, b.as_mut_ptr(), b.len()) };
         (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
     }
 
-    /// The newest picture, if there is one that was not taken yet.
-    pub fn frame(&mut self) -> Option<Frame> {
-        if self.buf.len() < MAX_FRAME {
-            self.buf.resize(MAX_FRAME, 0);
+    /// Takes the newest finished picture (zero-copy Metal `wgpu::Texture` for `holo-player`,
+    /// or CPU RGBA for `AVPlayer`).
+    pub fn take_output(&mut self) -> Option<VideoOutput> {
+        match &mut self.inner {
+            Inner::Holo(h) => {
+                let f = h.engine.take_frame()?;
+                if let Some(tex) = f.texture {
+                    Some(VideoOutput::Texture { w: f.w, h: f.h, tex })
+                } else if !f.rgba.is_empty() && f.w > 0 && f.h > 0 {
+                    Some(VideoOutput::Rgba(Frame { w: f.w, h: f.h, rgba: f.rgba }))
+                } else {
+                    None
+                }
+            }
+            Inner::Legacy(l) => {
+                if l.buf.len() < MAX_FRAME {
+                    l.buf.resize(MAX_FRAME, 0);
+                }
+                let (mut w, mut h) = (0, 0);
+                let got = unsafe { hv_frame(l.h, l.buf.as_mut_ptr(), l.buf.len(), &mut w, &mut h) };
+                (got != 0 && w > 0 && h > 0).then(|| {
+                    VideoOutput::Rgba(Frame {
+                        w: w as u32,
+                        h: h as u32,
+                        rgba: l.buf[..(w as usize * h as usize * 4)].to_vec(),
+                    })
+                })
+            }
         }
-        let (mut w, mut h) = (0, 0);
-        // Safety: the buffer is MAX_FRAME bytes and the player writes no more than `cap`.
-        let got = unsafe { hv_frame(self.h, self.buf.as_mut_ptr(), self.buf.len(), &mut w, &mut h) };
-        (got != 0 && w > 0 && h > 0).then(|| Frame { w: w as u32, h: h as u32, rgba: self.buf[..(w as usize * h as usize * 4)].to_vec() })
-    }
-}
-
-impl Drop for Video {
-    fn drop(&mut self) {
-        unsafe { hv_close(self.h) }
     }
 }
 
 /// Shows the subtitle line with its bottom edge `bottom` points from the top of the screen (empty takes it away).
 pub fn caption(text: &str, bottom: f64, width: f64) {
     if let Ok(t) = CString::new(text.replace('\0', "")) {
-        // Safety: main thread, valid string.
         unsafe { hv_caption(t.as_ptr(), bottom, width) }
     }
 }
 
 impl crate::playback::Engine for Video {
-    fn snapshot(&self) -> State { self.state() }
+    fn snapshot(&self) -> State {
+        self.state()
+    }
 }
 
 impl crate::playback::PlayerOps for Video {
-    fn play(&mut self, play: bool) { Video::play(self, play); }
-    fn seek(&mut self, ms: i64) { Video::seek(self, ms); }
-    fn set_background(&mut self, bg: bool) { Video::set_background(self, bg); }
+    fn play(&mut self, play: bool) {
+        Video::play(self, play);
+    }
+    fn seek(&mut self, ms: i64) {
+        Video::seek(self, ms);
+    }
+    fn set_background(&mut self, bg: bool) {
+        Video::set_background(self, bg);
+    }
 }
 
 pub fn register_interruptions(cb: extern "C" fn(c_int, c_int)) {

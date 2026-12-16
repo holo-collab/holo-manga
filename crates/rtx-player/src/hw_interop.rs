@@ -24,7 +24,7 @@ pub struct ImportedYuv {
 }
 
 pub fn is_supported(device: &wgpu::Device) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.is_some()
     }
@@ -33,14 +33,14 @@ pub fn is_supported(device: &wgpu::Device) -> bool {
         device.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
             && unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
     {
         let _ = device;
         false
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
     use objc2::msg_send;
     use objc2::rc::Retained;
@@ -92,6 +92,9 @@ pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Im
                 desc.setMipmapLevelCount(1);
             }
             desc.setUsage(MTLTextureUsage::ShaderRead);
+            #[cfg(target_os = "ios")]
+            let storage = MTLStorageMode::Shared;
+            #[cfg(target_os = "macos")]
             let storage = if mtl_dev.hasUnifiedMemory() {
                 MTLStorageMode::Shared
             } else {
@@ -161,7 +164,7 @@ pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Im
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn import_iosurface(_device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
     Err((hw_frame, "IOSurface->Metal interop is macOS-only".into()))
 }

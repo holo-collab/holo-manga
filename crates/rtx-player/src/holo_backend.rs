@@ -3,23 +3,32 @@
 
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
-use crate::engine::{
-    Ctl, GlContext, In, LookCtl, Note, Options, OutputStage, Shared, TrackInfo, TrackKind, VideoDisplay, init_rtx_and_gl, letterbox,
-    screen_pace, wait_until,
-};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+use crate::engine::{GlContext, OutputStage, VideoDisplay, init_rtx_and_gl, letterbox, screen_pace, wait_until};
+use crate::engine::{Ctl, In, LookCtl, Note, Options, Shared, TrackInfo, TrackKind};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+use crate::ff::FfD3D11Blitter;
 use crate::ff::{
-    BufferPool, FfAbortHandle, FfAttachment, FfD3D11Blitter, FfEvent, FfHwFrame, FfInfo, FfLibrary, FfStream, FfTrack, HOLO_FF_TRACK_AUDIO,
+    BufferPool, FfAbortHandle, FfAttachment, FfEvent, FfHwFrame, FfInfo, FfLibrary, FfStream, FfTrack, HOLO_FF_TRACK_AUDIO,
     HOLO_FF_TRACK_SUB,
 };
 use crate::libass_win::BitmapSubCue;
-use crate::wasapi::{AudioClock, AudioOutput};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+use crate::wasapi::AudioOutput;
+use crate::wasapi::AudioClock;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use crate::wgl_dx::{WglDxInterop, WglDxProcs};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use glow::HasContext;
 use holo_av1::{Av1Decoder, Av1Frame};
 use holo_media::ass::SubtitleDoc;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use holo_media::ass_render::AssCompositor;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use holo_video_gl::anime4k::{Anime4k, Source};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use holo_video_gl::smooth::Smooth;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use holo_video_gl::video_pass::VideoPass;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -241,6 +250,7 @@ impl DecodedVideo {
         }
     }
 
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub fn upload_yuv_to(&self, pass: &mut VideoPass, gl: &glow::Context) -> bool {
         match self {
             DecodedVideo::Yuv {
@@ -527,6 +537,7 @@ impl SubStore {
     }
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 struct ScratchTex {
     tex: glow::Texture,
     fbo: glow::Framebuffer,
@@ -534,6 +545,7 @@ struct ScratchTex {
     h: u32,
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 impl ScratchTex {
     unsafe fn ensure<'a>(slot: &'a mut Option<Self>, gl: &glow::Context, w: u32, h: u32) -> Result<&'a Self, String> {
         let needs = slot.as_ref().is_none_or(|s| s.w != w || s.h != h);
@@ -639,6 +651,7 @@ pub(crate) fn build_track_list(
     out
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub(crate) fn run(
     mut opts: Options,
     _tx: Sender<In>,
@@ -842,6 +855,7 @@ pub(crate) fn run(
                             needs_redraw = true;
                         }
                     }
+                    Ctl::Background(_) => {}
                     Ctl::GiveWay(w) => {
                         if opts.give_way != w {
                             opts.give_way = w;
@@ -2203,7 +2217,7 @@ fn push_decoded_frame(
     pipe.cv.notify_all();
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use holo_video_gl::video_pass::VideoPass;

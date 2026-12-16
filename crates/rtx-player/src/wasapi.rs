@@ -473,7 +473,7 @@ impl AudioClock {
         self.state.lock().unwrap().fill_pcm(out, hw_padding_frames);
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "ios"))]
     fn flush_counter(&self) -> u64 {
         self.flush_gen.load(Ordering::Acquire)
     }
@@ -507,7 +507,7 @@ impl AudioOutput {
                 .spawn(move || linux_audio::run_pulse(clock_c, stop_c))
                 .ok()
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let thread = {
             let clock_c = clock.clone();
             let stop_c = stop.clone();
@@ -516,7 +516,7 @@ impl AudioOutput {
                 .spawn(move || macos_audio::run_coreaudio(clock_c, stop_c))
                 .ok()
         };
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "ios")))]
         let thread = None;
         Self { clock, stop, thread }
     }
@@ -1027,7 +1027,7 @@ mod linux_audio {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod macos_audio {
     use super::{AudioClock, CHANNELS, SAMPLE_RATE};
     use std::ffi::c_void;

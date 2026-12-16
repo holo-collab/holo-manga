@@ -306,9 +306,9 @@ mod ffi {
 
     #[cfg(target_os = "windows")]
     const DEFAULT_FONT_FAMILY: &str = "Segoe UI";
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const DEFAULT_FONT_FAMILY: &str = "Helvetica Neue";
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
     const DEFAULT_FONT_FAMILY: &str = "sans-serif";
 
     #[derive(Clone, Copy)]

@@ -134,6 +134,18 @@ void hv_play(void *h, int play) {
     }
 }
 
+void hv_audio_session(int active) {
+    @autoreleasepool {
+        NSError *err = nil;
+        if (active) {
+            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&err];
+            [[AVAudioSession sharedInstance] setActive:YES error:&err];
+        } else {
+            [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&err];
+        }
+    }
+}
+
 void hv_set_background(void *h, int bg) {
     if (!h) return;
     if (hm_is(h)) return hm_set_background(h, bg);

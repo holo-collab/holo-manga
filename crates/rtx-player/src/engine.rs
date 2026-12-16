@@ -5,9 +5,12 @@
 //! frame on the card, and RTX Video Frame Generation can add frames between.
 
 use crate::cuda::{Cuda, DevPtr, Resource};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use crate::mpv::{Event, Kind, Mpv, Value};
 use crate::vfx::{Effect, NVCV_CHUNKY, NVCV_RGBA, NVCV_U8, NvCVImage, Vfx};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use glow::HasContext;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -171,6 +174,8 @@ pub enum Ctl {
     Look(LookCtl),
     /// The person changed what gives way when the card is out of time.
     GiveWay(GiveWay),
+    /// Mobile lifecycle: suspend all GPU submissions while the app is in the background.
+    Background(bool),
     Stop,
 }
 
@@ -248,8 +253,16 @@ impl Engine {
                         return;
                     }
                 }
-                if let Err(e) = run(opts, tx2, rx, shared2, &note) {
-                    note(Note::Failed(e));
+                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+                {
+                    if let Err(e) = run(opts, tx2, rx, shared2, &note) {
+                        note(Note::Failed(e));
+                    }
+                }
+                #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+                {
+                    let _ = (tx2, rx, shared2, opts);
+                    note(Note::Failed("holo-player wgpu backend could not start (FFmpeg or wgpu host unavailable)".into()));
                 }
             })
             .ok();
@@ -589,6 +602,7 @@ pub(crate) fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>
     Ok((display, (ctx, surface)))
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
     use glutin::prelude::GlDisplay as _;
     let d = unsafe { &*(ctx as *const VideoDisplay) };
@@ -596,6 +610,7 @@ unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_v
 }
 
 /// A texture with a framebuffer around it.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub(crate) struct Target {
     pub(crate) tex: glow::Texture,
     pub(crate) fbo: glow::Framebuffer,
@@ -605,6 +620,7 @@ pub(crate) struct Target {
     pub(crate) shared: Option<Resource>,
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub(crate) fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) -> Result<Target, String> {
     unsafe {
         let tex = gl.create_texture()?;
@@ -628,6 +644,7 @@ pub(crate) fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) ->
     }
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub(crate) fn drop_target(gl: &glow::Context, cuda: Option<&Cuda>, t: Target) {
     if let (Some(c), Some(r)) = (cuda, t.shared) {
         c.unregister(r);
@@ -656,6 +673,7 @@ pub(crate) fn init_rtx_only(libs: Option<&std::path::Path>, note: &dyn Fn(Note))
     })
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub(crate) fn init_rtx_and_gl(host: &GlHost, libs: Option<&std::path::Path>, note: &dyn Fn(Note)) -> Result<(Box<VideoDisplay>, GlContext, glow::Context, Option<Rtx>), String> {
     let rtx = libs.and_then(|libs| match Vfx::open(libs).and_then(|v| Ok(Rtx { cuda: Cuda::new()?, vfx: Arc::new(v) })) {
         Ok(r) => Some(r),
@@ -894,6 +912,7 @@ impl Stats {
 
 pub(crate) struct OutputStage {
     pub(crate) rtx: Option<Rtx>,
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub(crate) target: Option<Target>,
     pub(crate) up: Option<Upscaler>,
     pub(crate) frames: Option<FrameGen>,
@@ -913,6 +932,7 @@ impl OutputStage {
     pub(crate) fn new(rtx: Option<Rtx>, live_frames: u32) -> Self {
         Self {
             rtx,
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             target: None,
             up: None,
             frames: None,
@@ -929,6 +949,7 @@ impl OutputStage {
         }
     }
 
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub(crate) fn target_info(&self) -> Option<(glow::Framebuffer, u32, u32)> {
         self.target.as_ref().map(|t| (t.fbo, t.w, t.h))
     }
@@ -1103,6 +1124,7 @@ impl OutputStage {
         Ok(true)
     }
 
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub(crate) fn fit(
         &mut self,
         gl: &glow::Context,
@@ -1209,7 +1231,10 @@ impl OutputStage {
         let secs = since.elapsed().as_secs_f64();
         let per = |d: Duration| if st.draws > 0 { d.as_secs_f64() * 1000.0 / st.draws as f64 } else { 0.0 };
         if st.draws > 0 {
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             let out = self.up.as_ref().map(|u| (u.w, u.h)).or(self.target.as_ref().map(|t| (t.w, t.h))).unwrap_or((0, 0));
+            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+            let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((0, 0));
             note(Note::Said(format!(
                 "stats {secs:.1}s: draws {:.1}/s ({:.1}/s new), pictures shown {:.1}/s; ms per draw: copy {:.2} frames {:.2} upscale {:.2} hdr {:.2} download {:.2} pace-wait {:.2} total {:.2} (worst {:.1}); late slots {}; {}x per frame; output {}x{}{}",
                 st.draws as f64 / secs,
@@ -1256,6 +1281,7 @@ impl OutputStage {
 
     /// Consumes the frame already drawn into `self.target`, applying RTX FrameGen / VSR / HDR
     /// (or direct `glReadPixels`) and publishing `Note::Frame`.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn process_target(
         &mut self,
@@ -1397,6 +1423,7 @@ impl OutputStage {
         Ok(())
     }
 
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     fn publish_fbo(&self, gl: &glow::Context, shared: &Shared, fbo: glow::Framebuffer, w: u32, h: u32, note: &dyn Fn(Note)) {
         let mut buf = Self::buffer(shared, w, h);
         unsafe {
@@ -1427,6 +1454,7 @@ impl OutputStage {
         note(Note::Frame);
     }
 
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub(crate) fn release(&mut self, gl: &glow::Context) {
         let cuda = self.rtx.as_ref().map(|r| &r.cuda);
         if let Some(t) = self.target.take() {
@@ -1450,6 +1478,7 @@ impl OutputStage {
     }
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 struct Player<'a> {
     /// The picture's size or stages changed: draw the current frame again (a paused video would stay black).
     redraw: bool,
@@ -1485,6 +1514,7 @@ struct Player<'a> {
     ended: bool,
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, note: &dyn Fn(Note)) -> Result<(), String> {
     let (display, _ctx, gl, rtx) = init_rtx_and_gl(&opts.host, opts.rtx.as_deref(), note)?;
     let mut mpv = Mpv::new(opts.mpv_lib.as_deref())?;
@@ -1604,6 +1634,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
     result
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 impl Player<'_> {
     fn serve(&mut self, rx: &Receiver<In>) -> Result<(), String> {
         while let Ok(msg) = rx.recv() {
@@ -1655,6 +1686,7 @@ impl Player<'_> {
                 // Redraw at the new size even while paused.
                 self.render()
             }
+            Ctl::Background(_) => Ok(()),
             Ctl::GiveWay(w) => {
                 if self.opts.give_way != w {
                     self.opts.give_way = w;

@@ -818,25 +818,43 @@ impl App {
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        let has_ext_ass = self
-            .state
-            .player
-            .as_ref()
-            .and_then(|p| p.sub_text.as_deref())
-            .is_some_and(crate::fallback::is_ass_subtitle);
-        let first_fallback = !self.no_fallback
-            && crate::video::Video::fallback_built()
-            && (self.force_fallback || has_ext_ass || crate::fallback::needs_fallback_from_start(url));
-        let opened = if first_fallback {
-            log::info!("video: the fallback player starts it ({})", if has_ext_ass { "external ASS subtitle" } else { "a container Apple's player can't open" });
-            crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio).map(|mut v| {
-                v.set_audio_names(self.play_audio_names.clone());
-                v
-            })
+        let wgpu_host = self.gfx.as_ref().map(|g| {
+            (
+                holo_rtx_player::engine::WgpuHost {
+                    device: g.gl.device.clone(),
+                    queue: g.gl.queue.clone(),
+                    backend: wgpu::Backend::Metal,
+                },
+                (g.config.width, g.config.height),
+            )
+        });
+        let opened = if !self.no_fallback
+            && crate::video::Video::holo_built()
+            && let Some((wgpu, size)) = wgpu_host
+        {
+            log::info!("video: starting holo-player (wgpu Metal zero-copy)");
+            crate::video::Video::open_holo(wgpu, url, headers, resume_ms, &self.play_audio, &self.play_audio_names, size)
         } else {
-            match master {
-                Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
-                None => crate::video::Video::open(url, headers, resume_ms),
+            let has_ext_ass = self
+                .state
+                .player
+                .as_ref()
+                .and_then(|p| p.sub_text.as_deref())
+                .is_some_and(crate::fallback::is_ass_subtitle);
+            let first_fallback = !self.no_fallback
+                && crate::video::Video::fallback_built()
+                && (self.force_fallback || has_ext_ass || crate::fallback::needs_fallback_from_start(url));
+            if first_fallback {
+                log::info!("video: the fallback player starts it ({})", if has_ext_ass { "external ASS subtitle" } else { "a container Apple's player can't open" });
+                crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio).map(|mut v| {
+                    v.set_audio_names(self.play_audio_names.clone());
+                    v
+                })
+            } else {
+                match master {
+                    Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
+                    None => crate::video::Video::open(url, headers, resume_ms),
+                }
             }
         };
         self.play_open = Some((url.to_string(), headers.to_vec()));
@@ -983,7 +1001,7 @@ impl App {
                     let path = std::env::temp_dir().join(format!("holo-ext-sub-{sub_gen}.{ext}"));
                     match std::fs::write(&path, text.as_bytes()) {
                         Ok(()) => {
-                            log::info!("video: external subtitle handed to libmpv ({} bytes, .{ext})", text.len());
+                            log::info!("video: external subtitle handed to {} ({} bytes, .{ext})", v.engine_name(), text.len());
                             v.set_ext_sub(path.to_str());
                         }
                         Err(e) => log::warn!("video: failed to write external subtitle: {e}"),
@@ -1070,12 +1088,21 @@ impl App {
                 _ => None,
             });
         }
-        if let (Some(f), Some(g)) = (v.frame(), self.gfx.as_mut()) {
-            g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+        if let (Some(out), Some(g)) = (v.take_output(), self.gfx.as_mut()) {
+            let (fw, fh) = match out {
+                crate::video::VideoOutput::Texture { w, h, tex } => {
+                    g.pages.video_texture(&g.gl, draw_ui::VIDEO_FRAME, w, h, tex);
+                    (w, h)
+                }
+                crate::video::VideoOutput::Rgba(f) => {
+                    g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+                    (f.w, f.h)
+                }
+            };
             self.dirty = true;
             if !self.video_said.first_picture {
                 self.video_said.first_picture = true;
-                log::info!("video: first picture {}x{} after {} ms ({})", f.w, f.h, now.saturating_sub(self.video_said.opened_ms), if v.is_fallback() { "fallback player" } else { "Apple's player" });
+                log::info!("video: first picture {}x{} after {} ms ({})", fw, fh, now.saturating_sub(self.video_said.opened_ms), v.engine_name());
             }
         }
     }
