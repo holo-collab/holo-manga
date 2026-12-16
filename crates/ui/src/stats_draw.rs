@@ -232,19 +232,19 @@ pub(crate) fn draw_statistics(
         }
         draw_card(batch, pal, d, *card);
         let (lbl, ref val, ref note, val_col) = hero_data[i];
-        let pad = 12.0 * d;
+        let pad = 18.0 * d;
         let tw = (card.w - 2.0 * pad).max(16.0 * d);
-        r.text(gl, batch, lbl, card.x + pad, label_baseline(card.y + 8.0 * d, 16.0 * d, 11.5 * d), 11.5 * d, tw, sub, Weight::Medium);
-        r.text(gl, batch, val, card.x + pad, label_baseline(card.y + 26.0 * d, 28.0 * d, 21.0 * d), 21.0 * d, tw, val_col, Weight::Bold);
-        r.text(gl, batch, note, card.x + pad, label_baseline(card.y + 56.0 * d, 16.0 * d, 11.0 * d), 11.0 * d, tw, sub, Weight::Regular);
+        r.text(gl, batch, lbl, card.x + pad, label_baseline(card.y + 14.0 * d, 18.0 * d, 12.0 * d), 12.0 * d, tw, sub, Weight::Medium);
+        r.text(gl, batch, val, card.x + pad, label_baseline(card.y + 36.0 * d, 28.0 * d, 22.0 * d), 22.0 * d, tw, val_col, Weight::Bold);
+        r.text(gl, batch, note, card.x + pad, label_baseline(card.y + 68.0 * d, 16.0 * d, 11.5 * d), 11.5 * d, tw, sub, Weight::Regular);
     }
 
     // 4. Daily Activity Stacked Bar Chart Card
     if visible(lay.daily_card, hb, st.height) {
         let c = lay.daily_card;
         draw_card(batch, pal, d, c);
-        let pad = 14.0 * d;
-        r.text(gl, batch, st.tr("Daily activity"), c.x + pad, label_baseline(c.y + 12.0 * d, 24.0 * d, 15.0 * d), 15.0 * d, c.w - 150.0 * d, ink, Weight::Bold);
+        let pad = 16.0 * d;
+        r.text(gl, batch, st.tr("Daily activity"), c.x + pad, label_baseline(c.y + 16.0 * d, 24.0 * d, 15.0 * d), 15.0 * d, c.w - 160.0 * d, ink, Weight::Bold);
 
         let dm_items = [
             (DailyMetric::Time, lay.daily_metric_pills[0].1, st.tr("Time")),
@@ -276,7 +276,7 @@ pub(crate) fn draw_statistics(
                 .unwrap_or_else(|| "—".into());
             interpolate(st.tr("Avg {avg} · Best {best}"), &[("avg", &avg), ("best", &best)])
         };
-        r.text(gl, batch, &subline, c.x + pad, label_baseline(c.y + 38.0 * d, 18.0 * d, 11.5 * d), 11.5 * d, c.w - 2.0 * pad, sub, Weight::Regular);
+        r.text(gl, batch, &subline, c.x + pad, label_baseline(c.y + 44.0 * d, 18.0 * d, 11.5 * d), 11.5 * d, c.w - 2.0 * pad, sub, Weight::Regular);
 
         let plot = lay.daily_plot;
         let max_val = snap
@@ -340,7 +340,7 @@ pub(crate) fn draw_statistics(
         }
 
         // Bottom legend dots (Manga / Anime)
-        let ly = c.y + c.h - 18.0 * d;
+        let ly = c.y + c.h - 28.0 * d;
         batch.rect(Rect::new(c.x + pad, ly + 3.0 * d, 8.0 * d, 8.0 * d), acc, 4.0 * d);
         r.text(gl, batch, st.tr("Manga"), c.x + pad + 12.0 * d, label_baseline(ly, 14.0 * d, 10.5 * d), 10.5 * d, 64.0 * d, sub, Weight::Regular);
         batch.rect(Rect::new(c.x + pad + 68.0 * d, ly + 3.0 * d, 8.0 * d, 8.0 * d), ani, 4.0 * d);
@@ -351,8 +351,8 @@ pub(crate) fn draw_statistics(
     if visible(lay.heatmap_card, hb, st.height) {
         let c = lay.heatmap_card;
         draw_card(batch, pal, d, c);
-        let pad = 14.0 * d;
-        r.text(gl, batch, st.tr("Activity heatmap"), c.x + pad, label_baseline(c.y + 12.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, c.w * 0.55, ink, Weight::Bold);
+        let pad = 16.0 * d;
+        r.text(gl, batch, st.tr("Activity heatmap"), c.x + pad, label_baseline(c.y + 16.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, c.w * 0.55, ink, Weight::Bold);
 
         let hm_note = if let Some(cell) = st.stats_ui.selected_heatmap.and_then(|i| snap.heatmap.get(i)) {
             let (y, m, day) = civil_from_day_id(cell.day_id);
@@ -367,7 +367,7 @@ pub(crate) fn draw_statistics(
         } else {
             st.tr("Last 18 weeks").to_string()
         };
-        draw_text_right(gl, r, batch, &hm_note, c.x + c.w - pad, label_baseline(c.y + 13.0 * d, 20.0 * d, 11.5 * d), 11.5 * d, c.w * 0.55, sub, Weight::Regular);
+        draw_text_right(gl, r, batch, &hm_note, c.x + c.w - pad, label_baseline(c.y + 17.0 * d, 20.0 * d, 11.5 * d), 11.5 * d, c.w * 0.55, sub, Weight::Regular);
 
         let levels = [
             trk,
@@ -389,7 +389,7 @@ pub(crate) fn draw_statistics(
         }
 
         // Bottom Less ... More legend
-        let ly = c.y + c.h - 20.0 * d;
+        let ly = c.y + c.h - 26.0 * d;
         let sq = 10.0 * d;
         let right = c.x + c.w - pad;
         draw_text_right(gl, r, batch, st.tr("More"), right, label_baseline(ly, 14.0 * d, 10.0 * d), 10.0 * d, 40.0 * d, sub, Weight::Regular);
@@ -405,12 +405,12 @@ pub(crate) fn draw_statistics(
     if visible(lay.titles_card, hb, st.height) {
         let c = lay.titles_card;
         draw_card(batch, pal, d, c);
-        let pad = 14.0 * d;
+        let pad = 16.0 * d;
         let heading = match filter.sort {
             StatsSort::Time => st.tr("Most time spent"),
             StatsSort::Count => st.tr("Most completed"),
         };
-        r.text(gl, batch, heading, c.x + pad, label_baseline(c.y + 12.0 * d, 24.0 * d, 15.0 * d), 15.0 * d, c.w - 190.0 * d, ink, Weight::Bold);
+        r.text(gl, batch, heading, c.x + pad, label_baseline(c.y + 16.0 * d, 24.0 * d, 15.0 * d), 15.0 * d, c.w - 200.0 * d, ink, Weight::Bold);
 
         let sort_items = [
             (StatsSort::Time, lay.titles_sort_pills[0].1, st.tr("Time")),
@@ -454,8 +454,8 @@ pub(crate) fn draw_statistics(
     if visible(lay.library_card, hb, st.height) {
         let c = lay.library_card;
         draw_card(batch, pal, d, c);
-        let pad = 14.0 * d;
-        r.text(gl, batch, st.tr("Library & tracking"), c.x + pad, label_baseline(c.y + 12.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, c.w - 2.0 * pad, ink, Weight::Bold);
+        let pad = 16.0 * d;
+        r.text(gl, batch, st.tr("Library & tracking"), c.x + pad, label_baseline(c.y + 16.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, c.w - 2.0 * pad, ink, Weight::Bold);
         let lib = &snap.library;
         let mean_str = match lib.mean_score {
             Some(sc) => format!("{sc:.1} / 10"),
@@ -478,8 +478,8 @@ pub(crate) fn draw_statistics(
         ];
         let cols = 3usize;
         let cell_w = (c.w - 2.0 * pad) / cols as f32;
-        let cell_h = 48.0 * d;
-        let gy = c.y + 42.0 * d;
+        let cell_h = 52.0 * d;
+        let gy = c.y + 48.0 * d;
         for (i, (lbl, val)) in cells.iter().enumerate() {
             let cx = c.x + pad + (i % cols) as f32 * cell_w;
             let cy = gy + (i / cols) as f32 * cell_h;
@@ -545,8 +545,8 @@ pub(crate) fn draw_statistics(
     if visible(lay.habits_card, hb, st.height) {
         let c = lay.habits_card;
         draw_card(batch, pal, d, c);
-        let pad = 14.0 * d;
-        r.text(gl, batch, st.tr("Habits & pace"), c.x + pad, label_baseline(c.y + 12.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, c.w * 0.5, ink, Weight::Bold);
+        let pad = 16.0 * d;
+        r.text(gl, batch, st.tr("Habits & pace"), c.x + pad, label_baseline(c.y + 16.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, c.w * 0.5, ink, Weight::Bold);
 
         let pace = match (snap.avg_pages_per_min, snap.avg_min_per_chapter) {
             (Some(ppm), Some(mpc)) => format!("{ppm:.1} pg/m · {mpc:.1} m/ch"),
@@ -555,7 +555,7 @@ pub(crate) fn draw_statistics(
             (None, None) => String::new(),
         };
         if !pace.is_empty() {
-            draw_text_right(gl, r, batch, &pace, c.x + c.w - pad, label_baseline(c.y + 13.0 * d, 20.0 * d, 11.5 * d), 11.5 * d, c.w * 0.55, acc, Weight::Bold);
+            draw_text_right(gl, r, batch, &pace, c.x + c.w - pad, label_baseline(c.y + 17.0 * d, 20.0 * d, 11.5 * d), 11.5 * d, c.w * 0.55, acc, Weight::Bold);
         }
 
         // Time of day (24h)
@@ -570,7 +570,7 @@ pub(crate) fn draw_statistics(
             Some(p) => interpolate(st.tr("Time of day · Peak {hour}"), &[("hour", &p)]),
             None => st.tr("Time of day").to_string(),
         };
-        r.text(gl, batch, &h_label, c.x + pad, label_baseline(c.y + 38.0 * d, 16.0 * d, 11.5 * d), 11.5 * d, c.w - 2.0 * pad, sub, Weight::Medium);
+        r.text(gl, batch, &h_label, c.x + pad, label_baseline(c.y + 44.0 * d, 16.0 * d, 11.5 * d), 11.5 * d, c.w - 2.0 * pad, sub, Weight::Medium);
 
         let hp = lay.hourly_plot;
         let h_max = snap.hourly_s.iter().copied().max().unwrap_or(0).max(1) as f32;
@@ -599,7 +599,7 @@ pub(crate) fn draw_statistics(
             Some(p) => interpolate(st.tr("Day of week · Most on {day}"), &[("day", p)]),
             None => st.tr("Day of week").to_string(),
         };
-        r.text(gl, batch, &d_label, c.x + pad, label_baseline(c.y + 130.0 * d, 16.0 * d, 11.5 * d), 11.5 * d, c.w - 2.0 * pad, sub, Weight::Medium);
+        r.text(gl, batch, &d_label, c.x + pad, label_baseline(c.y + 140.0 * d, 16.0 * d, 11.5 * d), 11.5 * d, c.w - 2.0 * pad, sub, Weight::Medium);
 
         let dp = lay.dow_plot;
         let d_max = snap.dow_s.iter().copied().max().unwrap_or(0).max(1) as f32;
@@ -709,17 +709,17 @@ fn draw_breakdown_card(
     bar_col: Rgba,
 ) {
     let d = st.density;
-    let pad = 14.0 * d;
+    let pad = 16.0 * d;
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
     let acc = accent_col(pal);
     draw_card(batch, pal, d, card);
-    r.text(gl, batch, title, card.x + pad, label_baseline(card.y + 12.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, card.w - 92.0 * d, ink, Weight::Bold);
+    r.text(gl, batch, title, card.x + pad, label_baseline(card.y + 16.0 * d, 22.0 * d, 15.0 * d), 15.0 * d, card.w - 96.0 * d, ink, Weight::Bold);
     if let Some(sa) = see_all {
         draw_text_right(gl, r, batch, st.tr("See all"), sa.x + sa.w, label_baseline(sa.y, sa.h, 12.0 * d), 12.0 * d, sa.w, acc, Weight::Bold);
     }
     if rows.is_empty() {
-        r.text(gl, batch, st.tr("No data yet"), card.x + pad, label_baseline(card.y + 44.0 * d, 20.0 * d, 12.5 * d), 12.5 * d, card.w - 2.0 * pad, sub, Weight::Regular);
+        r.text(gl, batch, st.tr("No data yet"), card.x + pad, label_baseline(card.y + 50.0 * d, 20.0 * d, 12.5 * d), 12.5 * d, card.w - 2.0 * pad, sub, Weight::Regular);
         return;
     }
     let max_v = data
@@ -787,7 +787,7 @@ fn draw_devices_card(
     active_dev: Option<i64>,
 ) {
     let d = st.density;
-    let pad = 14.0 * d;
+    let pad = 16.0 * d;
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
     let acc = accent_col(pal);
@@ -800,7 +800,7 @@ fn draw_devices_card(
         batch,
         st.tr("By device"),
         card.x + pad,
-        label_baseline(card.y + 12.0 * d, 22.0 * d, 15.0 * d),
+        label_baseline(card.y + 16.0 * d, 22.0 * d, 15.0 * d),
         15.0 * d,
         card.w * 0.55,
         ink,
@@ -818,7 +818,7 @@ fn draw_devices_card(
             batch,
             hint,
             card.x + card.w - pad,
-            label_baseline(card.y + 13.0 * d, 20.0 * d, 11.5 * d),
+            label_baseline(card.y + 17.0 * d, 20.0 * d, 11.5 * d),
             11.5 * d,
             card.w * 0.45,
             if active_dev.is_some() { acc } else { sub },

@@ -474,12 +474,12 @@ impl AppState {
             }
             h
         };
-        y += seg_h + 10.0 * d;
+        y += seg_h + 12.0 * d;
 
-        // 2. Range pills (7D | 30D | Year | All)
-        let pill_h = 30.0 * d;
+        // 2. Range pills (7D | 30D | Year | All) — aligned flush with the media switcher width
+        let pill_h = 32.0 * d;
         let pill_gap = 8.0 * d;
-        let pill_w = ((avail_w.min(360.0 * d) - 3.0 * pill_gap) / 4.0).max(56.0 * d);
+        let pill_w = ((seg_w - 3.0 * pill_gap) / 4.0).max(56.0 * d);
         let ranges = [StatsRange::Days7, StatsRange::Days30, StatsRange::Year, StatsRange::AllTime];
         for (i, r) in ranges.iter().enumerate() {
             layout.range_pills[i] = (
@@ -487,12 +487,12 @@ impl AppState {
                 Rect::new(left + i as f32 * (pill_w + pill_gap), y - scroll, pill_w, pill_h),
             );
         }
-        y += pill_h + if self.stats_ui.snapshot.devices.len() > 1 { 8.0 * d } else { 14.0 * d };
+        y += pill_h + if self.stats_ui.snapshot.devices.len() > 1 { 10.0 * d } else { 16.0 * d };
 
         // 2b. Per-device filter pills (shown automatically when synced across 2+ devices)
         if self.stats_ui.snapshot.devices.len() > 1 {
-            let dp_h = 28.0 * d;
-            let dp_gap = 6.0 * d;
+            let dp_h = 30.0 * d;
+            let dp_gap = 8.0 * d;
             let mut cx = left;
             let mut cy = y;
             let all_lbl = self.tr("All devices");
@@ -502,7 +502,7 @@ impl AppState {
                 items.push((Some(dev.dev_id), dev.name.chars().count()));
             }
             for (opt_id, char_len) in items {
-                let w = ((char_len as f32 * 7.2 + 24.0).clamp(64.0, 152.0) * d).min(avail_w);
+                let w = ((char_len as f32 * 7.4 + 30.0).clamp(72.0, 160.0) * d).min(avail_w);
                 if cx > left && cx + w > left + avail_w {
                     cx = left;
                     cy += dp_h + dp_gap;
@@ -510,11 +510,11 @@ impl AppState {
                 layout.device_pills.push((opt_id, Rect::new(cx, cy - scroll, w, dp_h)));
                 cx += w + dp_gap;
             }
-            y = cy + dp_h + 14.0 * d;
+            y = cy + dp_h + 16.0 * d;
         }
 
         // 3. Four Overview Hero Cards (4-across on wide, 2x2 on narrow)
-        let hero_h = 78.0 * d;
+        let hero_h = 96.0 * d;
         if two_col {
             let cw = (avail_w - 3.0 * gap) / 4.0;
             for i in 0..4 {
@@ -536,23 +536,23 @@ impl AppState {
             y += 2.0 * hero_h + 2.0 * gap;
         }
 
-        // Helper heights
-        let daily_h = 216.0 * d;
-        let heatmap_h = 166.0 * d;
+        // Helper heights (generous inner margins so text & bars clear Modern's rounded card corners)
+        let daily_h = 236.0 * d;
+        let heatmap_h = 180.0 * d;
         let title_cnt = self.stats_ui.snapshot.top_titles.len().min(STATS_TOP_TITLES_PREVIEW);
         let title_row_h = 56.0 * d;
-        let titles_h = 52.0 * d + if title_cnt == 0 { 44.0 * d } else { title_cnt as f32 * title_row_h + 6.0 * d };
-        let library_h = 152.0 * d;
+        let titles_h = 56.0 * d + if title_cnt == 0 { 44.0 * d } else { title_cnt as f32 * title_row_h + 14.0 * d };
+        let library_h = 164.0 * d;
         let genre_cnt = self.stats_ui.snapshot.top_genres.len().min(STATS_TOP_BREAKDOWN_PREVIEW);
         let bd_row_h = 34.0 * d;
-        let genres_h = 46.0 * d + if genre_cnt == 0 { 38.0 * d } else { genre_cnt as f32 * bd_row_h + 8.0 * d };
+        let genres_h = 52.0 * d + if genre_cnt == 0 { 40.0 * d } else { genre_cnt as f32 * bd_row_h + 14.0 * d };
         let source_cnt = self.stats_ui.snapshot.top_sources.len().min(STATS_TOP_BREAKDOWN_PREVIEW);
-        let sources_h = 46.0 * d + if source_cnt == 0 { 38.0 * d } else { source_cnt as f32 * bd_row_h + 8.0 * d };
+        let sources_h = 52.0 * d + if source_cnt == 0 { 40.0 * d } else { source_cnt as f32 * bd_row_h + 14.0 * d };
         let show_devices = !self.stats_ui.snapshot.devices.is_empty() && self.stats_ui.snapshot.has_any_time;
         let dev_cnt = if show_devices { self.stats_ui.snapshot.devices.len().min(8) } else { 0 };
         let dev_row_h = 44.0 * d;
-        let devices_h = if dev_cnt > 0 { 46.0 * d + dev_cnt as f32 * dev_row_h + 8.0 * d } else { 0.0 };
-        let habits_h = 248.0 * d;
+        let devices_h = if dev_cnt > 0 { 52.0 * d + dev_cnt as f32 * dev_row_h + 14.0 * d } else { 0.0 };
+        let habits_h = 262.0 * d;
 
         let (col_l_x, col_l_w, col_r_x, col_r_w) = if two_col {
             let cw = (avail_w - gap) / 2.0;
@@ -632,15 +632,16 @@ impl AppState {
         // Sub-rects inside Daily Activity Card
         {
             let c = layout.daily_card;
-            let mw = 56.0 * d;
-            let mh = 24.0 * d;
-            let mx = c.x + c.w - 14.0 * d - 2.0 * mw - 4.0 * d;
-            let my = c.y + 12.0 * d;
+            let mw = 60.0 * d;
+            let mh = 26.0 * d;
+            let mg = 6.0 * d;
+            let mx = c.x + c.w - 16.0 * d - 2.0 * mw - mg;
+            let my = c.y + 15.0 * d;
             layout.daily_metric_pills = [
                 (DailyMetric::Time, Rect::new(mx, my, mw, mh)),
-                (DailyMetric::Units, Rect::new(mx + mw + 4.0 * d, my, mw, mh)),
+                (DailyMetric::Units, Rect::new(mx + mw + mg, my, mw, mh)),
             ];
-            let plot = Rect::new(c.x + 14.0 * d, c.y + 62.0 * d, c.w - 28.0 * d, 114.0 * d);
+            let plot = Rect::new(c.x + 16.0 * d, c.y + 68.0 * d, c.w - 32.0 * d, 114.0 * d);
             layout.daily_plot = plot;
             let n = self.stats_ui.snapshot.daily_bars.len();
             if n > 0 {
@@ -659,10 +660,10 @@ impl AppState {
             let c = layout.heatmap_card;
             let cols = 18usize;
             let rows = 7usize;
-            let pad_x = 14.0 * d;
-            let top_y = c.y + 44.0 * d;
+            let pad_x = 16.0 * d;
+            let top_y = c.y + 48.0 * d;
             let avail_hm_w = c.w - 2.0 * pad_x;
-            let avail_hm_h = (c.h - 68.0 * d).max(60.0 * d);
+            let avail_hm_h = (c.h - 78.0 * d).max(60.0 * d);
             let cell_gap = 3.0 * d;
             let cw = ((avail_hm_w - (cols as f32 - 1.0) * cell_gap) / cols as f32).min(
                 (avail_hm_h - (rows as f32 - 1.0) * cell_gap) / rows as f32,
@@ -682,23 +683,24 @@ impl AppState {
         // Sub-rects inside Top Titles Card
         {
             let c = layout.titles_card;
-            let sw = 54.0 * d;
-            let sh = 24.0 * d;
+            let sw = 58.0 * d;
+            let sh = 26.0 * d;
+            let sg = 6.0 * d;
             let has_more = self.stats_ui.snapshot.top_titles.len() > STATS_TOP_TITLES_PREVIEW;
             let see_w = if has_more { 64.0 * d } else { 0.0 };
-            let right_edge = c.x + c.w - 14.0 * d;
+            let right_edge = c.x + c.w - 16.0 * d;
             if has_more {
-                layout.titles_see_all = Some(Rect::new(right_edge - see_w, c.y + 12.0 * d, see_w, sh));
+                layout.titles_see_all = Some(Rect::new(right_edge - see_w, c.y + 15.0 * d, see_w, sh));
             }
             let sort_right = if has_more { right_edge - see_w - 8.0 * d } else { right_edge };
-            let sx = sort_right - 2.0 * sw - 4.0 * d;
+            let sx = sort_right - 2.0 * sw - sg;
             layout.titles_sort_pills = [
-                (StatsSort::Time, Rect::new(sx, c.y + 12.0 * d, sw, sh)),
-                (StatsSort::Count, Rect::new(sx + sw + 4.0 * d, c.y + 12.0 * d, sw, sh)),
+                (StatsSort::Time, Rect::new(sx, c.y + 15.0 * d, sw, sh)),
+                (StatsSort::Count, Rect::new(sx + sw + sg, c.y + 15.0 * d, sw, sh)),
             ];
-            let mut ry = c.y + 46.0 * d;
+            let mut ry = c.y + 52.0 * d;
             for i in 0..title_cnt {
-                layout.title_rows.push((i, Rect::new(c.x + 10.0 * d, ry, c.w - 20.0 * d, title_row_h)));
+                layout.title_rows.push((i, Rect::new(c.x + 12.0 * d, ry, c.w - 24.0 * d, title_row_h)));
                 ry += title_row_h;
             }
         }
@@ -707,30 +709,30 @@ impl AppState {
         {
             let c = layout.genres_card;
             if self.stats_ui.snapshot.top_genres.len() > STATS_TOP_BREAKDOWN_PREVIEW {
-                layout.genres_see_all = Some(Rect::new(c.x + c.w - 78.0 * d, c.y + 12.0 * d, 64.0 * d, 24.0 * d));
+                layout.genres_see_all = Some(Rect::new(c.x + c.w - 80.0 * d, c.y + 15.0 * d, 64.0 * d, 24.0 * d));
             }
-            let mut ry = c.y + 42.0 * d;
+            let mut ry = c.y + 48.0 * d;
             for i in 0..genre_cnt {
-                layout.genre_rows.push((i, Rect::new(c.x + 14.0 * d, ry, c.w - 28.0 * d, bd_row_h)));
+                layout.genre_rows.push((i, Rect::new(c.x + 16.0 * d, ry, c.w - 32.0 * d, bd_row_h)));
                 ry += bd_row_h;
             }
         }
         {
             let c = layout.sources_card;
             if self.stats_ui.snapshot.top_sources.len() > STATS_TOP_BREAKDOWN_PREVIEW {
-                layout.sources_see_all = Some(Rect::new(c.x + c.w - 78.0 * d, c.y + 12.0 * d, 64.0 * d, 24.0 * d));
+                layout.sources_see_all = Some(Rect::new(c.x + c.w - 80.0 * d, c.y + 15.0 * d, 64.0 * d, 24.0 * d));
             }
-            let mut ry = c.y + 42.0 * d;
+            let mut ry = c.y + 48.0 * d;
             for i in 0..source_cnt {
-                layout.source_rows.push((i, Rect::new(c.x + 14.0 * d, ry, c.w - 28.0 * d, bd_row_h)));
+                layout.source_rows.push((i, Rect::new(c.x + 16.0 * d, ry, c.w - 32.0 * d, bd_row_h)));
                 ry += bd_row_h;
             }
         }
 
         if let Some(c) = layout.devices_card {
-            let mut ry = c.y + 42.0 * d;
+            let mut ry = c.y + 48.0 * d;
             for dev in self.stats_ui.snapshot.devices.iter().take(dev_cnt) {
-                layout.device_rows.push((dev.dev_id, Rect::new(c.x + 10.0 * d, ry, c.w - 20.0 * d, dev_row_h)));
+                layout.device_rows.push((dev.dev_id, Rect::new(c.x + 12.0 * d, ry, c.w - 24.0 * d, dev_row_h)));
                 ry += dev_row_h;
             }
         }
@@ -738,10 +740,10 @@ impl AppState {
         // Sub-rects inside Habits Card
         {
             let c = layout.habits_card;
-            let pad = 14.0 * d;
+            let pad = 16.0 * d;
             let inner_w = c.w - 2.0 * pad;
-            layout.hourly_plot = Rect::new(c.x + pad, c.y + 56.0 * d, inner_w, 64.0 * d);
-            layout.dow_plot = Rect::new(c.x + pad, c.y + 150.0 * d, inner_w, 54.0 * d);
+            layout.hourly_plot = Rect::new(c.x + pad, c.y + 64.0 * d, inner_w, 64.0 * d);
+            layout.dow_plot = Rect::new(c.x + pad, c.y + 162.0 * d, inner_w, 54.0 * d);
         }
 
         let bottom = yl.max(yr) + 28.0 * d;
