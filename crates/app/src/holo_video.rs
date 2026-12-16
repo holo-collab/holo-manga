@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 pub struct HoloAndroidVideo {
     engine: HoloEngine,
     tracks: Arc<Mutex<Vec<TrackInfo>>>,
-    audio_names: Arc<Mutex<Vec<String>>>,
     sub_dir: PathBuf,
     sub_gen: u64,
     last_look: (bool, bool),
@@ -186,7 +185,6 @@ impl HoloAndroidVideo {
         Self {
             engine,
             tracks,
-            audio_names: audio_names_arc,
             sub_dir,
             sub_gen: u64::MAX,
             last_look: (anime4k, smooth),
@@ -211,6 +209,10 @@ impl HoloAndroidVideo {
 
     pub fn speed(&self, speed: f32) {
         self.engine.send(Ctl::Speed(speed));
+    }
+
+    pub fn volume(&self, volume: f32) {
+        self.engine.send(Ctl::Volume(volume.clamp(0.0, 1.0)));
     }
 
     pub fn set_background(&self, bg: bool) {

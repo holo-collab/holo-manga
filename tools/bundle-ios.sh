@@ -25,6 +25,33 @@ device) triple=aarch64-apple-ios; platform=iPhoneOS; sdk_platform=iphoneos ;;
 *) echo "sim or device" >&2; exit 2 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=$min
+# Ensure static LGPL holo-ffmpeg (+ libass CoreText) is built and fresh for primary holo-player Metal zero-copy.
+# Unless HOLO_USE_LEGACY_MPV=1 is set, unset HOLO_MPV_DIR when static holo-ffmpeg is present so ld doesn't
+# hit duplicate FFmpeg/libass symbols between legacy MPVKit xcframeworks and holo-ffmpeg.
+ff_ios_root="${HOLO_FFMPEG_IOS_DIR:-$HOME/.cache/holo-bundle/ios-ffmpeg}"
+case $kind in device) ff_slice=ios-arm64 ;; *) ff_slice=ios-arm64-sim ;; esac
+ff_ios_dir="$ff_ios_root/$ff_slice"
+if [ "${HOLO_USE_LEGACY_MPV:-0}" != "1" ] && [ "${HOLO_SKIP_IOS_FFMPEG:-0}" != "1" ]; then
+    ff_stale=0
+    if [ ! -f "$ff_ios_dir/libholo_ffmpeg.a" ] || [ "$root/tools/build-ios-ffmpeg.sh" -nt "$ff_ios_dir/libholo_ffmpeg.a" ]; then
+        ff_stale=1
+    else
+        for f in "$root/tools/windows-ffmpeg/holo_ff.c" "$root/tools/windows-ffmpeg/holo_ff.h"; do
+            if [ -f "$f" ] && [ "$f" -nt "$ff_ios_dir/libholo_ffmpeg.a" ]; then
+                ff_stale=1
+                break
+            fi
+        done
+    fi
+    if [ "$ff_stale" -eq 1 ]; then
+        echo "== updating static iOS holo-ffmpeg ($kind)"
+        bash "$root/tools/build-ios-ffmpeg.sh" "$kind" "$ff_ios_root"
+    fi
+    if [ -f "$ff_ios_dir/libholo_ffmpeg.a" ]; then
+        export HOLO_FFMPEG_IOS_DIR="$ff_ios_root"
+        unset HOLO_MPV_DIR
+    fi
+fi
 if [ -n "${HOLO_TRACKER_SECRETS:-}" ] && [ -f "$HOLO_TRACKER_SECRETS" ]; then echo "tracker keys: given"; else echo "tracker keys: none (only the sites that need no key are offered)"; fi
 (cd "$root" && cargo build --release -p holo-ios --target $triple ${features[@]+"${features[@]}"})
 app=$root/target/ios/$kind/HoloManga.app
@@ -100,7 +127,28 @@ PLIST
 python3 "$root/tools/ios-permissions.py" "$app" "$root/translations"
 # What an LGPL relink needs, kept beside the build output (never in git): the static libraries this build linked,
 # their checksums, the certificate list, and how to build the app again with a changed copy of any of them.
-if [ -n "${HOLO_MPV_DIR:-}" ] && [ -d "$HOLO_MPV_DIR" ]; then
+if [ -n "${HOLO_FFMPEG_IOS_DIR:-}" ] && [ -f "$ff_ios_dir/libholo_ffmpeg.a" ]; then
+    kit="$(dirname "$app")/relink-kit"
+    rm -rf "$kit" && mkdir -p "$kit/libraries/$ff_slice"
+    cp "$ff_ios_dir"/*.a "$kit/libraries/$ff_slice/"
+    (cd "$kit" && find libraries -type f | sort | xargs shasum -a 256 > checksums.txt)
+    cat > "$kit/HOW-TO-RELINK.txt" <<'HOWTO'
+Relinking the video engine's LGPL libraries (iOS)
+=================================================
+The iPhone app links these LGPL/open-source libraries statically (built via tools/build-ios-ffmpeg.sh):
+FFmpeg 7.1.1 (with Apple SecureTransport and VideoToolbox), libass 0.17.3 (Apple CoreText),
+harfbuzz, freetype, and fribidi.
+
+To build the app with your own changed copy of any of them:
+ 1. Replace the static library inside ./libraries/ios-arm64/*.a with your own arm64 iOS archive,
+    or rebuild from source with `bash tools/build-ios-ffmpeg.sh device`.
+ 2. Get the app's source (the same tree this build was made from) and, on a Mac with Xcode and
+    the Rust iOS targets, run:
+        HOLO_FFMPEG_IOS_DIR=/full/path/to/this/relink-kit/libraries HOLO_SKIP_IOS_FFMPEG=1 tools/bundle-ios.sh device
+ 3. checksums.txt lists the exact files this build used.
+HOWTO
+    echo "relink kit: $kit"
+elif [ -n "${HOLO_MPV_DIR:-}" ] && [ -d "$HOLO_MPV_DIR" ]; then
     kit="$(dirname "$app")/relink-kit"
     rm -rf "$kit" && mkdir -p "$kit"
     cp -R "$HOLO_MPV_DIR" "$kit/libraries"

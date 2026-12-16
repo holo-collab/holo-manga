@@ -704,6 +704,7 @@ class MainActivity : Activity() {
         val keepUpdate = UpdateService.run.keepWorkersAfterWindowCloses()
         if (!keepUpdate) updatePool.shutdownNow()
         try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
+        abandonHoloAudioFocus()
         if (!keepUpdate) updateLanes.values.forEach { it.shutdownNow() }
         searchPool.shutdownNow()
         globalSearchPool.shutdownNow()
@@ -1215,8 +1216,78 @@ class MainActivity : Activity() {
         )
     }
 
+    private var holoFocusRequest: android.media.AudioFocusRequest? = null
+    private var holoPausedForFocus = false
+    private var holoNoisyRegistered = false
+    private val holoNoisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            if (intent?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                holoPausedForFocus = false
+                nativeHoloFocus(1, -1f)
+            }
+        }
+    }
+
+    private fun acquireHoloAudioFocus() {
+        val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        if (!holoNoisyRegistered) {
+            val f = android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(holoNoisyReceiver, f, RECEIVER_NOT_EXPORTED)
+            else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(holoNoisyReceiver, f)
+            holoNoisyRegistered = true
+        }
+        val attrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+        val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener({ change ->
+                val action = CallFocusRule.onFocusChange(change, am.mode)
+                when (action) {
+                    CallFocusRule.Action.KEEP_PLAYING -> {}
+                    CallFocusRule.Action.DUCK -> nativeHoloFocus(-1, 0.2f)
+                    CallFocusRule.Action.RESTORE -> {
+                        val resume = if (holoPausedForFocus) 0 else -1
+                        holoPausedForFocus = false
+                        nativeHoloFocus(resume, 1.0f)
+                    }
+                    CallFocusRule.Action.PAUSE -> {
+                        holoPausedForFocus = false
+                        nativeHoloFocus(1, -1f)
+                    }
+                    CallFocusRule.Action.PAUSE_UNTIL_BACK -> {
+                        holoPausedForFocus = true
+                        nativeHoloFocus(1, -1f)
+                    }
+                }
+            }, main)
+            .build()
+        holoFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        holoFocusRequest = req
+        holoPausedForFocus = false
+        val granted = am.requestAudioFocus(req) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (!CallFocusRule.mayPlay(granted, am.mode)) {
+            nativeHoloFocus(1, -1f)
+        }
+    }
+
+    private fun abandonHoloAudioFocus() {
+        holoPausedForFocus = false
+        if (holoNoisyRegistered) {
+            try { unregisterReceiver(holoNoisyReceiver) } catch (_: Exception) {}
+            holoNoisyRegistered = false
+        }
+        val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+        holoFocusRequest?.let { am?.abandonAudioFocusRequest(it) }
+        holoFocusRequest = null
+    }
+
     fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String, audioJson: String) {
-        main.post { window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        main.post {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            acquireHoloAudioFocus()
+        }
         val headers = HashMap<String, String>()
         try {
             val o = org.json.JSONObject(headersJson)
@@ -1388,6 +1459,7 @@ class MainActivity : Activity() {
         streamProxy.clear()
         TorrentioAddon.playerClosed()
         main.post {
+            abandonHoloAudioFocus()
             val lp = window.attributes
             if (lp.screenBrightness >= 0f) {
                 lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -1407,6 +1479,7 @@ class MainActivity : Activity() {
     fun updateVideoTexture(out: FloatArray): Boolean = playerHost.updateTexture(out)
 
     private external fun nativeHoloPlay(url: String, resumeMs: Long, audioJson: String)
+    private external fun nativeHoloFocus(paused: Int, volume: Float)
     private external fun nativeVideosLoaded(json: String, error: String)
     private external fun nativeVideoResolved(token: String, json: String, error: String)
     private external fun nativeTorrentStats(hash: String, json: String)

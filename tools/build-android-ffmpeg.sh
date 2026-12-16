@@ -25,13 +25,18 @@ case "$ABI" in
         FF_ARCH="aarch64"
         FF_CPU_FLAGS=(--cpu=armv8-a)
         ;;
+    armeabi-v7a)
+        TRIPLE="armv7a-linux-androideabi"
+        FF_ARCH="arm"
+        FF_CPU_FLAGS=(--cpu=armv7-a --enable-neon --disable-asm)
+        ;;
     x86_64)
         TRIPLE="x86_64-linux-android"
         FF_ARCH="x86_64"
         FF_CPU_FLAGS=(--disable-x86asm)
         ;;
     *)
-        echo "Unsupported ANDROID_ABI=$ABI (expected arm64-v8a or x86_64)" >&2
+        echo "Unsupported ANDROID_ABI=$ABI (expected arm64-v8a, armeabi-v7a, or x86_64)" >&2
         exit 1
         ;;
 esac

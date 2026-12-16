@@ -475,6 +475,42 @@ mod ffi {
         plain_chunk_seq: i64,
     }
 
+    #[cfg(target_os = "android")]
+    fn android_fallback_font() -> CString {
+        // With ASS_FONTPROVIDER_NONE, libass falls back to `default_font` for any glyph missing
+        // from the matched style/embedded font. Prefer NotoSansCJK (full CJK + Latin) so Japanese
+        // anime subs & signs always render even when an MKV embeds a Latin-only font.
+        for path in [
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/DroidSansFallback.ttf",
+            "/system/fonts/Roboto-Regular.ttf",
+        ] {
+            if std::path::Path::new(path).exists() {
+                return CString::new(path).unwrap();
+            }
+        }
+        CString::new("/system/fonts/Roboto-Regular.ttf").unwrap()
+    }
+
+    #[cfg(target_os = "android")]
+    unsafe fn android_preload_fonts(api: &AssApi, lib: *mut ASS_Library) {
+        for (name, path) in [
+            ("Roboto-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"),
+            ("Roboto-Bold.ttf", "/system/fonts/Roboto-Bold.ttf"),
+            ("Roboto-Italic.ttf", "/system/fonts/Roboto-Italic.ttf"),
+            ("Roboto-Medium.ttf", "/system/fonts/Roboto-Medium.ttf"),
+            ("NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansCJK-Regular.ttc"),
+        ] {
+            if let Ok(bytes) = std::fs::read(path)
+                && let Ok(cname) = CString::new(name)
+            {
+                unsafe {
+                    (api.add_font)(lib, cname.as_ptr(), bytes.as_ptr().cast(), bytes.len() as c_int);
+                }
+            }
+        }
+    }
+
     impl LibassWin {
         pub(crate) fn new() -> Option<Self> {
             let api = load_api()?;
@@ -490,22 +526,10 @@ mod ffi {
                     return None;
                 }
                 #[cfg(target_os = "android")]
-                for (name, path) in [
-                    ("Roboto-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"),
-                    ("Roboto-Bold.ttf", "/system/fonts/Roboto-Bold.ttf"),
-                    ("Roboto-Italic.ttf", "/system/fonts/Roboto-Italic.ttf"),
-                    ("Roboto-Medium.ttf", "/system/fonts/Roboto-Medium.ttf"),
-                    ("NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansCJK-Regular.ttc"),
-                ] {
-                    if let Ok(bytes) = std::fs::read(path)
-                        && let Ok(cname) = CString::new(name)
-                    {
-                        (api.add_font)(lib, cname.as_ptr(), bytes.as_ptr().cast(), bytes.len() as c_int);
-                    }
-                }
+                android_preload_fonts(&api, lib);
                 let default_family = CString::new(DEFAULT_FONT_FAMILY).unwrap();
                 #[cfg(target_os = "android")]
-                let default_font_c = CString::new("/system/fonts/Roboto-Regular.ttf").unwrap();
+                let default_font_c = android_fallback_font();
                 #[cfg(target_os = "android")]
                 let default_font_ptr = default_font_c.as_ptr();
                 #[cfg(not(target_os = "android"))]
@@ -551,21 +575,9 @@ mod ffi {
             unsafe {
                 (self.api.clear_fonts)(self.lib);
                 #[cfg(target_os = "android")]
-                for (name, path) in [
-                    ("Roboto-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"),
-                    ("Roboto-Bold.ttf", "/system/fonts/Roboto-Bold.ttf"),
-                    ("Roboto-Italic.ttf", "/system/fonts/Roboto-Italic.ttf"),
-                    ("Roboto-Medium.ttf", "/system/fonts/Roboto-Medium.ttf"),
-                    ("NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansCJK-Regular.ttc"),
-                ] {
-                    if let Ok(bytes) = std::fs::read(path)
-                        && let Ok(cname) = CString::new(name)
-                    {
-                        (self.api.add_font)(self.lib, cname.as_ptr(), bytes.as_ptr().cast(), bytes.len() as c_int);
-                    }
-                }
+                android_preload_fonts(&self.api, self.lib);
                 #[cfg(target_os = "android")]
-                let default_font_c = CString::new("/system/fonts/Roboto-Regular.ttf").unwrap();
+                let default_font_c = android_fallback_font();
                 #[cfg(target_os = "android")]
                 let default_font_ptr = default_font_c.as_ptr();
                 #[cfg(not(target_os = "android"))]
@@ -595,9 +607,15 @@ mod ffi {
 
         pub(crate) fn finish_fonts(&mut self) {
             unsafe {
+                #[cfg(target_os = "android")]
+                let default_font_c = android_fallback_font();
+                #[cfg(target_os = "android")]
+                let default_font_ptr = default_font_c.as_ptr();
+                #[cfg(not(target_os = "android"))]
+                let default_font_ptr = ptr::null();
                 (self.api.set_fonts)(
                     self.renderer,
-                    ptr::null(),
+                    default_font_ptr,
                     self.default_family.as_ptr(),
                     DEFAULT_FONT_PROVIDER,
                     ptr::null(),

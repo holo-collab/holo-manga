@@ -413,6 +413,10 @@ impl AudioClock {
         }
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.state.lock().unwrap().paused
+    }
+
     pub fn set_paused(&self, paused: bool) {
         let mut g = self.state.lock().unwrap();
         let was_paused = g.paused;
@@ -1104,7 +1108,15 @@ mod macos_audio {
         fn AudioQueueStart(in_aq: AudioQueueRef, in_start_time: *const c_void) -> i32;
         fn AudioQueueStop(in_aq: AudioQueueRef, in_immediate: u8) -> i32;
         fn AudioQueueDispose(in_aq: AudioQueueRef, in_immediate: u8) -> i32;
+        fn AudioQueueGetProperty(
+            in_aq: AudioQueueRef,
+            in_id: u32,
+            out_data: *mut c_void,
+            io_data_size: *mut u32,
+        ) -> i32;
     }
+
+    const K_AUDIO_QUEUE_PROPERTY_IS_RUNNING: u32 = 0x6171726e; // 'aqrn'
 
     struct AqContext {
         clock: AudioClock,
@@ -1213,11 +1225,31 @@ mod macos_audio {
 
         clock.set_wasapi_live(true);
         let mut seen_flush = clock.flush_counter();
+        let mut ticks: u32 = 0;
 
         while !stop.load(Ordering::Acquire) {
             let cur_flush = clock.flush_counter();
-            if cur_flush != seen_flush {
+            let mut need_restart = cur_flush != seen_flush;
+            if need_restart {
                 seen_flush = cur_flush;
+            } else if ticks % 12 == 0 && !clock.is_paused() {
+                // On iOS, phone calls / Siri / route changes suspend the AudioQueue automatically.
+                // Detect `kAudioQueueProperty_IsRunning == 0` when playback resumes and restart it.
+                let mut running: u32 = 1;
+                let mut sz: u32 = std::mem::size_of::<u32>() as u32;
+                let rc = unsafe {
+                    AudioQueueGetProperty(
+                        queue,
+                        K_AUDIO_QUEUE_PROPERTY_IS_RUNNING,
+                        (&mut running as *mut u32).cast::<c_void>(),
+                        &mut sz,
+                    )
+                };
+                if rc == 0 && running == 0 {
+                    need_restart = true;
+                }
+            }
+            if need_restart {
                 unsafe {
                     let ctx_ref = &*ctx_ptr;
                     ctx_ref.suppress_reenqueue.store(true, Ordering::Release);
@@ -1229,6 +1261,7 @@ mod macos_audio {
                     let _ = AudioQueueStart(queue, std::ptr::null());
                 }
             }
+            ticks = ticks.wrapping_add(1);
             std::thread::sleep(Duration::from_millis(8));
         }
 

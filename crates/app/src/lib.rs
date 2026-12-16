@@ -114,6 +114,7 @@ enum Msg {
     /// Test aid: fill the update errors page with sample causes (nothing saved).
     DebugSampleErrors,
     DebugPlayUrl(String),
+    HoloFocus { paused: Option<bool>, volume: Option<f32> },
     SurfaceReady(usize),
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
@@ -361,6 +362,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::AutoUpdateNow { .. } => "AutoUpdateNow",
         Msg::DebugSampleErrors { .. } => "DebugSampleErrors",
         Msg::DebugPlayUrl(_) => "DebugPlayUrl",
+        Msg::HoloFocus { .. } => "HoloFocus",
         Msg::SurfaceReady { .. } => "SurfaceReady",
         Msg::SurfaceDestroyed { .. } => "SurfaceDestroyed",
         Msg::Insets { .. } => "Insets",
@@ -1032,6 +1034,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         ));
                     } else {
                         pending_holo_play = Some((url, resume_ms, audio_urls, audio_names));
+                    }
+                    dirty = true;
+                }
+                Msg::HoloFocus { paused, volume } => {
+                    if let Some(hv) = holo_video.as_ref() {
+                        if let Some(v) = volume {
+                            hv.volume(v);
+                        }
+                        if let Some(p) = paused {
+                            hv.pause(p);
+                        }
                     }
                     dirty = true;
                 }
@@ -3645,6 +3658,22 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHoloPlay(
         send(Msg::HoloPlay { url: u, resume_ms, audio_urls, audio_names });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHoloFocus(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    paused: jint,
+    volume: jfloat,
+) {
+    let p = match paused {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let v = (volume >= 0.0).then_some(volume);
+    send(Msg::HoloFocus { paused: p, volume: v });
 }
 
 #[unsafe(no_mangle)]
