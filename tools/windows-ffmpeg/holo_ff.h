@@ -19,8 +19,10 @@ extern "C" {
 #define HOLO_FF_EVENT_AUDIO_PCM  3
 #define HOLO_FF_EVENT_SUB_PKT    4
 #define HOLO_FF_EVENT_EOF        5
-#define HOLO_FF_EVENT_VIDEO_D3D11 6
-#define HOLO_FF_EVENT_SUB_BITMAP  7
+#define HOLO_FF_EVENT_VIDEO_D3D11     6
+#define HOLO_FF_EVENT_SUB_BITMAP      7
+#define HOLO_FF_EVENT_VIDEO_DMABUF    8
+#define HOLO_FF_EVENT_VIDEO_IOSURFACE 9
 
 #define HOLO_FF_TRACK_AUDIO 0
 #define HOLO_FF_TRACK_SUB   1
@@ -115,9 +117,34 @@ HOLO_FF_API int holo_ff_select_sub(HoloFf* ctx, int sub_id);
 HOLO_FF_API int holo_ff_seek(HoloFf* ctx, int64_t target_ms);
 HOLO_FF_API int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len);
 
+typedef struct {
+    void* iosurface;
+    int32_t w;
+    int32_t h;
+    int32_t surf_w;
+    int32_t surf_h;
+    int32_t uv_w;
+    int32_t uv_h;
+    int32_t bpc;
+} HoloVtSurface;
+
+typedef struct {
+    int32_t fd[2];
+    uint64_t modifier[2];
+    uint64_t stride[2];
+    uint64_t offset[2];
+    int32_t w;
+    int32_t h;
+    int32_t surf_w;
+    int32_t surf_h;
+    int32_t bpc;
+} HoloDmaBuf;
+
 HOLO_FF_API void holo_ff_set_d3d11_zero_copy(HoloFf* ctx, int enable);
 HOLO_FF_API void holo_ff_hw_frame_unref(void* hw_frame);
 HOLO_FF_API int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_frame);
+HOLO_FF_API int holo_ff_vt_export_iosurface(void* hw_frame, HoloVtSurface* out);
+HOLO_FF_API int holo_ff_vaapi_export_dmabuf(void* hw_frame, HoloDmaBuf* out);
 HOLO_FF_API HoloD3D11Blitter* holo_ff_d3d11_blitter_create(void);
 HOLO_FF_API void holo_ff_d3d11_blitter_destroy(HoloD3D11Blitter* b);
 HOLO_FF_API int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,

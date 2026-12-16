@@ -53,6 +53,9 @@ fn make_wgpu_host() -> holo_rtx_player::engine::WgpuHost {
     if cfg!(windows) && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32) {
         required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
     }
+    if cfg!(target_os = "linux") && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) {
+        required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("engine-dump-wgpu"),
         required_features,
@@ -63,10 +66,11 @@ fn make_wgpu_host() -> holo_rtx_player::engine::WgpuHost {
     }))
     .expect("request_device failed");
     eprintln!(
-        "wgpu adapter: {} ({:?}), d3d11_ext_mem={}",
+        "wgpu adapter: {} ({:?}), ext_win32={}, ext_dmabuf={}",
         info.name,
         info.backend,
-        required_features.contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32)
+        required_features.contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32),
+        required_features.contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF),
     );
     holo_rtx_player::engine::WgpuHost {
         device,

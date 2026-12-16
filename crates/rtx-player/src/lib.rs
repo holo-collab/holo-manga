@@ -21,6 +21,8 @@ pub mod subqueue;
 pub mod vfx;
 pub mod video_wgpu;
 pub mod vk_d3d11;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub mod hw_interop;
 pub mod wasapi;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod wgl_dx;

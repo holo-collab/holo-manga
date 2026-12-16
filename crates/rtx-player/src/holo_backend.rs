@@ -176,18 +176,45 @@ pub enum DecodedVideo {
         full_range: bool,
         frame: FfHwFrame,
     },
+    DmaBuf {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
+    IoSurface {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
 }
 
 impl DecodedVideo {
     pub fn pts_ms(&self) -> i64 {
         match self {
-            DecodedVideo::Yuv { pts_ms, .. } | DecodedVideo::Av1 { pts_ms, .. } | DecodedVideo::D3D11 { pts_ms, .. } => *pts_ms,
+            DecodedVideo::Yuv { pts_ms, .. }
+            | DecodedVideo::Av1 { pts_ms, .. }
+            | DecodedVideo::D3D11 { pts_ms, .. }
+            | DecodedVideo::DmaBuf { pts_ms, .. }
+            | DecodedVideo::IoSurface { pts_ms, .. } => *pts_ms,
         }
     }
 
     pub fn dims(&self) -> (u32, u32) {
         match self {
-            DecodedVideo::Yuv { w, h, .. } | DecodedVideo::D3D11 { w, h, .. } => (*w, *h),
+            DecodedVideo::Yuv { w, h, .. }
+            | DecodedVideo::D3D11 { w, h, .. }
+            | DecodedVideo::DmaBuf { w, h, .. }
+            | DecodedVideo::IoSurface { w, h, .. } => (*w, *h),
             DecodedVideo::Av1 { frame, .. } => (frame.width(), frame.height()),
         }
     }
@@ -271,7 +298,7 @@ impl DecodedVideo {
                 );
                 true
             }
-            DecodedVideo::D3D11 { .. } => false,
+            DecodedVideo::D3D11 { .. } | DecodedVideo::DmaBuf { .. } | DecodedVideo::IoSurface { .. } => false,
         }
     }
 }
@@ -934,6 +961,39 @@ pub(crate) fn run(
                     stage.fit(&gl, &mut opts, video_size, note)?;
                 }
                 let uploaded = match frame {
+                    DecodedVideo::DmaBuf { frame: hw_frame, .. } | DecodedVideo::IoSurface { frame: hw_frame, .. } => {
+                        zero_copy_flag.store(false, Ordering::Release);
+                        zero_copy_rgba_ready = false;
+                        match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
+                            Ok(FfEvent::VideoYuv {
+                                w,
+                                h,
+                                uv_w,
+                                uv_h,
+                                bpc,
+                                bt2020,
+                                full_range,
+                                semiplanar,
+                                y_stride_px,
+                                uv_stride_px,
+                                y,
+                                u,
+                                v,
+                                ..
+                            }) => {
+                                if semiplanar {
+                                    video_pass.upload_nv12_p010(&gl, (w, h), (uv_w, uv_h), bpc, y_stride_px, uv_stride_px, &y, &u, bt2020, full_range);
+                                } else {
+                                    video_pass.upload_yuv_planes(&gl, (w, h), (uv_w, uv_h), bpc, y_stride_px, uv_stride_px, &y, &u, &v, bt2020, full_range, None, (0, 0.0));
+                                }
+                                pool.put(y);
+                                pool.put(u);
+                                pool.put(v);
+                                true
+                            }
+                            _ => false,
+                        }
+                    }
                     DecodedVideo::D3D11 {
                         w,
                         h,
@@ -1858,6 +1918,52 @@ pub(crate) fn demux_main(
                     frame,
                 };
                 push_decoded_frame(&pipe, &pool, d3d_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
+            }
+            Ok(crate::ff::FfEvent::VideoDmaBuf {
+                pts_ms,
+                w,
+                h,
+                bpc,
+                color_space,
+                color_trc,
+                full_range,
+                frame,
+            }) => {
+                last_video_pts = pts_ms;
+                let dmabuf_frame = DecodedVideo::DmaBuf {
+                    pts_ms,
+                    w,
+                    h,
+                    bpc,
+                    color_space,
+                    color_trc,
+                    full_range,
+                    frame,
+                };
+                push_decoded_frame(&pipe, &pool, dmabuf_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
+            }
+            Ok(crate::ff::FfEvent::VideoIoSurface {
+                pts_ms,
+                w,
+                h,
+                bpc,
+                color_space,
+                color_trc,
+                full_range,
+                frame,
+            }) => {
+                last_video_pts = pts_ms;
+                let iosurf_frame = DecodedVideo::IoSurface {
+                    pts_ms,
+                    w,
+                    h,
+                    bpc,
+                    color_space,
+                    color_trc,
+                    full_range,
+                    frame,
+                };
+                push_decoded_frame(&pipe, &pool, iosurf_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
             }
             Ok(crate::ff::FfEvent::VideoAv1 { pts_ms, data }) => {
                 last_video_pts = pts_ms;

@@ -14,12 +14,14 @@ use crate::holo_backend::{
     DecodedVideo, DemuxCmd, DemuxMeta, DemuxPipe, SubStore, ToldState, apply_look_opts, build_track_list, demux_main,
     drain_to_pool, fnv1a_bytes, parse_opts,
 };
+use crate::hw_interop::{self, ImportedYuv};
 use crate::libass_win::{LibassWin, composite_bitmap_cues};
 use crate::smooth_wgpu::SmoothWgpu;
 use crate::video_wgpu::{OutputRing, VideoWgpu};
 use crate::vk_d3d11::VkD3D11Importer;
 use crate::wasapi::AudioOutput;
 use holo_media::ass_render::AssCompositor;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -108,16 +110,20 @@ pub(crate) fn run(
     let mut smooth_tex: Option<ScratchTarget> = None;
     let mut rtx_readback_buf: Vec<u8> = Vec::new();
 
-    let d3d_vk_supported = std::env::var_os("HOLO_NO_ZC").is_none() && VkD3D11Importer::is_supported(&device);
+    let no_zc = std::env::var_os("HOLO_NO_ZC").is_some();
+    let d3d_vk_supported = !no_zc && VkD3D11Importer::is_supported(&device);
+    let unix_zc_supported = !no_zc && hw_interop::is_supported(&device);
+    let any_zc_supported = d3d_vk_supported || unix_zc_supported;
     let mut vk_importer = d3d_vk_supported.then(VkD3D11Importer::new);
     let mut d3d11_blitter: Option<FfD3D11Blitter> = None;
-    let zero_copy_flag = Arc::new(AtomicBool::new(d3d_vk_supported));
+    let mut hw_in_flight: VecDeque<ImportedYuv> = VecDeque::with_capacity(3);
+    let zero_copy_flag = Arc::new(AtomicBool::new(any_zc_supported));
     let mut zero_copy_active = false;
     let mut have_yuv_uploaded = false;
     let pool = BufferPool::default();
 
     note(Note::Said(format!(
-        "holo-player wgpu engine started ({}, backend={:?}, d3d11_vk_zerocopy={d3d_vk_supported}, libass={libass_active})",
+        "holo-player wgpu engine started ({}, backend={:?}, zerocopy={any_zc_supported}, libass={libass_active})",
         ff_lib.version(),
         wgpu_host.backend
     )));
@@ -231,6 +237,7 @@ pub(crate) fn run(
                     }
                     want_seek_preview = true;
                     empty_since = None;
+                    hw_in_flight.clear();
                     clock.set_buffering(!paused);
                     let _ = cmd_tx.send(DemuxCmd::Seek(target, sgen));
                 }
@@ -398,8 +405,12 @@ pub(crate) fn run(
                         "d3d11va-vk-zerocopy"
                     } else if info.hwaccel && cfg!(windows) {
                         "d3d11va-copy"
+                    } else if info.hwaccel && cfg!(target_os = "macos") && zero_copy_flag.load(Ordering::Acquire) {
+                        "videotoolbox-metal-zerocopy"
                     } else if info.hwaccel && cfg!(target_os = "macos") {
                         "videotoolbox-yuv"
+                    } else if info.hwaccel && cfg!(target_os = "linux") && zero_copy_flag.load(Ordering::Acquire) {
+                        "vaapi/nvdec-auto"
                     } else if info.hwaccel {
                         "hw-yuv"
                     } else {
@@ -526,6 +537,117 @@ pub(crate) fn run(
                 let (dw, dh) = video_size;
                 let rot_quad = ((rotation_deg % 360) / 90) as u32;
                 let uploaded = match frame {
+                    DecodedVideo::DmaBuf {
+                        color_space,
+                        color_trc,
+                        full_range,
+                        frame: hw_frame,
+                        ..
+                    }
+                    | DecodedVideo::IoSurface {
+                        color_space,
+                        color_trc,
+                        full_range,
+                        frame: hw_frame,
+                        ..
+                    } => {
+                        let import_res = if cfg!(target_os = "macos") {
+                            hw_interop::import_iosurface(&device, hw_frame)
+                        } else {
+                            hw_interop::import_dmabuf(&device, hw_frame)
+                        };
+                        match import_res {
+                            Ok(imported) => {
+                                if color_trc > 0 && !told_hdr_tonemap {
+                                    told_hdr_tonemap = true;
+                                    let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
+                                    note(Note::Said(format!(
+                                        "wgpu zero-copy HDR tone-mapping active ({trc_name}, {}-bit, semiplanar=true)",
+                                        imported.bpc
+                                    )));
+                                }
+                                let zc_label = if cfg!(target_os = "macos") {
+                                    "videotoolbox-metal-zerocopy"
+                                } else {
+                                    "vaapi-vk-zerocopy"
+                                };
+                                if told_hwaccel_mode != Some(zc_label) {
+                                    told_hwaccel_mode = Some(zc_label);
+                                    note(Note::Said(format!("wgpu zero-copy active: {zc_label}")));
+                                }
+                                let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", dw, dh);
+                                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("wgpu-ext-yuv-blit"),
+                                });
+                                video.draw_external_semiplanar(
+                                    &mut enc,
+                                    &imported.y_view,
+                                    &imported.uv_view,
+                                    &dst.view,
+                                    imported.w,
+                                    imported.h,
+                                    imported.surf_w,
+                                    imported.surf_h,
+                                    imported.uv_w,
+                                    imported.uv_h,
+                                    imported.bpc,
+                                    color_space,
+                                    color_trc,
+                                    full_range,
+                                );
+                                queue.submit([enc.finish()]);
+                                hw_in_flight.push_back(imported);
+                                while hw_in_flight.len() > 2 {
+                                    hw_in_flight.pop_front();
+                                }
+                                zero_copy_active = true;
+                                have_yuv_uploaded = false;
+                                true
+                            }
+                            Err((hw_frame, e)) => {
+                                log::warn!("zero-copy surface import failed ({e}), falling back to hw-yuv copy");
+                                zero_copy_flag.store(false, Ordering::Release);
+                                hw_in_flight.clear();
+                                zero_copy_active = false;
+                                note(Note::Said(format!("zero-copy unavailable ({e}), switched to hw-yuv copy")));
+                                match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
+                                    Ok(FfEvent::VideoYuv {
+                                        w,
+                                        h,
+                                        uv_w,
+                                        uv_h,
+                                        bpc,
+                                        color_space,
+                                        color_trc,
+                                        full_range,
+                                        semiplanar,
+                                        y_stride_px,
+                                        uv_stride_px,
+                                        y,
+                                        u,
+                                        v,
+                                        ..
+                                    }) => {
+                                        if semiplanar {
+                                            video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
+                                        } else {
+                                            video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
+                                        }
+                                        pool.put(y);
+                                        pool.put(u);
+                                        pool.put(v);
+                                        have_yuv_uploaded = true;
+                                        true
+                                    }
+                                    Ok(_) => false,
+                                    Err(err) => {
+                                        log::warn!("{err}");
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                    }
                     DecodedVideo::D3D11 {
                         w,
                         h,
@@ -574,7 +696,8 @@ pub(crate) fn run(
                             true
                         } else {
                             zero_copy_flag.store(false, Ordering::Release);
-                            if let Some(mut imp) = vk_importer.take() {
+                            hw_in_flight.clear();
+    if let Some(mut imp) = vk_importer.take() {
                                 imp.clear();
                             }
                             drop(d3d11_blitter.take());
@@ -1072,6 +1195,7 @@ pub(crate) fn run(
     drain_to_pool(&mut pipe.queue.lock().unwrap(), &pool);
     drop(audio_out);
 
+    hw_in_flight.clear();
     if let Some(mut imp) = vk_importer.take() {
         imp.clear();
     }

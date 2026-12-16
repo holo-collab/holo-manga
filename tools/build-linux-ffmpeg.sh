@@ -254,7 +254,7 @@ fi
 
 echo "== linking $(basename "$OUT")"
 gcc -shared -fPIC -O2 -fvisibility=hidden -ffunction-sections -fdata-sections \
-    -I"$FF_PREFIX/include" -I"$ZLIB_PREFIX/include" -I"$XML2_PREFIX/include/libxml2" \
+    -I"$FF_PREFIX/include" -I"$ZLIB_PREFIX/include" -I"$XML2_PREFIX/include/libxml2" -I"$VA_PREFIX/include" \
     "$ROOT/tools/windows-ffmpeg/holo_ff.c" \
     "$FF_PREFIX/lib/libavformat.a" \
     "$FF_PREFIX/lib/libavcodec.a" \

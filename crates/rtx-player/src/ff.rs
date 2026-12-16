@@ -15,6 +15,8 @@ pub const HOLO_FF_EVENT_SUB_PKT: i32 = 4;
 pub const HOLO_FF_EVENT_EOF: i32 = 5;
 pub const HOLO_FF_EVENT_VIDEO_D3D11: i32 = 6;
 pub const HOLO_FF_EVENT_SUB_BITMAP: i32 = 7;
+pub const HOLO_FF_EVENT_VIDEO_DMABUF: i32 = 8;
+pub const HOLO_FF_EVENT_VIDEO_IOSURFACE: i32 = 9;
 
 pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
 pub const HOLO_FF_TRACK_SUB: i32 = 1;
@@ -98,6 +100,56 @@ pub struct RawEvent {
     pub hw_frame: *mut c_void,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawVtSurface {
+    pub iosurface: *mut c_void,
+    pub w: i32,
+    pub h: i32,
+    pub surf_w: i32,
+    pub surf_h: i32,
+    pub uv_w: i32,
+    pub uv_h: i32,
+    pub bpc: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawDmaBuf {
+    pub fd: [i32; 2],
+    pub modifier: [u64; 2],
+    pub stride: [u64; 2],
+    pub offset: [u64; 2],
+    pub w: i32,
+    pub h: i32,
+    pub surf_w: i32,
+    pub surf_h: i32,
+    pub bpc: i32,
+}
+
+pub struct VtSurface {
+    pub iosurface: *mut c_void,
+    pub w: u32,
+    pub h: u32,
+    pub surf_w: u32,
+    pub surf_h: u32,
+    pub uv_w: u32,
+    pub uv_h: u32,
+    pub bpc: u8,
+}
+
+pub struct DmaBuf {
+    pub fd: [i32; 2],
+    pub modifier: [u64; 2],
+    pub stride: [u64; 2],
+    pub offset: [u64; 2],
+    pub w: u32,
+    pub h: u32,
+    pub surf_w: u32,
+    pub surf_h: u32,
+    pub bpc: u8,
+}
+
 #[derive(Clone, Copy)]
 struct Calls {
     version: unsafe extern "C" fn() -> *const c_char,
@@ -114,6 +166,8 @@ struct Calls {
     set_d3d11_zero_copy: unsafe extern "C" fn(*mut c_void, c_int),
     hw_frame_unref: unsafe extern "C" fn(*mut c_void),
     hw_frame_copy_yuv: unsafe extern "C" fn(*mut c_void, *mut RawEvent, *mut *mut c_void) -> c_int,
+    vt_export_iosurface: Option<unsafe extern "C" fn(*mut c_void, *mut RawVtSurface) -> c_int>,
+    vaapi_export_dmabuf: Option<unsafe extern "C" fn(*mut c_void, *mut RawDmaBuf) -> c_int>,
     d3d11_blitter_create: unsafe extern "C" fn() -> *mut c_void,
     d3d11_blitter_destroy: unsafe extern "C" fn(*mut c_void),
     d3d11_blitter_blit: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, *mut *mut c_void, *mut *mut c_void, *mut c_int, *mut c_int) -> c_int,
@@ -150,6 +204,8 @@ impl FfLibrary {
             set_d3d11_zero_copy: sym(&lib, "holo_ff_set_d3d11_zero_copy")?,
             hw_frame_unref: sym(&lib, "holo_ff_hw_frame_unref")?,
             hw_frame_copy_yuv: sym(&lib, "holo_ff_hw_frame_copy_yuv")?,
+            vt_export_iosurface: sym(&lib, "holo_ff_vt_export_iosurface").ok(),
+            vaapi_export_dmabuf: sym(&lib, "holo_ff_vaapi_export_dmabuf").ok(),
             d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
             d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
             d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
@@ -321,6 +377,51 @@ impl FfHwFrame {
         raw.pts_ms = pts_ms;
         yuv_event_from_raw(&raw, pool)
     }
+
+    pub fn export_iosurface(&self) -> Result<VtSurface, String> {
+        let f = self
+            .lib
+            .calls
+            .vt_export_iosurface
+            .ok_or_else(|| "holo_ff_vt_export_iosurface unavailable".to_string())?;
+        let mut raw = unsafe { std::mem::zeroed::<RawVtSurface>() };
+        if unsafe { f(self.ptr, &mut raw) } != 0 || raw.iosurface.is_null() {
+            return Err("VideoToolbox IOSurface export failed".into());
+        }
+        Ok(VtSurface {
+            iosurface: raw.iosurface,
+            w: raw.w.max(0) as u32,
+            h: raw.h.max(0) as u32,
+            surf_w: raw.surf_w.max(0) as u32,
+            surf_h: raw.surf_h.max(0) as u32,
+            uv_w: raw.uv_w.max(0) as u32,
+            uv_h: raw.uv_h.max(0) as u32,
+            bpc: raw.bpc as u8,
+        })
+    }
+
+    pub fn export_dmabuf(&self) -> Result<DmaBuf, String> {
+        let f = self
+            .lib
+            .calls
+            .vaapi_export_dmabuf
+            .ok_or_else(|| "holo_ff_vaapi_export_dmabuf unavailable".to_string())?;
+        let mut raw = unsafe { std::mem::zeroed::<RawDmaBuf>() };
+        if unsafe { f(self.ptr, &mut raw) } != 0 || raw.fd[0] < 0 || raw.fd[1] < 0 {
+            return Err("VAAPI DMA-BUF export failed".into());
+        }
+        Ok(DmaBuf {
+            fd: raw.fd,
+            modifier: raw.modifier,
+            stride: raw.stride,
+            offset: raw.offset,
+            w: raw.w.max(0) as u32,
+            h: raw.h.max(0) as u32,
+            surf_w: raw.surf_w.max(0) as u32,
+            surf_h: raw.surf_h.max(0) as u32,
+            bpc: raw.bpc as u8,
+        })
+    }
 }
 
 impl Drop for FfHwFrame {
@@ -454,6 +555,26 @@ pub enum FfEvent {
         h: u32,
         bpc: u8,
         bt2020: bool,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
+    VideoDmaBuf {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
+    VideoIoSurface {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
         full_range: bool,
         frame: FfHwFrame,
     },
@@ -730,6 +851,42 @@ impl FfStream {
                     h: raw.h.max(0) as u32,
                     bpc: raw.bpc as u8,
                     bt2020: raw.bt2020 != 0,
+                    full_range: raw.full_range != 0,
+                    frame: FfHwFrame {
+                        lib: self.lib.clone(),
+                        ptr: raw.hw_frame,
+                    },
+                })
+            }
+            HOLO_FF_EVENT_VIDEO_DMABUF => {
+                if raw.hw_frame.is_null() {
+                    return Err("missing VAAPI DMA-BUF frame pointer".into());
+                }
+                Ok(FfEvent::VideoDmaBuf {
+                    pts_ms: raw.pts_ms,
+                    w: raw.w.max(0) as u32,
+                    h: raw.h.max(0) as u32,
+                    bpc: raw.bpc as u8,
+                    color_space: raw.color_space as u8,
+                    color_trc: raw.color_trc as u8,
+                    full_range: raw.full_range != 0,
+                    frame: FfHwFrame {
+                        lib: self.lib.clone(),
+                        ptr: raw.hw_frame,
+                    },
+                })
+            }
+            HOLO_FF_EVENT_VIDEO_IOSURFACE => {
+                if raw.hw_frame.is_null() {
+                    return Err("missing VideoToolbox IOSurface frame pointer".into());
+                }
+                Ok(FfEvent::VideoIoSurface {
+                    pts_ms: raw.pts_ms,
+                    w: raw.w.max(0) as u32,
+                    h: raw.h.max(0) as u32,
+                    bpc: raw.bpc as u8,
+                    color_space: raw.color_space as u8,
+                    color_trc: raw.color_trc as u8,
                     full_range: raw.full_range != 0,
                     frame: FfHwFrame {
                         lib: self.lib.clone(),

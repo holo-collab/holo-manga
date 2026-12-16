@@ -25,6 +25,14 @@ static const GUID HOLO_IID_IDXGIResource1 = {0x30961379, 0x4609, 0x4a41, {0x99,0
 #include <libavutil/hwcontext.h>
 #ifdef _WIN32
 #include <libavutil/hwcontext_d3d11va.h>
+#elif defined(__APPLE__)
+#include <CoreVideo/CoreVideo.h>
+#include <IOSurface/IOSurface.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#include <libavutil/hwcontext_vaapi.h>
+#include <va/va.h>
+#include <va/va_drmcommon.h>
 #endif
 #include <libavutil/imgutils.h>
 #include <libavutil/log.h>
@@ -1575,8 +1583,15 @@ int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_fr
     AVFrame* src = (AVFrame*)hw_frame;
     AVFrame* sw = av_frame_alloc();
     if (!sw) return -1;
+    int is_hw_fmt = 0;
 #ifdef _WIN32
-    if (src->format == AV_PIX_FMT_D3D11) {
+    if (src->format == AV_PIX_FMT_D3D11) is_hw_fmt = 1;
+#elif defined(__APPLE__)
+    if (src->format == AV_PIX_FMT_VIDEOTOOLBOX) is_hw_fmt = 1;
+#elif defined(__linux__)
+    if (src->format == AV_PIX_FMT_CUDA || src->format == AV_PIX_FMT_VAAPI) is_hw_fmt = 1;
+#endif
+    if (is_hw_fmt) {
         if (av_hwframe_transfer_data(sw, src, 0) < 0) {
             av_frame_free(&sw);
             return -1;
@@ -1586,9 +1601,7 @@ int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_fr
         sw->colorspace = src->colorspace;
         sw->color_range = src->color_range;
         sw->color_trc = src->color_trc;
-    } else
-#endif
-    {
+    } else {
         if (av_frame_ref(sw, src) < 0) {
             av_frame_free(&sw);
             return -1;
@@ -1603,6 +1616,116 @@ int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_fr
     populate_yuv_event(sw, 0, out);
     *out_sw_frame = sw;
     return 0;
+}
+
+int holo_ff_vt_export_iosurface(void* hw_frame, HoloVtSurface* out) {
+    if (!hw_frame || !out) return -1;
+    memset(out, 0, sizeof(*out));
+#ifdef __APPLE__
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f->format != AV_PIX_FMT_VIDEOTOOLBOX || !f->data[3]) return -1;
+    CVPixelBufferRef cv = (CVPixelBufferRef)f->data[3];
+    IOSurfaceRef surf = CVPixelBufferGetIOSurface(cv);
+    if (!surf) return -1;
+    if (IOSurfaceGetPlaneCount(surf) < 2) return -1;
+    OSType pix = CVPixelBufferGetPixelFormatType(cv);
+    int bpc = 0;
+    if (pix == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        pix == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+        bpc = 8;
+    } else if (pix == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+               pix == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) {
+        bpc = 10;
+    } else {
+        return -1;
+    }
+    out->iosurface = (void*)surf;
+    out->w = f->width;
+    out->h = f->height;
+    out->surf_w = (int32_t)IOSurfaceGetWidthOfPlane(surf, 0);
+    out->surf_h = (int32_t)IOSurfaceGetHeightOfPlane(surf, 0);
+    out->uv_w = (int32_t)IOSurfaceGetWidthOfPlane(surf, 1);
+    out->uv_h = (int32_t)IOSurfaceGetHeightOfPlane(surf, 1);
+    out->bpc = bpc;
+    return (out->surf_w > 0 && out->surf_h > 0 && out->uv_w > 0 && out->uv_h > 0) ? 0 : -1;
+#else
+    return -1;
+#endif
+}
+
+int holo_ff_vaapi_export_dmabuf(void* hw_frame, HoloDmaBuf* out) {
+    if (!hw_frame || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    out->fd[0] = -1;
+    out->fd[1] = -1;
+#ifdef __linux__
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f->format != AV_PIX_FMT_VAAPI || !f->hw_frames_ctx) return -1;
+    AVHWFramesContext* fc = (AVHWFramesContext*)f->hw_frames_ctx->data;
+    if (!fc || !fc->device_ctx || !fc->device_ctx->hwctx) return -1;
+    AVVAAPIDeviceContext* vactx = (AVVAAPIDeviceContext*)fc->device_ctx->hwctx;
+    if (!vactx->display) return -1;
+    VASurfaceID surf_id = (VASurfaceID)(uintptr_t)f->data[3];
+    if (surf_id == VA_INVALID_SURFACE) return -1;
+
+    // Wait for VAAPI hardware decode to complete before Vulkan samples the DMA-BUF.
+    vaSyncSurface(vactx->display, surf_id);
+
+    VADRMPRIMESurfaceDescriptor desc;
+    memset(&desc, 0, sizeof(desc));
+    VAStatus st = vaExportSurfaceHandle(
+        vactx->display,
+        surf_id,
+        VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+        VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+        &desc
+    );
+    if (st != VA_STATUS_SUCCESS) return -1;
+
+    int bpc = 0;
+    if (desc.fourcc == VA_FOURCC_NV12) {
+        bpc = 8;
+    } else if (desc.fourcc == VA_FOURCC_P010) {
+        bpc = 10;
+    }
+
+    int ok = 0;
+    if (bpc > 0 && desc.num_layers == 2 &&
+        desc.layers[0].num_planes == 1 && desc.layers[1].num_planes == 1) {
+        uint32_t obj0 = desc.layers[0].object_index[0];
+        uint32_t obj1 = desc.layers[1].object_index[0];
+        if (obj0 < desc.num_objects && obj1 < desc.num_objects) {
+            int fd0 = dup(desc.objects[obj0].fd);
+            int fd1 = dup(desc.objects[obj1].fd);
+            if (fd0 >= 0 && fd1 >= 0) {
+                out->fd[0] = fd0;
+                out->fd[1] = fd1;
+                out->modifier[0] = desc.objects[obj0].drm_format_modifier;
+                out->modifier[1] = desc.objects[obj1].drm_format_modifier;
+                out->stride[0] = desc.layers[0].pitch[0];
+                out->stride[1] = desc.layers[1].pitch[0];
+                out->offset[0] = desc.layers[0].offset[0];
+                out->offset[1] = desc.layers[1].offset[0];
+                out->w = f->width;
+                out->h = f->height;
+                out->surf_w = (int32_t)desc.width;
+                out->surf_h = (int32_t)desc.height;
+                out->bpc = bpc;
+                ok = 1;
+            } else {
+                if (fd0 >= 0) close(fd0);
+                if (fd1 >= 0) close(fd1);
+            }
+        }
+    }
+
+    for (uint32_t k = 0; k < desc.num_objects; k++) {
+        if (desc.objects[k].fd >= 0) close(desc.objects[k].fd);
+    }
+    return ok ? 0 : -1;
+#else
+    return -1;
+#endif
 }
 
 #ifdef _WIN32
@@ -2030,6 +2153,69 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                         out->bpc = bpc;
                         out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
                         out->color_trc = HOLO_FF_TRC_SDR;
+                        out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
+                        out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                        out->hw_frame = (void*)cloned;
+                        ctx->hw_frames_decoded++;
+                        av_frame_unref(ctx->vframe);
+                        return 0;
+                    }
+                }
+#elif defined(__APPLE__)
+                if (ctx->vframe->format == AV_PIX_FMT_VIDEOTOOLBOX &&
+                    __atomic_load_n(&ctx->d3d11_zero_copy, __ATOMIC_SEQ_CST) != 0) {
+                    AVFrame* cloned = av_frame_clone(ctx->vframe);
+                    if (cloned) {
+                        AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                        int64_t pts = (cloned->best_effort_timestamp != AV_NOPTS_VALUE) ? cloned->best_effort_timestamp : cloned->pts;
+                        int64_t ms = ts_to_ms_norm(ctx, pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
+                        ctx->last_vpts_ms = ms;
+                        int bpc = 8;
+                        if (cloned->data[3]) {
+                            OSType pix = CVPixelBufferGetPixelFormatType((CVPixelBufferRef)cloned->data[3]);
+                            if (pix == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                                pix == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) {
+                                bpc = 10;
+                            }
+                        }
+                        memset(out, 0, sizeof(*out));
+                        out->kind = HOLO_FF_EVENT_VIDEO_IOSURFACE;
+                        out->pts_ms = ms;
+                        out->w = cloned->width;
+                        out->h = cloned->height;
+                        out->bpc = bpc;
+                        out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
+                        out->color_trc = classify_color_trc(cloned->color_trc);
+                        out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
+                        out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                        out->hw_frame = (void*)cloned;
+                        ctx->hw_frames_decoded++;
+                        av_frame_unref(ctx->vframe);
+                        return 0;
+                    }
+                }
+#elif defined(__linux__)
+                if (ctx->vframe->format == AV_PIX_FMT_VAAPI &&
+                    __atomic_load_n(&ctx->d3d11_zero_copy, __ATOMIC_SEQ_CST) != 0) {
+                    AVFrame* cloned = av_frame_clone(ctx->vframe);
+                    if (cloned) {
+                        AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                        int64_t pts = (cloned->best_effort_timestamp != AV_NOPTS_VALUE) ? cloned->best_effort_timestamp : cloned->pts;
+                        int64_t ms = ts_to_ms_norm(ctx, pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
+                        ctx->last_vpts_ms = ms;
+                        int bpc = 8;
+                        if (cloned->hw_frames_ctx) {
+                            AVHWFramesContext* fc = (AVHWFramesContext*)cloned->hw_frames_ctx->data;
+                            if (fc && fc->sw_format == AV_PIX_FMT_P010LE) bpc = 10;
+                        }
+                        memset(out, 0, sizeof(*out));
+                        out->kind = HOLO_FF_EVENT_VIDEO_DMABUF;
+                        out->pts_ms = ms;
+                        out->w = cloned->width;
+                        out->h = cloned->height;
+                        out->bpc = bpc;
+                        out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
+                        out->color_trc = classify_color_trc(cloned->color_trc);
                         out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
                         out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
                         out->hw_frame = (void*)cloned;

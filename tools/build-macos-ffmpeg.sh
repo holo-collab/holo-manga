@@ -120,6 +120,7 @@ clang -dynamiclib -O2 -arch arm64 -mmacosx-version-min="${MIN_MACOS}" -isysroot 
     -lxml2 -lz -liconv -lbz2 -lpthread -lm \
     -framework VideoToolbox \
     -framework CoreVideo \
+    -framework IOSurface \
     -framework CoreMedia \
     -framework CoreFoundation \
     -framework Security \

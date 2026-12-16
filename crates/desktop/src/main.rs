@@ -708,6 +708,10 @@ async fn request_desktop_adapter(instance: &wgpu::Instance, surface: Option<&wgp
         required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
         log::info!("enabled Vulkan Win32 external memory sharing for zero-copy hardware video");
     }
+    if cfg!(target_os = "linux") && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) {
+        required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+        log::info!("enabled Vulkan DMA-BUF external memory sharing for zero-copy VAAPI video");
+    }
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: None,

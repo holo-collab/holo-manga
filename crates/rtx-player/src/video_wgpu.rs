@@ -1213,6 +1213,89 @@ impl VideoWgpu {
         rp.draw(0..3, 0..1);
     }
 
+    /// Renders zero-copy external bi-planar NV12 (`R8Unorm` + `Rg8Unorm`) or 10-bit P010
+    /// (`R16Uint` + `Rg16Uint`) texture views (Linux VAAPI DMA-BUF or macOS VideoToolbox IOSurface)
+    /// directly through our YUV + HDR10-PQ/HLG WGSL pipeline with zero CPU pixel copies.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_external_semiplanar(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        y_view: &wgpu::TextureView,
+        uv_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        surf_w: u32,
+        surf_h: u32,
+        uv_w: u32,
+        uv_h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+    ) {
+        let is_10 = bpc > 8;
+        let act_uv_w = w.div_ceil(2);
+        let act_uv_h = h.div_ceil(2);
+        let uniforms = UniformData {
+            uv_scale_y: [(w as f32) / (surf_w.max(1) as f32), (h as f32) / (surf_h.max(1) as f32)],
+            uv_scale_uv: [(act_uv_w as f32) / (uv_w.max(1) as f32), (act_uv_h as f32) / (uv_h.max(1) as f32)],
+            y_size: [w as i32, h as i32],
+            uv_size: [act_uv_w as i32, act_uv_h as i32],
+            apply_cdef: 0,
+            grain_seed: 0,
+            grain_amp: 0.0,
+            bt2020: u32::from(color_space == 2),
+            full_range: u32::from(full_range),
+            semiplanar: 1,
+            max_val: if is_10 { 1023.0 } else { 255.0 },
+            bd_shift: if is_10 { 2 } else { 0 },
+            sample_shift: if is_10 { 6 } else { 0 },
+            color_space: u32::from(color_space),
+            color_trc: u32::from(color_trc),
+            rotation_quad: self.rotation_quad,
+        };
+        self.queue.write_buffer(&self.uniform_buf, 0, &uniforms.to_bytes());
+        let (pipe, dummy_v) = if is_10 {
+            (&self.yuv10_pipe, &self.dummy_u16.view)
+        } else {
+            (&self.yuv8_pipe, &self.dummy_f8.view)
+        };
+        let bgl = pipe.get_bind_group_layout(0);
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ext-yuv-bg"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(y_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(uv_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(dummy_v) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy_cdef.view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.dummy_cdef.view) },
+            ],
+        });
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("video-ext-yuv-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(pipe);
+        rp.set_bind_group(0, &bg, &[]);
+        rp.draw(0..3, 0..1);
+    }
+
     pub fn draw_rgba_tex(&self, encoder: &mut wgpu::CommandEncoder, src_view: &wgpu::TextureView, dst_view: &wgpu::TextureView) {
         self.draw_rgba_tex_rotated(encoder, src_view, dst_view, 0);
     }
