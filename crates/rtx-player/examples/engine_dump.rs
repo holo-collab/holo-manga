@@ -200,7 +200,23 @@ fn main() {
             eprintln!("ACTION: Subtitle(None)");
             engine.send(Ctl::Subtitle(None));
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "CoreFoundation", kind = "framework")]
+            unsafe extern "C" {
+                static kCFRunLoopDefaultMode: *const std::ffi::c_void;
+                fn CFRunLoopRunInMode(mode: *const std::ffi::c_void, seconds: f64, return_after_source_handled: u8) -> i32;
+            }
+            unsafe {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, 0);
+            }
+        }
+        let next_note = if cfg!(target_os = "macos") {
+            rx.try_recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Timeout)
+        } else {
+            rx.recv_timeout(Duration::from_millis(100))
+        };
+        match next_note {
             Ok(Note::Frame) => {
                 if let Some(f) = engine.take_frame() {
                     let now = Instant::now();
