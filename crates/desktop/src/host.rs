@@ -320,7 +320,7 @@ impl Shared {
         self.send(Msg::Versions(codes, names, checksums));
     }
 
-    /// A list of converted extensions, or else a Mihon/Aniyomi repo's list.
+    /// A list of converted extensions, or marks a Mihon/Aniyomi APK list incompatible.
     fn repo(&self, url: &str) {
         if url == manga_core::ui::OFFICIAL_LIST {
             log::info!("extensions: fetching published list");
@@ -328,10 +328,19 @@ impl Shared {
         let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
         match ours {
             Ok(Some(entries)) => {
-                self.engine.remember(url, &entries);
+                let had_entries = !entries.is_empty();
+                let supported: Vec<index::Entry> = entries
+                    .into_iter()
+                    .filter(|e| self.engine.supports_build(&e.build))
+                    .collect();
+                if had_entries && supported.is_empty() {
+                    self.send(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    return;
+                }
+                self.engine.remember(url, &supported);
                 let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
                 let base = index::base_of(url);
-                let list = entries
+                let list = supported
                     .iter()
                     .map(|e| RepoExtension {
                         name: e.name.clone(),
@@ -355,11 +364,14 @@ impl Shared {
                 self.send(Msg::Repo(url.to_string(), Ok(list)));
             }
             Ok(None) => {
-                let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
-                let list = repo::fetch(url).map(|entries| entries.iter().map(|e| convert::repo_extension(e, &installed)).collect());
-                self.send(Msg::Repo(url.to_string(), list));
-                if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
-                    self.send(Msg::RepoMeta(url.to_string(), text));
+                match repo::fetch(url) {
+                    Ok(_) => {
+                        if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
+                            self.send(Msg::RepoMeta(url.to_string(), text));
+                        }
+                        self.send(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    }
+                    Err(e) => self.send(Msg::Repo(url.to_string(), Err(e))),
                 }
             }
             Err(e) => self.send(Msg::Repo(url.to_string(), Err(e))),
@@ -1854,6 +1866,44 @@ mod tests {
         let Msg::Sources(s) = r.next() else { panic!("expected empty sources") };
         assert!(s.is_empty());
         let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn android_apk_repo_is_marked_incompatible_and_keeps_meta() {
+        let dir = temp_dir("apk_incompat");
+        let apk_list = br#"[{"name":"Tachiyomi: FakeAPK","pkg":"eu.fake.apk","apk":"fake.apk","lang":"en","code":1,"version":"1.0","nsfw":0,"sources":[{"id":"101","name":"Fake","lang":"en"}]}]"#.to_vec();
+        let meta = br#"{"meta":{"name":"Keiyoushi APK"}}"#.to_vec();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let base = serve(
+            HashMap::from([
+                ("/index.min.json".to_string(), apk_list),
+                ("/repo.json".to_string(), meta),
+            ]),
+            heads,
+        );
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let host = Host::start(&dir, Duration::from_secs(30), Arc::new(move |m| { let _ = tx.lock().unwrap().send(m); }));
+        let url = format!("{base}/index.min.json");
+        assert!(host.handle(AppCmd::FetchRepoIndex { repo_url: url.clone() }).is_none());
+
+        let mut got_err = None;
+        let mut got_meta = None;
+        for _ in 0..4 {
+            if let Ok(m) = rx.recv_timeout(Duration::from_secs(5)) {
+                match m {
+                    Msg::Repo(u, Err(e)) if u == url => got_err = Some(e),
+                    Msg::RepoMeta(u, text) if u == url => got_meta = Some(text),
+                    _ => {}
+                }
+            }
+            if got_err.is_some() && got_meta.is_some() {
+                break;
+            }
+        }
+        assert_eq!(got_err.as_deref(), Some(manga_core::ui::REPO_INCOMPATIBLE_MARKER));
+        assert!(got_meta.as_deref().is_some_and(|s| s.contains("Keiyoushi APK")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

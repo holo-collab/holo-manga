@@ -5,6 +5,7 @@ use super::ui_auto_backup::percent_decode;
 use super::*;
 
 pub const OFFICIAL_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo/index.json";
+pub const OFFICIAL_ADULT_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo/index-adult.json";
 pub const OFFICIAL_LIST_LABEL: &str = "Add official list";
 
 /// How a pasted extension list is getting on.
@@ -776,11 +777,9 @@ impl AppState {
     /// The list at `url` arrived (`None`) or could not be fetched (`Some(reason)`): the box
     /// holding that address takes the answer; other addresses are none of the guide's business.
     pub fn on_setup_repo_loaded(&mut self, url: &str, err: Option<String>) {
-        if let Some((_, busy)) = self.repo_refresh.get_mut(url) {
-            *busy = false;
-        }
-        let big = self.big_on();
         let norm = norm_repo_url(url);
+        self.clear_repo_busy(&norm);
+        let big = self.big_on();
         match &err {
             None => {
                 self.repo_failed.remove(&norm);
@@ -792,6 +791,7 @@ impl AppState {
                 self.needs_redraw = true;
             }
         }
+        let failed = err.is_some();
         let answer = match err {
             None => ListStatus::Loaded,
             Some(e) => {
@@ -803,9 +803,13 @@ impl AppState {
             entry.1 = answer.clone();
             self.needs_redraw = true;
         }
-        let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) else { return };
-        entry.2 = answer;
-        self.needs_redraw = true;
+        if let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) {
+            entry.2 = answer;
+            self.needs_redraw = true;
+        }
+        if failed {
+            self.maybe_report_pending_sources_done();
+        }
     }
 
     /// The Storage page's folder pick: backups go in the folder itself, your own manga in a

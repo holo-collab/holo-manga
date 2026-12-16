@@ -4711,6 +4711,43 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 
 // Dead legacy !repos_glass() drawer removed; `draw_repos_glass` is the single implementation.
 
+fn missing_banner_text<'a>(
+    st: &'a AppState,
+    missing: &[(manga_core::model::RepoExtension, usize)],
+) -> (String, String, &'a str) {
+    if !missing.is_empty() {
+        let total: usize = missing.iter().map(|(_, c)| *c).sum();
+        let n = missing.len();
+        let title = if n == 1 {
+            st.tr("1 site to install").to_string()
+        } else {
+            interpolate(st.tr("{n} sites to install"), &[("n", &n.to_string())])
+        };
+        let sub = interpolate(st.tr("{titles} can't open yet"), &[("titles", &st.titles_label_tr(total))]);
+        return (title, sub, st.tr("Install all"));
+    }
+    let unmatched = st.unmatched_library_sources();
+    let n = unmatched.len();
+    let total: usize = unmatched.iter().map(|(_, _, c)| *c).sum();
+    let title = if n == 1 {
+        st.tr("1 site not in your lists").to_string()
+    } else {
+        interpolate(st.tr("{n} sites not in your lists"), &[("n", &n.to_string())])
+    };
+    let names: Vec<&str> = unmatched
+        .iter()
+        .map(|(_, name, _)| name.trim())
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .collect();
+    let sub = if !names.is_empty() {
+        names.join(", ")
+    } else {
+        interpolate(st.tr("{titles} can't open yet"), &[("titles", &st.titles_label_tr(total))])
+    };
+    (title, sub, st.tr("Add repo"))
+}
+
 fn draw_extensions_body(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -4779,17 +4816,7 @@ fn draw_extensions_body(
                     };
                     (t, s2, st.tr("Update all"))
                 } else {
-                    let total: usize = missing.iter().map(|(_, c)| *c).sum();
-                    let t = if n_need == 1 {
-                        st.tr("1 site to install").to_string()
-                    } else {
-                        interpolate(st.tr("{n} sites to install"), &[("n", &n_need.to_string())])
-                    };
-                    (
-                        t,
-                        interpolate(st.tr("{titles} can't open yet"), &[("titles", &st.titles_label_tr(total))]),
-                        st.tr("Install all"),
-                    )
+                    missing_banner_text(st, &missing)
                 };
                 let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
                 crate::parts::draw_card(batch, pal, d, card);
@@ -4864,7 +4891,6 @@ fn draw_extensions_body(
                 crate::parts::draw_nested_button(gl, r, batch, pal, d, b, st.tr("Update all"), ButtonKind::Primary, false);
             }
             ExtRow::Missing => {
-                let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
                 let (miss_fill, miss_ink) = if pal.round && !pal.square {
@@ -4876,17 +4902,11 @@ fn draw_extensions_body(
                 if !pal.round {
                     batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(pal.orange), 0.0);
                 }
-                let n = missing.len();
-                let title = if n == 1 {
-                    st.tr("1 site to install").to_string()
-                } else {
-                    interpolate(st.tr("{n} sites to install"), &[("n", &n.to_string())])
-                };
-                let sub = interpolate(st.tr("{titles} can't open yet"), &[("titles", &st.titles_label_tr(total_manga))]);
+                let (title, sub, btn_label) = missing_banner_text(st, &missing);
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(miss_ink), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, st.tr("Install all"), ButtonKind::Primary, false);
+                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, btn_label, ButtonKind::Primary, false);
             }
             ExtRow::Header => hdr_y = y,
         }

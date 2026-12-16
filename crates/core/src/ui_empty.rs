@@ -283,15 +283,24 @@ impl AppState {
         })
     }
 
-    /// The Extensions page with no list added: "No extension lists yet" and one button, Add a list.
+    /// The Extensions page with no compatible list added: "No extension lists yet" and one button, Add a list.
     /// With a list added but nothing installed the page keeps its rows.
-    /// With a list added and nothing loaded from it: "No extensions found", Refresh, and a way to the lists.
+    /// With a compatible list added and nothing loaded from it: "No extensions found", Refresh, and a way to the lists.
     pub fn extensions_empty_page(&self) -> Option<EmptyPage> {
         if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Extensions || !self.repo_extensions.is_empty() {
             return None;
         }
-        if self.repos.is_empty() {
-            return Some(self.one_button_page(EmptyIcon::Compass, self.tr("No extension lists yet"), "", Some(self.tr("Add a list"))));
+        if !self.has_compatible_repo() {
+            let text = if !self.unmatched_library_sources().is_empty() {
+                if self.converted_extensions {
+                    self.tr("Extensions needed — add a JS repo to install them")
+                } else {
+                    self.tr("Extensions needed — add an APK repo to install them")
+                }
+            } else {
+                ""
+            };
+            return Some(self.one_button_page(EmptyIcon::Compass, self.tr("No extension lists yet"), text, Some(self.tr("Add a list"))));
         }
         Some(self.empty_page(EmptyIcon::Compass, self.tr("No extensions found"), "", Some(self.tr("Refresh")), Some(self.tr("Extension repositories"))))
     }
@@ -302,12 +311,14 @@ impl AppState {
         if p.layout.second.contains(x, y) {
             self.open_extension_repos();
         } else if p.layout.open.contains(x, y) {
-            if self.repos.is_empty() {
+            if !self.has_compatible_repo() {
                 self.open_extension_repos();
             } else {
-                // Refresh: ask each list again.
+                // Refresh: ask each compatible list again.
                 for repo in self.repos.clone() {
-                    self.request_repo_list(repo.url);
+                    if !self.repo_is_incompatible(&repo) {
+                        self.request_repo_list(repo.url);
+                    }
                 }
             }
         }

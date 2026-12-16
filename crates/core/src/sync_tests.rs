@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use holo_sync_client::{
-    HealthResponseWire, PushSyncRequest, RemoteDeltaWire, RemoteSnapshotWire,
-    SyncResponseWire, Transport, VaultKeys, WorkerStateRef, handle_job,
+    Event, HealthResponseWire, LanTransferPayload, PushSyncRequest, RemoteDeltaWire,
+    RemoteSnapshotWire, SyncResponseWire, Transport, VaultKeys, WorkerStateRef, handle_job,
 };
 
 use super::*;
@@ -684,7 +684,7 @@ fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
 
 #[test]
 fn lan_received_merges_library_saves_sync_config_and_auto_installs_extensions() {
-    use holo_sync_client::{Event, Job, LanSyncSettings, LanTransferPayload};
+    use holo_sync_client::{Job, LanSyncSettings};
 
     // Sender phone (Android) builds full snapshot with manga + anime + private + DIY sync config.
     let db_phone = MangaDb::open_in_memory().unwrap();
@@ -793,7 +793,7 @@ fn lan_received_merges_library_saves_sync_config_and_auto_installs_extensions() 
         2_000,
     );
 
-    let install_pkgs: Vec<String> = st_rx
+    let mut install_pkgs: Vec<String> = st_rx
         .take_cmds()
         .into_iter()
         .filter_map(|c| match c {
@@ -801,11 +801,314 @@ fn lan_received_merges_library_saves_sync_config_and_auto_installs_extensions() 
             _ => None,
         })
         .collect();
-    assert_eq!(install_pkgs, vec!["org.holo.manga.ext1", "org.holo.anime.ext2"]);
+    install_pkgs.sort();
+    assert_eq!(install_pkgs, vec!["org.holo.anime.ext2", "org.holo.manga.ext1"]);
     assert!(st_rx.lan_pending_sources.is_empty());
 
     // Closing Done dialog transitions Setup -> Main(Library).
     st_rx.close_lan_qr_receive(&db_rx);
     assert!(st_rx.lan_qr.is_none());
     assert_eq!(st_rx.screen, Screen::Main(MainTab::Library));
+}
+
+#[test]
+fn export_snapshot_persists_installed_source_names() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.on_sources_loaded(vec![
+        SourceInfo { id: 101, name: "MangaDex (EN)".into(), lang: "en".into(), pkg_name: "eu.md".into(), ..Default::default() },
+        SourceInfo { id: 202, name: "AniZone".into(), lang: "en".into(), pkg_name: "eu.az".into(), kind: 1, ..Default::default() },
+    ]);
+    st.settings.sync_url = "https://sync.example".into();
+    st.sync_passphrase_set = true;
+    st.trigger_sync(&db, true, true);
+    let snap = db.export_sync_snapshot(false, Vec::new()).unwrap();
+    assert!(snap.backup_sources.iter().any(|s| s.source_id == 101 && s.name == "MangaDex (EN)"));
+    assert!(snap.backup_sources.iter().any(|s| s.source_id == 202 && s.name == "AniZone"));
+
+    // Also persists when preparing a LAN QR snapshot.
+    let db2 = MangaDb::open_in_memory().unwrap();
+    let mut st2 = AppState::new(1.0);
+    st2.load_from_db(&db2);
+    st2.on_sources_loaded(vec![
+        SourceInfo { id: 303, name: "Bato (All)".into(), lang: "all".into(), pkg_name: "eu.bt".into(), ..Default::default() },
+    ]);
+    st2.on_qr_scanned("192.168.1.50:48213-ABCD1234".into(), &db2);
+    assert_eq!(db2.list_source_names().get(&303).map(String::as_str), Some("Bato (All)"));
+}
+
+#[test]
+fn holo_sync_restore_auto_adds_official_js_and_adult_repos_and_installs_missing() {
+    let db_android = MangaDb::open_in_memory().unwrap();
+    db_android.add_repo("https://keiyoushi.example/index.min.json", "Keiyoushi").unwrap();
+    db_android.upsert_source_name(101, "Alpha Scans").unwrap();
+    db_android.upsert_source_name(202, "Beta Anime").unwrap();
+    db_android.upsert_source_name(303, "NSFW Site").unwrap();
+    db_android.upsert_source_name(404, "Android Only Site").unwrap();
+    let m1 = db_android.upsert_manga(&sample_manga(101, "/m/1", "Alpha", 0)).unwrap();
+    db_android.set_in_library(m1.id, true, 0).unwrap();
+    let a1 = db_android.upsert_manga(&sample_manga(202, "/a/1", "Beta", 1)).unwrap();
+    db_android.set_in_library(a1.id, true, 0).unwrap();
+    let p1 = db_android.upsert_manga(&sample_manga(303, "/m/priv", "Secret", 0)).unwrap();
+    db_android.set_manga_private(p1.id, true, true).unwrap();
+    let u1 = db_android.upsert_manga(&sample_manga(404, "/m/only", "Unconverted", 0)).unwrap();
+    db_android.set_in_library(u1.id, true, 0).unwrap();
+
+    let snapshot = db_android.export_sync_snapshot(true, Vec::new()).unwrap();
+
+    // Fresh iOS/Desktop receiver restores via Holo Sync with private vault enabled.
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = true;
+    st_rx.load_from_db(&db_rx);
+    st_rx.settings.sync_url = "https://sync.example".into();
+    st_rx.settings.sync_include_private = true;
+    st_rx.sync_passphrase_set = true;
+
+    st_rx.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: true,
+            is_restore: true,
+            head_seq: 1,
+            acked_outbox_ids: Vec::new(),
+            uploaded_snapshot: false,
+            snapshot: Some((1, snapshot)),
+            deltas: Vec::new(),
+            synced_at_ms: 1_700_000_100_000,
+            error: None,
+        },
+        &db_rx,
+    );
+
+    assert!(st_rx.repos.iter().any(|r| r.url == crate::ui::OFFICIAL_LIST));
+    assert!(st_rx.repos.iter().any(|r| r.url == crate::ui::OFFICIAL_ADULT_LIST));
+    assert_eq!(st_rx.backup_source_names.get(&404).map(String::as_str), Some("Android Only Site"));
+    assert_eq!(st_rx.lan_pending_sources, vec![101, 202, 303, 404]);
+
+    let cmds = st_rx.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == crate::ui::OFFICIAL_LIST)));
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == crate::ui::OFFICIAL_ADULT_LIST)));
+
+    // 1. Android Keiyoushi repo comes back incompatible on iOS/Desktop.
+    st_rx.on_repo_incompatible("https://keiyoushi.example/index.min.json", Some(&db_rx));
+    // Other JS repos are still loading, so no premature missing toast yet.
+    assert!(st_rx.any_repo_loading());
+
+    // 2. Main JS list loads and installs manga (101) and anime (202).
+    st_rx.on_repo_list_loaded(
+        crate::ui::OFFICIAL_LIST,
+        vec![
+            RepoExtension {
+                name: "Alpha Scans".into(),
+                pkg: "org.holo.alpha".into(),
+                apk: "alpha.js.gz".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: crate::ui::OFFICIAL_LIST.into(),
+                source_ids: vec![101],
+                kind: 0,
+                ..Default::default()
+            },
+            RepoExtension {
+                name: "Beta Anime".into(),
+                pkg: "org.holo.beta".into(),
+                apk: "beta.js.gz".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: crate::ui::OFFICIAL_LIST.into(),
+                source_ids: vec![202],
+                kind: 1,
+                ..Default::default()
+            },
+        ],
+        &db_rx,
+        2_000,
+    );
+    let mut pkgs1: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    pkgs1.sort();
+    assert_eq!(pkgs1, vec!["org.holo.alpha", "org.holo.beta"]);
+    assert_eq!(st_rx.lan_pending_sources, vec![303, 404]);
+
+    // 3. Adult JS list loads and installs NSFW source (303).
+    st_rx.on_repo_list_loaded(
+        crate::ui::OFFICIAL_ADULT_LIST,
+        vec![RepoExtension {
+            name: "NSFW Site".into(),
+            pkg: "org.holo.nsfw".into(),
+            apk: "nsfw.js.gz".into(),
+            lang: "en".into(),
+            code: 1,
+            version: "1.0.1".into(),
+            nsfw: 1,
+            repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+            repo_url: crate::ui::OFFICIAL_ADULT_LIST.into(),
+            source_ids: vec![303],
+            kind: 0,
+            ..Default::default()
+        }],
+        &db_rx,
+        2_001,
+    );
+    let pkgs2: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pkgs2, vec!["org.holo.nsfw"]);
+    assert!(!st_rx.any_repo_loading());
+    assert!(st_rx.lan_pending_sources.is_empty());
+    assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
+    let toast = st_rx.active_toast().unwrap();
+    assert!(toast.contains("Installing 1") && toast.contains("Android Only Site"), "{toast}");
+}
+
+#[test]
+fn unmatched_source_reports_name_when_repos_settle_with_zero_installs() {
+    let db_android = MangaDb::open_in_memory().unwrap();
+    db_android.upsert_source_name(404, "Android Only Site").unwrap();
+    let u1 = db_android.upsert_manga(&sample_manga(404, "/m/only", "Unconverted", 0)).unwrap();
+    db_android.set_in_library(u1.id, true, 0).unwrap();
+    let snapshot = db_android.export_sync_snapshot(false, Vec::new()).unwrap();
+
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = true;
+    st_rx.load_from_db(&db_rx);
+    st_rx.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: true,
+            is_restore: true,
+            head_seq: 1,
+            acked_outbox_ids: Vec::new(),
+            uploaded_snapshot: false,
+            snapshot: Some((1, snapshot)),
+            deltas: Vec::new(),
+            synced_at_ms: 1_700_000_100_000,
+            error: None,
+        },
+        &db_rx,
+    );
+    st_rx.take_cmds();
+
+    st_rx.on_repo_list_loaded(
+        crate::ui::OFFICIAL_LIST,
+        vec![RepoExtension {
+            name: "Other".into(),
+            pkg: "org.holo.other".into(),
+            apk: "other.js.gz".into(),
+            repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+            repo_url: crate::ui::OFFICIAL_LIST.into(),
+            source_ids: vec![999],
+            ..Default::default()
+        }],
+        &db_rx,
+        2_000,
+    );
+    assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
+    assert!(st_rx.active_toast().unwrap().contains("Android Only Site"));
+    assert!(st_rx.lan_pending_sources.is_empty());
+}
+
+#[test]
+fn ios_to_android_sync_marks_js_repo_incompatible_prompts_add_repo_and_auto_installs_when_apk_repo_added() {
+    let db_ios = MangaDb::open_in_memory().unwrap();
+    db_ios.add_repo(crate::ui::OFFICIAL_LIST, "Official Holo JS").unwrap();
+    db_ios.upsert_source_name(101, "MangaDex").unwrap();
+    let m1 = db_ios.upsert_manga(&sample_manga(101, "/m/1", "Alpha", 0)).unwrap();
+    db_ios.set_in_library(m1.id, true, 0).unwrap();
+    let snapshot = db_ios.export_sync_snapshot(false, Vec::new()).unwrap();
+
+    // Fresh Android receiver (converted_extensions = false) receives iOS snapshot.
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = false;
+    st_rx.load_from_db(&db_rx);
+
+    st_rx.on_sync_event(
+        Event::LanReceived {
+            payload: LanTransferPayload {
+                version: 1,
+                created_ms: 1_700_000_099_000,
+                device_name: "iPhone 13 Pro".into(),
+                include_private: false,
+                snapshot,
+                needed_source_ids: vec![101],
+                sync_settings: None,
+            },
+        },
+        &db_rx,
+    );
+
+    // JS repo was synced for round-trip compatibility and FetchRepoIndex queued; Android has no JS auto-add.
+    assert_eq!(st_rx.repos.len(), 1);
+    assert_eq!(st_rx.repos[0].url, crate::ui::OFFICIAL_LIST);
+    assert_eq!(st_rx.lan_pending_sources, vec![101]);
+    assert!(st_rx.any_repo_loading());
+    st_rx.take_cmds();
+
+    // Android host reports Official Holo JS as incompatible -> kept disabled, pending source preserved, actionable prompt shown.
+    st_rx.on_repo_incompatible(crate::ui::OFFICIAL_LIST, Some(&db_rx));
+    assert!(!st_rx.any_repo_loading());
+    assert!(!st_rx.has_compatible_repo());
+    assert!(!st_rx.side_has_repo());
+    assert_eq!(st_rx.lan_pending_sources, vec![101]);
+    assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
+    assert_eq!(
+        st_rx.active_toast(),
+        Some("Extensions needed — add an APK repo to install them")
+    );
+
+    // Unmatched source shows cleanly on Browse -> Extensions banner with "Add repo" intent.
+    assert_eq!(st_rx.unmatched_library_sources(), vec![(101, "MangaDex".to_string(), 1)]);
+    assert!(st_rx.ext_top_rows().iter().any(|(_, _, r)| *r == crate::ui::ExtRow::Missing));
+
+    // User adds an APK repo; once its index arrives, source 101 installs automatically!
+    let apk_repo = "https://keiyoushi.example/index.min.json";
+    st_rx.on_prompt_result(crate::ui::PROMPT_ADD_REPO, apk_repo.into(), &db_rx);
+    st_rx.take_cmds();
+    st_rx.on_repo_list_loaded(
+        apk_repo,
+        vec![RepoExtension {
+            name: "MangaDex".into(),
+            pkg: "eu.kanade.tachiyomi.extension.all.mangadex".into(),
+            apk: "mangadex.apk".into(),
+            lang: "all".into(),
+            code: 200,
+            version: "1.4.200".into(),
+            repo_base_url: "https://keiyoushi.example".into(),
+            repo_url: apk_repo.into(),
+            source_ids: vec![101],
+            kind: 0,
+            ..Default::default()
+        }],
+        &db_rx,
+        3_000,
+    );
+    let installs: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(installs, vec!["eu.kanade.tachiyomi.extension.all.mangadex"]);
+    assert!(st_rx.lan_pending_sources.is_empty());
 }

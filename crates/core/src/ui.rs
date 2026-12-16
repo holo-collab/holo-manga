@@ -116,6 +116,8 @@ pub enum ToastAction {
     UndoMarkRead,
     /// Opens an available app update confirmation or release dialog.
     AppUpdate,
+    /// Opens Extension Repositories so the person can add a compatible repo list.
+    ExtensionRepos,
 }
 
 impl ToastAction {
@@ -126,6 +128,7 @@ impl ToastAction {
             ToastAction::Addons => "Add-ons",
             ToastAction::UndoHistory | ToastAction::UndoMarkRead => "Undo",
             ToastAction::AppUpdate => "Update",
+            ToastAction::ExtensionRepos => "Repos",
         }
     }
 }
@@ -839,7 +842,7 @@ pub const SCROLL_BOTTOM_GAP_DP: f32 = glass_parts::SIDE_DP;
 
 #[path = "ui_setup.rs"]
 mod ui_setup;
-pub use ui_setup::{OFFICIAL_LIST, OFFICIAL_LIST_LABEL, disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
+pub use ui_setup::{OFFICIAL_LIST, OFFICIAL_ADULT_LIST, OFFICIAL_LIST_LABEL, disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -3215,6 +3218,20 @@ impl AppState {
         out
     }
 
+    /// Whether `ext` is a converted desktop/iOS module package (`.wasm` or `.js`).
+    pub fn is_converted_ext(ext: &RepoExtension) -> bool {
+        let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
+        path.ends_with(".wasm") || path.ends_with(".wasm.gz") || path.ends_with(".js") || path.ends_with(".js.gz")
+    }
+
+    /// Whether `ext` can be installed on this platform (or has an empty filename in unit fixtures).
+    pub fn is_compatible_ext(&self, ext: &RepoExtension) -> bool {
+        if ext.apk.trim().is_empty() {
+            return true;
+        }
+        Self::is_converted_ext(ext) == self.converted_extensions
+    }
+
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
     /// When a platform runs converted modules (`.wasm`/`.js`), a converted entry always beats an `.apk`
     /// entry so adding a Mihon/Aniyomi repo alongside the converted list never hides installable
@@ -3222,10 +3239,7 @@ impl AppState {
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
         let had_updates = !self.extension_updates().is_empty();
         let wants_converted = self.converted_extensions;
-        let is_converted = |e: &RepoExtension| {
-            let path = e.apk.split(['?', '#']).next().unwrap_or(&e.apk).to_ascii_lowercase();
-            path.ends_with(".wasm") || path.ends_with(".wasm.gz") || path.ends_with(".js") || path.ends_with(".js.gz")
-        };
+        let is_converted = |e: &RepoExtension| Self::is_converted_ext(e);
         let mut by_pkg: HashMap<String, RepoExtension> = self
             .repo_extensions
             .drain(..)
@@ -3380,13 +3394,51 @@ impl AppState {
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
-            .filter(|e| e.kind == self.kind())
+            .filter(|e| e.kind == self.kind() && self.is_compatible_ext(e))
             .filter_map(|e| {
                 let cnt = idx.count(e);
                 (cnt > 0).then(|| (e.clone(), cnt))
             })
             .collect();
         out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
+        out
+    }
+
+    /// Distinct library sources on the active side that are neither installed nor available in any
+    /// loaded compatible repo list: `(source_id, known_name, library_title_count)` sorted by count
+    /// descending, then name.
+    pub fn unmatched_library_sources(&self) -> Vec<(i64, String, usize)> {
+        let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let kind = self.kind();
+        let covered: HashSet<i64> = self
+            .repo_extensions
+            .iter()
+            .filter(|e| e.kind == kind && self.is_compatible_ext(e))
+            .flat_map(|e| e.source_ids.iter().copied())
+            .collect();
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for m in &self.library {
+            if m.source_id != 0
+                && m.source_id != LOCAL_SOURCE_ID
+                && !is_torrentio_source(m.source_id)
+                && !installed.contains(&m.source_id)
+                && !covered.contains(&m.source_id)
+            {
+                *counts.entry(m.source_id).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(i64, String, usize)> = counts
+            .into_iter()
+            .map(|(sid, cnt)| {
+                let name = self.backup_source_names.get(&sid).cloned().unwrap_or_default();
+                (sid, name, cnt)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
         out
     }
 
@@ -4428,6 +4480,7 @@ impl AppState {
                 Some(ToastAction::UndoHistory) => self.undo_history_removal(db),
                 Some(ToastAction::UndoMarkRead) => self.undo_mark_read(db),
                 Some(ToastAction::AppUpdate) => self.open_app_update_dialog(),
+                Some(ToastAction::ExtensionRepos) => self.open_extension_repos(),
                 None => {}
             }
         }
@@ -6258,7 +6311,7 @@ impl AppState {
     /// loaded yet counts, so the box doesn't flash up while lists come in.
     pub fn side_has_repo(&self) -> bool {
         let anime = self.media_kind() == MediaKind::Anime;
-        self.repos.iter().any(|r| match self.repo_kind_label(r) {
+        self.repos.iter().filter(|r| !self.repo_is_incompatible(r)).any(|r| match self.repo_kind_label(r) {
             "" | "Manga + anime" => true,
             "Anime" => anime,
             _ => !anime,
@@ -10035,11 +10088,15 @@ impl AppState {
                     }
                 }
                 ExtRow::Missing => {
-                    if x > self.width - 134.0 * d {
-                        self.install_all_missing_extensions();
+                    if !self.missing_extensions().is_empty() {
+                        if x > self.width - 134.0 * d {
+                            self.install_all_missing_extensions();
+                        } else {
+                            self.ext_lang_filter = "NEED".into();
+                            self.scroll_y = 0.0;
+                        }
                     } else {
-                        self.ext_lang_filter = "NEED".into();
-                        self.scroll_y = 0.0;
+                        self.open_extension_repos();
                     }
                 }
                 ExtRow::Summary => {}
@@ -10795,10 +10852,19 @@ impl AppState {
         if let Some(d) = db {
             let _ = d.save_repo_list(url, &[], -1);
         }
+        self.clear_repo_busy(&norm);
         self.repo_fetched_at.insert(url.to_string(), -1);
+        self.repo_failed.remove(&norm);
         self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
-        self.on_setup_repo_loaded(url, None);
+        let incompatible_status = ListStatus::Failed(self.tr("Not available on this device").into());
+        if let Some(entry) = self.setup_resumed.iter_mut().find(|(u, s)| *s == ListStatus::Loading && ui_setup::norm_repo_url(u) == norm) {
+            entry.1 = incompatible_status.clone();
+        }
+        if let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && ui_setup::norm_repo_url(u) == norm) {
+            entry.2 = incompatible_status;
+        }
         self.repo_incompatible.insert(norm);
+        self.maybe_report_pending_sources_done();
         self.needs_redraw = true;
     }
 

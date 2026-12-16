@@ -628,3 +628,60 @@ fn incompatible_repo_shows_disabled_persists_offline_and_clears_on_valid_list() 
     assert!(!restarted.repo_is_incompatible(&restarted.repos[0]));
     assert!(!REPO_INCOMPATIBLE_MARKER.is_empty());
 }
+
+#[test]
+fn incompatible_repo_hides_side_has_repo_and_surfaces_unmatched_sources() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let url = "https://keiyoushi.example/index.min.json";
+    db.add_repo(url, "Keiyoushi").unwrap();
+    db.upsert_source_name(555, "MangaKatana").unwrap();
+    let m = MangaItem {
+        id: 0,
+        source_id: 555,
+        url: "/mk/1".into(),
+        title: "Sample".into(),
+        ..Default::default()
+    };
+    let saved = db.upsert_manga(&m).unwrap();
+    db.set_in_library(saved.id, true, 0).unwrap();
+
+    let mut st = AppState::new(1.0);
+    st.converted_extensions = true;
+    st.load_from_db(&db);
+    st.on_repo_incompatible(url, Some(&db));
+
+    assert!(!st.side_has_repo(), "incompatible repo should not suppress RepoCard or pretend side has extensions");
+    assert_eq!(st.unmatched_library_sources(), vec![(555, "MangaKatana".into(), 1)]);
+    assert!(st.ext_top_rows().iter().any(|(_, _, r)| *r == ExtRow::Missing));
+}
+
+#[test]
+fn extensions_empty_state_with_incompatible_only_repo_guides_user_to_add_compatible_repo() {
+    for (converted, needle) in [(true, "add a JS repo"), (false, "add an APK repo")] {
+        let db = MangaDb::open_in_memory().unwrap();
+        let foreign = "https://foreign.example/index.min.json";
+        db.add_repo(foreign, "Foreign").unwrap();
+        let m = MangaItem { id: 0, source_id: 555, url: "/mk/1".into(), title: "Sample".into(), ..Default::default() };
+        let saved = db.upsert_manga(&m).unwrap();
+        db.set_in_library(saved.id, true, 0).unwrap();
+
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = converted;
+        st.load_from_db(&db);
+        st.on_repo_incompatible(foreign, Some(&db));
+        st.width = 1080.0;
+        st.height = 2400.0;
+        st.screen = Screen::Main(MainTab::Browse);
+        st.browse_subtab = BrowseSubTab::Extensions;
+        st.fit_frame();
+
+        let empty = st.extensions_empty_page().expect("incompatible-only repo renders empty guide");
+        assert_eq!(empty.title, "No extension lists yet");
+        assert_eq!(empty.button.as_deref(), Some("Add a list"));
+        assert!(empty.second_button.is_none());
+        assert!(empty.text.contains(needle), "unexpected text: {}", empty.text);
+
+        tap_page(&mut st, &db, empty.layout.open);
+        assert_eq!(st.screen, Screen::Extensions);
+    }
+}

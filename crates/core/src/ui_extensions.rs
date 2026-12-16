@@ -67,6 +67,9 @@ impl AppState {
         }
         let interval = if self.settings.auto_update_hours == 0 { 24 } else { self.settings.auto_update_hours } as i64 * 3600;
         for repo in self.repos.clone() {
+            if self.repo_is_incompatible(&repo) {
+                continue;
+            }
             let previous = self.repo_refresh.get(&repo.url).copied();
             if previous.is_some_and(|(_, busy)| busy) {
                 continue;
@@ -94,9 +97,19 @@ impl AppState {
         self.cmds.push(AppCmd::FetchRepoIndex { repo_url: url });
     }
 
+    pub(crate) fn clear_repo_busy(&mut self, norm: &str) {
+        for (k, (_, busy)) in &mut self.repo_refresh {
+            if ui_setup::norm_repo_url(k) == norm {
+                *busy = false;
+            }
+        }
+    }
+
     pub fn on_repo_list_loaded(&mut self, url: &str, mut rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
         let key = ui_setup::norm_repo_url(url);
+        self.clear_repo_busy(&key);
         self.repo_incompatible.remove(&key);
+        self.repo_failed.remove(&key);
         for e in &mut rows {
             e.repo_url = key.clone();
         }
@@ -105,10 +118,23 @@ impl AppState {
         self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
         self.merge_repo_extensions(rows);
         let started = self.try_install_lan_pending_sources();
+        let guided = self.maybe_report_pending_sources_done();
         if started > 0 {
-            self.toast(format!("Installing {started} needed extensions..."));
+            if guided {
+                self.toast_msg = format!("Installing {started} · {}", self.toast_msg);
+            } else {
+                self.toast(format!("Installing {started} needed extensions..."));
+            }
         }
         self.needs_redraw = true;
+    }
+
+    pub fn any_repo_loading(&self) -> bool {
+        self.repo_refresh.values().any(|(_, busy)| *busy)
+    }
+
+    pub fn has_compatible_repo(&self) -> bool {
+        self.repos.iter().any(|r| !self.repo_is_incompatible(r))
     }
 
     /// Installed extensions of this side with a newer version or converted build in the repo.
@@ -250,7 +276,9 @@ impl AppState {
         let has_updates = !self.extension_updates().is_empty();
         let slot = if has_updates {
             Some(ExtRow::Updates)
-        } else if !self.missing_extensions().is_empty() {
+        } else if !self.missing_extensions().is_empty()
+            || (!self.any_repo_loading() && !self.unmatched_library_sources().is_empty())
+        {
             Some(ExtRow::Missing)
         } else if !self.repos.is_empty() && self.repo_extensions.iter().any(|e| e.kind == self.kind()) {
             // With no list added there is nothing to be up to date with: no summary.

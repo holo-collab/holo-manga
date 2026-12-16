@@ -467,6 +467,24 @@ impl MangaDb {
             .max(0) as usize
     }
 
+    /// Distinct non-zero `source_id`s referenced by library titles (open, or all when `include_private`).
+    pub fn list_library_source_ids(&self, include_private: bool) -> Vec<i64> {
+        let mut out = Vec::new();
+        let sql = if include_private {
+            "SELECT DISTINCT source_id FROM manga WHERE in_library != 0 AND source_id != 0 ORDER BY source_id"
+        } else {
+            "SELECT DISTINCT source_id FROM manga WHERE in_library != 0 AND is_private = 0 AND source_id != 0 ORDER BY source_id"
+        };
+        if let Ok(mut stmt) = self.conn.prepare(sql) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+                for row in rows.flatten() {
+                    out.push(row);
+                }
+            }
+        }
+        out
+    }
+
     pub fn set_manga_category(&self, manga_id: i64, category_id: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE manga SET category_id = ?1 WHERE id = ?2",

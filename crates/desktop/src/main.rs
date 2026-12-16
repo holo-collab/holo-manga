@@ -1890,9 +1890,14 @@ impl App {
                 st.on_setup_repo_loaded(&url, None);
             }
             Msg::Repo(url, Err(e)) => {
-                st.on_setup_repo_loaded(&url, Some(e.to_string()));
-                let message = st.tr("Repo error: {error}").replace("{error}", &e.to_string());
-                st.toast(message);
+                let err = e.to_string();
+                if err == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
+                    st.on_repo_incompatible(&url, Some(db));
+                } else {
+                    st.on_setup_repo_loaded(&url, Some(err.clone()));
+                    let message = st.tr("Repo error: {error}").replace("{error}", &err);
+                    st.toast(message);
+                }
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),

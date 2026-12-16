@@ -2,10 +2,13 @@
 
 use holo_sync_client::{Event, Job, LanTarget, SyncConfig, SyncSecret, crypto::MIN_PASSPHRASE_LEN};
 
+use crate::addons::is_torrentio_source;
 use crate::db::MangaDb;
+use crate::model::LOCAL_SOURCE_ID;
 use crate::ui::{
     glass_parts as gp, AppCmd, AppState, MainTab, PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY,
-    PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd, Screen, SettingsSection, OFFICIAL_LIST,
+    PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd, Screen, SettingsSection, ToastAction,
+    OFFICIAL_ADULT_LIST, OFFICIAL_LIST,
 };
 use crate::ui::ui_setup;
 use manga_draw::Rect;
@@ -330,6 +333,7 @@ impl AppState {
         if self.sync_busy {
             return;
         }
+        self.persist_installed_source_names(db);
         let pkgs: Vec<String> = self
             .sources
             .iter()
@@ -485,6 +489,7 @@ impl AppState {
                         self.settings.sync_last_ok_ms = synced_at_ms;
                         let _ = db.save_settings(&self.settings);
 
+                        let mut refreshed = false;
                         if report.titles_touched > 0
                             || report.deltas_applied > 0
                             || report.repos_added > 0
@@ -492,26 +497,57 @@ impl AppState {
                             || is_restore
                         {
                             self.refresh_after_sync(db);
+                            refreshed = true;
                         }
+                        let (installing_ext, guided_toast) =
+                            if report.titles_touched > 0 || report.repos_added > 0 || is_restore {
+                                if !refreshed {
+                                    self.refresh_after_sync(db);
+                                }
+                                self.reconcile_synced_sources(
+                                    db,
+                                    &[],
+                                    self.settings.sync_include_private,
+                                    is_restore,
+                                    report.repos_added > 0,
+                                )
+                            } else {
+                                (0, false)
+                            };
                         if follow_up_snapshot && !self.sync_seed_tried {
                             self.sync_seed_tried = true;
                             self.trigger_sync(db, manual, true);
                             return;
                         }
                         self.sync_seed_tried = false;
-                        if is_restore {
-                            self.toast(format!(
-                                "Restored {} titles and {} reading entries",
-                                report.titles_touched, report.history_touched
-                            ));
-                        } else if manual {
-                            if report.titles_touched > 0 || report.history_touched > 0 {
-                                self.toast(format!(
-                                    "Synced ({} titles, {} updates)",
-                                    report.titles_touched, report.history_touched
-                                ));
-                            } else {
-                                self.toast(self.tr("Synced with server"));
+                        if !guided_toast {
+                            if is_restore {
+                                let msg = if installing_ext > 0 {
+                                    format!(
+                                        "Restored {} titles and {} reading entries, installing {} extensions",
+                                        report.titles_touched, report.history_touched, installing_ext
+                                    )
+                                } else {
+                                    format!(
+                                        "Restored {} titles and {} reading entries",
+                                        report.titles_touched, report.history_touched
+                                    )
+                                };
+                                self.toast(msg);
+                            } else if manual {
+                                if installing_ext > 0 {
+                                    self.toast(format!(
+                                        "Synced ({} titles, installing {} extensions)",
+                                        report.titles_touched, installing_ext
+                                    ));
+                                } else if report.titles_touched > 0 || report.history_touched > 0 {
+                                    self.toast(format!(
+                                        "Synced ({} titles, {} updates)",
+                                        report.titles_touched, report.history_touched
+                                    ));
+                                } else {
+                                    self.toast(self.tr("Synced with server"));
+                                }
                             }
                         }
                     }
@@ -586,39 +622,13 @@ impl AppState {
 
                         self.refresh_after_sync(db);
 
-                        if self.converted_extensions {
-                            let official = ui_setup::norm_repo_url(OFFICIAL_LIST);
-                            if !self.repos.iter().any(|r| ui_setup::norm_repo_url(&r.url) == official) {
-                                let _ = db.add_repo(OFFICIAL_LIST, "Official Holo JS");
-                                self.repos = db.list_repos().unwrap_or_default();
-                            }
-                        }
-
-                        let installed_ids: std::collections::HashSet<i64> =
-                            self.sources.iter().map(|s| s.id).collect();
-                        self.lan_pending_sources.clear();
-                        let mut seen = std::collections::HashSet::new();
-                        for &sid in &payload.needed_source_ids {
-                            if sid != 0 && !installed_ids.contains(&sid) && seen.insert(sid) {
-                                self.lan_pending_sources.push(sid);
-                            }
-                        }
-                        for m in &payload.snapshot.manga {
-                            if m.is_private && !payload.include_private {
-                                continue;
-                            }
-                            if m.source_id != 0
-                                && !installed_ids.contains(&m.source_id)
-                                && seen.insert(m.source_id)
-                            {
-                                self.lan_pending_sources.push(m.source_id);
-                            }
-                        }
-
-                        let installing = self.try_install_lan_pending_sources();
-                        if !self.lan_pending_sources.is_empty() || report.repos_added > 0 || self.converted_extensions {
-                            self.refresh_repo_lists(Self::repo_now(), true);
-                        }
+                        let (installing, guided_toast) = self.reconcile_synced_sources(
+                            db,
+                            &payload.needed_source_ids,
+                            payload.include_private,
+                            true,
+                            report.repos_added > 0 || self.converted_extensions,
+                        );
                         if matches!(self.screen, Screen::Setup(_)) {
                             self.settings.setup_done = true;
                             let _ = db.save_settings(&self.settings);
@@ -634,18 +644,20 @@ impl AppState {
                                 installing,
                             };
                         }
-                        let msg = if installing > 0 {
-                            format!(
-                                "Received {} titles, installing {} extensions",
-                                report.titles_touched, installing
-                            )
-                        } else {
-                            format!(
-                                "Received {} titles and {} history entries",
-                                report.titles_touched, report.history_touched
-                            )
-                        };
-                        self.toast(msg);
+                        if !guided_toast {
+                            let msg = if installing > 0 {
+                                format!(
+                                    "Received {} titles, installing {} extensions",
+                                    report.titles_touched, installing
+                                )
+                            } else {
+                                format!(
+                                    "Received {} titles and {} history entries",
+                                    report.titles_touched, report.history_touched
+                                )
+                            };
+                            self.toast(msg);
+                        }
                     }
                     Err(e) => {
                         let msg = format!("Failed to import LAN transfer: {e}");
@@ -723,6 +735,7 @@ impl AppState {
             self.toast(self.tr("Transfer already in progress"));
             return;
         }
+        self.persist_installed_source_names(db);
         let pkgs: Vec<String> = self
             .sources
             .iter()
@@ -779,7 +792,10 @@ impl AppState {
             self.lan_pending_sources.iter().copied().collect();
         let mut to_install = Vec::new();
         for ext in &self.repo_extensions {
-            if ext.installed_code == 0 && ext.source_ids.iter().any(|id| pending_set.contains(id)) {
+            if ext.installed_code == 0
+                && self.is_compatible_ext(ext)
+                && ext.source_ids.iter().any(|id| pending_set.contains(id))
+            {
                 to_install.push(ext.clone());
             }
         }
@@ -859,9 +875,142 @@ impl AppState {
         self.close_lan_qr_receive(db);
     }
 
+    fn persist_installed_source_names(&self, db: &MangaDb) {
+        for s in &self.sources {
+            if s.id != 0
+                && s.id != LOCAL_SOURCE_ID
+                && !is_torrentio_source(s.id)
+                && !s.name.trim().is_empty()
+            {
+                let _ = db.upsert_source_name(s.id, &s.name);
+            }
+        }
+    }
+
+    fn reconcile_synced_sources(
+        &mut self,
+        db: &MangaDb,
+        extra_needed: &[i64],
+        include_private: bool,
+        ensure_official: bool,
+        force_refresh_repos: bool,
+    ) -> (usize, bool) {
+        let installed_ids: std::collections::HashSet<i64> =
+            self.sources.iter().map(|s| s.id).collect();
+        let mut missing = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut push_missing = |sid: i64| {
+            if sid != 0
+                && sid != LOCAL_SOURCE_ID
+                && !is_torrentio_source(sid)
+                && !installed_ids.contains(&sid)
+                && seen.insert(sid)
+            {
+                missing.push(sid);
+            }
+        };
+        for &sid in extra_needed {
+            push_missing(sid);
+        }
+        for sid in db.list_library_source_ids(include_private) {
+            push_missing(sid);
+        }
+
+        let mut added_official = false;
+        if self.converted_extensions && (ensure_official || !missing.is_empty()) {
+            let official = ui_setup::norm_repo_url(OFFICIAL_LIST);
+            if !self
+                .repos
+                .iter()
+                .any(|r| ui_setup::norm_repo_url(&r.url) == official)
+            {
+                let _ = db.add_repo(OFFICIAL_LIST, "Official Holo JS");
+                added_official = true;
+            }
+            if (include_private || self.settings.show_nsfw_sources) && !missing.is_empty() {
+                let adult = ui_setup::norm_repo_url(OFFICIAL_ADULT_LIST);
+                if !self
+                    .repos
+                    .iter()
+                    .any(|r| ui_setup::norm_repo_url(&r.url) == adult)
+                {
+                    let _ = db.add_repo(OFFICIAL_ADULT_LIST, "Official Holo JS (18+)");
+                    added_official = true;
+                }
+            }
+            if added_official {
+                self.repos = db.list_repos().unwrap_or_default();
+            }
+        }
+
+        let mut merged = Vec::new();
+        let mut merged_seen = std::collections::HashSet::new();
+        for sid in self.lan_pending_sources.iter().copied().chain(missing) {
+            if !installed_ids.contains(&sid) && merged_seen.insert(sid) {
+                merged.push(sid);
+            }
+        }
+        self.lan_pending_sources = merged;
+
+        let installing = self.try_install_lan_pending_sources();
+        if !self.lan_pending_sources.is_empty() || force_refresh_repos || added_official {
+            self.refresh_repo_lists(Self::repo_now(), true);
+        }
+        let guided_toast = self.maybe_report_pending_sources_done();
+        (installing, guided_toast)
+    }
+
+    /// Prompts to add a compatible repo or lists unmatched sources once repo refreshes settle.
+    pub fn maybe_report_pending_sources_done(&mut self) -> bool {
+        if self.lan_pending_sources.is_empty() || self.any_repo_loading() {
+            return false;
+        }
+        let installed: std::collections::HashSet<i64> =
+            self.sources.iter().map(|s| s.id).collect();
+        self.lan_pending_sources
+            .retain(|id| !installed.contains(id));
+        if self.lan_pending_sources.is_empty() {
+            return false;
+        }
+        if !self.has_compatible_repo() {
+            let msg = if self.converted_extensions {
+                self.tr("Extensions needed — add a JS repo to install them")
+            } else {
+                self.tr("Extensions needed — add an APK repo to install them")
+            };
+            self.toast_with(msg, ToastAction::ExtensionRepos);
+            return true;
+        }
+        let mut names = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &sid in &self.lan_pending_sources {
+            if let Some(name) = self.backup_source_names.get(&sid) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                    names.push(trimmed.to_string());
+                }
+            }
+        }
+        let msg = if !names.is_empty() && names.len() <= 3 {
+            crate::i18n::interpolate(
+                self.tr("Not in your repos: {names}"),
+                &[("names", &names.join(", "))],
+            )
+        } else {
+            crate::i18n::interpolate(
+                self.tr("{n} sources not available in your repos"),
+                &[("n", &self.lan_pending_sources.len().to_string())],
+            )
+        };
+        self.toast_with(msg, ToastAction::ExtensionRepos);
+        self.lan_pending_sources.clear();
+        true
+    }
+
     fn refresh_after_sync(&mut self, db: &MangaDb) {
         self.categories = db.list_categories().unwrap_or_default();
         self.repos = db.list_repos().unwrap_or_default();
+        self.backup_source_names = db.list_source_names();
         self.reload_library_after_marks(db);
         if self.private_unlocked {
             self.reload_private_library(db);

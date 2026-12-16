@@ -686,17 +686,25 @@ impl Shared {
         self.say(Msg::Versions(codes, names, checksums));
     }
 
-    /// A list of converted extensions, or else a Mihon repo's list (shown, but its extensions
-    /// cannot be installed here).
+    /// A list of converted extensions, or marks a Mihon/Aniyomi APK list incompatible.
     fn repo(&self, url: &str) {
         if url == manga_core::ui::OFFICIAL_LIST { log::info!("extensions: fetching published list"); }
         let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
         match ours {
             Ok(Some(entries)) => {
-                self.engine.remember(url, &entries);
+                let had_entries = !entries.is_empty();
+                let supported: Vec<index::Entry> = entries
+                    .into_iter()
+                    .filter(|e| self.engine.supports_build(&e.build))
+                    .collect();
+                if had_entries && supported.is_empty() {
+                    self.say(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    return;
+                }
+                self.engine.remember(url, &supported);
                 let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
                 let base = index::base_of(url);
-                let list = entries
+                let list = supported
                     .iter()
                     .map(|e| RepoExtension {
                         name: e.name.clone(),
@@ -720,13 +728,16 @@ impl Shared {
                 self.say(Msg::Repo(url.to_string(), Ok(list)));
             }
             Ok(None) => {
-                let list = repo::fetch(url).map(|entries| entries.iter().map(repo_extension).collect());
-                let _ = self.send.send(Msg::Repo(url.to_string(), list));
-                // Its details, kept for backups that Mihon and Aniyomi can restore.
-                if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
-                    let _ = self.send.send(Msg::RepoMeta(url.to_string(), text));
+                match repo::fetch(url) {
+                    Ok(_) => {
+                        // Its details, kept for backups that Mihon and Aniyomi can restore.
+                        if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
+                            let _ = self.send.send(Msg::RepoMeta(url.to_string(), text));
+                        }
+                        self.say(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    }
+                    Err(e) => self.say(Msg::Repo(url.to_string(), Err(e))),
                 }
-                (self.wake)();
             }
             Err(e) => self.say(Msg::Repo(url.to_string(), Err(e))),
         }
@@ -1254,27 +1265,6 @@ fn manga_item(source_id: i64, anime: bool, t: &Title) -> MangaItem {
         status: t.status,
         thumbnail_url: t.thumbnail_url.clone(),
         ..Default::default()
-    }
-}
-
-fn repo_extension(e: &repo::RepoEntry) -> RepoExtension {
-    RepoExtension {
-        name: e.name.clone(),
-        pkg: e.pkg.clone(),
-        apk: e.apk.clone(),
-        lang: e.lang.clone(),
-        code: e.code,
-        version: e.version.clone(),
-        nsfw: e.nsfw,
-        repo_base_url: e.repo_base_url.clone(),
-        repo_url: String::new(),
-        installed_code: 0,
-        installed_version: String::new(),
-        unpacked_sha256: None,
-        installed_sha256: None,
-        source_ids: e.source_ids.clone(),
-        kind: e.kind,
-        stand_in: false,
     }
 }
 
@@ -1888,6 +1878,38 @@ mod tests {
             .collect();
         assert_eq!(keys, vec!["fresh".to_string()]);
         let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn android_apk_repo_is_marked_incompatible_and_keeps_meta() {
+        let d = dir("apk_incompat");
+        let apk_list = br#"[{"name":"Tachiyomi: FakeAPK","pkg":"eu.fake.apk","apk":"fake.apk","lang":"en","code":1,"version":"1.0","nsfw":0,"sources":[{"id":"101","name":"Fake","lang":"en"}]}]"#.to_vec();
+        let meta = br#"{"meta":{"name":"Keiyoushi APK"}}"#.to_vec();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let base = serve(
+            HashMap::from([
+                ("/index.min.json".to_string(), apk_list),
+                ("/repo.json".to_string(), meta),
+            ]),
+            heads,
+        );
+        let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
+        #[cfg(target_os = "macos")]
+        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(crate::js::Jsc);
+        #[cfg(not(target_os = "macos"))]
+        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone(), covers: base.clone(), anime: false }), Options::default())
+            .with_js_module(js_runner);
+        let (tx, woke) = channel();
+        let host = Host::with_engine(&paths, Arc::new(move || { let _ = tx.send(()); }), engine);
+        let url = format!("{base}/index.min.json");
+        assert!(host.handle(AppCmd::FetchRepoIndex { repo_url: url.clone() }).is_none());
+        woke.recv_timeout(Duration::from_secs(5)).expect("repo answer");
+        std::thread::sleep(Duration::from_millis(50));
+        let got = host.poll();
+        assert!(got.iter().any(|m| matches!(m, Msg::Repo(u, Err(e)) if u == &url && e == manga_core::ui::REPO_INCOMPATIBLE_MARKER)));
+        assert!(got.iter().any(|m| matches!(m, Msg::RepoMeta(u, s) if u == &url && s.contains("Keiyoushi APK"))));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

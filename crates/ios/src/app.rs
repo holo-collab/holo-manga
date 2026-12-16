@@ -1055,8 +1055,13 @@ impl App {
                 }
                 Msg::Repo(url, Err(e)) => {
                     log::info!("repo {url}: {e}");
-                    self.state.on_setup_repo_loaded(&url, Some(e.clone()));
-                    let message = self.state.tr("Repo error: {error}").replace("{error}", &e.to_string()); self.state.toast(message);
+                    if e == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
+                        self.state.on_repo_incompatible(&url, Some(&self.db));
+                    } else {
+                        self.state.on_setup_repo_loaded(&url, Some(e.clone()));
+                        let message = self.state.tr("Repo error: {error}").replace("{error}", &e.to_string());
+                        self.state.toast(message);
+                    }
                 }
                 Msg::RepoMeta(url, text) => self.state.on_repo_meta(&url, &text, &self.db),
                 Msg::Sources(list) => {
