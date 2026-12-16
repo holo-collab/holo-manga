@@ -68,13 +68,11 @@ pub struct TitleMenuItem {
 
 const MENU_ROW: f32 = 48.0;
 
-/// A group name worth showing under a chapter. Some sites hand over a line of their own
-/// code (`group.setName("temp")`) instead of a name; that is left out.
+/// A group name worth showing under a chapter. A site that has no group name says
+/// "Unknown": nothing worth showing (the line is left out).
 pub fn shown_scanlator(s: &str) -> &str {
     let t = s.trim();
-    let looks_like_code = t.ends_with(')') && t.find('(').is_some_and(|i| i > 0 && !t[..i].contains(' ') && t[..i].contains('.'));
-    // A site that has no group name says "Unknown": nothing worth showing.
-    if looks_like_code || t.eq_ignore_ascii_case("unknown") { "" } else { t }
+    if t.eq_ignore_ascii_case("unknown") { "" } else { t }
 }
 
 /// An author worth showing under a title. A site that has no author says "Unknown": nothing
