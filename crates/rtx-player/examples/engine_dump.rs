@@ -171,6 +171,8 @@ fn main() {
 
     let start = Instant::now();
     let (mut frames, mut last) = (0u64, None);
+    let mut first_frame_at: Option<Instant> = None;
+    let mut last_frame_at: Option<Instant> = None;
     let mut newest_rgba: Option<(u32, u32, Vec<u8>, bool)> = None;
     let mut newest_tex: Option<(u32, u32, wgpu::Texture)> = None;
     while start.elapsed() < Duration::from_secs(seconds) {
@@ -192,6 +194,11 @@ fn main() {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(Note::Frame) => {
                 if let Some(f) = engine.take_frame() {
+                    let now = Instant::now();
+                    if first_frame_at.is_none() {
+                        first_frame_at = Some(now);
+                    }
+                    last_frame_at = Some(now);
                     frames += 1;
                     if did_pause_seek {
                         post_seek_frames += 1;
@@ -238,8 +245,13 @@ fn main() {
         }
     }
     let secs = start.elapsed().as_secs_f64();
+    let startup_ms = first_frame_at.map_or(0, |t| t.duration_since(start).as_millis());
+    let steady_fps = match (first_frame_at, last_frame_at) {
+        (Some(t0), Some(t1)) if frames > 1 && t1 > t0 => (frames - 1) as f64 / t1.duration_since(t0).as_secs_f64(),
+        _ => 0.0,
+    };
     eprintln!(
-        "SUMMARY: frames={frames} post_seek_frames={post_seek_frames} secs={secs:.2} fps={:.1} size={last:?}",
+        "SUMMARY: frames={frames} post_seek_frames={post_seek_frames} startup_ms={startup_ms} secs={secs:.2} steady_fps={steady_fps:.1} avg_fps={:.1} size={last:?}",
         frames as f64 / secs
     );
     std::process::exit(0)
