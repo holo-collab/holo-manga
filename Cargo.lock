@@ -2024,7 +2024,7 @@ dependencies = [
  "holo-ext-wasm",
  "holo-infer",
  "holo-logsafe",
- "holo-media",
+ "holo-media 0.4.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
  "holo-packfile",
  "holo-rtx-player",
  "holo-securedns",
@@ -2061,6 +2061,16 @@ dependencies = [
 [[package]]
 name = "holo-media"
 version = "0.4.1"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
+dependencies = [
+ "ab_glyph",
+ "ureq",
+]
+
+[[package]]
+name = "holo-media"
+version = "0.4.1"
+source = "git+https://github.com/holo-collab/holo-player?rev=e0c6896#e0c68962324494061ed9e52a918eee16c71b3645"
 dependencies = [
  "ab_glyph",
  "ureq",
@@ -2081,7 +2091,7 @@ dependencies = [
  "glow 0.18.0",
  "glutin",
  "holo-av1",
- "holo-media",
+ "holo-media 0.4.1 (git+https://github.com/holo-collab/holo-player?rev=e0c6896)",
  "holo-video-gl",
  "image",
  "libloading 0.8.9",
@@ -2177,6 +2187,7 @@ dependencies = [
 [[package]]
 name = "holo-video-gl"
 version = "0.4.1"
+source = "git+https://github.com/holo-collab/holo-player?rev=e0c6896#e0c68962324494061ed9e52a918eee16c71b3645"
 dependencies = [
  "glow 0.18.0",
  "log",
@@ -2666,7 +2677,7 @@ dependencies = [
  "android_logger",
  "holo-av1",
  "holo-logsafe",
- "holo-media",
+ "holo-media 0.4.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
  "holo-rtx-player",
  "holo-sync-client",
  "holo-track",
