@@ -32,6 +32,7 @@ pub fn detect_linux_target(exe: &Path, in_flatpak: bool, has_dpkg: bool, has_rpm
     UpdateTarget::LinuxBin
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn detect_windows_target(exe: &Path) -> UpdateTarget {
     let installed = exe.parent().is_some_and(|dir| dir.join("Uninstall.exe").is_file() || dir.join("uninstall.exe").is_file());
     if installed {

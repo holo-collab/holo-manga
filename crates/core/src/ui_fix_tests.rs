@@ -1874,3 +1874,47 @@ fn library_search_prioritises_titles_in_both_sort_directions() {
         assert_eq!(matches[0].title, "Winter wind");
     }
 }
+
+#[test]
+fn opening_cached_title_uses_storage_without_spinner_and_manual_refresh_still_fetches() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    let m = db
+        .upsert_manga(&MangaItem {
+            source_id: 5,
+            url: "/m/cached".into(),
+            title: "Cached Title".into(),
+            in_library: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    // First open with no chapters yet fetches details and chapters with spinner.
+    st.open_manga_detail(m.clone(), &db);
+    assert!(st.detail_loading, "unpopulated title should show loading state");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { .. })));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+
+    // Once chapters are cached in storage, re-opening opens immediately with no fetch or spinner.
+    db.sync_chapters(
+        m.id,
+        &[ChapterItem { url: "/c/1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }],
+        1_000,
+    )
+    .unwrap();
+    st.cmds.clear();
+    st.open_manga_detail(m, &db);
+    assert!(!st.detail_loading, "cached title should not show loading spinner on open");
+    assert_eq!(st.detail_chapters.len(), 1);
+    assert!(
+        !st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { .. } | AppCmd::FetchChapters { .. })),
+        "cached title should not hit the source on open: {:?}",
+        st.cmds
+    );
+
+    // Explicit pull-to-refresh / Refresh still fetches from the source.
+    st.refresh_detail_manga();
+    assert!(st.detail_loading);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { .. })));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+}

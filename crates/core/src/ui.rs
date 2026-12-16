@@ -5876,7 +5876,10 @@ impl AppState {
         // A title saved from the add-on while it is not here: what was saved stays, nothing is
         // asked of it, and the message says where to get it.
         let missing_addon = is_torrentio_source(source_id) && !self.torrentio_ready;
-        self.detail_loading = !is_priv && !missing_addon;
+        // Cached titles open immediately from local storage without hitting the source;
+        // only unpopulated titles fetch on open (pull-to-refresh or Refresh updates cached ones).
+        let needs_fetch = !is_priv && !missing_addon && self.detail_chapters.is_empty();
+        self.detail_loading = needs_fetch;
         self.detail_error = None;
         self.push_screen(Screen::MangaDetail);
         if missing_addon {
@@ -5885,7 +5888,7 @@ impl AppState {
             if self.detail_chapters.is_empty() {
                 self.toast(self.tr("Private manga"));
             }
-        } else {
+        } else if needs_fetch {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone(), manga_title: manga_title.clone() });
             self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, manga_title, background: false });
         }
