@@ -56,4 +56,15 @@ fn main() {
     for f in ["AVFoundation", "CoreMedia", "CoreVideo", "Foundation", "UIKit", "WebKit", "Metal", "BackgroundTasks", "UserNotifications", "Network", "LocalAuthentication", "Security", "JavaScriptCore", "VideoToolbox", "Photos", "CoreText"] {
         println!("cargo:rustc-link-lib=framework={f}");
     }
+    // Rust passes -nodefaultlibs to ld, so Obj-C `@available` helpers (`___isPlatformVersionAtLeast`)
+    // need clang's iOS runtime archive explicitly when linking slim static libraries.
+    let sdk = if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim") { "iphonesimulator" } else { "iphoneos" };
+    let rt_lib = if sdk == "iphonesimulator" { "libclang_rt.iossim.a" } else { "libclang_rt.ios.a" };
+    if let Ok(out) = std::process::Command::new("xcrun").args(["--sdk", sdk, "clang", "--print-resource-dir"]).output() {
+        let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let rt = std::path::PathBuf::from(dir).join("lib/darwin").join(rt_lib);
+        if rt.is_file() {
+            println!("cargo:rustc-link-arg={}", rt.display());
+        }
+    }
 }
