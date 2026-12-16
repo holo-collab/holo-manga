@@ -20,6 +20,7 @@ pub mod npu_paths;
 pub mod player;
 pub mod security;
 pub mod sharpen;
+pub mod stats;
 pub mod ui;
 
 #[cfg(feature = "translate")]

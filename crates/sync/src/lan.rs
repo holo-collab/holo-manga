@@ -1119,6 +1119,7 @@ mod tests {
                     ..Default::default()
                 }],
                 tombstones: Vec::new(),
+                ..Default::default()
             },
             needed_source_ids: vec![2499283573021220255],
             sync_settings: Some(LanSyncSettings {

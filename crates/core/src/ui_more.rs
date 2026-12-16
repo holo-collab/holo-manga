@@ -18,12 +18,13 @@ pub enum MoreRow {
     Downloads,
     Addons,
     Translations,
+    Statistics,
     Settings,
     About,
 }
 
 impl MoreRow {
-    pub const ALL: [MoreRow; 10] = [
+    pub const ALL: [MoreRow; 11] = [
         MoreRow::DownloadedOnly,
         MoreRow::Incognito,
         MoreRow::PrivateLibrary,
@@ -32,6 +33,7 @@ impl MoreRow {
         MoreRow::Downloads,
         MoreRow::Addons,
         MoreRow::Translations,
+        MoreRow::Statistics,
         MoreRow::Settings,
         MoreRow::About,
     ];
@@ -297,8 +299,8 @@ impl AppState {
         // The board's three cards. Classic keeps the old thin groups: Private library alone.
         let modern = self.modern();
         let lacks_translation = self.platform_lacks.contains(&Lacks::Translation);
-        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
-        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
+        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Statistics, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
+        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Statistics, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
         let (cols, col_w) = self.more_columns();
         let wide = cols > 1;
         // Wide, Classic has the same three groups as Modern, side by side; on a phone it keeps
@@ -424,6 +426,10 @@ impl AppState {
                     self.tr("Locked")
                 }
                 .into(),
+            ),
+            Statistics => (
+                self.tr("Statistics"),
+                self.tr("Reading and watching activity").into(),
             ),
             Categories => (
                 self.tr("Categories"),

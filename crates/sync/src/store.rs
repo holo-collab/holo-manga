@@ -188,6 +188,37 @@ pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Resu
         SyncOp::ClearPrivate { updated_ms } => {
             let _ = upsert_tombstone(conn, "private", "all", *updated_ms);
         }
+        SyncOp::StatsReset { reset_ms } => {
+            let _ = upsert_tombstone(conn, "stats", "reset", *reset_ms);
+        }
+        SyncOp::UsageDaily { device_id, day_id, source_id, manga_url, .. } => {
+            // Coalesce pending UsageDaily ops for the exact same (device, day, source, url) so
+            // sync_outbox holds at most one tiny op per title read per day.
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, op_json FROM sync_outbox WHERE op_json LIKE '%\"usage_daily\"%'",
+            ) {
+                let mut to_del = Vec::new();
+                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                    for (oid, raw) in rows.flatten() {
+                        if let Ok(SyncOp::UsageDaily {
+                            device_id: d,
+                            day_id: day,
+                            source_id: sid,
+                            manga_url: u,
+                            ..
+                        }) = serde_json::from_str::<SyncOp>(&raw)
+                        {
+                            if d == *device_id && day == *day_id && sid == *source_id && u == *manga_url {
+                                to_del.push(oid);
+                            }
+                        }
+                    }
+                }
+                for oid in to_del {
+                    let _ = conn.execute("DELETE FROM sync_outbox WHERE id = ?1", params![oid]);
+                }
+            }
+        }
         _ => {}
     }
 
@@ -294,31 +325,105 @@ pub fn export_snapshot(
         }
     }
 
+    let has_usage_tables = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_daily')",
+            [],
+            |r| r.get::<_, i32>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+
+    let mut usage_devices: Vec<String> = Vec::new();
+    let mut dev_id_to_idx: HashMap<i64, i64> = HashMap::new();
+    let mut usage_by_manga: HashMap<i64, Vec<[i64; 5]>> = HashMap::new();
+    let mut usage_habits: Vec<[i64; 3]> = Vec::new();
+    let stats_reset_ms: i64 = conn
+        .query_row("SELECT value FROM settings WHERE key = 'stats_reset_ms'", [], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+
+    if has_usage_tables {
+        if let Ok(mut stmt) = conn.prepare("SELECT id, uuid FROM usage_devices ORDER BY id ASC") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                for (did, uuid) in rows.flatten() {
+                    let idx = usage_devices.len() as i64;
+                    usage_devices.push(uuid);
+                    dev_id_to_idx.insert(did, idx);
+                }
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT u.manga_id, u.day_id, u.dev_id, u.dur_s, u.units, u.pages
+             FROM usage_daily u
+             JOIN manga m ON m.id = u.manga_id
+             WHERE m.is_private = 0",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            }) {
+                for (mid, day_id, did, dur_s, units, pages) in rows.flatten() {
+                    if let Some(&didx) = dev_id_to_idx.get(&did) {
+                        usage_by_manga.entry(mid).or_default().push([day_id, didx, dur_s, units, pages]);
+                    }
+                }
+            }
+        }
+        if let Ok(mut stmt) = conn.prepare("SELECT dev_id, slot, dur_s FROM usage_habits WHERE dur_s > 0") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) {
+                for (did, slot, dur_s) in rows.flatten() {
+                    if let Some(&didx) = dev_id_to_idx.get(&did) {
+                        usage_habits.push([didx, slot, dur_s]);
+                    }
+                }
+            }
+        }
+    }
+
     let mut manga_rows = Vec::new();
     {
-        let sql = if include_private {
-            "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
-                    m.status, m.thumbnail_url, m.in_library, m.is_private, m.category_id, m.reader_mode,
-                    m.last_updated, m.date_added, m.kind
-             FROM manga m
-             WHERE m.in_library != 0
-                OR EXISTS (SELECT 1 FROM chapters c WHERE c.manga_id = m.id AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0))
-                OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
-             ORDER BY m.id"
+        let usage_clause = if has_usage_tables {
+            " OR EXISTS (SELECT 1 FROM usage_daily u WHERE u.manga_id = m.id)"
         } else {
-            "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
-                    m.status, m.thumbnail_url, m.in_library, m.is_private, m.category_id, m.reader_mode,
-                    m.last_updated, m.date_added, m.kind
-             FROM manga m
-             WHERE m.is_private = 0
-               AND (
-                    m.in_library != 0
-                 OR EXISTS (SELECT 1 FROM chapters c WHERE c.manga_id = m.id AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0))
-                 OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id)
-               )
-             ORDER BY m.id"
+            ""
         };
-        let mut stmt = conn.prepare(sql)?;
+        let sql = if include_private {
+            format!(
+                "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
+                        m.status, m.thumbnail_url, m.in_library, m.is_private, m.category_id, m.reader_mode,
+                        m.last_updated, m.date_added, m.kind
+                 FROM manga m
+                 WHERE m.in_library != 0
+                    OR EXISTS (SELECT 1 FROM chapters c WHERE c.manga_id = m.id AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0))
+                    OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id){usage_clause}
+                 ORDER BY m.id"
+            )
+        } else {
+            format!(
+                "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
+                        m.status, m.thumbnail_url, m.in_library, m.is_private, m.category_id, m.reader_mode,
+                        m.last_updated, m.date_added, m.kind
+                 FROM manga m
+                 WHERE m.is_private = 0
+                   AND (
+                        m.in_library != 0
+                     OR EXISTS (SELECT 1 FROM chapters c WHERE c.manga_id = m.id AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0))
+                     OR EXISTS (SELECT 1 FROM history h WHERE h.manga_id = m.id){usage_clause}
+                   )
+                 ORDER BY m.id"
+            )
+        };
+        let mut stmt = conn.prepare(&sql)?;
         let mapped = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -408,6 +513,11 @@ pub fn export_snapshot(
             .collect();
 
         let category_name = if m.12 > 0 { cat_names.get(&m.12).cloned() } else { None };
+        let usage_daily = if m.11 {
+            Vec::new()
+        } else {
+            usage_by_manga.remove(&manga_id).unwrap_or_default()
+        };
         manga.push(SnapshotManga {
             source_id: m.1,
             url: m.2,
@@ -427,6 +537,7 @@ pub fn export_snapshot(
             kind: m.16,
             chapters,
             tracks,
+            usage_daily,
         });
     }
 
@@ -439,6 +550,9 @@ pub fn export_snapshot(
         installed_pkgs,
         manga,
         tombstones,
+        usage_devices,
+        usage_habits,
+        stats_reset_ms,
     })
 }
 
@@ -699,6 +813,26 @@ fn apply_snapshot(
 
     let priv_cleared = tombstone_time(conn, "private", "all");
     let hist_cleared_all = tombstone_time(conn, "history", "all");
+    let has_usage_tables = has_usage_tables(conn);
+    let mut local_stats_reset = get_stats_reset_ms(conn).max(tombstone_time(conn, "stats", "reset"));
+    if snap.stats_reset_ms > local_stats_reset {
+        apply_stats_reset(conn, snap.stats_reset_ms);
+        local_stats_reset = snap.stats_reset_ms;
+    }
+    let allow_snap_usage = has_usage_tables && (snap.created_ms >= local_stats_reset || snap.stats_reset_ms >= local_stats_reset);
+    let mut snap_dev_ids: Vec<i64> = Vec::new();
+    if allow_snap_usage {
+        for uuid in &snap.usage_devices {
+            snap_dev_ids.push(ensure_usage_device(conn, uuid).unwrap_or(0));
+        }
+        for &[didx, slot, dur_s] in &snap.usage_habits {
+            if let Some(&dev_id) = snap_dev_ids.get(didx as usize) {
+                if dev_id > 0 && dur_s > 0 {
+                    let _ = merge_usage_habit(conn, dev_id, slot, dur_s);
+                }
+            }
+        }
+    }
 
     for m in &snap.manga {
         if m.is_private && (!include_private || priv_cleared >= snap.created_ms) {
@@ -738,7 +872,95 @@ fn apply_snapshot(
             upsert_chapter_progress_row(conn, manga_id, m.is_private, m.kind, c, hist_cleared_kind, report)?;
         }
         merge_tracks(conn, manga_id, &m.tracks)?;
+        if allow_snap_usage && !m.is_private && !m.usage_daily.is_empty() {
+            for &[day_id, didx, dur_s, units, pages] in &m.usage_daily {
+                if let Some(&dev_id) = snap_dev_ids.get(didx as usize) {
+                    if dev_id > 0 {
+                        let _ = merge_usage_daily(conn, day_id, manga_id, dev_id, dur_s, units, pages);
+                    }
+                }
+            }
+        }
     }
+    Ok(())
+}
+
+fn has_usage_tables(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_daily')",
+        [],
+        |r| r.get::<_, i32>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
+fn get_stats_reset_ms(conn: &Connection) -> i64 {
+    conn.query_row("SELECT value FROM settings WHERE key = 'stats_reset_ms'", [], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+fn apply_stats_reset(conn: &Connection, reset_ms: i64) {
+    let _ = upsert_tombstone(conn, "stats", "reset", reset_ms);
+    let _ = conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('stats_reset_ms', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![reset_ms.to_string()],
+    );
+    if has_usage_tables(conn) {
+        let _ = conn.execute("DELETE FROM usage_daily", []);
+        let _ = conn.execute("DELETE FROM usage_habits", []);
+    }
+    let _ = conn.execute("UPDATE history SET read_duration_ms = 0 WHERE read_duration_ms != 0", []);
+}
+
+fn ensure_usage_device(conn: &Connection, uuid: &str) -> rusqlite::Result<i64> {
+    let clean = if uuid.trim().is_empty() { "local" } else { uuid.trim() };
+    conn.execute("INSERT OR IGNORE INTO usage_devices (uuid) VALUES (?1)", params![clean])?;
+    conn.query_row("SELECT id FROM usage_devices WHERE uuid = ?1", params![clean], |r| r.get(0))
+}
+
+fn merge_usage_daily(
+    conn: &Connection,
+    day_id: i64,
+    manga_id: i64,
+    dev_id: i64,
+    dur_s: i64,
+    units: i64,
+    pages: i64,
+) -> rusqlite::Result<()> {
+    let (dur_s, units, pages) = (dur_s.max(0), units.max(0), pages.max(0));
+    if dur_s == 0 && units == 0 && pages == 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO usage_daily (day_id, manga_id, dev_id, dur_s, units, pages)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(day_id, manga_id, dev_id) DO UPDATE SET
+           dur_s = MAX(dur_s, excluded.dur_s),
+           units = MAX(units, excluded.units),
+           pages = MAX(pages, excluded.pages)",
+        params![day_id, manga_id, dev_id, dur_s, units, pages],
+    )?;
+    Ok(())
+}
+
+fn merge_usage_habit(conn: &Connection, dev_id: i64, slot: i64, dur_s: i64) -> rusqlite::Result<()> {
+    let dur_s = dur_s.max(0);
+    if dur_s == 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO usage_habits (dev_id, slot, dur_s)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(dev_id, slot) DO UPDATE SET
+           dur_s = MAX(dur_s, excluded.dur_s)",
+        params![dev_id, slot, dur_s],
+    )?;
     Ok(())
 }
 
@@ -994,6 +1216,48 @@ fn apply_op(
                 .optional()?
             {
                 merge_tracks(conn, manga_id, tracks)?;
+            }
+        }
+        SyncOp::UsageDaily {
+            device_id,
+            day_id,
+            source_id,
+            manga_url,
+            dur_s,
+            units,
+            pages,
+            habit,
+            updated_ms,
+        } => {
+            if !has_usage_tables(conn) {
+                return Ok(());
+            }
+            let local_reset = get_stats_reset_ms(conn).max(tombstone_time(conn, "stats", "reset"));
+            if *updated_ms <= local_reset {
+                return Ok(());
+            }
+            if let Some((manga_id, is_private)) = conn
+                .query_row(
+                    "SELECT id, is_private != 0 FROM manga WHERE source_id = ?1 AND url = ?2",
+                    params![source_id, manga_url],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+                )
+                .optional()?
+            {
+                if !is_private {
+                    if let Ok(dev_id) = ensure_usage_device(conn, device_id) {
+                        let _ = merge_usage_daily(conn, *day_id, manga_id, dev_id, *dur_s, *units, *pages);
+                        if let Some((slot, h_dur)) = *habit {
+                            let _ = merge_usage_habit(conn, dev_id, slot, h_dur);
+                        }
+                    }
+                }
+            }
+        }
+        SyncOp::StatsReset { reset_ms } => {
+            let local_reset = get_stats_reset_ms(conn).max(tombstone_time(conn, "stats", "reset"));
+            if *reset_ms > local_reset {
+                apply_stats_reset(conn, *reset_ms);
             }
         }
     }

@@ -60,7 +60,7 @@ fn items() -> impl Iterator<Item = (MoreItem, u8)> {
     [DownloadedOnly, Incognito]
         .into_iter()
         .map(|r| (MoreItem::Switch(r), 0))
-        .chain([PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations].into_iter().map(|r| (MoreItem::Page(r), 1)))
+        .chain([PrivateLibrary, Statistics, Categories, SwitchSources, Downloads, Addons, Translations].into_iter().map(|r| (MoreItem::Page(r), 1)))
         .chain(WIDE_SECTIONS.into_iter().map(|s| (MoreItem::Section(s), 2)))
 }
 
@@ -94,6 +94,7 @@ impl AppState {
             Screen::Downloads => Some(MoreRow::Downloads),
             Screen::Addons => Some(MoreRow::Addons),
             Screen::Translations => Some(MoreRow::Translations),
+            Screen::Statistics | Screen::StatisticsList(_) => Some(MoreRow::Statistics),
             _ => None,
         }
     }
@@ -352,6 +353,7 @@ impl AppState {
             MoreRow::Downloads => self.open_in_more_col(|st| st.open_downloads()),
             MoreRow::Addons => self.open_in_more_col(|st| st.open_addons()),
             MoreRow::Translations => self.open_in_more_col(|st| st.open_translations(db)),
+            MoreRow::Statistics => self.open_statistics(db),
             MoreRow::Settings => self.push_screen(Screen::Settings),
             MoreRow::About => self.push_screen(Screen::SettingsSub(SettingsSection::About)),
         }

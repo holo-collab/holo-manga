@@ -287,6 +287,42 @@ impl AppState {
                     add(self.card_row_rect(self.tl_run_rect(i)), &mut out);
                 }
             }
+            Screen::Statistics => {
+                let lay = self.statistics_layout();
+                for (_, r) in lay.media_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.range_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.daily_metric_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.titles_sort_pills {
+                    add(r, &mut out);
+                }
+                if let Some(r) = lay.titles_see_all {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.title_rows {
+                    add(r, &mut out);
+                }
+                if let Some(r) = lay.genres_see_all {
+                    add(r, &mut out);
+                }
+                if let Some(r) = lay.sources_see_all {
+                    add(r, &mut out);
+                }
+            }
+            Screen::StatisticsList(kind) => {
+                let lay = self.statistics_list_layout(*kind);
+                for (_, r) in lay.sort_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.rows {
+                    add(r, &mut out);
+                }
+            }
             Screen::TranslationLog => {
                 for (r, _, _) in self.translate_log_buttons() {
                     add(r, &mut out);

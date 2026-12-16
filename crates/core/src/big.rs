@@ -74,6 +74,7 @@ pub enum MenuEntry {
     Downloads,
     Settings,
     Addons,
+    Statistics,
     SyncFromPhone,
     Leave,
     Close,

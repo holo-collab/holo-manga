@@ -1055,6 +1055,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::SurfaceDestroyed => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_usage_pause_now(d);
+                    }
                     if let Some(g) = gfx.as_mut() {
                         g.suspend();
                     }

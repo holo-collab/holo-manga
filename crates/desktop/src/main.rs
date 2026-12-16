@@ -1462,6 +1462,9 @@ impl App {
     /// The window gained or lost the keyboard: losing it lets every held button go.
     fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
+        if !focused {
+            self.state.on_usage_pause_now(&self.db);
+        }
         self.sync_pad_reader();
         if let Some(ev) = big_start::on_focus(focused) {
             self.dirty |= self.state.big_input(ev, now_ms(), &self.db);

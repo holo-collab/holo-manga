@@ -243,6 +243,10 @@ pub enum Screen {
     /// Settings > Tracking > Link library: find library titles on a list site and link them.
     TrackingLinkLibrary,
     Translations,
+    /// More > Statistics: reading/watching time, daily charts, leaderboard, library & habits.
+    Statistics,
+    /// Drill-down "See all" list opened from Statistics (Titles, Genres, or Sources).
+    StatisticsList(crate::stats::StatsListKind),
     /// One translation's step-by-step log.
     TranslationLog,
     /// The translation service's models, to pick one.
@@ -876,6 +880,12 @@ mod ui_translate_runs;
 #[path = "ui_sync.rs"]
 mod ui_sync;
 pub use ui_sync::{LanQrPhase, LanQrUiState};
+#[path = "ui_stats.rs"]
+mod ui_stats;
+pub use ui_stats::{
+    PLAYER_MAX_TICK_MS, READER_IDLE_CUTOFF_MS, StatsLayout, StatsListLayout, StatsUiState,
+    USAGE_LOCAL_FLUSH_MS, UsageTracker,
+};
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
 /// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
@@ -1702,6 +1712,8 @@ pub struct AppState {
     /// the first chip, and it is only ever true while the private library is unlocked.
     pub private_chip: bool,
     pub private_master_key: Option<VaultKey>,
+    pub usage_tracker: UsageTracker,
+    pub stats_ui: StatsUiState,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
     /// The player's volume before M muted it.
@@ -2233,6 +2245,8 @@ impl AppState {
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
+            usage_tracker: UsageTracker::default(),
+            stats_ui: StatsUiState::default(),
             unmute_volume: 1.0,
             last_upscaler: String::new(),
             last_smooth: 0,
@@ -3035,6 +3049,18 @@ impl AppState {
             }
             Confirm::RestartApp => {
                 self.cmds.push(AppCmd::RestartForAppUpdate);
+            }
+            Confirm::ResetStatistics => {
+                let now = ui_player::wall_ms();
+                self.usage_tracker.pause_reader(now, self.tz_offset_ms, db, true);
+                self.usage_tracker.pause_player(now, self.tz_offset_ms, db, true);
+                let _ = db.reset_statistics(now, true);
+                self.stats_ui.selected_bar = None;
+                self.stats_ui.selected_heatmap = None;
+                self.stats_ui.user_picked_sort = false;
+                self.reload_statistics(db);
+                self.maybe_auto_sync(db);
+                self.toast(self.tr("Statistics reset"));
             }
         }
     }
@@ -4940,6 +4966,8 @@ impl AppState {
                 | Screen::Downloads
                 | Screen::Addons
                 | Screen::Translations
+                | Screen::Statistics
+                | Screen::StatisticsList(_)
                 | Screen::TranslationLog
                 | Screen::TrackingLog
                 | Screen::TrackingLinkLibrary
@@ -5211,7 +5239,7 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Every page the More list opens (and every page in Settings): More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::Statistics | Screen::StatisticsList(_) | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The pages a main tab opens (its lists, its languages, what went wrong): the tab they came from stays lit.
             Screen::Extensions | Screen::Languages | Screen::UpdateErrors if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             // The tab the title was opened from stays lit.
@@ -6769,6 +6797,22 @@ impl AppState {
             p.video_w = w;
             p.video_h = h;
         }
+        let idx = p.episode_idx.min(p.episodes.len().saturating_sub(1));
+        let manga_id = p.manga.id;
+        let ch_id = p.episodes.get(idx).map_or(0, |e| e.id);
+        let is_private = p.manga.is_private;
+        let incognito = self.settings.incognito_mode;
+        self.usage_tracker.note_player_state(
+            ui_player::wall_ms(),
+            self.tz_offset_ms,
+            playing,
+            buffering,
+            manga_id,
+            ch_id,
+            is_private,
+            incognito,
+            db,
+        );
         self.player_progress(db, false);
     }
 
@@ -6825,11 +6869,12 @@ impl AppState {
     /// Leaves the player, saving where it stopped, and stops playback.
     /// The window is closing: the page being read and the spot in the episode are kept.
     pub fn on_closing(&mut self, db: &MangaDb) {
+        let now = ui_player::wall_ms();
         self.player_progress(db, true);
         if self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
             self.save_reader_progress(now, db);
         }
+        self.on_usage_pause(now, db);
     }
 
     /// The chapter list's header buttons, left to right: hide repeats, unread only, sort.
@@ -6863,6 +6908,7 @@ impl AppState {
     pub fn close_player(&mut self, db: &MangaDb) {
         self.close_jump_list();
         self.torrent_close();
+        self.usage_tracker.pause_player(ui_player::wall_ms(), self.tz_offset_ms, db, true);
         self.player_progress(db, true);
         if self.converted_extensions { log::info!("video: progress saved before leaving player"); }
         if let Some(p) = self.player.take() {
@@ -6896,6 +6942,14 @@ impl AppState {
         let ch_url = ch.url.clone();
         let dl_path = ch.downloaded_path.clone();
         let from_download = self.read_from_download(ch.id, &dl_path);
+        self.usage_tracker.start_reader_session(
+            ui_player::wall_ms(),
+            manga.id,
+            ch.id,
+            start_page,
+            manga.is_private,
+            self.settings.incognito_mode,
+        );
         self.reader = Some(ReaderState {
             manga,
             chapters,
@@ -7838,14 +7892,19 @@ impl AppState {
         };
         let mut tracked: Vec<(MangaItem, f32)> = Vec::new();
         let mut read_ids: Vec<i64> = Vec::new();
+        let mut newly_completed: Vec<(i64, i64)> = Vec::new();
+        let reader_is_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
         if let Some(r) = self.reader.as_mut() {
             for idx in finished_list {
                 if let Some(ch) = r.chapters.get_mut(idx) {
                     let total = ch.total_pages.max(1);
                     let cur = (total - 1).max(0);
                     ch.last_page_read = cur;
-                    if !ch.read && tracking {
-                        tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                    if !ch.read {
+                        newly_completed.push((r.manga.id, ch.id));
+                        if tracking {
+                            tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                        }
                     }
                     ch.read = true;
                     read_ids.push(ch.id);
@@ -7863,8 +7922,11 @@ impl AppState {
                     }
                     if mark_read {
                         // Tracking hears of a chapter only when it turns from unread to read.
-                        if !ch.read && tracking {
-                            tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                        if !ch.read {
+                            newly_completed.push((r.manga.id, ch.id));
+                            if tracking {
+                                tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                            }
                         }
                         ch.read = true;
                         read_ids.push(ch.id);
@@ -7872,6 +7934,11 @@ impl AppState {
                     let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
                 }
             }
+        }
+        self.note_reader_usage(now_ms, db);
+        let incognito = self.settings.incognito_mode;
+        for (mid, cid) in newly_completed {
+            self.usage_tracker.record_unit_completed(now_ms, self.tz_offset_ms, mid, 0, Some(cid), reader_is_private, incognito, db);
         }
         for (m, number) in tracked {
             self.tracking_read(&m, number, db);
@@ -8142,10 +8209,11 @@ impl AppState {
             self.cmds.push(AppCmd::CancelReaderPages);
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             // A scrolled strip moves the page shown without saving; keep the place now.
+            let now = ui_player::wall_ms();
             if self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
                 self.save_reader_progress(now, db);
             }
+            self.close_reader_usage(now, db);
             self.reader = None;
             if let Some(m) = self.detail_manga.as_ref() {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
@@ -9327,6 +9395,11 @@ impl AppState {
                         self.open_inline_search(cur, "Find a model...");
                     }
                 }
+                Screen::Statistics => {
+                    if self.header_box_hit(0, x, y, x > self.classic_zone_left(86.0)) {
+                        self.ask_reset_statistics();
+                    }
+                }
                 Screen::GlobalSearch if self.glass_page() => {
                     if self.search_clear_rect().is_some_and(|c| c.contains(x, y)) {
                         // The cross: a new, empty search.
@@ -9849,6 +9922,8 @@ impl AppState {
             Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(x, y, db),
+            Screen::Statistics => self.handle_statistics_tap(x, y, db),
+            Screen::StatisticsList(kind) => self.handle_statistics_list_tap(kind, x, y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
             Screen::Addons => self.addons_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),

@@ -46,6 +46,17 @@ pub struct SnapshotPayload {
     pub manga: Vec<SnapshotManga>,
     #[serde(default)]
     pub tombstones: Vec<SyncTombstone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_devices: Vec<String>,
+    /// Compact `[dev_idx, slot, dur_s]` tuples for `usage_habits`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_habits: Vec<[i64; 3]>,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub stats_reset_ms: i64,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
 }
 
 fn default_snap_version() -> u32 {
@@ -109,6 +120,9 @@ pub struct SnapshotManga {
     pub chapters: Vec<SnapshotChapter>,
     #[serde(default)]
     pub tracks: Vec<SnapshotTrack>,
+    /// Compact `[day_id, dev_idx, dur_s, units, pages]` tuples for `usage_daily`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_daily: Vec<[i64; 5]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -293,6 +307,21 @@ pub enum SyncOp {
         manga_url: String,
         tracks: Vec<SnapshotTrack>,
         updated_ms: i64,
+    },
+    UsageDaily {
+        device_id: String,
+        day_id: i64,
+        source_id: i64,
+        manga_url: String,
+        dur_s: i64,
+        units: i64,
+        pages: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        habit: Option<(i64, i64)>,
+        updated_ms: i64,
+    },
+    StatsReset {
+        reset_ms: i64,
     },
 }
 

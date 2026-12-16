@@ -250,6 +250,7 @@ impl MangaDb {
         // The two added link columns, the updates waiting to go to a list site, and the sync log.
         holo_track::store::create_tables(&self.conn)?;
         holo_sync_client::create_tables(&self.conn)?;
+        crate::stats::init_stats_schema(&self.conn)?;
         // Every translation pressed: its state, why it failed, and its log.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS translate_runs (
@@ -1203,6 +1204,16 @@ impl MangaDb {
              WHERE h.manga_id = ?1 ORDER BY h.last_read_ms DESC",
         )?;
         let rows = stmt.query_map(params![manga_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// One title's history including `read_duration_ms` for `.tachibk` export.
+    pub fn history_with_duration_of_manga(&self, manga_id: i64) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.url, h.last_read_ms, h.read_duration_ms FROM history h JOIN chapters c ON c.id = h.chapter_id
+             WHERE h.manga_id = ?1 ORDER BY h.last_read_ms DESC",
+        )?;
+        let rows = stmt.query_map(params![manga_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
     }
 

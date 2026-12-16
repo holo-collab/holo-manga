@@ -60,12 +60,13 @@ pub struct PanelLayout {
     pub text: Option<(String, Rect)>,
 }
 
-const MENU_ROWS: [(MenuEntry, &str); 8] = [
+const MENU_ROWS: [(MenuEntry, &str); 9] = [
     (MenuEntry::Search, "Search"),
     (MenuEntry::History, "History"),
     (MenuEntry::Downloads, "Downloads"),
     (MenuEntry::Settings, "Settings"),
     (MenuEntry::Addons, "Add-ons"),
+    (MenuEntry::Statistics, "Statistics"),
     (MenuEntry::SyncFromPhone, "Import (QR / Code)"),
     (MenuEntry::Leave, "Leave big-screen mode"),
     (MenuEntry::Close, "Close Holo Manga"),
@@ -91,7 +92,20 @@ impl AppState {
             return Some(PanelLayout { panel: og.panel, right: true, head: o.title.clone(), rows, text: None });
         }
         self.big.menu?;
-        let rows = MENU_ROWS.iter().enumerate().map(|(i, r)| (Rect::new(g.pad_x, g.first_row + i as f32 * (g.row_h + g.row_gap), g.panel.w - g.border - 2.0 * g.pad_x, g.row_h), self.menu_row_label(r.0, r.1))).collect();
+        let n = MENU_ROWS.len() as f32;
+        let avail_h = (g.panel.h - g.first_row - g.row_gap).max(1.0);
+        let step = (g.row_h + g.row_gap).min(avail_h / n);
+        let rh = (step - g.row_gap).max(36.0);
+        let rows = MENU_ROWS
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                (
+                    Rect::new(g.pad_x, g.first_row + i as f32 * step, g.panel.w - g.border - 2.0 * g.pad_x, rh),
+                    self.menu_row_label(r.0, r.1),
+                )
+            })
+            .collect();
         Some(PanelLayout { panel: g.panel, right: false, head: self.tr("Menu").into(), rows, text: None })
     }
 
@@ -192,6 +206,11 @@ impl AppState {
             MenuEntry::Downloads => Screen::Downloads,
             MenuEntry::Settings => Screen::Settings,
             MenuEntry::Addons => Screen::Addons,
+            MenuEntry::Statistics => {
+                self.note_menu_origin(e);
+                self.open_statistics(db);
+                return;
+            }
         };
         self.note_menu_origin(e);
         self.push_screen(page);

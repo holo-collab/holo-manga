@@ -361,6 +361,29 @@ fn draw_app_frame(
             draw_more_col_list(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
+        Screen::Statistics => {
+            crate::stats_draw::draw_statistics(gl, r, batch, st);
+            let action = if st.glass_page() { "" } else { st.tr("Reset") };
+            draw_sub_header(gl, r, batch, st, st.tr("Statistics"), &[action]);
+            if st.glass_page() {
+                let d = st.density;
+                let b = st.header_rects().boxes[0];
+                glass::draw_line_icon(batch, LineIcon::Trash, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, glass::glass_ink(pal, false));
+            }
+            draw_more_col_list(gl, r, batch, st);
+            draw_subpage_bar(gl, r, batch, st, screen);
+        }
+        Screen::StatisticsList(kind) => {
+            crate::stats_draw::draw_statistics_list(gl, r, batch, st, kind);
+            let title = match kind {
+                manga_core::stats::StatsListKind::Titles => st.tr("Top titles"),
+                manga_core::stats::StatsListKind::Genres => st.tr("Top genres"),
+                manga_core::stats::StatsListKind::Sources => st.tr("Top sources"),
+            };
+            draw_sub_header(gl, r, batch, st, title, &[]);
+            draw_more_col_list(gl, r, batch, st);
+            draw_subpage_bar(gl, r, batch, st, screen);
+        }
         Screen::Downloads => {
             crate::settings_draw::draw_downloads_glass(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, st.tr("Downloads"), &[]);
@@ -3309,6 +3332,7 @@ fn draw_main_content(
                     MoreRow::Downloads => LineIcon::Down,
                     MoreRow::Addons => LineIcon::Puzzle,
                     MoreRow::Translations => LineIcon::Translate,
+                    MoreRow::Statistics => LineIcon::Data,
                     MoreRow::Settings => LineIcon::Gear,
                     MoreRow::About => LineIcon::Info,
                 };

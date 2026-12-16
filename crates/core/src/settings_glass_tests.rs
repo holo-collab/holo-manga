@@ -59,7 +59,7 @@ fn more_has_the_boards_rows_in_the_boards_order_in_both_looks() {
     use MoreRow::*;
     for look in [Look::Modern, Look::Classic] {
         let (_db, st) = phone(look);
-        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations, Settings, About], "{look:?}");
+        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Statistics, Categories, SwitchSources, Downloads, Addons, Translations, Settings, About], "{look:?}");
         assert_eq!(st.more_row_text(Downloads).0, "Downloads");
         assert_eq!(st.more_row_text(Translations).0, "Translation queue");
         assert_eq!(st.more_row_text(PrivateLibrary).0, "Private library");

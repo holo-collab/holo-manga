@@ -50,6 +50,8 @@ pub enum Confirm {
     OpenAppRelease,
     /// Restart the app to launch a staged self-update.
     RestartApp,
+    /// Clear all recorded reading/watching statistics (synced via reset watermark).
+    ResetStatistics,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78

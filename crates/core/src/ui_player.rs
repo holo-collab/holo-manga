@@ -951,13 +951,24 @@ impl AppState {
             ep.read = true;
         }
         let record_history = !p.manga.is_private && !incognito;
+        let now = wall_ms();
+        let manga_id = p.manga.id;
+        let is_private = p.manga.is_private;
         let _ = db.set_episode_position(ep.id, pos, dur);
-        let _ = db.update_chapter_progress(ep.id, p.manga.id, ep.last_page_read, 0, crossed, wall_ms(), record_history);
+        let _ = db.update_chapter_progress(ep.id, manga_id, ep.last_page_read, 0, crossed, now, record_history);
         p.saved_pos = pos;
         let watched_id = ep.id;
+        if crossed {
+            self.usage_tracker.record_unit_completed(now, self.tz_offset_ms, manga_id, 1, Some(watched_id), is_private, incognito, db);
+        }
         if crossed && tracking {
-            let (m, number) = (p.manga.clone(), Self::tracking_number(ep));
-            self.tracking_read(&m, number, db);
+            if let Some(p) = self.player.as_ref() {
+                let idx = p.episode_idx.min(p.episodes.len().saturating_sub(1));
+                if let Some(ep) = p.episodes.get(idx) {
+                    let (m, number) = (p.manga.clone(), Self::tracking_number(ep));
+                    self.tracking_read(&m, number, db);
+                }
+            }
         }
         if crossed {
             self.mark_update_rows_read(watched_id);
@@ -1002,7 +1013,7 @@ impl AppState {
     }
 }
 
-fn wall_ms() -> i64 {
+pub(crate) fn wall_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 

@@ -59,6 +59,8 @@ impl AppState {
             Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::Extensions => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
+            Screen::Statistics if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(1)),
+            Screen::Statistics => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::TrackingLinkLibrary if !self.library_header_word().is_empty() => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
             // The two-pane Settings: the section's name over its page. Back is above the list.
@@ -78,6 +80,7 @@ impl AppState {
             Screen::SourceBrowse if !self.glass_page() => "Website",
             Screen::MangaDetail => "Select all",
             Screen::Categories => "Add",
+            Screen::Statistics if !self.glass_page() => "Reset",
             Screen::TrackingLinkLibrary => self.library_header_word(),
             _ => "",
         }

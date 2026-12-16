@@ -256,6 +256,41 @@ impl MangaDb {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_usage_sync(
+        &self,
+        device_id: &str,
+        day_id: i64,
+        source_id: i64,
+        manga_url: &str,
+        dur_s: i64,
+        units: i64,
+        pages: i64,
+        habit: Option<(i64, i64)>,
+    ) {
+        if !self.sync_active() {
+            return;
+        }
+        self.queue_sync_op(SyncOp::UsageDaily {
+            device_id: device_id.to_string(),
+            day_id,
+            source_id,
+            manga_url: manga_url.to_string(),
+            dur_s,
+            units,
+            pages,
+            habit,
+            updated_ms: now_ms(),
+        });
+    }
+
+    pub(crate) fn queue_stats_reset_sync(&self, reset_ms: i64) {
+        if !self.sync_active() {
+            return;
+        }
+        self.queue_sync_op(SyncOp::StatsReset { reset_ms });
+    }
+
     pub fn prepare_sync_push(
         &self,
         include_private: bool,

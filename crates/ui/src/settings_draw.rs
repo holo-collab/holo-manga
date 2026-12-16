@@ -471,6 +471,7 @@ fn more_row_line_icon(row: manga_core::ui::MoreRow) -> LineIcon {
         M::Downloads => LineIcon::Down,
         M::Addons => LineIcon::Puzzle,
         M::Translations => LineIcon::Translate,
+        M::Statistics => LineIcon::Data,
         M::Settings => LineIcon::Gear,
         M::About => LineIcon::Info,
     }
