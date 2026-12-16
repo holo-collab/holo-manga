@@ -216,7 +216,7 @@ if [ ! -f "$PREFIX/lib/libass.a" ]; then
         --cross-file "$CROSS_FILE" --prefix="$PREFIX" \
         --default-library=static --buildtype=minsize \
         -Dfontconfig=disabled -Dcoretext=enabled -Ddirectwrite=disabled -Dlibunibreak=disabled \
-        -Dasm=disabled -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled
+        -Dasm=disabled -Dtest=false -Dprofile=false
     ninja -C "$WORK/build-libass" -j"$JOBS" install
 fi
 
@@ -268,6 +268,7 @@ cp "$PREFIX/include/mpv/"*.h "$OUT_DIR/Libmpv.xcframework/ios-arm64/Libmpv.frame
 for lib in "$PREFIX/lib/"lib*.a; do
     base="$(basename "$lib")"
     [ "$base" = "libmpv.a" ] && continue
+    [ "$base" = "libharfbuzz-subset.a" ] && continue
     cp "$lib" "$OUT_DIR/SlimLibs/ios-arm64/$base"
 done
 touch "$OUT_DIR/SLIM_APPLE_TLS"
