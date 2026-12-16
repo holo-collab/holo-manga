@@ -252,7 +252,7 @@ if [ ! -f "$PREFIX/lib/libmpv.a" ]; then
         -Dlibmpv=true -Dcplayer=false \
         -Dcocoa=disabled -Dmacos-cocoa-cb=disabled -Dmacos-media-player=disabled -Dmacos-touchbar=disabled \
         -Dgl=enabled -Dios-gl=enabled -Dplain-gl=enabled -Degl=disabled \
-        -Daudiounit=enabled -Dcoreaudio=disabled \
+        -Daudiounit=enabled -Dcoreaudio=disabled -Davfoundation=disabled \
         -Dvideotoolbox-gl=enabled -Dvideotoolbox-pl=disabled \
         -Dlua=disabled -Djavascript=disabled -Dlibbluray=disabled -Ddvdnav=disabled \
         -Duchardet=disabled -Drubberband=disabled -Dzimg=disabled -Dlcms2=disabled \
