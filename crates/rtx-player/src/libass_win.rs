@@ -301,14 +301,18 @@ mod ffi {
 
     #[cfg(target_os = "windows")]
     const DEFAULT_FONT_PROVIDER: c_int = 4; // ASS_FONTPROVIDER_DIRECTWRITE
-    #[cfg(not(target_os = "windows"))]
-    const DEFAULT_FONT_PROVIDER: c_int = 1; // ASS_FONTPROVIDER_AUTODETECT (Fontconfig on Linux, CoreText on macOS)
+    #[cfg(target_os = "android")]
+    const DEFAULT_FONT_PROVIDER: c_int = 0; // ASS_FONTPROVIDER_NONE (no fontconfig on Android; system fonts added explicitly)
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    const DEFAULT_FONT_PROVIDER: c_int = 1; // ASS_FONTPROVIDER_AUTODETECT (Fontconfig on Linux, CoreText on macOS/iOS)
 
     #[cfg(target_os = "windows")]
     const DEFAULT_FONT_FAMILY: &str = "Segoe UI";
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     const DEFAULT_FONT_FAMILY: &str = "Helvetica Neue";
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    const DEFAULT_FONT_FAMILY: &str = "Roboto";
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android")))]
     const DEFAULT_FONT_FAMILY: &str = "sans-serif";
 
     #[derive(Clone, Copy)]
@@ -485,10 +489,30 @@ mod ffi {
                     (api.library_done)(lib);
                     return None;
                 }
+                #[cfg(target_os = "android")]
+                for (name, path) in [
+                    ("Roboto-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"),
+                    ("Roboto-Bold.ttf", "/system/fonts/Roboto-Bold.ttf"),
+                    ("Roboto-Italic.ttf", "/system/fonts/Roboto-Italic.ttf"),
+                    ("Roboto-Medium.ttf", "/system/fonts/Roboto-Medium.ttf"),
+                    ("NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansCJK-Regular.ttc"),
+                ] {
+                    if let Ok(bytes) = std::fs::read(path)
+                        && let Ok(cname) = CString::new(name)
+                    {
+                        (api.add_font)(lib, cname.as_ptr(), bytes.as_ptr().cast(), bytes.len() as c_int);
+                    }
+                }
                 let default_family = CString::new(DEFAULT_FONT_FAMILY).unwrap();
+                #[cfg(target_os = "android")]
+                let default_font_c = CString::new("/system/fonts/Roboto-Regular.ttf").unwrap();
+                #[cfg(target_os = "android")]
+                let default_font_ptr = default_font_c.as_ptr();
+                #[cfg(not(target_os = "android"))]
+                let default_font_ptr = ptr::null();
                 (api.set_fonts)(
                     renderer,
-                    ptr::null(),
+                    default_font_ptr,
                     default_family.as_ptr(),
                     DEFAULT_FONT_PROVIDER,
                     ptr::null(),
@@ -526,9 +550,29 @@ mod ffi {
         pub(crate) fn reset_fonts(&mut self) {
             unsafe {
                 (self.api.clear_fonts)(self.lib);
+                #[cfg(target_os = "android")]
+                for (name, path) in [
+                    ("Roboto-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"),
+                    ("Roboto-Bold.ttf", "/system/fonts/Roboto-Bold.ttf"),
+                    ("Roboto-Italic.ttf", "/system/fonts/Roboto-Italic.ttf"),
+                    ("Roboto-Medium.ttf", "/system/fonts/Roboto-Medium.ttf"),
+                    ("NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansCJK-Regular.ttc"),
+                ] {
+                    if let Ok(bytes) = std::fs::read(path)
+                        && let Ok(cname) = CString::new(name)
+                    {
+                        (self.api.add_font)(self.lib, cname.as_ptr(), bytes.as_ptr().cast(), bytes.len() as c_int);
+                    }
+                }
+                #[cfg(target_os = "android")]
+                let default_font_c = CString::new("/system/fonts/Roboto-Regular.ttf").unwrap();
+                #[cfg(target_os = "android")]
+                let default_font_ptr = default_font_c.as_ptr();
+                #[cfg(not(target_os = "android"))]
+                let default_font_ptr = ptr::null();
                 (self.api.set_fonts)(
                     self.renderer,
-                    ptr::null(),
+                    default_font_ptr,
                     self.default_family.as_ptr(),
                     DEFAULT_FONT_PROVIDER,
                     ptr::null(),

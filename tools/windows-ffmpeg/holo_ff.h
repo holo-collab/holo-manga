@@ -165,6 +165,7 @@ HOLO_FF_API void holo_ff_cuda_bridge_destroy(HoloCudaBridge* b);
 HOLO_FF_API int holo_ff_cuda_bridge_copy(HoloCudaBridge* b, void* hw_frame,
                                          int vk_opaque_fd, uint64_t vk_mem_size, uint64_t vk_gen,
                                          uint32_t y_pitch, uint64_t uv_offset, uint32_t uv_pitch);
+HOLO_FF_API int holo_ff_set_java_vm(void* vm);
 
 #ifdef __cplusplus
 }

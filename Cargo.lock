@@ -2664,14 +2664,13 @@ version = "0.0.2-beta"
 dependencies = [
  "ab_glyph",
  "android_logger",
- "glow 0.18.0",
  "holo-av1",
  "holo-logsafe",
  "holo-media",
+ "holo-rtx-player",
  "holo-sync-client",
  "holo-track",
  "holo-translate",
- "holo-video-gl",
  "jni 0.22.4",
  "libc",
  "log",
@@ -2680,8 +2679,11 @@ dependencies = [
  "manga-platform",
  "manga-ui",
  "ndk-sys",
+ "pollster 0.4.0",
+ "raw-window-handle",
  "rqrr",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]

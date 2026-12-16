@@ -436,8 +436,10 @@ class MainActivity : Activity() {
 
     /** Test aid (see [DebugHooks]): fill the Update errors page with sample causes (nothing is saved). */
     fun debugSampleErrors() = nativeDebugSampleErrors()
+    fun debugPlayUrl(url: String) = nativeDebugPlayUrl(url)
 
     private external fun nativeDebugSampleErrors()
+    private external fun nativeDebugPlayUrl(url: String)
 
     override fun onResume() {
         super.onResume()
@@ -1222,14 +1224,18 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
         // The add-on's own address (this phone, no relay needed) is played as it is.
         if (TorrentioRoute.of(this).ownsUrl(url) || !(url.startsWith("http://") || url.startsWith("https://"))) {
-            // The add-on's own address (this phone, no relay needed) is played as it is.
-            playerHost.play(url, resumeMs)
+            nativeHoloPlay(url, resumeMs, "[]")
         } else {
             // The separate sound playlists the source lists: each goes through the proxy with the same headers.
-            val audioList = try {
+            val audioPairs = try {
                 val a = org.json.JSONArray(audioJson)
-                (0 until a.length()).map { a.getJSONObject(it).getString("url") }.filter { it.startsWith("http://") || it.startsWith("https://") }
+                (0 until a.length()).mapNotNull { i ->
+                    val o = a.getJSONObject(i)
+                    val u = o.optString("url", "")
+                    if (u.startsWith("http://") || u.startsWith("https://")) u to o.optString("lang", "") else null
+                }
             } catch (_: Exception) { emptyList() }
+            val audioList = audioPairs.map { it.first }
             // The relay looks at what the site answers first (this waits on the network): off the main thread.
             val gen = playGen.incrementAndGet()
             openPool.execute {
@@ -1239,7 +1245,11 @@ class MainActivity : Activity() {
                 val prepared = group.picture
                 if (playGen.get() != gen) return@execute // the player was left meanwhile
                 if (prepared.problem != null) { nativePlaybackError(prepared.problem); return@execute }
-                playerHost.play(prepared.target, resumeMs, group.sound.map { it.target })
+                val outAudio = org.json.JSONArray()
+                group.sound.forEachIndexed { idx, s ->
+                    outAudio.put(org.json.JSONObject().put("url", s.target).put("lang", audioPairs.getOrNull(idx)?.second ?: ""))
+                }
+                nativeHoloPlay(prepared.target, resumeMs, outAudio.toString())
             }
         }
         reportPlayerLevels()
@@ -1396,6 +1406,7 @@ class MainActivity : Activity() {
     /** Called on Rust's GL thread to latch the newest frame. */
     fun updateVideoTexture(out: FloatArray): Boolean = playerHost.updateTexture(out)
 
+    private external fun nativeHoloPlay(url: String, resumeMs: Long, audioJson: String)
     private external fun nativeVideosLoaded(json: String, error: String)
     private external fun nativeVideoResolved(token: String, json: String, error: String)
     private external fun nativeTorrentStats(hash: String, json: String)

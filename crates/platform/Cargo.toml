@@ -9,7 +9,7 @@ manga-draw = { path = "../draw" }
 glow = "0.18"
 log = "0.4"
 bytemuck = "1"
-wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "gles", "wgsl"] }
 pollster = { version = "0.4", optional = true }
 
 [features]

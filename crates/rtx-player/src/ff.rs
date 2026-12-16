@@ -178,6 +178,7 @@ struct Calls {
     cuda_bridge_create: Option<unsafe extern "C" fn() -> *mut c_void>,
     cuda_bridge_destroy: Option<unsafe extern "C" fn(*mut c_void)>,
     cuda_bridge_copy: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, u64, u64, u32, u64, u32) -> c_int>,
+    set_java_vm: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
 }
 
 #[derive(Clone)]
@@ -214,6 +215,7 @@ unsafe extern "C" {
     fn holo_ff_cuda_bridge_create() -> *mut c_void;
     fn holo_ff_cuda_bridge_destroy(b: *mut c_void);
     fn holo_ff_cuda_bridge_copy(b: *mut c_void, f: *mut c_void, fd: c_int, total: u64, y_off: u64, y_stride: u32, uv_off: u64, uv_stride: u32) -> c_int;
+    fn holo_ff_set_java_vm(vm: *mut c_void) -> c_int;
 }
 
 impl FfLibrary {
@@ -247,6 +249,7 @@ impl FfLibrary {
                 cuda_bridge_create: Some(holo_ff_cuda_bridge_create),
                 cuda_bridge_destroy: Some(holo_ff_cuda_bridge_destroy),
                 cuda_bridge_copy: Some(holo_ff_cuda_bridge_copy),
+                set_java_vm: Some(holo_ff_set_java_vm),
             };
             return Ok(Self { _lib: None, calls });
         }
@@ -283,6 +286,7 @@ impl FfLibrary {
                 cuda_bridge_create: sym(&lib, "holo_ff_cuda_bridge_create").ok(),
                 cuda_bridge_destroy: sym(&lib, "holo_ff_cuda_bridge_destroy").ok(),
                 cuda_bridge_copy: sym(&lib, "holo_ff_cuda_bridge_copy").ok(),
+                set_java_vm: sym(&lib, "holo_ff_set_java_vm").ok(),
             };
             Ok(Self { _lib: Some(Arc::new(ManuallyDrop::new(lib))), calls })
         }
@@ -291,6 +295,14 @@ impl FfLibrary {
     pub fn version(&self) -> String {
         unsafe { CStr::from_ptr((self.calls.version)()) }.to_string_lossy().into_owned()
     }
+
+    pub fn set_java_vm(&self, vm: *mut c_void) -> bool {
+        self.calls.set_java_vm.is_some_and(|f| unsafe { f(vm) == 0 })
+    }
+}
+
+pub fn set_java_vm(at: Option<&Path>, vm: *mut c_void) -> bool {
+    FfLibrary::load(at).is_ok_and(|lib| lib.set_java_vm(vm))
 }
 
 fn open_library(at: Option<&Path>) -> Option<Library> {

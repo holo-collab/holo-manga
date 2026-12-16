@@ -473,7 +473,7 @@ impl AudioClock {
         self.state.lock().unwrap().fill_pcm(out, hw_padding_frames);
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android"))]
     fn flush_counter(&self) -> u64 {
         self.flush_gen.load(Ordering::Acquire)
     }
@@ -516,7 +516,16 @@ impl AudioOutput {
                 .spawn(move || macos_audio::run_coreaudio(clock_c, stop_c))
                 .ok()
         };
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "ios")))]
+        #[cfg(target_os = "android")]
+        let thread = {
+            let clock_c = clock.clone();
+            let stop_c = stop.clone();
+            std::thread::Builder::new()
+                .name("holo-aaudio".into())
+                .spawn(move || android_audio::run_aaudio(clock_c, stop_c))
+                .ok()
+        };
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android")))]
         let thread = None;
         Self { clock, stop, thread }
     }
@@ -1227,6 +1236,177 @@ mod macos_audio {
         unsafe {
             (*ctx_ptr).suppress_reenqueue.store(true, Ordering::Release);
             let _ = AudioQueueDispose(queue, 1);
+            drop(Box::from_raw(ctx_ptr));
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android_audio {
+    use super::{AudioClock, CHANNELS, SAMPLE_RATE};
+    use std::ffi::c_void;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
+    const AAUDIO_FORMAT_PCM_FLOAT: i32 = 2;
+    const AAUDIO_SHARING_MODE_SHARED: i32 = 1;
+    const AAUDIO_PERFORMANCE_MODE_NONE: i32 = 10;
+    const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
+    const AAUDIO_CALLBACK_RESULT_CONTINUE: i32 = 0;
+    const AAUDIO_CALLBACK_RESULT_STOP: i32 = 1;
+    const AAUDIO_STREAM_STATE_DISCONNECTED: i32 = 13;
+
+    type AAudioStreamBuilder = c_void;
+    type AAudioStream = c_void;
+    type AAudioDataCallback =
+        unsafe extern "C" fn(*mut AAudioStream, *mut c_void, *mut c_void, i32) -> i32;
+    type AAudioErrorCallback = unsafe extern "C" fn(*mut AAudioStream, *mut c_void, i32);
+
+    #[link(name = "aaudio")]
+    unsafe extern "C" {
+        fn AAudio_createStreamBuilder(builder: *mut *mut AAudioStreamBuilder) -> i32;
+        fn AAudioStreamBuilder_delete(builder: *mut AAudioStreamBuilder) -> i32;
+        fn AAudioStreamBuilder_setDirection(builder: *mut AAudioStreamBuilder, dir: i32);
+        fn AAudioStreamBuilder_setSampleRate(builder: *mut AAudioStreamBuilder, rate: i32);
+        fn AAudioStreamBuilder_setChannelCount(builder: *mut AAudioStreamBuilder, count: i32);
+        fn AAudioStreamBuilder_setFormat(builder: *mut AAudioStreamBuilder, format: i32);
+        fn AAudioStreamBuilder_setSharingMode(builder: *mut AAudioStreamBuilder, mode: i32);
+        fn AAudioStreamBuilder_setPerformanceMode(builder: *mut AAudioStreamBuilder, mode: i32);
+        fn AAudioStreamBuilder_setDataCallback(
+            builder: *mut AAudioStreamBuilder,
+            cb: AAudioDataCallback,
+            user_data: *mut c_void,
+        );
+        fn AAudioStreamBuilder_setErrorCallback(
+            builder: *mut AAudioStreamBuilder,
+            cb: AAudioErrorCallback,
+            user_data: *mut c_void,
+        );
+        fn AAudioStreamBuilder_openStream(
+            builder: *mut AAudioStreamBuilder,
+            stream: *mut *mut AAudioStream,
+        ) -> i32;
+        fn AAudioStream_requestStart(stream: *mut AAudioStream) -> i32;
+        fn AAudioStream_requestStop(stream: *mut AAudioStream) -> i32;
+        fn AAudioStream_close(stream: *mut AAudioStream) -> i32;
+        fn AAudioStream_getState(stream: *mut AAudioStream) -> i32;
+        fn AAudioStream_getFramesPerBurst(stream: *mut AAudioStream) -> i32;
+    }
+
+    struct AaCtx {
+        clock: AudioClock,
+        stop: Arc<AtomicBool>,
+        reopen: AtomicBool,
+    }
+
+    unsafe extern "C" fn data_cb(
+        stream: *mut AAudioStream,
+        user_data: *mut c_void,
+        audio_data: *mut c_void,
+        num_frames: i32,
+    ) -> i32 {
+        if user_data.is_null() || audio_data.is_null() || num_frames <= 0 {
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+        let ctx = unsafe { &*(user_data as *const AaCtx) };
+        if ctx.stop.load(Ordering::Acquire) || ctx.reopen.load(Ordering::Acquire) {
+            return AAUDIO_CALLBACK_RESULT_STOP;
+        }
+        let samples = (num_frames as usize) * CHANNELS;
+        let slice = unsafe { std::slice::from_raw_parts_mut(audio_data as *mut f32, samples) };
+        let burst = unsafe { AAudioStream_getFramesPerBurst(stream) }.max(0) as u32;
+        ctx.clock.fill_pcm(slice, burst);
+        AAUDIO_CALLBACK_RESULT_CONTINUE
+    }
+
+    unsafe extern "C" fn error_cb(_stream: *mut AAudioStream, user_data: *mut c_void, _err: i32) {
+        if !user_data.is_null() {
+            let ctx = unsafe { &*(user_data as *const AaCtx) };
+            ctx.reopen.store(true, Ordering::Release);
+        }
+    }
+
+    unsafe fn open_stream(ctx_ptr: *mut AaCtx, low_latency: bool) -> Option<*mut AAudioStream> {
+        let mut builder: *mut AAudioStreamBuilder = std::ptr::null_mut();
+        if unsafe { AAudio_createStreamBuilder(&mut builder) } != 0 || builder.is_null() {
+            return None;
+        }
+        unsafe {
+            AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+            AAudioStreamBuilder_setSampleRate(builder, SAMPLE_RATE as i32);
+            AAudioStreamBuilder_setChannelCount(builder, CHANNELS as i32);
+            AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+            AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+            AAudioStreamBuilder_setPerformanceMode(
+                builder,
+                if low_latency { AAUDIO_PERFORMANCE_MODE_LOW_LATENCY } else { AAUDIO_PERFORMANCE_MODE_NONE },
+            );
+            AAudioStreamBuilder_setDataCallback(builder, data_cb, ctx_ptr.cast());
+            AAudioStreamBuilder_setErrorCallback(builder, error_cb, ctx_ptr.cast());
+        }
+        let mut stream: *mut AAudioStream = std::ptr::null_mut();
+        let rc = unsafe { AAudioStreamBuilder_openStream(builder, &mut stream) };
+        unsafe {
+            let _ = AAudioStreamBuilder_delete(builder);
+        }
+        if rc != 0 || stream.is_null() {
+            return None;
+        }
+        if unsafe { AAudioStream_requestStart(stream) } != 0 {
+            unsafe {
+                let _ = AAudioStream_close(stream);
+            }
+            return None;
+        }
+        Some(stream)
+    }
+
+    pub(super) fn run_aaudio(clock: AudioClock, stop: Arc<AtomicBool>) {
+        if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
+            return;
+        }
+        let ctx_ptr = Box::into_raw(Box::new(AaCtx {
+            clock: clock.clone(),
+            stop: stop.clone(),
+            reopen: AtomicBool::new(false),
+        }));
+
+        while !stop.load(Ordering::Acquire) {
+            unsafe { (*ctx_ptr).reopen.store(false, Ordering::Release) };
+            let stream = unsafe { open_stream(ctx_ptr, true).or_else(|| open_stream(ctx_ptr, false)) };
+            let Some(stream) = stream else {
+                clock.set_wasapi_live(false);
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
+            clock.set_wasapi_live(true);
+            let mut seen_flush = clock.flush_counter();
+
+            while !stop.load(Ordering::Acquire) {
+                let state = unsafe { AAudioStream_getState(stream) };
+                if state == AAUDIO_STREAM_STATE_DISCONNECTED || unsafe { (*ctx_ptr).reopen.load(Ordering::Acquire) } {
+                    break;
+                }
+                let cur_flush = clock.flush_counter();
+                if cur_flush != seen_flush {
+                    seen_flush = cur_flush;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+
+            clock.set_wasapi_live(false);
+            unsafe {
+                let _ = AAudioStream_requestStop(stream);
+                let _ = AAudioStream_close(stream);
+            }
+            if !stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
+
+        unsafe {
             drop(Box::from_raw(ctx_ptr));
         }
     }

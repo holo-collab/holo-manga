@@ -30,7 +30,10 @@ static const GUID HOLO_IID_ID3D11VideoContext1 = {0xa7f026da, 0xa5f8, 0x4487, {0
 #elif defined(__APPLE__)
 #include <CoreVideo/CoreVideo.h>
 #include <IOSurface/IOSurfaceRef.h>
-#elif defined(__linux__)
+#elif defined(__ANDROID__)
+#include <libavcodec/jni.h>
+#include <libavutil/opt.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
 #include <dlfcn.h>
 #include <unistd.h>
 #include <ffnvcodec/dynlink_cuda.h>
@@ -352,10 +355,22 @@ const char* holo_ff_version(void) {
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 d3d11va";
 #elif defined(__APPLE__)
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 videotoolbox";
+#elif defined(__ANDROID__)
+    return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 mediacodec";
 #elif defined(__linux__)
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 nvdec+vaapi";
 #else
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1";
+#endif
+}
+
+int holo_ff_set_java_vm(void* vm) {
+#ifdef __ANDROID__
+    if (!vm) return -1;
+    return av_jni_set_java_vm(vm, NULL);
+#else
+    (void)vm;
+    return 0;
 #endif
 }
 
@@ -566,10 +581,33 @@ static enum AVPixelFormat select_unix_hw_format(AVCodecContext* avctx, const enu
 }
 #endif
 
+#ifdef __ANDROID__
+static const char* android_mediacodec_name(enum AVCodecID id) {
+    switch (id) {
+        case AV_CODEC_ID_H264:  return "h264_mediacodec";
+        case AV_CODEC_ID_HEVC:  return "hevc_mediacodec";
+        case AV_CODEC_ID_VP9:   return "vp9_mediacodec";
+        case AV_CODEC_ID_VP8:   return "vp8_mediacodec";
+        case AV_CODEC_ID_AV1:   return "av1_mediacodec";
+        case AV_CODEC_ID_MPEG4: return "mpeg4_mediacodec";
+        default: return NULL;
+    }
+}
+#endif
+
 static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int err_len) {
     if (idx < 0 || (unsigned)idx >= ctx->fmt->nb_streams) return -1;
     AVStream* st = ctx->fmt->streams[idx];
-    const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
+    const AVCodec* dec = NULL;
+#ifdef __ANDROID__
+    if (use_hw) {
+        const char* mc_name = android_mediacodec_name(st->codecpar->codec_id);
+        if (mc_name) dec = avcodec_find_decoder_by_name(mc_name);
+    }
+#endif
+    if (!dec) {
+        dec = avcodec_find_decoder(st->codecpar->codec_id);
+    }
     if (!dec) {
         const char* name = avcodec_get_name(st->codecpar->codec_id);
         char msg[160];
@@ -595,6 +633,11 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
         c->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
         c->get_format = select_d3d11_format;
         c->extra_hw_frames = 8;
+        c->thread_count = 1;
+    } else
+#elif defined(__ANDROID__)
+    if (use_hw && dec && strstr(dec->name, "_mediacodec") != NULL) {
+        av_opt_set_int(c->priv_data, "ndk_codec", 1, 0);
         c->thread_count = 1;
     } else
 #else
@@ -1083,7 +1126,12 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                         want_hw = 1;
                     }
                 }
-#elif defined(__linux__)
+#elif defined(__ANDROID__)
+                if (!hwdec_disabled() && unix_codec_hw_candidate(vst->codecpar) &&
+                    android_mediacodec_name(vst->codecpar->codec_id) != NULL) {
+                    want_hw = 1;
+                }
+#elif defined(__linux__) && !defined(__ANDROID__)
                 if (!hwdec_disabled() && unix_codec_hw_candidate(vst->codecpar)) {
                     const char* pref = getenv("HOLO_LINUX_HWDEC");
                     int try_cuda = !pref || !*pref || strcmp(pref, "cuda") == 0 || strcmp(pref, "nvdec") == 0;
@@ -1475,7 +1523,7 @@ static int ensure_sw_frame(HoloFf* ctx, AVFrame* src, AVFrame** out_frame) {
     if (src->format == AV_PIX_FMT_D3D11) is_hw_fmt = 1;
 #elif defined(__APPLE__)
     if (src->format == AV_PIX_FMT_VIDEOTOOLBOX) is_hw_fmt = 1;
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     if (src->format == AV_PIX_FMT_CUDA || src->format == AV_PIX_FMT_VAAPI) is_hw_fmt = 1;
 #endif
     if (is_hw_fmt) {
@@ -1596,7 +1644,7 @@ int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_fr
     if (src->format == AV_PIX_FMT_D3D11) is_hw_fmt = 1;
 #elif defined(__APPLE__)
     if (src->format == AV_PIX_FMT_VIDEOTOOLBOX) is_hw_fmt = 1;
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     if (src->format == AV_PIX_FMT_CUDA || src->format == AV_PIX_FMT_VAAPI) is_hw_fmt = 1;
 #endif
     if (is_hw_fmt) {
@@ -1666,7 +1714,7 @@ int holo_ff_vaapi_export_dmabuf(void* hw_frame, HoloDmaBuf* out) {
     memset(out, 0, sizeof(*out));
     out->fd[0] = -1;
     out->fd[1] = -1;
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
     AVFrame* f = (AVFrame*)hw_frame;
     if (f->format != AV_PIX_FMT_VAAPI || !f->hw_frames_ctx) return -1;
     AVHWFramesContext* fc = (AVHWFramesContext*)f->hw_frames_ctx->data;
@@ -2063,7 +2111,7 @@ void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b) { (void)b; return
 uint64_t holo_ff_d3d11_blitter_shared_handle_gen(HoloD3D11Blitter* b) { (void)b; return 0; }
 #endif
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
 typedef CUresult (*PfnCuCtxPushCurrent)(CUcontext);
 typedef CUresult (*PfnCuCtxPopCurrent)(CUcontext*);
 typedef CUresult (*PfnCuImportExternalMemory)(CUexternalMemory*, const CUDA_EXTERNAL_MEMORY_HANDLE_DESC*);
@@ -2423,7 +2471,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                         return 0;
                     }
                 }
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
                 if ((ctx->vframe->format == AV_PIX_FMT_VAAPI || ctx->vframe->format == AV_PIX_FMT_CUDA) &&
                     __atomic_load_n(&ctx->d3d11_zero_copy, __ATOMIC_SEQ_CST) != 0) {
                     AVFrame* cloned = av_frame_clone(ctx->vframe);

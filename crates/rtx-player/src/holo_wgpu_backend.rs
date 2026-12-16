@@ -427,6 +427,8 @@ pub(crate) fn run(
                         "videotoolbox-yuv"
                     } else if info.hwaccel && cfg!(target_os = "linux") && zero_copy_flag.load(Ordering::Acquire) {
                         "vaapi/nvdec-auto"
+                    } else if info.hwaccel && cfg!(target_os = "android") {
+                        "mediacodec-vk"
                     } else if info.hwaccel {
                         "hw-yuv"
                     } else {

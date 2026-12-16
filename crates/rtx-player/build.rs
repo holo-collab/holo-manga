@@ -6,6 +6,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=HOLO_LIBASS_WIN_DIR");
     println!("cargo:rerun-if-env-changed=HOLO_LIBASS_MACOS_DIR");
     println!("cargo:rerun-if-env-changed=HOLO_FFMPEG_IOS_DIR");
+    println!("cargo:rerun-if-env-changed=HOLO_LIBASS_ANDROID_DIR");
     println!("cargo:rerun-if-env-changed=HOLO_BUNDLE_CACHE");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -112,6 +113,39 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=z");
             println!("cargo:rustc-link-lib=dylib=iconv");
             println!("cargo:rerun-if-changed={}", ass_lib.display());
+        }
+    } else if target_os == "android" {
+        let abi = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("aarch64") => "arm64-v8a",
+            Ok("arm") => "armeabi-v7a",
+            _ => "",
+        };
+        if !abi.is_empty() {
+            let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let candidates = [
+                std::env::var_os("HOLO_LIBASS_ANDROID_DIR").map(|d| PathBuf::from(d).join(abi)),
+                Some(manifest_dir.join("../../third_party/libass-android").join(abi)),
+                Some(home.join("manga-reader-rs/third_party/libass-android").join(abi)),
+            ];
+            if let Some(lib_dir) = candidates
+                .into_iter()
+                .flatten()
+                .map(|p| p.join("lib"))
+                .find(|d| d.join("libass.a").is_file())
+            {
+                println!("cargo:rustc-cfg=has_libass");
+                println!("cargo:rustc-link-search=native={}", lib_dir.display());
+                println!("cargo:rustc-link-lib=static=ass");
+                println!("cargo:rustc-link-lib=static=harfbuzz");
+                println!("cargo:rustc-link-lib=static=fribidi");
+                println!("cargo:rustc-link-lib=static=freetype");
+                println!("cargo:rustc-link-lib=dylib=z");
+                println!("cargo:rustc-link-lib=dylib=m");
+                println!("cargo:rustc-link-lib=c++_static");
+                println!("cargo:rustc-link-lib=c++abi");
+                println!("cargo:rerun-if-changed={}", lib_dir.join("libass.a").display());
+            }
         }
     }
 }
