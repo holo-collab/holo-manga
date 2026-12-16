@@ -1297,41 +1297,74 @@ mod android_audio {
         unsafe extern "C" fn(*mut AAudioStream, *mut c_void, *mut c_void, i32) -> i32;
     type AAudioErrorCallback = unsafe extern "C" fn(*mut AAudioStream, *mut c_void, i32);
 
-    #[link(name = "aaudio")]
-    unsafe extern "C" {
-        fn AAudio_createStreamBuilder(builder: *mut *mut AAudioStreamBuilder) -> i32;
-        fn AAudioStreamBuilder_delete(builder: *mut AAudioStreamBuilder) -> i32;
-        fn AAudioStreamBuilder_setDirection(builder: *mut AAudioStreamBuilder, dir: i32);
-        fn AAudioStreamBuilder_setSampleRate(builder: *mut AAudioStreamBuilder, rate: i32);
-        fn AAudioStreamBuilder_setChannelCount(builder: *mut AAudioStreamBuilder, count: i32);
-        fn AAudioStreamBuilder_setFormat(builder: *mut AAudioStreamBuilder, format: i32);
-        fn AAudioStreamBuilder_setSharingMode(builder: *mut AAudioStreamBuilder, mode: i32);
-        fn AAudioStreamBuilder_setPerformanceMode(builder: *mut AAudioStreamBuilder, mode: i32);
-        fn AAudioStreamBuilder_setDataCallback(
-            builder: *mut AAudioStreamBuilder,
-            cb: AAudioDataCallback,
-            user_data: *mut c_void,
-        );
-        fn AAudioStreamBuilder_setErrorCallback(
-            builder: *mut AAudioStreamBuilder,
-            cb: AAudioErrorCallback,
-            user_data: *mut c_void,
-        );
-        fn AAudioStreamBuilder_openStream(
-            builder: *mut AAudioStreamBuilder,
-            stream: *mut *mut AAudioStream,
-        ) -> i32;
-        fn AAudioStream_requestStart(stream: *mut AAudioStream) -> i32;
-        fn AAudioStream_requestStop(stream: *mut AAudioStream) -> i32;
-        fn AAudioStream_close(stream: *mut AAudioStream) -> i32;
-        fn AAudioStream_getState(stream: *mut AAudioStream) -> i32;
-        fn AAudioStream_getFramesPerBurst(stream: *mut AAudioStream) -> i32;
+    struct AAudioApi {
+        _lib: libloading::Library,
+        create_builder: unsafe extern "C" fn(*mut *mut AAudioStreamBuilder) -> i32,
+        delete_builder: unsafe extern "C" fn(*mut AAudioStreamBuilder) -> i32,
+        set_direction: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_sample_rate: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_channel_count: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_format: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_sharing_mode: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_performance_mode: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_data_cb: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioDataCallback, *mut c_void),
+        set_error_cb: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioErrorCallback, *mut c_void),
+        open_stream: unsafe extern "C" fn(*mut AAudioStreamBuilder, *mut *mut AAudioStream) -> i32,
+        request_start: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        request_stop: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        close: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        get_state: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        get_frames_per_burst: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+    }
+
+    impl AAudioApi {
+        fn load() -> Option<Self> {
+            unsafe {
+                let lib = libloading::Library::new("libaaudio.so").ok()?;
+                let create_builder = *lib.get(b"AAudio_createStreamBuilder\0").ok()?;
+                let delete_builder = *lib.get(b"AAudioStreamBuilder_delete\0").ok()?;
+                let set_direction = *lib.get(b"AAudioStreamBuilder_setDirection\0").ok()?;
+                let set_sample_rate = *lib.get(b"AAudioStreamBuilder_setSampleRate\0").ok()?;
+                let set_channel_count = *lib.get(b"AAudioStreamBuilder_setChannelCount\0").ok()?;
+                let set_format = *lib.get(b"AAudioStreamBuilder_setFormat\0").ok()?;
+                let set_sharing_mode = *lib.get(b"AAudioStreamBuilder_setSharingMode\0").ok()?;
+                let set_performance_mode = *lib.get(b"AAudioStreamBuilder_setPerformanceMode\0").ok()?;
+                let set_data_cb = *lib.get(b"AAudioStreamBuilder_setDataCallback\0").ok()?;
+                let set_error_cb = *lib.get(b"AAudioStreamBuilder_setErrorCallback\0").ok()?;
+                let open_stream = *lib.get(b"AAudioStreamBuilder_openStream\0").ok()?;
+                let request_start = *lib.get(b"AAudioStream_requestStart\0").ok()?;
+                let request_stop = *lib.get(b"AAudioStream_requestStop\0").ok()?;
+                let close = *lib.get(b"AAudioStream_close\0").ok()?;
+                let get_state = *lib.get(b"AAudioStream_getState\0").ok()?;
+                let get_frames_per_burst = *lib.get(b"AAudioStream_getFramesPerBurst\0").ok()?;
+                Some(Self {
+                    _lib: lib,
+                    create_builder,
+                    delete_builder,
+                    set_direction,
+                    set_sample_rate,
+                    set_channel_count,
+                    set_format,
+                    set_sharing_mode,
+                    set_performance_mode,
+                    set_data_cb,
+                    set_error_cb,
+                    open_stream,
+                    request_start,
+                    request_stop,
+                    close,
+                    get_state,
+                    get_frames_per_burst,
+                })
+            }
+        }
     }
 
     struct AaCtx {
         clock: AudioClock,
         stop: Arc<AtomicBool>,
         reopen: AtomicBool,
+        get_frames_per_burst: unsafe extern "C" fn(*mut AAudioStream) -> i32,
     }
 
     unsafe extern "C" fn data_cb(
@@ -1349,7 +1382,7 @@ mod android_audio {
         }
         let samples = (num_frames as usize) * CHANNELS;
         let slice = unsafe { std::slice::from_raw_parts_mut(audio_data as *mut f32, samples) };
-        let burst = unsafe { AAudioStream_getFramesPerBurst(stream) }.max(0) as u32;
+        let burst = unsafe { (ctx.get_frames_per_burst)(stream) }.max(0) as u32;
         ctx.clock.fill_pcm(slice, burst);
         AAUDIO_CALLBACK_RESULT_CONTINUE
     }
@@ -1361,35 +1394,35 @@ mod android_audio {
         }
     }
 
-    unsafe fn open_stream(ctx_ptr: *mut AaCtx, low_latency: bool) -> Option<*mut AAudioStream> {
+    unsafe fn open_stream(api: &AAudioApi, ctx_ptr: *mut AaCtx, low_latency: bool) -> Option<*mut AAudioStream> {
         let mut builder: *mut AAudioStreamBuilder = std::ptr::null_mut();
-        if unsafe { AAudio_createStreamBuilder(&mut builder) } != 0 || builder.is_null() {
+        if unsafe { (api.create_builder)(&mut builder) } != 0 || builder.is_null() {
             return None;
         }
         unsafe {
-            AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
-            AAudioStreamBuilder_setSampleRate(builder, SAMPLE_RATE as i32);
-            AAudioStreamBuilder_setChannelCount(builder, CHANNELS as i32);
-            AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
-            AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
-            AAudioStreamBuilder_setPerformanceMode(
+            (api.set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
+            (api.set_sample_rate)(builder, SAMPLE_RATE as i32);
+            (api.set_channel_count)(builder, CHANNELS as i32);
+            (api.set_format)(builder, AAUDIO_FORMAT_PCM_FLOAT);
+            (api.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
+            (api.set_performance_mode)(
                 builder,
                 if low_latency { AAUDIO_PERFORMANCE_MODE_LOW_LATENCY } else { AAUDIO_PERFORMANCE_MODE_NONE },
             );
-            AAudioStreamBuilder_setDataCallback(builder, data_cb, ctx_ptr.cast());
-            AAudioStreamBuilder_setErrorCallback(builder, error_cb, ctx_ptr.cast());
+            (api.set_data_cb)(builder, data_cb, ctx_ptr.cast());
+            (api.set_error_cb)(builder, error_cb, ctx_ptr.cast());
         }
         let mut stream: *mut AAudioStream = std::ptr::null_mut();
-        let rc = unsafe { AAudioStreamBuilder_openStream(builder, &mut stream) };
+        let rc = unsafe { (api.open_stream)(builder, &mut stream) };
         unsafe {
-            let _ = AAudioStreamBuilder_delete(builder);
+            let _ = (api.delete_builder)(builder);
         }
         if rc != 0 || stream.is_null() {
             return None;
         }
-        if unsafe { AAudioStream_requestStart(stream) } != 0 {
+        if unsafe { (api.request_start)(stream) } != 0 {
             unsafe {
-                let _ = AAudioStream_close(stream);
+                let _ = (api.close)(stream);
             }
             return None;
         }
@@ -1400,15 +1433,20 @@ mod android_audio {
         if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
             return;
         }
+        let Some(api) = AAudioApi::load() else {
+            log::warn!("libaaudio.so unavailable (Android < 8.0); using silent wall clock");
+            return;
+        };
         let ctx_ptr = Box::into_raw(Box::new(AaCtx {
             clock: clock.clone(),
             stop: stop.clone(),
             reopen: AtomicBool::new(false),
+            get_frames_per_burst: api.get_frames_per_burst,
         }));
 
         while !stop.load(Ordering::Acquire) {
             unsafe { (*ctx_ptr).reopen.store(false, Ordering::Release) };
-            let stream = unsafe { open_stream(ctx_ptr, true).or_else(|| open_stream(ctx_ptr, false)) };
+            let stream = unsafe { open_stream(&api, ctx_ptr, true).or_else(|| open_stream(&api, ctx_ptr, false)) };
             let Some(stream) = stream else {
                 clock.set_wasapi_live(false);
                 std::thread::sleep(Duration::from_millis(200));
@@ -1418,7 +1456,7 @@ mod android_audio {
             let mut seen_flush = clock.flush_counter();
 
             while !stop.load(Ordering::Acquire) {
-                let state = unsafe { AAudioStream_getState(stream) };
+                let state = unsafe { (api.get_state)(stream) };
                 if state == AAUDIO_STREAM_STATE_DISCONNECTED || unsafe { (*ctx_ptr).reopen.load(Ordering::Acquire) } {
                     break;
                 }
@@ -1431,8 +1469,8 @@ mod android_audio {
 
             clock.set_wasapi_live(false);
             unsafe {
-                let _ = AAudioStream_requestStop(stream);
-                let _ = AAudioStream_close(stream);
+                let _ = (api.request_stop)(stream);
+                let _ = (api.close)(stream);
             }
             if !stop.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(80));

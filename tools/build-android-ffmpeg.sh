@@ -10,7 +10,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/28.2.13676358}"
-API=26
+API="${ANDROID_API:-24}"
 ABI="${ANDROID_ABI:-arm64-v8a}"
 WORK="${1:-$HOME/.cache/holo-bundle/android-ff-build-$ABI}"
 OUT_SO="${2:-$REPO/android/app/src/main/jniLibs/$ABI/libholo_ffmpeg.so}"

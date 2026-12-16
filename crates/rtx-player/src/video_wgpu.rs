@@ -3,7 +3,10 @@
 //! opaque RGBA blit (D3D11->Vulkan imported textures / Anime4K / Smooth), ASS premultiplied subtitle
 //! overlay, triple-buffered output texture ring, and optional staging readback for RTX CUDA or tests.
 
+#[cfg(not(target_arch = "arm"))]
 use holo_av1::Av1Frame;
+#[cfg(target_arch = "arm")]
+use crate::holo_backend::Av1Frame;
 
 const QUAD_VS_WGSL: &str = r#"
 struct VsOut {
@@ -1036,6 +1039,7 @@ impl VideoWgpu {
         self.uniform_state.rotation_quad = self.rotation_quad;
     }
 
+    #[cfg(not(target_arch = "arm"))]
     pub fn upload_av1(&mut self, f: &Av1Frame, color_trc: u8) {
         let Some((y, u, v, y_stride_px, uv_stride_px)) = f.planes() else {
             return;
@@ -1080,6 +1084,9 @@ impl VideoWgpu {
             grain_amp,
         );
     }
+
+    #[cfg(target_arch = "arm")]
+    pub fn upload_av1(&mut self, _f: &Av1Frame, _color_trc: u8) {}
 
     #[allow(clippy::too_many_arguments)]
     pub fn upload_yuv_planar(

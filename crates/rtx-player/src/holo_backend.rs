@@ -20,7 +20,28 @@ use crate::wasapi::AudioClock;
 use crate::wgl_dx::{WglDxInterop, WglDxProcs};
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use glow::HasContext;
+#[cfg(not(target_arch = "arm"))]
 use holo_av1::{Av1Decoder, Av1Frame};
+#[cfg(target_arch = "arm")]
+pub struct Av1Frame;
+#[cfg(target_arch = "arm")]
+impl Av1Frame {
+    pub fn width(&self) -> u32 { 0 }
+    pub fn height(&self) -> u32 { 0 }
+    pub fn bpc(&self) -> u8 { 8 }
+    pub fn pts_us(&self) -> i64 { 0 }
+}
+#[cfg(target_arch = "arm")]
+pub struct Av1Decoder;
+#[cfg(target_arch = "arm")]
+impl Av1Decoder {
+    pub fn open(_w: u32, _h: u32, _cdef: bool, _delay: u32, _threads: u32) -> Result<Self, String> {
+        Err("SW AV1 (rav1d) is not bundled on 32-bit ARMv7".into())
+    }
+    pub fn decode_packet(&mut self, _data: &[u8], _pts_us: i64, _out: &mut Vec<Av1Frame>) {}
+    pub fn drain_eof(&mut self, _out: &mut Vec<Av1Frame>) {}
+    pub fn flush(&mut self) {}
+}
 use holo_media::ass::SubtitleDoc;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use holo_media::ass_render::AssCompositor;
