@@ -268,12 +268,14 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/Libmpv.xcframework/ios-arm64/Libmpv.framework/Headers/mpv"
 mkdir -p "$OUT_DIR/SlimLibs/ios-arm64"
 cp "$PREFIX/lib/libmpv.a" "$OUT_DIR/Libmpv.xcframework/ios-arm64/Libmpv.framework/Libmpv"
+"$STRIP" -S -x "$OUT_DIR/Libmpv.xcframework/ios-arm64/Libmpv.framework/Libmpv" || true
 cp "$PREFIX/include/mpv/"*.h "$OUT_DIR/Libmpv.xcframework/ios-arm64/Libmpv.framework/Headers/mpv/"
 for lib in "$PREFIX/lib/"lib*.a; do
     base="$(basename "$lib")"
     [ "$base" = "libmpv.a" ] && continue
     [ "$base" = "libharfbuzz-subset.a" ] && continue
     cp "$lib" "$OUT_DIR/SlimLibs/ios-arm64/$base"
+    "$STRIP" -S -x "$OUT_DIR/SlimLibs/ios-arm64/$base" || true
 done
 touch "$OUT_DIR/SLIM_APPLE_TLS"
 

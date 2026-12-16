@@ -46,7 +46,7 @@ fn main() {
         for l in libs {
             println!("cargo:rustc-link-arg={}", l.display());
         }
-        for f in ["OpenGLES", "QuartzCore", "CoreGraphics", "IOSurface", "AudioToolbox", "CoreAudio", "CoreFoundation", "CFNetwork", "Security"] {
+        for f in ["OpenGLES", "QuartzCore", "CoreGraphics", "CoreImage", "IOSurface", "AudioToolbox", "CoreAudio", "CoreFoundation", "CFNetwork", "Security"] {
             println!("cargo:rustc-link-lib=framework={f}");
         }
         for l in ["bz2", "iconv", "expat", "resolv", "xml2", "z", "c++"] {
