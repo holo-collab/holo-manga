@@ -115,7 +115,8 @@ fetch_tar() {
     local url="$1" dir="$2" archive="$3"
     if [ ! -d "$SRC/$dir" ]; then
         echo "== Fetching $dir"
-        curl -fL "$url" -o "$SRC/$archive"
+        curl -fL --retry 5 --retry-delay 2 "$url" -o "$SRC/$archive.part"
+        mv "$SRC/$archive.part" "$SRC/$archive"
         tar -xf "$SRC/$archive" -C "$SRC"
     fi
 }
@@ -135,11 +136,11 @@ fi
 # 3. FFmpeg 7.1.1 (Apple SecureTransport HTTPS + VideoToolbox HW + dav1d + targeted anime/video codecs)
 if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
     echo "== Building slim FFmpeg 7.1.1"
-    fetch_tar "https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz" "ffmpeg-7.1.1" "ffmpeg.tar.xz"
+    fetch_tar "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.1.tar.gz" "FFmpeg-n7.1.1" "ffmpeg-n7.1.1.tar.gz"
     rm -rf "$WORK/build-ffmpeg" && mkdir -p "$WORK/build-ffmpeg"
     (
         cd "$WORK/build-ffmpeg"
-        "$SRC/ffmpeg-7.1.1/configure" \
+        "$SRC/FFmpeg-n7.1.1/configure" \
             --prefix="$PREFIX" \
             --enable-cross-compile \
             --target-os=darwin \
