@@ -17,7 +17,7 @@ use manga_draw::{Rect, Rgba};
 use manga_platform::fonts::Weight;
 use manga_platform::render::Renderer;
 
-use crate::palette::{Palette, Role, palette};
+use crate::palette::{Palette, palette};
 use crate::parts::{draw_card, draw_cover_thumb};
 
 const DOW_LABELS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -58,7 +58,6 @@ fn draw_pill_toggle<T: Copy + PartialEq>(
     let acc = accent_col(pal);
     let trk = track_col(pal);
     let ink = Rgba::hex(pal.text);
-    let sub = Rgba::hex(pal.sub);
     let em = font_dp * d;
     for &(val, rect, label) in items {
         let on = val == active;
@@ -122,36 +121,36 @@ pub(crate) fn draw_statistics(
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
 
-    // 1. Media switcher segmented control (All | Manga | Anime)
+    // 1. Media switcher segmented control (All | Manga | Anime) — Liquid Glass sliding lens in Modern
     {
         let first = lay.media_pills[0].1;
         let last = lay.media_pills[2].1;
         let whole = Rect::new(first.x, first.y, (last.x + last.w) - first.x, first.h);
         if visible(whole, hb, st.height) {
-            batch.rect(whole, trk, whole.h * 0.5);
-            let labels = [
-                (StatsMedia::All, lay.media_pills[0].1, st.tr("All")),
-                (StatsMedia::Manga, lay.media_pills[1].1, st.tr("Manga")),
-                (StatsMedia::Anime, lay.media_pills[2].1, st.tr("Anime")),
-            ];
-            let em = 13.0 * d;
-            for (m, rc, lbl) in labels {
-                let on = filter.media == m;
-                if on {
-                    let inset = 2.0 * d;
-                    batch.rect(
-                        Rect::new(rc.x + inset, rc.y + inset, rc.w - 2.0 * inset, rc.h - 2.0 * inset),
-                        acc,
-                        (rc.h - 2.0 * inset) * 0.5,
-                    );
-                }
-                let tw = r.measure(lbl, em, rc.w - 8.0 * d, Weight::Bold);
-                let col = if on {
-                    Rgba::hex(if is_dark(pal) { 0x0B1220 } else { 0xFFFFFF })
-                } else {
-                    ink.with_alpha(0.82)
-                };
-                r.text(gl, batch, lbl, rc.x + (rc.w - tw) * 0.5, label_baseline(rc.y, rc.h, em), em, rc.w - 6.0 * d, col, Weight::Bold);
+            let active_idx = match filter.media {
+                StatsMedia::All => 0,
+                StatsMedia::Manga => 1,
+                StatsMedia::Anime => 2,
+            };
+            let labels = [st.tr("All"), st.tr("Manga"), st.tr("Anime")];
+            if pal.round {
+                let seg = gp::segmented(whole.x, whole.y, whole.w, 3, d);
+                crate::glass::draw_segmented_interactive(
+                    gl,
+                    r,
+                    batch,
+                    pal,
+                    d,
+                    &seg,
+                    &labels,
+                    Some(active_idx as f32),
+                    1.0,
+                    false,
+                    Some((crate::draw_ui::bar_glass(st), crate::draw_ui::bg(st))),
+                );
+            } else {
+                let opts = [lay.media_pills[0].1, lay.media_pills[1].1, lay.media_pills[2].1];
+                crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &labels, active_idx);
             }
         }
     }
@@ -165,6 +164,29 @@ pub(crate) fn draw_statistics(
             (StatsRange::AllTime, lay.range_pills[3].1, st.tr("All")),
         ];
         draw_pill_toggle(gl, r, batch, pal, d, &items, filter.range, 12.0);
+    }
+
+    // 2b. Per-device filter pills (when synced across 2+ devices)
+    if !lay.device_pills.is_empty() {
+        let mut items: Vec<(Option<i64>, Rect, &str)> = Vec::with_capacity(lay.device_pills.len());
+        for &(opt_id, rc) in &lay.device_pills {
+            if !visible(rc, hb, st.height) {
+                continue;
+            }
+            let lbl = match opt_id {
+                None => st.tr("All devices"),
+                Some(did) => snap
+                    .devices
+                    .iter()
+                    .find(|dev| dev.dev_id == did)
+                    .map(|dev| dev.name.as_str())
+                    .unwrap_or("Device"),
+            };
+            items.push((opt_id, rc, lbl));
+        }
+        if !items.is_empty() {
+            draw_pill_toggle(gl, r, batch, pal, d, &items, filter.dev_id, 11.5);
+        }
     }
 
     // 3. Four Overview Hero Cards
@@ -502,6 +524,23 @@ pub(crate) fn draw_statistics(
         );
     }
 
+    // 9b. By Device Breakdown Card
+    if let Some(dev_card) = lay.devices_card {
+        if visible(dev_card, hb, st.height) {
+            draw_devices_card(
+                gl,
+                r,
+                batch,
+                st,
+                pal,
+                dev_card,
+                &lay.device_rows,
+                &snap.devices,
+                filter.dev_id,
+            );
+        }
+    }
+
     // 10. Reading & Watching Habits Card
     if visible(lay.habits_card, hb, st.height) {
         let c = lay.habits_card;
@@ -731,6 +770,126 @@ fn draw_breakdown_row(
     batch.rect(Rect::new(rc.x, bar_y, rc.w, bar_h), trk, bar_h * 0.5);
     if frac > 0.0 {
         batch.rect(Rect::new(rc.x, bar_y, (rc.w * frac).max(bar_h), bar_h), bar_col, bar_h * 0.5);
+    }
+}
+
+/// Draws the "By device" card with stacked Manga + Anime time bars and tap-to-filter selection.
+#[allow(clippy::too_many_arguments)]
+fn draw_devices_card(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    pal: &Palette,
+    card: Rect,
+    rows: &[(i64, Rect)],
+    devices: &[manga_core::stats::DeviceStat],
+    active_dev: Option<i64>,
+) {
+    let d = st.density;
+    let pad = 14.0 * d;
+    let ink = Rgba::hex(pal.text);
+    let sub = Rgba::hex(pal.sub);
+    let acc = accent_col(pal);
+    let ani = anime_col(pal);
+    let trk = track_col(pal);
+
+    draw_card(batch, pal, d, card);
+    r.text(
+        gl,
+        batch,
+        st.tr("By device"),
+        card.x + pad,
+        label_baseline(card.y + 12.0 * d, 22.0 * d, 15.0 * d),
+        15.0 * d,
+        card.w * 0.55,
+        ink,
+        Weight::Bold,
+    );
+    if devices.len() > 1 {
+        let hint = if active_dev.is_some() {
+            st.tr("Filtered")
+        } else {
+            st.tr("Tap to filter")
+        };
+        draw_text_right(
+            gl,
+            r,
+            batch,
+            hint,
+            card.x + card.w - pad,
+            label_baseline(card.y + 13.0 * d, 20.0 * d, 11.5 * d),
+            11.5 * d,
+            card.w * 0.45,
+            if active_dev.is_some() { acc } else { sub },
+            if active_dev.is_some() { Weight::Bold } else { Weight::Regular },
+        );
+    }
+
+    let total_s: i64 = devices.iter().map(|dv| dv.dur_s).sum::<i64>().max(1);
+    let max_s: f32 = devices.iter().map(|dv| dv.dur_s).max().unwrap_or(1).max(1) as f32;
+
+    for &(dev_id, rc) in rows {
+        let Some(dev) = devices.iter().find(|dv| dv.dev_id == dev_id) else {
+            continue;
+        };
+        let selected = active_dev == Some(dev_id);
+        let rad = if pal.round { 8.0 * d } else { 0.0 };
+        if selected {
+            batch.rect(rc, acc.with_alpha(0.12), rad);
+            batch.outline(rc, acc.with_alpha(0.55), rad, 1.0 * d);
+        }
+        let ix = rc.x + 6.0 * d;
+        let iw = (rc.w - 12.0 * d).max(20.0 * d);
+        let pct = ((dev.dur_s as f64 / total_s as f64) * 100.0).round() as i64;
+        let val_str = format!("{} · {}%", format_duration_s(dev.dur_s), pct);
+        let vw = r.measure(&val_str, 11.5 * d, 110.0 * d, Weight::Bold);
+        let name_label = if dev.is_this_device {
+            format!("{} · {}", dev.name, st.tr("This device"))
+        } else {
+            dev.name.clone()
+        };
+        let nw = (iw - vw - 8.0 * d).max(40.0 * d);
+        r.text(
+            gl,
+            batch,
+            &name_label,
+            ix,
+            label_baseline(rc.y + 5.0 * d, 18.0 * d, 12.5 * d),
+            12.5 * d,
+            nw,
+            if selected { acc } else { ink },
+            if selected { Weight::Bold } else { Weight::Medium },
+        );
+        draw_text_right(
+            gl,
+            r,
+            batch,
+            &val_str,
+            ix + iw,
+            label_baseline(rc.y + 5.0 * d, 18.0 * d, 11.5 * d),
+            11.5 * d,
+            114.0 * d,
+            if selected { acc } else { sub },
+            Weight::Bold,
+        );
+
+        let bar_h = 5.0 * d;
+        let bar_y = rc.y + rc.h - bar_h - 8.0 * d;
+        batch.rect(Rect::new(ix, bar_y, iw, bar_h), trk, bar_h * 0.5);
+        let tot_frac = (dev.dur_s as f32 / max_s).clamp(0.0, 1.0);
+        if tot_frac > 0.0 && dev.dur_s > 0 {
+            let filled_w = (iw * tot_frac).max(bar_h);
+            let m_w = filled_w * (dev.manga_s as f32 / dev.dur_s as f32).clamp(0.0, 1.0);
+            let a_w = (filled_w - m_w).max(0.0);
+            if m_w > 0.5 {
+                batch.rect(Rect::new(ix, bar_y, m_w.max(bar_h * 0.7), bar_h), acc, bar_h * 0.5);
+            }
+            if a_w > 0.5 {
+                let ax = ix + m_w;
+                batch.rect(Rect::new(ax, bar_y, a_w.max(bar_h * 0.7).min(iw - m_w), bar_h), ani, bar_h * 0.5);
+            }
+        }
     }
 }
 

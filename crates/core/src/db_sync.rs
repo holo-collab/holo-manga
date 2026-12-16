@@ -260,6 +260,7 @@ impl MangaDb {
     pub(crate) fn queue_usage_sync(
         &self,
         device_id: &str,
+        device_name: &str,
         day_id: i64,
         source_id: i64,
         manga_url: &str,
@@ -273,6 +274,7 @@ impl MangaDb {
         }
         self.queue_sync_op(SyncOp::UsageDaily {
             device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
             day_id,
             source_id,
             manga_url: manga_url.to_string(),

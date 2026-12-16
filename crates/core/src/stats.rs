@@ -70,6 +70,21 @@ pub struct StatsFilter {
     pub media: StatsMedia,
     pub range: StatsRange,
     pub sort: StatsSort,
+    /// `None` = all synced devices combined; `Some(dev_id)` = filter to one device.
+    pub dev_id: Option<i64>,
+}
+
+/// Per-device reading/watching summary inside the selected media & time range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceStat {
+    pub dev_id: i64,
+    pub uuid: String,
+    pub name: String,
+    pub is_this_device: bool,
+    pub dur_s: i64,
+    pub manga_s: i64,
+    pub anime_s: i64,
+    pub units: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -160,6 +175,7 @@ pub struct StatsSnapshot {
     pub library: LibraryStats,
     pub top_genres: Vec<BreakdownStat>,
     pub top_sources: Vec<BreakdownStat>,
+    pub devices: Vec<DeviceStat>,
     pub hourly_s: [i64; 24],
     pub dow_s: [i64; 7],
     pub avg_pages_per_min: Option<f32>,
@@ -172,6 +188,7 @@ pub struct StatsSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageDailyExport {
     pub device_uuid: String,
+    pub device_name: String,
     pub day_id: i64,
     pub source_id: i64,
     pub manga_url: String,
@@ -198,7 +215,8 @@ pub(crate) fn init_stats_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS usage_devices (
             id   INTEGER PRIMARY KEY,
-            uuid TEXT NOT NULL UNIQUE
+            uuid TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS usage_daily (
@@ -218,6 +236,10 @@ pub(crate) fn init_stats_schema(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (dev_id, slot)
         ) WITHOUT ROWID;",
     )?;
+    let _ = conn.execute(
+        "ALTER TABLE usage_devices ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+        [],
+    );
     let _ = conn.execute(
         "ALTER TABLE history ADD COLUMN read_duration_ms INTEGER NOT NULL DEFAULT 0",
         [],
@@ -357,18 +379,41 @@ fn month_labels(ym: i64) -> (i64, String, String) {
 }
 
 impl MangaDb {
-    /// Looks up or inserts the compact integer id for `device_uuid`.
+    /// Looks up or inserts the compact integer id for `device_uuid`, optionally updating its name.
     pub fn ensure_usage_device(&self, uuid: &str) -> rusqlite::Result<i64> {
+        self.ensure_usage_device_named(uuid, "")
+    }
+
+    pub fn ensure_usage_device_named(&self, uuid: &str, name: &str) -> rusqlite::Result<i64> {
         let clean = if uuid.trim().is_empty() { "local" } else { uuid.trim() };
+        let clean_name = name.trim();
         self.conn().execute(
-            "INSERT OR IGNORE INTO usage_devices (uuid) VALUES (?1)",
-            params![clean],
+            "INSERT INTO usage_devices (uuid, name) VALUES (?1, ?2)
+             ON CONFLICT(uuid) DO UPDATE SET
+               name = CASE WHEN excluded.name != '' THEN excluded.name ELSE usage_devices.name END",
+            params![clean, clean_name],
         )?;
         self.conn().query_row(
             "SELECT id FROM usage_devices WHERE uuid = ?1",
             params![clean],
             |r| r.get(0),
         )
+    }
+
+    /// Saves a friendly name for this device (used in Statistics & Sync).
+    pub fn set_local_device_name(&self, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = self.set_setting("local_device_name", trimmed);
+        let uuid = self.sync_device_id();
+        let _ = self.ensure_usage_device_named(&uuid, trimmed);
+    }
+
+    /// Returns this device's saved friendly name (empty if unknown).
+    pub fn local_device_name(&self) -> String {
+        self.get_setting("local_device_name").unwrap_or_default()
     }
 
     /// Reads the synced statistics reset watermark (0 if never reset).
@@ -415,7 +460,8 @@ impl MangaDb {
             return Ok(());
         }
         let dev_uuid = self.sync_device_id();
-        let dev_id = self.ensure_usage_device(&dev_uuid)?;
+        let dev_name = self.local_device_name();
+        let dev_id = self.ensure_usage_device_named(&dev_uuid, &dev_name)?;
         self.conn().execute(
             "INSERT INTO usage_daily (day_id, manga_id, dev_id, dur_s, units, pages)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -460,6 +506,7 @@ impl MangaDb {
             };
             self.queue_usage_sync(
                 &dev_uuid,
+                &dev_name,
                 day_id,
                 source_id,
                 &manga_url,
@@ -542,7 +589,7 @@ impl MangaDb {
     /// Exports all non-private daily buckets (for backup / QR / sync).
     pub fn export_usage_daily(&self) -> rusqlite::Result<Vec<UsageDailyExport>> {
         let mut stmt = self.conn().prepare(
-            "SELECT d.uuid, u.day_id, m.source_id, m.url, u.dur_s, u.units, u.pages
+            "SELECT d.uuid, d.name, u.day_id, m.source_id, m.url, u.dur_s, u.units, u.pages
              FROM usage_daily u
              JOIN usage_devices d ON d.id = u.dev_id
              JOIN manga m ON m.id = u.manga_id
@@ -552,12 +599,13 @@ impl MangaDb {
         let rows = stmt.query_map([], |r| {
             Ok(UsageDailyExport {
                 device_uuid: r.get(0)?,
-                day_id: r.get(1)?,
-                source_id: r.get(2)?,
-                manga_url: r.get(3)?,
-                dur_s: r.get(4)?,
-                units: r.get(5)?,
-                pages: r.get(6)?,
+                device_name: r.get(1)?,
+                day_id: r.get(2)?,
+                source_id: r.get(3)?,
+                manga_url: r.get(4)?,
+                dur_s: r.get(5)?,
+                units: r.get(6)?,
+                pages: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -623,6 +671,21 @@ impl MangaDb {
         };
 
         // 2. Scan usage_daily joined to non-private manga once: tiny table, <1ms in RAM.
+        // Also collect per-device totals across ALL devices so the device switcher & breakdown card stay populated.
+        let local_uuid = self.sync_device_id();
+        let mut dev_meta: HashMap<i64, (String, String)> = HashMap::new(); // dev_id -> (uuid, name)
+        if let Ok(mut stmt) = self.conn().prepare("SELECT id, uuid, name FROM usage_devices") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            }) {
+                for (id, uuid, name) in rows.flatten() {
+                    dev_meta.insert(id, (uuid, name));
+                }
+            }
+        }
+        let mut dev_totals: HashMap<i64, (i64, i64, i64)> = HashMap::new(); // dev_id -> (manga_s, anime_s, units)
+        let mut dev_seen_any: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
         struct DayAgg {
             manga_s: i64,
             anime_s: i64,
@@ -636,7 +699,7 @@ impl MangaDb {
 
         {
             let mut stmt = self.conn().prepare(
-                "SELECT u.day_id, u.manga_id, m.kind, u.dur_s, u.units, u.pages
+                "SELECT u.day_id, u.manga_id, u.dev_id, m.kind, u.dur_s, u.units, u.pages
                  FROM usage_daily u
                  JOIN manga m ON m.id = u.manga_id
                  WHERE m.is_private = 0",
@@ -645,16 +708,33 @@ impl MangaDb {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
-                    r.get::<_, i32>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i32>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
                 ))
             })?;
             for r in rows {
-                let (day_id, manga_id, kind, dur_s, units, pages) = r?;
+                let (day_id, manga_id, dev_id, kind, dur_s, units, pages) = r?;
+                dev_seen_any.insert(dev_id);
                 if let Some(want) = kind_opt {
                     if kind != want {
+                        continue;
+                    }
+                }
+                let in_range = min_day_id.is_none_or(|lo| day_id >= lo) && day_id <= today_id;
+                if in_range {
+                    let dt = dev_totals.entry(dev_id).or_insert((0, 0, 0));
+                    if kind == 0 {
+                        dt.0 += dur_s;
+                    } else {
+                        dt.1 += dur_s;
+                    }
+                    dt.2 += units;
+                }
+                if let Some(want_dev) = filter.dev_id {
+                    if dev_id != want_dev {
                         continue;
                     }
                 }
@@ -674,7 +754,6 @@ impl MangaDb {
                 }
                 e.pages += pages;
 
-                let in_range = min_day_id.is_none_or(|lo| day_id >= lo) && day_id <= today_id;
                 if in_range {
                     let re = range_days.entry(day_id).or_insert(DayAgg {
                         manga_s: 0,
@@ -704,6 +783,43 @@ impl MangaDb {
         }
         out.total_time_s = out.read_time_s + out.watch_time_s;
 
+        // Build per-device breakdown list across all devices that have any recorded usage.
+        let mut fallback_idx = 1usize;
+        let mut dev_ids_sorted: Vec<i64> = dev_seen_any.into_iter().collect();
+        dev_ids_sorted.sort_unstable();
+        for did in dev_ids_sorted {
+            let (uuid, raw_name) = dev_meta.get(&did).cloned().unwrap_or_default();
+            let is_this = uuid == local_uuid;
+            let name = if !raw_name.trim().is_empty() {
+                raw_name
+            } else if is_this {
+                let ln = self.local_device_name();
+                if ln.is_empty() { "This device".to_string() } else { ln }
+            } else if uuid == "mihon-import" {
+                "Mihon import".to_string()
+            } else {
+                fallback_idx += 1;
+                format!("Device {fallback_idx}")
+            };
+            let (ms, ans, un) = dev_totals.get(&did).copied().unwrap_or((0, 0, 0));
+            out.devices.push(DeviceStat {
+                dev_id: did,
+                uuid,
+                name,
+                is_this_device: is_this,
+                dur_s: ms + ans,
+                manga_s: ms,
+                anime_s: ans,
+                units: un,
+            });
+        }
+        out.devices.sort_by(|a, b| {
+            b.dur_s
+                .cmp(&a.dur_s)
+                .then_with(|| b.is_this_device.cmp(&a.is_this_device))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
         // 3. Streaks & active days (across all time for this media scope: >= 60s OR >= 1 unit).
         let active_day_ids: Vec<i64> = all_days_filtered
             .iter()
@@ -719,9 +835,9 @@ impl MangaDb {
         out.longest_streak = long_s;
 
         // 4. Chapters read / episodes watched.
-        // For AllTime, show true lifetime totals from chapters table so Day-1 is populated immediately.
-        // For 7D / 30D / Year, show recorded completions within the selected range.
-        if filter.range == StatsRange::AllTime {
+        // For AllTime across all devices, show true lifetime totals from chapters table so Day-1 is populated immediately.
+        // When filtering to a specific device or 7D/30D/Year, show recorded completions for that filter.
+        if filter.range == StatsRange::AllTime && filter.dev_id.is_none() {
             let mut stmt = self.conn().prepare(
                 "SELECT m.kind, COUNT(*)
                  FROM chapters c
@@ -965,7 +1081,7 @@ impl MangaDb {
                     }
                 }
                 let (u_dur, u_units, u_pages) = title_usage.get(&id).copied().unwrap_or((0, 0, 0));
-                let display_units = if filter.range == StatsRange::AllTime {
+                let display_units = if filter.range == StatsRange::AllTime && filter.dev_id.is_none() {
                     read_ch.max(u_units)
                 } else {
                     u_units
@@ -1121,10 +1237,15 @@ impl MangaDb {
 
         // 10. Habits: Time-of-day (24h) & Day-of-week (Mon..Sun) from usage_habits.
         {
-            let mut stmt = self.conn().prepare("SELECT slot, SUM(dur_s) FROM usage_habits GROUP BY slot")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            let mut stmt = self.conn().prepare("SELECT dev_id, slot, dur_s FROM usage_habits")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
             for r in rows {
-                let (slot, dur_s) = r?;
+                let (dev_id, slot, dur_s) = r?;
+                if let Some(want_dev) = filter.dev_id {
+                    if dev_id != want_dev {
+                        continue;
+                    }
+                }
                 let (kind, dow, hour) = unpack_habit_slot(slot);
                 if let Some(want) = kind_opt {
                     if kind != want {

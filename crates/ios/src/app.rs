@@ -1983,6 +1983,7 @@ pub fn start() {
     crate::tracking::init(&paths.data, Arc::new(uikit::wake));
     crate::sync::init(&paths.data, Arc::new(uikit::wake));
     let mut app = App::new(state, db, &paths, &args);
+    let _ = app.db.set_local_device_name(&crate::probe::device_name());
     app.state.sync_startup_probe(&app.db);
     if on_file {
         app.state.check_writes_elsewhere = app.host.start_db(&paths.db());

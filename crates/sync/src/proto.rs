@@ -48,6 +48,9 @@ pub struct SnapshotPayload {
     pub tombstones: Vec<SyncTombstone>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_devices: Vec<String>,
+    /// Friendly display names parallel to `usage_devices` (empty string if unknown).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_device_names: Vec<String>,
     /// Compact `[dev_idx, slot, dur_s]` tuples for `usage_habits`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_habits: Vec<[i64; 3]>,
@@ -310,6 +313,8 @@ pub enum SyncOp {
     },
     UsageDaily {
         device_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        device_name: String,
         day_id: i64,
         source_id: i64,
         manga_url: String,

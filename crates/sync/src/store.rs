@@ -335,6 +335,7 @@ pub fn export_snapshot(
         != 0;
 
     let mut usage_devices: Vec<String> = Vec::new();
+    let mut usage_device_names: Vec<String> = Vec::new();
     let mut dev_id_to_idx: HashMap<i64, i64> = HashMap::new();
     let mut usage_by_manga: HashMap<i64, Vec<[i64; 5]>> = HashMap::new();
     let mut usage_habits: Vec<[i64; 3]> = Vec::new();
@@ -347,11 +348,14 @@ pub fn export_snapshot(
         .unwrap_or(0);
 
     if has_usage_tables {
-        if let Ok(mut stmt) = conn.prepare("SELECT id, uuid FROM usage_devices ORDER BY id ASC") {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
-                for (did, uuid) in rows.flatten() {
+        if let Ok(mut stmt) = conn.prepare("SELECT id, uuid, name FROM usage_devices ORDER BY id ASC") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            }) {
+                for (did, uuid, name) in rows.flatten() {
                     let idx = usage_devices.len() as i64;
                     usage_devices.push(uuid);
+                    usage_device_names.push(name);
                     dev_id_to_idx.insert(did, idx);
                 }
             }
@@ -551,6 +555,7 @@ pub fn export_snapshot(
         manga,
         tombstones,
         usage_devices,
+        usage_device_names,
         usage_habits,
         stats_reset_ms,
     })
@@ -822,8 +827,9 @@ fn apply_snapshot(
     let allow_snap_usage = has_usage_tables && (snap.created_ms >= local_stats_reset || snap.stats_reset_ms >= local_stats_reset);
     let mut snap_dev_ids: Vec<i64> = Vec::new();
     if allow_snap_usage {
-        for uuid in &snap.usage_devices {
-            snap_dev_ids.push(ensure_usage_device(conn, uuid).unwrap_or(0));
+        for (idx, uuid) in snap.usage_devices.iter().enumerate() {
+            let name = snap.usage_device_names.get(idx).map(String::as_str).unwrap_or("");
+            snap_dev_ids.push(ensure_usage_device(conn, uuid, name).unwrap_or(0));
         }
         for &[didx, slot, dur_s] in &snap.usage_habits {
             if let Some(&dev_id) = snap_dev_ids.get(didx as usize) {
@@ -918,9 +924,15 @@ fn apply_stats_reset(conn: &Connection, reset_ms: i64) {
     let _ = conn.execute("UPDATE history SET read_duration_ms = 0 WHERE read_duration_ms != 0", []);
 }
 
-fn ensure_usage_device(conn: &Connection, uuid: &str) -> rusqlite::Result<i64> {
+fn ensure_usage_device(conn: &Connection, uuid: &str, name: &str) -> rusqlite::Result<i64> {
     let clean = if uuid.trim().is_empty() { "local" } else { uuid.trim() };
-    conn.execute("INSERT OR IGNORE INTO usage_devices (uuid) VALUES (?1)", params![clean])?;
+    let clean_name = name.trim();
+    conn.execute(
+        "INSERT INTO usage_devices (uuid, name) VALUES (?1, ?2)
+         ON CONFLICT(uuid) DO UPDATE SET
+           name = CASE WHEN excluded.name != '' THEN excluded.name ELSE usage_devices.name END",
+        params![clean, clean_name],
+    )?;
     conn.query_row("SELECT id FROM usage_devices WHERE uuid = ?1", params![clean], |r| r.get(0))
 }
 
@@ -1220,6 +1232,7 @@ fn apply_op(
         }
         SyncOp::UsageDaily {
             device_id,
+            device_name,
             day_id,
             source_id,
             manga_url,
@@ -1245,7 +1258,7 @@ fn apply_op(
                 .optional()?
             {
                 if !is_private {
-                    if let Ok(dev_id) = ensure_usage_device(conn, device_id) {
+                    if let Ok(dev_id) = ensure_usage_device(conn, device_id, device_name) {
                         let _ = merge_usage_daily(conn, *day_id, manga_id, dev_id, *dur_s, *units, *pages);
                         if let Some((slot, h_dur)) = *habit {
                             let _ = merge_usage_habit(conn, dev_id, slot, h_dur);

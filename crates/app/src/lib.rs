@@ -489,6 +489,33 @@ fn jstr(_env: &mut jni::Env<'_>, s: &JString<'_>) -> String {
     s.to_string()
 }
 
+fn android_device_name() -> String {
+    let Some(vm) = JVM.get() else {
+        return "Android".into();
+    };
+    let mut out = String::new();
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        if let Ok(cls) = env.find_class(jni_str!("android/os/Build")) {
+            if let Ok(v) = env.get_static_field(&cls, jni_str!("MODEL"), jni_sig!("Ljava/lang/String;")) {
+                if let Ok(obj) = v.l() {
+                    if !obj.is_null() {
+                        if let Ok(s) = env.cast_local::<JString>(obj) {
+                            if let Ok(text) = s.try_to_string(env) {
+                                let trimmed = text.trim();
+                                if !trimmed.is_empty() {
+                                    out = trimmed.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    });
+    if out.is_empty() { "Android".into() } else { out }
+}
+
 #[cfg_attr(not(feature = "upscale"), allow(dead_code))]
 enum UpscaleJob {
     Page {
@@ -753,6 +780,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let on_file = real.is_ok();
                     let opened = real.unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    let _ = opened.set_local_device_name(&android_device_name());
                     if cfg!(feature = "lite")
                         || !cfg!(all(feature = "translate", feature = "upscale", feature = "video-upscale"))
                     {

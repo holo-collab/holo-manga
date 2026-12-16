@@ -9,6 +9,7 @@ unsafe extern "C" {
     fn hp_thermal() -> c_int;
     fn hp_age_s() -> f64;
     fn hp_info(dst: *mut c_char, cap: usize);
+    fn hp_device_name(dst: *mut c_char, cap: usize);
     fn hp_metalfx_supported() -> c_int;
     fn hp_bg_begin();
     fn hp_bg_end();
@@ -47,6 +48,13 @@ pub fn info() -> String {
     let mut b = vec![0 as c_char; 256];
     unsafe { hp_info(b.as_mut_ptr(), b.len()) };
     unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+pub fn device_name() -> String {
+    let mut b = vec![0 as c_char; 128];
+    unsafe { hp_device_name(b.as_mut_ptr(), b.len()) };
+    let s = unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().trim().to_string();
+    if s.is_empty() { "iPhone".into() } else { s }
 }
 
 /// Some(true/false) when MetalFX answers, None when the system has none.

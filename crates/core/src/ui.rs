@@ -3057,6 +3057,7 @@ impl AppState {
                 let _ = db.reset_statistics(now, true);
                 self.stats_ui.selected_bar = None;
                 self.stats_ui.selected_heatmap = None;
+                self.stats_ui.filter.dev_id = None;
                 self.stats_ui.user_picked_sort = false;
                 self.reload_statistics(db);
                 self.maybe_auto_sync(db);

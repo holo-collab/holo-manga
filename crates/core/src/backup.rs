@@ -409,6 +409,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
         (HOLO_USAGE_DAILY, 2) => {
             let mut u = crate::stats::UsageDailyExport {
                 device_uuid: String::new(),
+                device_name: String::new(),
                 day_id: 0,
                 source_id: 0,
                 manga_url: String::new(),
@@ -424,6 +425,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 (5, 0) => u.dur_s = uv as i64,
                 (6, 0) => u.units = uv as i64,
                 (7, 0) => u.pages = uv as i64,
+                (8, 2) => u.device_name = as_str(ub),
                 _ => {}
             });
             if !u.manga_url.is_empty() && (u.dur_s > 0 || u.units > 0 || u.pages > 0) {
@@ -726,15 +728,21 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             }
         }
         if !to_private {
-            let ensure_dev = |tx: &rusqlite::Transaction, uuid: &str| -> Option<i64> {
+            let ensure_dev = |tx: &rusqlite::Transaction, uuid: &str, name: &str| -> Option<i64> {
                 let clean = if uuid.trim().is_empty() { "local" } else { uuid.trim() };
-                let _ = tx.execute("INSERT OR IGNORE INTO usage_devices (uuid) VALUES (?1)", params![clean]);
+                let clean_name = name.trim();
+                let _ = tx.execute(
+                    "INSERT INTO usage_devices (uuid, name) VALUES (?1, ?2)
+                     ON CONFLICT(uuid) DO UPDATE SET
+                       name = CASE WHEN excluded.name != '' THEN excluded.name ELSE usage_devices.name END",
+                    params![clean, clean_name],
+                );
                 tx.query_row("SELECT id FROM usage_devices WHERE uuid = ?1", params![clean], |r| r.get(0)).ok()
             };
             if !usage_daily.is_empty() {
                 for u in &usage_daily {
                     if let Ok(mid) = get_manga_id.query_row(params![u.source_id, u.manga_url], |r| r.get::<_, i64>(0)) {
-                        if let Some(dev_id) = ensure_dev(&tx, &u.device_uuid) {
+                        if let Some(dev_id) = ensure_dev(&tx, &u.device_uuid, &u.device_name) {
                             let _ = tx.execute(
                                 "INSERT INTO usage_daily (day_id, manga_id, dev_id, dur_s, units, pages)
                                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -748,7 +756,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                     }
                 }
             } else if !mihon_dur_by_day_manga.is_empty() {
-                if let Some(dev_id) = ensure_dev(&tx, "mihon-import") {
+                if let Some(dev_id) = ensure_dev(&tx, "mihon-import", "Mihon import") {
                     for ((day_id, mid), dur_s) in mihon_dur_by_day_manga {
                         let _ = tx.execute(
                             "INSERT INTO usage_daily (day_id, manga_id, dev_id, dur_s, units, pages)
@@ -761,7 +769,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 }
             }
             for h in &usage_habits {
-                if let Some(dev_id) = ensure_dev(&tx, &h.device_uuid) {
+                if let Some(dev_id) = ensure_dev(&tx, &h.device_uuid, "") {
                     let _ = tx.execute(
                         "INSERT INTO usage_habits (dev_id, slot, dur_s)
                          VALUES (?1, ?2, ?3)
@@ -1276,6 +1284,9 @@ pub fn create_tachibk_file_with(db: &MangaDb, path: &Path, is_private: bool, sig
             write_i64(&mut ub, 5, u.dur_s);
             write_i64(&mut ub, 6, u.units);
             write_i64(&mut ub, 7, u.pages);
+            if !u.device_name.is_empty() {
+                write_str(&mut ub, 8, &u.device_name);
+            }
             write_bytes(&mut pb, HOLO_USAGE_DAILY, &ub);
         }
         for h in db.export_usage_habits().unwrap_or_default() {

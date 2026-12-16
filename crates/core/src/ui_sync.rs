@@ -800,10 +800,17 @@ impl AppState {
                 needed_source_ids.push(m.source_id);
             }
         }
-        let device_name = std::env::var("HOSTNAME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Holo Manga".into());
+        let device_name = {
+            let stored = db.local_device_name();
+            if !stored.is_empty() {
+                stored
+            } else {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Holo Manga".into())
+            }
+        };
         self.lan_sending = true;
         self.toast(self.tr("Sending library over Wi-Fi..."));
         self.cmds.push(AppCmd::Sync(Job::LanSend {

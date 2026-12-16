@@ -295,6 +295,9 @@ impl AppState {
                 for (_, r) in lay.range_pills {
                     add(r, &mut out);
                 }
+                for (_, r) in lay.device_pills {
+                    add(r, &mut out);
+                }
                 for (_, r) in lay.daily_metric_pills {
                     add(r, &mut out);
                 }
@@ -312,6 +315,11 @@ impl AppState {
                 }
                 if let Some(r) = lay.sources_see_all {
                     add(r, &mut out);
+                }
+                if self.stats_ui.snapshot.devices.len() > 1 {
+                    for (_, r) in lay.device_rows {
+                        add(r, &mut out);
+                    }
                 }
             }
             Screen::StatisticsList(kind) => {

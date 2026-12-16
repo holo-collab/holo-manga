@@ -166,7 +166,7 @@ fn day_one_library_tracker_score_and_sync_crdt_merge_and_reset() {
     let today = 20_803;
     let snap0 = db_a
         .compute_statistics(
-            StatsFilter { media: StatsMedia::All, range: StatsRange::AllTime, sort: StatsSort::Count },
+            StatsFilter { media: StatsMedia::All, range: StatsRange::AllTime, sort: StatsSort::Count, dev_id: None },
             today,
             &HashMap::new(),
         )
@@ -300,4 +300,113 @@ fn statistics_screen_taps_filters_drilldown_and_reset_flow() {
     let confirm = st.history_dialog.take().unwrap().confirm.unwrap();
     st.run_confirmed(confirm, &db);
     assert_eq!(st.stats_ui.snapshot.total_time_s, 0);
+}
+
+#[test]
+fn multi_device_sync_names_filter_and_ui_split() {
+    let db_pc = MangaDb::open_in_memory().unwrap();
+    let db_ios = MangaDb::open_in_memory().unwrap();
+    let db_and = MangaDb::open_in_memory().unwrap();
+    db_pc.set_sync_active(true);
+    db_ios.set_sync_active(true);
+    db_and.set_sync_active(true);
+
+    db_pc.set_local_device_name("Linux Desktop");
+    db_ios.set_local_device_name("iPhone 13 Pro");
+    db_and.set_local_device_name("SH-04H");
+
+    let (m_pc, _) = add_title(&db_pc, 10, "/m/dandadan", "Dandadan", 0, "Action, Comedy", false);
+    let (a_ios, _) = add_title(&db_ios, 20, "/a/frieren", "Frieren", 1, "Fantasy", false);
+    let (m_and, _) = add_title(&db_and, 10, "/m/dandadan", "Dandadan", 0, "Action, Comedy", false);
+
+    let today = local_time_parts(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64,
+        0,
+    )
+    .0;
+
+    // 3 distinct devices record reading/watching time
+    db_pc.record_usage(today, m_pc.id, 0, 1, 20, 1800, 3, 60, None, true).unwrap();
+    db_ios.record_usage(today, a_ios.id, 1, 1, 21, 3600, 2, 0, None, true).unwrap();
+    db_and.record_usage(today - 1, m_and.id, 0, 0, 19, 900, 2, 30, None, true).unwrap();
+
+    // Sync iPhone via snapshot and Android via incremental SyncOp::UsageDaily into Linux Desktop!
+    let snap_ios = db_ios.export_sync_snapshot(false, vec![]).unwrap();
+    let ops_and: Vec<_> = holo_sync_client::load_outbox(db_and.conn(), 100)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.op)
+        .collect();
+    // Make sure Android's manga exists on PC (same source+url) and apply both sync payloads.
+    db_pc.apply_sync_result(Some(&snap_ios), &ops_and, false, &[], 10, false).unwrap();
+
+    // Combined totals by default
+    let combined = db_pc.compute_statistics(StatsFilter::default(), today, &HashMap::new()).unwrap();
+    assert_eq!(combined.read_time_s, 2700, "PC 1800s + Android 900s");
+    assert_eq!(combined.watch_time_s, 3600, "iPhone 3600s");
+    assert_eq!(combined.total_time_s, 6300);
+    assert_eq!(combined.devices.len(), 3, "all 3 devices present in breakdown");
+    // Sorted descending by dur_s: iPhone (3600) -> Linux Desktop (1800) -> SH-04H (900)
+    assert_eq!(combined.devices[0].name, "iPhone 13 Pro");
+    assert!(!combined.devices[0].is_this_device);
+    assert_eq!(combined.devices[0].anime_s, 3600);
+    assert_eq!(combined.devices[1].name, "Linux Desktop");
+    assert!(combined.devices[1].is_this_device);
+    assert_eq!(combined.devices[1].manga_s, 1800);
+    assert_eq!(combined.devices[2].name, "SH-04H");
+    assert_eq!(combined.devices[2].manga_s, 900);
+
+    // Filter to iPhone only -> only watch time remains, while devices list still shows all 3 devices
+    let ios_id = combined.devices[0].dev_id;
+    let only_ios = db_pc
+        .compute_statistics(StatsFilter { dev_id: Some(ios_id), ..Default::default() }, today, &HashMap::new())
+        .unwrap();
+    assert_eq!(only_ios.read_time_s, 0);
+    assert_eq!(only_ios.watch_time_s, 3600);
+    assert_eq!(only_ios.devices.len(), 3);
+
+    // Verify UI renders device filter pills + By-device card and tapping filters & unfilters cleanly
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db_pc);
+    st.width = 1280.0;
+    st.height = 800.0;
+    st.window_width = 1280.0;
+    st.density = 1.0;
+    st.open_statistics(&db_pc);
+    let lay = st.statistics_layout();
+    assert_eq!(lay.device_pills.len(), 4, "All devices + 3 device pills");
+    assert!(lay.devices_card.is_some());
+    assert_eq!(lay.device_rows.len(), 3);
+
+    // Tap iPhone pill (index 1)
+    let ios_pill = lay.device_pills[1].1;
+    st.handle_statistics_tap(ios_pill.x + ios_pill.w * 0.5, ios_pill.y + ios_pill.h * 0.5, &db_pc);
+    assert_eq!(st.stats_ui.filter.dev_id, Some(ios_id));
+    assert_eq!(st.stats_ui.snapshot.read_time_s, 0);
+    assert_eq!(st.stats_ui.snapshot.watch_time_s, 3600);
+
+    // Tap iPhone row in By-device card -> toggles back to All devices
+    let lay2 = st.statistics_layout();
+    let ios_row = lay2.device_rows[0].1;
+    st.handle_statistics_tap(ios_row.x + ios_row.w * 0.5, ios_row.y + ios_row.h * 0.5, &db_pc);
+    assert_eq!(st.stats_ui.filter.dev_id, None);
+    assert_eq!(st.stats_ui.snapshot.total_time_s, 6300);
+
+    // Verify .tachibk backup preserves all 3 device names!
+    let tmp = std::env::temp_dir().join(format!("holo_stats_devs_{}.tachibk", std::process::id()));
+    create_tachibk_file(&db_pc, &tmp).unwrap();
+    let mut db_restored = MangaDb::open_in_memory().unwrap();
+    restore_tachibk_file(&mut db_restored, &tmp).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    let restored_snap = db_restored
+        .compute_statistics(StatsFilter::default(), today, &HashMap::new())
+        .unwrap();
+    assert_eq!(restored_snap.total_time_s, 6300);
+    let names: Vec<String> = restored_snap.devices.iter().map(|d| d.name.clone()).collect();
+    assert!(names.contains(&"iPhone 13 Pro".to_string()), "got {names:?}");
+    assert!(names.contains(&"Linux Desktop".to_string()), "got {names:?}");
+    assert!(names.contains(&"SH-04H".to_string()), "got {names:?}");
 }

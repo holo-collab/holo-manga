@@ -3025,6 +3025,61 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
+/// Returns a friendly human-readable device name for Statistics & Holo Sync.
+fn detect_device_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(v) = std::env::var("COMPUTERNAME") {
+            let s = v.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+            let s = raw.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("HOSTNAME") {
+        let s = v.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    if let Some(prod) = big_start::product_name() {
+        let s = prod.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS".into()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Windows".into()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "Linux".into()
+    }
+}
+
 fn main() {
     // tools/package-linux.sh: the menu entry and icons for a .deb or .rpm, then stop.
     #[cfg(target_os = "linux")]
@@ -3125,6 +3180,7 @@ fn main() {
     // A first start is told before anything is saved.
     let fresh = db.is_fresh();
     state.load_from_db(&db);
+    let _ = db.set_local_device_name(&detect_device_name());
     {
         let args: Vec<String> = std::env::args().collect();
         let game = big_start::deck_game_mode(&|k| std::env::var(k).ok(), big_start::product_name().as_deref());

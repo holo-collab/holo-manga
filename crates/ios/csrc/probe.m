@@ -47,6 +47,14 @@ void hp_info(char *dst, size_t cap) {
     strlcpy(dst, s.UTF8String, cap);
 }
 
+// Friendly local device name (e.g. "iPhone" / "iPad" / user's device name) for Statistics & sync.
+void hp_device_name(char *dst, size_t cap) {
+    NSString *name = UIDevice.currentDevice.name;
+    if (!name || name.length == 0) name = UIDevice.currentDevice.model;
+    if (!name || name.length == 0) name = @"iPhone";
+    strlcpy(dst, name.UTF8String, cap);
+}
+
 // MetalFX's spatial scaler answers for this chip (the framework is looked up at run time: the Simulator has none).
 int hp_metalfx_supported(void) {
     Class c = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
