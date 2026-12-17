@@ -734,10 +734,13 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         when (requestCode) {
             REQ_PICK_FOLDER -> {
-                val path = resolveTreePath(uri.path ?: "")
-                if (path.isNotEmpty()) {
-                    nativeLocalDirPicked(path)
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
                 }
+                nativeLocalDirPicked(uri.toString())
             }
             REQ_AUTO_BACKUP_FOLDER -> {
                 // Kept across restarts, so the scheduled job can still write there.
@@ -1862,6 +1865,22 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    @Suppress("unused")
+    fun safScanManga(treeUri: String, query: String): String =
+        LocalSafSource.scanMangaJson(this, treeUri, query)
+
+    @Suppress("unused")
+    fun safScanChapters(mangaUri: String): String =
+        LocalSafSource.scanChaptersJson(this, mangaUri)
+
+    @Suppress("unused")
+    fun safListPages(chapterUri: String): String =
+        LocalSafSource.listPagesJson(this, chapterUri)
+
+    @Suppress("unused")
+    fun safReadImage(uri: String): ByteArray? =
+        LocalSafSource.readImageBytes(this, uri)
 
     fun onPickLocalFolder() {
         main.post {

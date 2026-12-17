@@ -1778,7 +1778,7 @@ fn flush_cmds(
             }
             _ => {}
         }
-        if handle_local_cmd(&cmd, state) {
+        if handle_local_cmd(&cmd, state, activity) {
             continue;
         }
         if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !cmd.needed_in_background() {
@@ -1793,8 +1793,93 @@ fn flush_cmds(
     }
 }
 
-/// Executes Local Source (`source_id == 0`) commands directly in Rust on a background thread.
-fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
+fn clone_activity(activity: Option<&Global<JObject<'static>>>) -> Option<Global<JObject<'static>>> {
+    let act = activity?;
+    let vm = JVM.get()?;
+    vm.attach_current_thread(|env| env.new_global_ref(act.as_obj())).ok()
+}
+
+fn is_saf_uri(s: &str) -> bool {
+    s.starts_with("content://") || s.starts_with("safcbz://")
+}
+
+fn saf_scan_manga(act: &Global<JObject<'static>>, tree_uri: &str, query: &str) -> Option<String> {
+    let vm = JVM.get()?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+        let ja = env.new_string(tree_uri)?;
+        let jb = env.new_string(query)?;
+        let res = env.call_method(
+            act.as_obj(),
+            jni_str!("safScanManga"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&ja), JValue::Object(&jb)],
+        )?;
+        let obj = res.l()?;
+        if obj.is_null() { return Ok(None); }
+        let js = env.cast_local::<JString>(obj)?;
+        Ok(Some(jstr(env, &js)))
+    })
+    .ok()
+    .flatten()
+}
+
+fn saf_scan_chapters(act: &Global<JObject<'static>>, manga_uri: &str) -> Option<String> {
+    let vm = JVM.get()?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+        let ja = env.new_string(manga_uri)?;
+        let res = env.call_method(
+            act.as_obj(),
+            jni_str!("safScanChapters"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&ja)],
+        )?;
+        let obj = res.l()?;
+        if obj.is_null() { return Ok(None); }
+        let js = env.cast_local::<JString>(obj)?;
+        Ok(Some(jstr(env, &js)))
+    })
+    .ok()
+    .flatten()
+}
+
+fn saf_list_pages(act: &Global<JObject<'static>>, chapter_uri: &str) -> Option<String> {
+    let vm = JVM.get()?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+        let ja = env.new_string(chapter_uri)?;
+        let res = env.call_method(
+            act.as_obj(),
+            jni_str!("safListPages"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&ja)],
+        )?;
+        let obj = res.l()?;
+        if obj.is_null() { return Ok(None); }
+        let js = env.cast_local::<JString>(obj)?;
+        Ok(Some(jstr(env, &js)))
+    })
+    .ok()
+    .flatten()
+}
+
+fn saf_read_bytes(act: &Global<JObject<'static>>, uri: &str) -> Result<Vec<u8>, String> {
+    let Some(vm) = JVM.get() else { return Err("JVM unavailable".into()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<Option<Vec<u8>>> {
+        let ju = env.new_string(uri)?;
+        let res = env.call_method(act.as_obj(), jni_str!("safReadImage"), jni_sig!("(Ljava/lang/String;)[B"), &[JValue::Object(&ju)])?;
+        let obj = res.l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let arr = env.cast_local::<JByteArray>(obj)?;
+        Ok(Some(env.convert_byte_array(&arr)?))
+    })
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Couldn't read file from folder".to_string())
+}
+
+/// Executes Local Source (`source_id == 0`) commands on a background thread
+/// (direct Rust I/O for filesystem paths; Android SAF `ContentResolver` for `content://` URIs).
+fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JObject<'static>>>) -> bool {
     if translate::handle(cmd, state) {
         return true;
     }
@@ -1803,14 +1888,20 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
     }
     match cmd {
         AppCmd::FetchSourceFeed { source_id, query, .. } if *source_id == LOCAL_SOURCE_ID => {
-            let root = PathBuf::from(&state.settings.local_dir);
-            let q = query.trim().to_ascii_lowercase();
+            let dir = state.settings.local_dir.clone();
+            let q = query.trim().to_string();
+            let act = is_saf_uri(&dir).then(|| clone_activity(activity)).flatten();
             thread::spawn(move || {
-                let mut items = local::scan_local_manga(&root);
-                if !q.is_empty() {
-                    items.retain(|m| m.title.to_ascii_lowercase().contains(&q));
-                }
-                let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+                let json = if let Some(act) = act {
+                    saf_scan_manga(&act, &dir, &q).unwrap_or_else(|| "[]".into())
+                } else {
+                    let ql = q.to_ascii_lowercase();
+                    let mut items = local::scan_local_manga(Path::new(&dir));
+                    if !ql.is_empty() {
+                        items.retain(|m| m.title.to_ascii_lowercase().contains(&ql));
+                    }
+                    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+                };
                 send(Msg::SourceFeedLoaded {
                     source_id: LOCAL_SOURCE_ID,
                     page: 1,
@@ -1821,20 +1912,57 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             });
             true
         }
+        AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query }
+            if *source_id == LOCAL_SOURCE_ID =>
+        {
+            let dir = state.settings.local_dir.clone();
+            let q = query.clone();
+            let act = is_saf_uri(&dir).then(|| clone_activity(activity)).flatten();
+            thread::spawn(move || {
+                let json = if let Some(act) = act {
+                    saf_scan_manga(&act, &dir, &q).unwrap_or_else(|| "[]".into())
+                } else {
+                    let ql = q.trim().to_ascii_lowercase();
+                    let mut items = local::scan_local_manga(Path::new(&dir));
+                    if !ql.is_empty() {
+                        items.retain(|m| m.title.to_ascii_lowercase().contains(&ql));
+                    }
+                    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+                };
+                send(Msg::GlobalSearchLoaded {
+                    source_id: LOCAL_SOURCE_ID,
+                    query: q,
+                    items_json: json,
+                    error: None,
+                });
+            });
+            true
+        }
         AppCmd::FetchMangaDetails { source_id, .. } if *source_id == LOCAL_SOURCE_ID => true,
         AppCmd::FetchChapters { source_id, manga_url, .. } if *source_id == LOCAL_SOURCE_ID => {
             let url = manga_url.clone();
+            let act = is_saf_uri(&url).then(|| clone_activity(activity)).flatten();
             thread::spawn(move || {
-                let chapters = local::scan_local_chapters(Path::new(&url));
+                let chapters = if let Some(act) = act {
+                    let raw = saf_scan_chapters(&act, &url).unwrap_or_else(|| "[]".into());
+                    serde_json::from_str::<Vec<ChapterItem>>(&raw).unwrap_or_default()
+                } else {
+                    local::scan_local_chapters(Path::new(&url))
+                };
                 send(Msg::ChaptersLoaded { source_id: LOCAL_SOURCE_ID, manga_url: url, chapters, error: String::new() });
             });
             true
         }
         AppCmd::FetchPageList { source_id, chapter_url } if *source_id == LOCAL_SOURCE_ID => {
             let url = chapter_url.clone();
+            let act = is_saf_uri(&url).then(|| clone_activity(activity)).flatten();
             thread::spawn(move || {
-                let pages = local::list_local_pages(Path::new(&url));
-                let json = serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into());
+                let json = if let Some(act) = act {
+                    saf_list_pages(&act, &url).unwrap_or_else(|| "[]".into())
+                } else {
+                    let pages = local::list_local_pages(Path::new(&url));
+                    serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into())
+                };
                 send(Msg::PageListLoaded {
                     source_id: LOCAL_SOURCE_ID,
                     chapter_url: url,
@@ -1870,14 +1998,22 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             true
         }
         AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
-            if *source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") =>
+            if *source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") || is_saf_uri(image_url) =>
         {
             let key = page_key.clone();
             let idx = *page_index;
             let uri = image_url.clone();
-            thread::spawn(move || match local::decode_local_image(&uri, 2400) {
-                Ok((w, h, rgba)) => send(Msg::PageImageLoaded { page_key: key, page_index: idx, w, h, rgba }),
-                Err(e) => send(Msg::PageFailed { page_key: key, page_index: idx, error: format!("Couldn't open this page: {e}") }),
+            let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
+            thread::spawn(move || {
+                let decoded = if let Some(act) = act {
+                    saf_read_bytes(&act, &uri).and_then(|b| local::decode_local_bytes(&b, 2400))
+                } else {
+                    local::decode_local_image(&uri, 2400)
+                };
+                match decoded {
+                    Ok((w, h, rgba)) => send(Msg::PageImageLoaded { page_key: key, page_index: idx, w, h, rgba }),
+                    Err(e) => send(Msg::PageFailed { page_key: key, page_index: idx, error: format!("Couldn't open this page: {e}") }),
+                }
             });
             true
         }
@@ -1903,9 +2039,14 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             } else {
                 downloaded_path.clone()
             };
+            let act = is_saf_uri(&dl).then(|| clone_activity(activity)).flatten();
             thread::spawn(move || {
-                let pages = local::list_local_pages(Path::new(&dl));
-                let json = serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into());
+                let json = if let Some(act) = act {
+                    saf_list_pages(&act, &dl).unwrap_or_else(|| "[]".into())
+                } else {
+                    let pages = local::list_local_pages(Path::new(&dl));
+                    serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into())
+                };
                 send(Msg::PageListLoaded {
                     source_id: sid,
                     chapter_url: url,
@@ -1922,12 +2063,20 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             });
             true
         }
-        AppCmd::FetchCoverImage { source_id, cover_key, url } if *source_id == LOCAL_SOURCE_ID => {
+        AppCmd::FetchCoverImage { source_id, cover_key, url } if *source_id == LOCAL_SOURCE_ID || is_saf_uri(url) => {
             let key = cover_key.clone();
             let uri = url.clone();
-            thread::spawn(move || match local::decode_local_image(&uri, 360) {
-                Ok((w, h, rgba)) => send(Msg::CoverLoaded { cover_key: key, w, h, rgba }),
-                Err(_) => send(Msg::CoverLoaded { cover_key: key, w: 0, h: 0, rgba: Vec::new() }),
+            let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
+            thread::spawn(move || {
+                let decoded = if let Some(act) = act {
+                    saf_read_bytes(&act, &uri).and_then(|b| local::decode_local_bytes(&b, 360))
+                } else {
+                    local::decode_local_image(&uri, 360)
+                };
+                match decoded {
+                    Ok((w, h, rgba)) => send(Msg::CoverLoaded { cover_key: key, w, h, rgba }),
+                    Err(_) => send(Msg::CoverLoaded { cover_key: key, w: 0, h: 0, rgba: Vec::new() }),
+                }
             });
             true
         }

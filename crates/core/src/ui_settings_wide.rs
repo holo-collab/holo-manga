@@ -550,7 +550,13 @@ impl AppState {
                     DataRow::BackupKeep => ("Backups to keep", String::new(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
                     DataRow::LocalFolder => (
                         "Local manga folder",
-                        if self.local_dir_label.is_empty() { self.settings.local_dir.clone() } else { self.local_dir_label.clone() },
+                        if !self.local_dir_label.is_empty() {
+                            self.local_dir_label.clone()
+                        } else if self.settings.local_dir.starts_with("content://") {
+                            ui_auto_backup::backup_folder_label(&self.settings.local_dir)
+                        } else {
+                            self.settings.local_dir.clone()
+                        },
                         SetRowKind::Action("Choose"),
                     ),
                     DataRow::ClearCovers => ("Clear cover cache", String::new(), SetRowKind::Action("Clear")),

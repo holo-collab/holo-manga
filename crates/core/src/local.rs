@@ -13,6 +13,9 @@ fn is_image_name(name: &str) -> bool {
         || low.ends_with(".jpeg")
         || low.ends_with(".png")
         || low.ends_with(".webp")
+        || low.ends_with(".avif")
+        || low.ends_with(".gif")
+        || low.ends_with(".bmp")
 }
 
 fn is_archive_name(name: &str) -> bool {
@@ -68,29 +71,101 @@ pub fn scan_local_manga(root: &Path) -> Vec<MangaItem> {
             continue;
         }
         let cover = find_local_cover(&path).unwrap_or_default();
-        out.push(MangaItem {
+        let mut item = MangaItem {
             source_id: LOCAL_SOURCE_ID,
             url: path.to_string_lossy().into_owned(),
             title: name.to_string(),
             thumbnail_url: cover,
             ..Default::default()
-        });
+        };
+        apply_details_json(&path, &mut item);
+        out.push(item);
     }
     out.sort_by(|a, b| natural_key(&a.title).cmp(&natural_key(&b.title)));
     out
 }
 
+/// Applies Mihon/Tachiyomi `details.json` metadata if present in the manga folder.
+pub fn apply_details_json(dir: &Path, item: &mut MangaItem) {
+    let Ok(raw) = std::fs::read_to_string(dir.join("details.json")) else {
+        return;
+    };
+    apply_details_json_str(&raw, item);
+}
+
+/// Parses Mihon/Tachiyomi `details.json` text into a [`MangaItem`].
+pub fn apply_details_json_str(raw: &str, item: &mut MangaItem) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let str_field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    if let Some(t) = str_field("title") {
+        item.title = t.to_string();
+    }
+    if let Some(a) = str_field("author") {
+        item.author = a.to_string();
+    }
+    if let Some(a) = str_field("artist") {
+        item.artist = a.to_string();
+    }
+    if let Some(d) = str_field("description") {
+        item.description = d.to_string();
+    }
+    if let Some(g) = v.get("genre") {
+        if let Some(arr) = g.as_array() {
+            let joined: Vec<&str> = arr.iter().filter_map(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).collect();
+            if !joined.is_empty() {
+                item.genre = joined.join(", ");
+            }
+        } else if let Some(s) = g.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            item.genre = s.to_string();
+        }
+    }
+    if let Some(st) = v.get("status") {
+        if let Some(n) = st.as_i64() {
+            item.status = n as i32;
+        } else if let Some(s) = st.as_str().map(str::trim) {
+            item.status = match s.to_ascii_lowercase().as_str() {
+                "1" | "ongoing" => 1,
+                "2" | "completed" => 2,
+                "3" | "licensed" => 3,
+                "4" | "publishing finished" => 4,
+                "5" | "cancelled" | "canceled" => 5,
+                "6" | "on hiatus" | "hiatus" => 6,
+                _ => s.parse().unwrap_or(item.status),
+            };
+        }
+    }
+}
+
 fn find_local_cover(dir: &Path) -> Option<String> {
-    for candidate in ["cover.jpg", "cover.jpeg", "cover.png", "cover.webp"] {
-        let p = dir.join(candidate);
-        if p.is_file() {
-            return Some(format!("file://{}", p.to_string_lossy()));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if low.starts_with("cover.") && is_image_name(&low) {
+                return Some(format!("file://{}", p.to_string_lossy()));
+            }
+        }
+    }
+    // Fallback: first image of the first chapter (in natural ascending order).
+    let mut chapters = collect_chapter_paths(dir);
+    chapters.sort_by(|a, b| natural_key(&a.0).cmp(&natural_key(&b.0)));
+    for (_, path) in chapters {
+        if let Some(first) = list_local_pages(&path).into_iter().next() {
+            return Some(first.image_url);
         }
     }
     None
 }
 
-pub fn scan_local_chapters(manga_dir: &Path) -> Vec<ChapterItem> {
+fn collect_chapter_paths(manga_dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(manga_dir) else {
         return Vec::new();
     };
@@ -104,23 +179,108 @@ pub fn scan_local_chapters(manga_dir: &Path) -> Vec<ChapterItem> {
             continue;
         }
         if path.is_dir() || (path.is_file() && is_archive_name(name)) {
-            let label = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(name)
-                .to_string();
+            // Directories have no archive extension; calling `file_stem` on "Ch. 01" would strip ". 01"!
+            let label = if path.is_dir() {
+                name.to_string()
+            } else {
+                path.file_stem().and_then(|s| s.to_str()).unwrap_or(name).to_string()
+            };
             raw.push((label, path));
         }
     }
+    raw
+}
+
+/// Parses a chapter number from a local chapter filename/folder name (e.g. `Ch. 12.5` -> `12.5`,
+/// `Vol.1 Chapter 4` -> `4.0`). Falls back to `fallback` when no number is present.
+pub fn parse_chapter_number(name: &str, fallback: f32) -> f32 {
+    let low = name.to_ascii_lowercase();
+    // Prefer a number right after `ch`, `chap`, `chapter`, `ep`, `episode`, or `#`.
+    for marker in ["chapter", "chap", "ch.", "ch", "episode", "ep.", "ep", "#"] {
+        if let Some(idx) = low.find(marker) {
+            let rest = &low[idx + marker.len()..];
+            if let Some(n) = first_number(rest) {
+                return n;
+            }
+        }
+    }
+    // Otherwise use the last number in the label (avoids volume numbers like `Vol 2 - 14`).
+    last_number(&low).unwrap_or(fallback)
+}
+
+fn first_number(s: &str) -> Option<f32> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && !bytes[i].is_ascii_digit() {
+        if bytes[i].is_ascii_alphabetic() {
+            return None;
+        }
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    s[start..i].parse::<f32>().ok()
+}
+
+fn last_number(s: &str) -> Option<f32> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut last = None;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            if let Ok(v) = s[start..i].parse::<f32>() {
+                last = Some(v);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    last
+}
+
+pub fn scan_local_chapters(manga_dir: &Path) -> Vec<ChapterItem> {
+    let mut raw = collect_chapter_paths(manga_dir);
     raw.sort_by(|a, b| natural_key(&b.0).cmp(&natural_key(&a.0)));
+    let total = raw.len();
     raw.into_iter()
         .enumerate()
-        .map(|(i, (name, path))| ChapterItem {
-            url: path.to_string_lossy().into_owned(),
-            name,
-            chapter_number: (i + 1) as f32,
-            downloaded_path: path.to_string_lossy().into_owned(),
-            ..Default::default()
+        .map(|(i, (name, path))| {
+            let mtime_ms = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let ch_num = parse_chapter_number(&name, (total - i) as f32);
+            ChapterItem {
+                url: path.to_string_lossy().into_owned(),
+                name,
+                chapter_number: ch_num,
+                date_upload: mtime_ms,
+                downloaded_path: path.to_string_lossy().into_owned(),
+                ..Default::default()
+            }
         })
         .collect()
 }
@@ -230,10 +390,9 @@ pub fn image_mime(ext: &str) -> &'static str {
     }
 }
 
-/// Decodes a page; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
-pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
-    let bytes = read_local_image_bytes(uri)?;
-    let img = crate::avif::decode_dynamic(&bytes)?;
+/// Decodes image bytes; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
+pub fn decode_local_bytes(bytes: &[u8], max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let img = crate::avif::decode_dynamic(bytes)?;
     let (tw, th) = if max_dim == 0 {
         (img.width(), img.height())
     } else if max_dim < 2400 {
@@ -251,6 +410,12 @@ pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>)
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Ok((w, h, rgba.into_raw()))
+}
+
+/// Decodes a page; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
+pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let bytes = read_local_image_bytes(uri)?;
+    decode_local_bytes(&bytes, max_dim)
 }
 
 #[cfg(test)]
@@ -316,6 +481,72 @@ mod tests {
         std::fs::write(&file, b"\x89PNG\r\n\x1a\ntest").unwrap();
         let uri = format!("file://{}", file.display());
         assert_eq!(read_local_image_bytes(&uri).unwrap(), b"\x89PNG\r\n\x1a\ntest");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn details_json_fallback_cover_and_chapter_numbering_work_end_to_end() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("holo-local-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Minimal valid 2x2 PNG bytes.
+        let mut png_bytes = Vec::new();
+        {
+            let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 120, 220, 255]));
+            let mut cur = std::io::Cursor::new(&mut png_bytes);
+            img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+        }
+
+        // Title 1: has details.json + CBZ chapters (no cover.* -> auto-fallback to page 1 of Ch 1 CBZ).
+        let t1 = root.join("Manga One");
+        std::fs::create_dir_all(&t1).unwrap();
+        std::fs::write(
+            t1.join("details.json"),
+            r#"{"title":"Custom Title One","author":"Jane Doe","artist":"John Art","description":"A local test.","genre":["Action","Fantasy"],"status":"Completed"}"#,
+        )
+        .unwrap();
+        for (fname, page_name) in [("Chapter 1.cbz", "001.png"), ("Chapter 2.5.cbz", "001.png"), ("Chapter 10.cbz", "001.png")] {
+            let f = File::create(t1.join(fname)).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file(page_name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&png_bytes).unwrap();
+            z.finish().unwrap();
+        }
+
+        // Title 2: image folder chapter (no cover.* -> auto-fallback to file:// image).
+        let t2 = root.join("Manga Two");
+        let ch_dir = t2.join("Ch. 01");
+        std::fs::create_dir_all(&ch_dir).unwrap();
+        std::fs::write(ch_dir.join("01.png"), &png_bytes).unwrap();
+        std::fs::write(ch_dir.join("02.png"), &png_bytes).unwrap();
+
+        let manga = scan_local_manga(&root);
+        assert_eq!(manga.len(), 2);
+        let m1 = manga.iter().find(|m| m.title == "Custom Title One").expect("details.json title applied");
+        assert_eq!(m1.author, "Jane Doe");
+        assert_eq!(m1.artist, "John Art");
+        assert_eq!(m1.genre, "Action, Fantasy");
+        assert_eq!(m1.status, 2);
+        assert!(m1.thumbnail_url.starts_with("cbz://") && m1.thumbnail_url.contains("Chapter 1.cbz#001.png"), "cbz fallback cover: {}", m1.thumbnail_url);
+        let (cw, ch, rgba) = decode_local_image(&m1.thumbnail_url, 360).unwrap();
+        assert_eq!((cw, ch, rgba.len()), (2, 2, 16));
+
+        let m2 = manga.iter().find(|m| m.title == "Manga Two").unwrap();
+        assert!(m2.thumbnail_url.starts_with("file://") && m2.thumbnail_url.ends_with("01.png"), "folder fallback cover: {}", m2.thumbnail_url);
+        let chs2 = scan_local_chapters(&t2);
+        assert_eq!(chs2.len(), 1);
+        assert_eq!(chs2[0].name, "Ch. 01", "dots in chapter folder names must not be stripped as extensions");
+
+        // Chapter ordering is newest first, with real parsed chapter numbers (not reversed!).
+        let chs = scan_local_chapters(&t1);
+        let nums: Vec<f32> = chs.iter().map(|c| c.chapter_number).collect();
+        assert_eq!(nums, vec![10.0, 2.5, 1.0]);
+        let pages = list_local_pages(Path::new(&chs[2].url));
+        assert_eq!(pages.len(), 1);
+        let (pw, ph, _) = decode_local_image(&pages[0].image_url, 2400).unwrap();
+        assert_eq!((pw, ph), (2, 2));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
