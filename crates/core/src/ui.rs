@@ -5691,6 +5691,7 @@ impl AppState {
             self.scroll_y = saved;
             self.max_scroll = self.max_scroll.max(saved);
         }
+        self.bar_scroll = self.scroll_y;
         self.fling_vel = 0.0;
         match tab {
             MainTab::Library => {
@@ -8385,6 +8386,8 @@ impl AppState {
             // Back where you were; the next frame re-measures and clamps it.
             self.scroll_y = prev_scroll;
             self.max_scroll = self.max_scroll.max(prev_scroll);
+            self.bar_mini = false;
+            self.bar_scroll = self.scroll_y;
             self.fling_vel = 0.0;
             self.refresh_secure_screen();
             self.sync_inline_search();

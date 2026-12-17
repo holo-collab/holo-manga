@@ -739,9 +739,34 @@ impl AppState {
         gp::bar_item(bar, i, MainTab::ALL.len(), self.density)
     }
 
+    /// Mobile pages whose floating tab bar compacts to the active tab pill on scroll down
+    /// and expands back on scroll up or tap: Library, Updates, History, Browse (including
+    /// source browse and global search under Browse).
+    pub fn bar_shrinks_on_scroll(&self) -> bool {
+        self.floating_bar()
+            && !self.desktop
+            && matches!(
+                self.screen,
+                Screen::Main(MainTab::Library | MainTab::Updates | MainTab::History | MainTab::Browse)
+                    | Screen::SourceBrowse
+                    | Screen::GlobalSearch
+            )
+    }
+
+    /// True once a scroll-compacting mobile tab page has scrolled past the top gap.
+    pub fn bar_scroll_past_top(&self) -> bool {
+        self.bar_shrinks_on_scroll()
+            && self.scroll_y > (self.switch_gap() / self.density.max(0.01) + 1.0) * self.density
+    }
+
+    /// The tab shown inside the compact scrolled bar pill.
+    pub fn mini_tab(&self) -> MainTab {
+        self.bar_tab().unwrap_or_else(|| self.home_tab())
+    }
+
     /// The tab bar is shrunk to the current tab.
     pub fn bar_is_mini(&self) -> bool {
-        self.bar_mini && self.library_scrolled() && self.floating_bar() && !self.selecting_titles()
+        self.bar_mini && self.bar_scroll_past_top() && self.floating_bar() && !self.selecting_titles()
     }
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
@@ -770,7 +795,7 @@ impl AppState {
     pub fn mini_words_key_now(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.tr(self.home_tab().label()), self.density.to_bits()).hash(&mut h);
+        (self.tr(self.mini_tab().label()), self.density.to_bits()).hash(&mut h);
         h.finish()
     }
 
@@ -783,13 +808,13 @@ impl AppState {
         if key == self.mini_words_key_now() && w > 0.0 {
             return w;
         }
-        mini_words_estimate(self.tr(self.home_tab().label()), self.density)
+        mini_words_estimate(self.tr(self.mini_tab().label()), self.density)
     }
 
     /// Called after the page scrolled: moving down once past the header shrinks the bar, a
     /// small move up (or the top) brings it back.
     pub(crate) fn track_bar_scroll(&mut self) {
-        if !self.library_flow() {
+        if !self.bar_shrinks_on_scroll() {
             self.bar_mini = false;
             self.bar_scroll = self.scroll_y;
             return;
@@ -797,10 +822,10 @@ impl AppState {
         let step = 2.0 * self.density;
         let moved = self.scroll_y - self.bar_scroll;
         if moved.abs() >= step {
-            self.bar_mini = moved > 0.0 && self.library_scrolled();
+            self.bar_mini = moved > 0.0 && self.bar_scroll_past_top();
             self.bar_scroll = self.scroll_y;
         }
-        if !self.library_scrolled() {
+        if !self.bar_scroll_past_top() {
             self.bar_mini = false;
             self.bar_scroll = self.scroll_y;
         }

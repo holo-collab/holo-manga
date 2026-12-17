@@ -344,6 +344,58 @@ fn the_scroll_range_does_not_change_when_the_bar_shrinks() {
     assert_eq!(st.bottom_bar_top(), top, "the page ends where it did");
 }
 
+#[test]
+fn mobile_tab_bar_compacts_to_current_tab_on_updates_history_browse_and_source_browse() {
+    let (db, mut st) = library(Look::Modern, 30);
+    let (x, y0) = (W * 0.5, st.height * 0.7);
+
+    for (screen, expected_tab) in [
+        (Screen::Main(MainTab::Updates), MainTab::Updates),
+        (Screen::Main(MainTab::History), MainTab::History),
+        (Screen::Main(MainTab::Browse), MainTab::Browse),
+        (Screen::SourceBrowse, MainTab::Browse),
+    ] {
+        st.screen = screen.clone();
+        st.scroll_y = 0.0;
+        st.max_scroll = 8000.0;
+        st.bar_mini = false;
+        st.bar_scroll = 0.0;
+        assert!(!st.bar_is_mini(), "{screen:?}: starts full");
+        assert_eq!(st.mini_tab(), expected_tab, "{screen:?}: mini_tab matches active menu");
+
+        // Scroll down shrinks the navbar to the current tab pill.
+        drag(&mut st, &db, x, y0, y0 - 400.0, 20.0);
+        release(&mut st, &db, x, y0 - 400.0);
+        assert!(st.bar_is_mini(), "{screen:?}: scrolling down compacts navbar");
+        assert_eq!(st.mini_tab(), expected_tab, "{screen:?}: compact bar shows current tab");
+        assert!(st.nav_bar_rect().w < st.full_bar_rect().w * 0.6, "{screen:?}: compact width");
+
+        // Tapping the compact pill expands it back without switching tabs.
+        let mini = st.nav_bar_rect();
+        tap_rect(&mut st, &db, mini);
+        assert!(!st.bar_is_mini(), "{screen:?}: tapping compact pill restores full bar");
+        assert_eq!(st.screen, screen, "{screen:?}: tap does not leave screen");
+
+        // Scroll down again, then a small scroll up restores the full bar.
+        drag(&mut st, &db, x, y0, y0 - 300.0, 20.0);
+        release(&mut st, &db, x, y0 - 300.0);
+        assert!(st.bar_is_mini(), "{screen:?}: shrinks again on scroll down");
+        drag(&mut st, &db, x, y0 - 300.0, y0 - 230.0, 10.0);
+        release(&mut st, &db, x, y0 - 230.0);
+        assert!(!st.bar_is_mini(), "{screen:?}: scrolling up expands navbar");
+    }
+
+    // More tab keeps the full navbar even when scrolled.
+    st.screen = Screen::Main(MainTab::More);
+    st.scroll_y = 0.0;
+    st.max_scroll = 4000.0;
+    st.bar_mini = false;
+    st.bar_scroll = 0.0;
+    drag(&mut st, &db, x, y0, y0 - 400.0, 20.0);
+    release(&mut st, &db, x, y0 - 400.0);
+    assert!(!st.bar_is_mini(), "More tab keeps full bar");
+}
+
 // ---- Continue in the flow ----
 
 fn read_a_little(db: &MangaDb, st: &mut AppState) {

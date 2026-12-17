@@ -95,7 +95,7 @@ pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
     if st.bar_is_mini() && st.mini_text.get().0 != st.mini_words_key_now() {
-        let label = st.tr(st.home_tab().label());
+        let label = st.tr(st.mini_tab().label());
         let w = r.measure(label, pal.px(MINI_ROLE, d), 200.0 * d, pal.weight(MINI_ROLE));
         st.set_mini_words_w(w);
     }

@@ -492,7 +492,7 @@ impl AppState {
         let bar = self.nav_bar_rect();
         if self.floating_bar() {
             if self.bar_is_mini() {
-                out.push(HoverSpot { rect: bar, tip: if self.icon_only_tabs() { self.home_tab().label() } else { "" } });
+                out.push(HoverSpot { rect: bar, tip: if self.icon_only_tabs() { self.mini_tab().label() } else { "" } });
                 return;
             }
             let n = MainTab::ALL.len();
