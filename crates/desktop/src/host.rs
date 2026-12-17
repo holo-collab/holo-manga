@@ -1,15 +1,15 @@
 //! Answers the app's requests for extensions, titles, chapters, pages, covers, videos,
 //! downloads, Torrentio and app updates on worker threads; answers come back as [`Msg`]s.
-//! Extensions run in-process via `holo-ext-wasm` (QuickJS / Apple JavaScriptCore).
+//! Extensions run in-process via `holo-ext-js` (QuickJS / Apple JavaScriptCore).
 
 use crate::anime;
 use crate::convert;
 use crate::episodes::{self, Client as _};
 use crate::torrentio::{self, Torrentio};
-use holo_ext_wasm::engine::{Engine, Feed, Options, PageRef};
-use holo_ext_wasm::index;
-use holo_ext_wasm::jar::{Jar, RoutedNet};
-use holo_ext_wasm::net::{Net, Request, Web};
+use holo_ext_js::engine::{Engine, Feed, Options, PageRef};
+use holo_ext_js::index;
+use holo_ext_js::jar::{Jar, RoutedNet};
+use holo_ext_js::net::{Net, Request, Web};
 use manga_core::addons::{Addon, TORRENTIO_TOKEN, is_torrentio_source};
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_core::ui::{AppCmd, BrowseFeed};
@@ -144,7 +144,7 @@ pub enum AddonNews {
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
 
-use holo_ext_wasm::stream::{Pool, fetch_with_jar};
+use holo_ext_js::stream::{Pool, fetch_with_jar};
 
 /// Idle module instances stop after this long unused, giving their memory back.
 pub const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
@@ -503,7 +503,7 @@ impl Shared {
         if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
             return (plain, false);
         }
-        if holo_ext_wasm::engine::Engine::is_loopback_cover_url(url) {
+        if holo_ext_js::engine::Engine::is_loopback_cover_url(url) {
             return (plain, true);
         }
         if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
@@ -537,7 +537,7 @@ impl Shared {
         if intercept {
             // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
             let _guard = self.cover_intercept_lock.lock().unwrap();
-            let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+            let p = holo_ext_js::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
             match self.engine.image_bytes(source, &p) {
                 Ok(b) => return Ok(b),
                 Err(err) => {
@@ -603,12 +603,12 @@ impl Shared {
         let mut response = self.video.open(req, 48 << 20)?;
         let mut prefix = Vec::new();
         response.body.by_ref().take(65536).read_to_end(&mut prefix).map_err(|e| e.to_string())?;
-        let answer = holo_ext_wasm::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
-        if let Some(failure) = holo_ext_wasm::challenge::detect(&req.url, &answer) {
+        let answer = holo_ext_js::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
+        if let Some(failure) = holo_ext_js::challenge::detect(&req.url, &answer) {
             return Err(failure.wire());
         }
         if answer.status >= 400 {
-            return Err(format!("HTTP {} from {}", answer.status, holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
+            return Err(format!("HTTP {} from {}", answer.status, holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
         }
         let ext = image_ext(&answer.body)?;
         let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
@@ -717,21 +717,21 @@ impl Shared {
     }
 }
 
-fn desktop_js_engines() -> (Arc<dyn holo_ext_wasm::js::JsEngine>, Arc<dyn holo_ext_wasm::vm::JsModuleRunner>) {
+fn desktop_js_engines() -> (Arc<dyn holo_ext_js::js::JsEngine>, Arc<dyn holo_ext_js::vm::JsModuleRunner>) {
     #[cfg(target_os = "macos")]
     {
-        let jsc = Arc::new(holo_ext_wasm::js::jsc::Jsc);
+        let jsc = Arc::new(holo_ext_js::js::jsc::Jsc);
         (jsc.clone(), jsc)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let qjs = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        let qjs = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
         (qjs.clone(), qjs)
     }
 }
 
 impl Host {
-    /// Ready to take requests. Converted extensions run in-process via `holo-ext-wasm`
+    /// Ready to take requests. Converted extensions run in-process via `holo-ext-js`
     /// and stop idle instances after `idle_limit`.
     pub fn start(data: &Path, idle_limit: Duration, send: Sender) -> Host {
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
@@ -1401,7 +1401,7 @@ impl Host {
                 if s.tio_running().is_some_and(|t| t.owns_url(&url)) {
                     return s.send(Msg::PlayAt { url, title, resume_ms, headers: Vec::new(), audio: Vec::new() });
                 }
-                s.jar.apply(&url, &mut headers, holo_ext_wasm::net::now_ms());
+                s.jar.apply(&url, &mut headers, holo_ext_js::net::now_ms());
                 let audio: Vec<(String, String)> = audio
                     .into_iter()
                     .filter(|t| t.url.starts_with("http"))
@@ -1443,7 +1443,7 @@ impl Host {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use holo_ext_wasm::net::Response;
+    use holo_ext_js::net::Response;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -1539,7 +1539,7 @@ mod tests {
 
     fn rig(name: &str, anime: bool) -> Rig {
         let dir = temp_dir(name);
-        let module = holo_ext_wasm::testing::fake_module_js(0).into_bytes();
+        let module = holo_ext_js::testing::fake_module_js(0).into_bytes();
         let sha: String = {
             use sha2::Digest;
             sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
@@ -1630,7 +1630,7 @@ mod tests {
         r.host.site_cookies().replace_for_site(
             &r.base,
             "WebView/Desktop",
-            vec![holo_ext_wasm::jar::Cookie { domain: "127.0.0.1".into(), path: "/".into(), name: "cf".into(), value: "ok".into(), secure: false, expires_ms: 0 }],
+            vec![holo_ext_js::jar::Cookie { domain: "127.0.0.1".into(), path: "/".into(), name: "cf".into(), value: "ok".into(), secure: false, expires_ms: 0 }],
         );
 
         assert!(r.host.handle(AppCmd::FetchVideos { source_id: 77, episode_url: "/e/1".into() }).is_none());
@@ -1936,4 +1936,4 @@ fn short_save_place(path: &Path) -> String {
     }
 }
 
-use holo_ext_wasm::stream::fetch_through;
+use holo_ext_js::stream::fetch_through;

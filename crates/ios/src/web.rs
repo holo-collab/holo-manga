@@ -1,9 +1,9 @@
 //! The app's own web view (`csrc/web.m`): the page of a source for signing in or passing a
 //! browser check by hand. The person does it all in the view; when Done is pressed the view's
 //! cookies for that site and its identity come back and are kept for the extension's requests
-//! (`holo_ext_wasm::jar`). Nothing is solved or skipped here.
+//! (`holo_ext_js::jar`). Nothing is solved or skipped here.
 
-use holo_ext_wasm::jar::Cookie;
+use holo_ext_js::jar::Cookie;
 
 /// What the view hands back: the address it was opened on, its `User-Agent`, and the web store's cookies.
 pub struct Closed {
@@ -33,7 +33,7 @@ pub fn read_closed(json: &str) -> Option<Closed> {
 }
 
 /// Import the visible web view's result before releasing a pending site request.
-pub fn handover(closed: Closed, jar: &holo_ext_wasm::jar::Jar, state: &mut manga_core::ui::AppState) -> Result<bool, &'static str> {
+pub fn handover(closed: Closed, jar: &holo_ext_js::jar::Jar, state: &mut manga_core::ui::AppState) -> Result<bool, &'static str> {
     if closed.ua.trim().is_empty() {
         state.browser_check_open_failed();
         return Err("Couldn't read the web view identity. Open the site again");
@@ -145,11 +145,11 @@ mod tests {
         st.converted_extensions = true;
         st.screen = Screen::SourceBrowse;
         st.active_source = Some(SourceInfo { id: 9, ..Default::default() });
-        let error = holo_ext_wasm::challenge::Failure::BrowserChallenge { url: "https://site.example/list".into() }.wire();
+        let error = holo_ext_js::challenge::Failure::BrowserChallenge { url: "https://site.example/list".into() }.wire();
         st.on_source_feed_loaded(9, 1, vec![], false, Some(error), &db);
         st.open_browser_check();
         st.take_cmds();
-        let jar = holo_ext_wasm::jar::Jar::new(None);
+        let jar = holo_ext_js::jar::Jar::new(None);
         let json = r#"{"url":"https://site.example/list","ua":"WebView/earned","cookies":[{"domain":"site.example","path":"/","name":"clearance","value":"earned","secure":true,"expires_ms":5000},{"domain":"other.example","path":"/","name":"private","value":"other"}]}"#;
         assert!(handover(read_closed(json).unwrap(), &jar, &mut st).unwrap());
         assert!(matches!(st.take_cmds().as_slice(), [AppCmd::FetchSourceFeed { source_id: 9, .. }]));

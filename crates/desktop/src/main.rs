@@ -1,11 +1,11 @@
 //! Holo Manga on Windows, Linux and macOS: the shared app in a desktop window,
-//! running converted Mihon and Aniyomi extensions in-process via WebAssembly.
+//! running converted Mihon and Aniyomi extensions in-process via JavaScript (QuickJS / JavaScriptCore).
 
 // A window program on Windows: no console window opens beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addons;
-pub(crate) use holo_ext_wasm::anime;
+pub(crate) use holo_ext_js::anime;
 mod app_update;
 mod awake;
 mod browser;
@@ -1691,7 +1691,7 @@ impl App {
                         let send = self.send.clone();
                         let _ = std::thread::Builder::new().name("browser-check".into()).spawn(move || {
                             let answer = browser.open(&serde_json::json!({"url": url, "headers": {}}));
-                            let err = match browser::parse_answer(&answer, holo_ext_wasm::net::now_ms()) {
+                            let err = match browser::parse_answer(&answer, holo_ext_js::net::now_ms()) {
                                 Ok(closed) => {
                                     if closed.ua.trim().is_empty() {
                                         Some("Couldn't read the browser identity. Open the site again".into())

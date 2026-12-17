@@ -2,7 +2,7 @@
 //! converted extension's saved settings and the shared site HTTP client (with its cookies).
 //! Nothing here starts a module until a request for an installed source arrives.
 
-use holo_ext_wasm::net::{Net, Request};
+use holo_ext_js::net::{Net, Request};
 use holo_track::Token;
 use holo_track::error::EXTENSION_MISSING;
 use holo_track::http::{COULD_NOT_REACH, HttpReply, HttpRequest, SourceGate};
@@ -62,7 +62,7 @@ impl SourceGate for WasmGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use holo_ext_wasm::net::Response;
+    use holo_ext_js::net::Response;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

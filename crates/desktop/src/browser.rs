@@ -185,12 +185,12 @@ impl Browser {
 }
 
 /// What `holo-browser` handed back after a site check or sign-in: the page URL, the browser's
-/// `User-Agent`, and its parsed cookies ready for `holo_ext_wasm::jar::Jar`.
+/// `User-Agent`, and its parsed cookies ready for `holo_ext_js::jar::Jar`.
 #[derive(Debug)]
 pub struct Closed {
     pub url: String,
     pub ua: String,
-    pub cookies: Vec<holo_ext_wasm::jar::Cookie>,
+    pub cookies: Vec<holo_ext_js::jar::Cookie>,
 }
 
 /// Parses the JSON answer from `Browser::open` into cookies + identity, or returns the error
@@ -201,16 +201,16 @@ pub fn parse_answer(answer: &Value, now_ms: i64) -> Result<Closed, String> {
     }
     let url = answer["url"].as_str().unwrap_or_default().to_string();
     let ua = answer["ua"].as_str().unwrap_or_default().to_string();
-    let fallback_host = holo_ext_wasm::jar::host_of(&url).unwrap_or_default();
+    let fallback_host = holo_ext_js::jar::host_of(&url).unwrap_or_default();
     let mut cookies = Vec::new();
     for item in answer["cookies"].as_array().into_iter().flatten() {
         if let Some(set) = item["set"].as_str() {
-            let host = item["url"].as_str().and_then(holo_ext_wasm::jar::host_of).unwrap_or_else(|| fallback_host.clone());
+            let host = item["url"].as_str().and_then(holo_ext_js::jar::host_of).unwrap_or_else(|| fallback_host.clone());
             if let Some(c) = parse_set_cookie(set, &host, now_ms) {
                 cookies.push(c);
             }
         } else if let (Some(domain), Some(name)) = (item["domain"].as_str(), item["name"].as_str()) {
-            cookies.push(holo_ext_wasm::jar::Cookie {
+            cookies.push(holo_ext_js::jar::Cookie {
                 domain: domain.to_string(),
                 path: item["path"].as_str().unwrap_or("/").to_string(),
                 name: name.to_string(),
@@ -223,7 +223,7 @@ pub fn parse_answer(answer: &Value, now_ms: i64) -> Result<Closed, String> {
     Ok(Closed { url, ua, cookies })
 }
 
-fn parse_set_cookie(line: &str, default_host: &str, now_ms: i64) -> Option<holo_ext_wasm::jar::Cookie> {
+fn parse_set_cookie(line: &str, default_host: &str, now_ms: i64) -> Option<holo_ext_js::jar::Cookie> {
     let mut parts = line.split(';');
     let (name, value) = parts.next()?.trim().split_once('=')?;
     let name = name.trim();
@@ -267,7 +267,7 @@ fn parse_set_cookie(line: &str, default_host: &str, now_ms: i64) -> Option<holo_
     if domain.is_empty() {
         return None;
     }
-    Some(holo_ext_wasm::jar::Cookie { domain, path, name: name.to_string(), value: value.trim().to_string(), secure, expires_ms })
+    Some(holo_ext_js::jar::Cookie { domain, path, name: name.to_string(), value: value.trim().to_string(), secure, expires_ms })
 }
 
 /// Parses an RFC 1123 / RFC 850 HTTP-date (`Wed, 21 Oct 2026 07:28:00 GMT`) into Unix ms.
@@ -453,7 +453,7 @@ mod tests {
             {"url": "https://animepahe.pw/", "set": "cf_clearance=x; HttpOnly; SameSite=None; Secure; Path=/; Domain=animepahe.pw"}
         ]});
         let closed = parse_answer(&ans, 1).unwrap();
-        let jar = holo_ext_wasm::jar::Jar::new(None);
+        let jar = holo_ext_js::jar::Jar::new(None);
         jar.replace_for_site(&closed.url, &closed.ua, closed.cookies);
         let mut h = Vec::new();
         assert!(jar.apply("https://i.animepahe.pw/uploads/snapshots/a.jpg", &mut h, 1), "the cover address gets the pass");

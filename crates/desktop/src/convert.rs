@@ -1,7 +1,7 @@
 //! Turns converted extension and repo answers into the shapes the shared app uses.
 
-use holo_ext_wasm::engine::{Chapter, PageRef, Title};
-use holo_ext_wasm::store::SourceDesc;
+use holo_ext_js::engine::{Chapter, PageRef, Title};
+use holo_ext_js::store::SourceDesc;
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_ext_host::repo::RepoEntry;
 use std::collections::HashMap;

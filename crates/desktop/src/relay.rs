@@ -6,7 +6,7 @@
 //! loopback address instead: it asks the real server with the headers the extension gave, and hands the
 //! answer back. Playlists (HLS) have their addresses rewritten so every piece comes back through here too.
 
-use holo_ext_wasm::net::{Net, Request};
+use holo_ext_js::net::{Net, Request};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -592,7 +592,7 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Read;
-    use holo_ext_wasm::net::Response;
+    use holo_ext_js::net::Response;
 
     enum Route {
         /// A server that answers ranges.

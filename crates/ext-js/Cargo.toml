@@ -1,5 +1,5 @@
 [package]
-name = "holo-ext-wasm"
+name = "holo-ext-js"
 version.workspace = true
 edition.workspace = true
 description = "Runs converted JavaScript extensions (QuickJS / Apple JavaScriptCore) inside the app"

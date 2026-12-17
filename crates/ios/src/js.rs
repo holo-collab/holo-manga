@@ -1,11 +1,11 @@
-//! Apple JavaScriptCore engine re-exported from `holo_ext_wasm::js::jsc`.
+//! Apple JavaScriptCore engine re-exported from `holo_ext_js::js::jsc`.
 
-pub use holo_ext_wasm::js::jsc::Jsc;
+pub use holo_ext_js::js::jsc::Jsc;
 
 #[cfg(all(test, any(target_os = "ios", target_os = "macos")))]
 mod tests {
     use super::Jsc;
-    use holo_ext_wasm::js::JsLimits;
+    use holo_ext_js::js::JsLimits;
 
     /// By hand, on a Mac: runs a converted anime module's chain (popular, details, episodes, videos, hoster) over the real
     /// network with this engine behind its script call, and prints what each step gave.
@@ -13,7 +13,7 @@ mod tests {
     #[test]
     #[ignore]
     fn js_chain_by_hand() {
-        use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
+        use holo_ext_js::instance::{Code, Instance, Prefs, Setup};
         use std::sync::Arc;
         use std::time::Duration;
 
@@ -23,7 +23,7 @@ mod tests {
             name: "chain".into(),
             code: Arc::new(Code::Owned(std::fs::read(&path).unwrap())),
             limits: Default::default(),
-            net: Arc::new(holo_ext_wasm::net::Web::default()),
+            net: Arc::new(holo_ext_js::net::Web::default()),
             prefs: Prefs::default(),
             thread_stack: 16 << 20,
             max_sleep: Duration::from_secs(10),

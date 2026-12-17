@@ -2223,10 +2223,10 @@ pub fn start() {
             holo_securedns::set(m, 0);
         }
         std::thread::spawn(move || {
-            use holo_ext_wasm::net::Net;
+            use holo_ext_js::net::Net;
             let n = crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port };
             let t = std::time::Instant::now();
-            let r = holo_ext_wasm::net::Request { method: "GET".into(), url: url.clone(), headers: vec![("X-Test".into(), "abc".into())], body: vec![] };
+            let r = holo_ext_js::net::Request { method: "GET".into(), url: url.clone(), headers: vec![("X-Test".into(), "abc".into())], body: vec![] };
             match n.send(&r) {
                 Ok(x) => log::info!("native probe: {} headers {} set-cookie lines {} body {} bytes in {} ms (lookup proxy port {})", x.status, x.headers.len(), x.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).count(), x.body.len(), t.elapsed().as_millis(), crate::web::lookup_proxy_port()),
                 Err(e) => log::info!("native probe: failed after {} ms: {e}", t.elapsed().as_millis()),

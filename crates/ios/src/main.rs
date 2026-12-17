@@ -13,7 +13,7 @@
 //! - `--log-file=PATH`: also append the log to that file, each line with the seconds since start.
 //! - `--samples`: with a build that has the `samples` feature, the Library filled with sample titles.
 
-pub(crate) use holo_ext_wasm::anime;
+pub(crate) use holo_ext_js::anime;
 mod backups;
 mod bars;
 mod cmds;

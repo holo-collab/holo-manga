@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 holo-logsafe = { path = "../logsafe" }
 holo-securedns = { path = "../securedns" }
-holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs"] }
+holo-ext-js = { path = "../ext-js", features = ["quickjs"] }
 zeroize = "1.8"
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
@@ -53,7 +53,7 @@ wgpu = { version = "30", default-features = false, features = ["gles"] }
 
 # The Mac's window, to keep private titles out of screenshots.
 [target.'cfg(target_os = "macos")'.dependencies]
-holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs", "jsc"] }
+holo-ext-js = { path = "../ext-js", features = ["quickjs", "jsc"] }
 objc2 = "0.6"
 objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWWiFiClient", "CWInterface"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }

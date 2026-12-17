@@ -1914,7 +1914,7 @@ dependencies = [
  "cc",
  "flate2",
  "gilrs",
- "holo-ext-wasm",
+ "holo-ext-js",
  "holo-infer",
  "holo-logsafe",
  "holo-packfile",
@@ -1951,7 +1951,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "holo-ext-wasm"
+name = "holo-ext-js"
 version = "0.0.2-beta"
 dependencies = [
  "flate2",
@@ -2021,7 +2021,7 @@ version = "0.0.2-beta"
 dependencies = [
  "block2 0.6.2",
  "cc",
- "holo-ext-wasm",
+ "holo-ext-js",
  "holo-infer",
  "holo-logsafe",
  "holo-media 0.4.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",

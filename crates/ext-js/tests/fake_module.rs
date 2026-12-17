@@ -1,11 +1,11 @@
 //! The engine with a small hand-written module in place of a converted extension (see
-//! `holo_ext_wasm::testing`): the test's network plays the extension.
+//! `holo_ext_js::testing`): the test's network plays the extension.
 
-use holo_ext_wasm::engine::{Engine, Feed, Options, PageRef};
-use holo_ext_wasm::index;
-use holo_ext_wasm::js::quickjs::QuickJsEngine;
-use holo_ext_wasm::net::{Net, Request, Response};
-use holo_ext_wasm::vm::Limits;
+use holo_ext_js::engine::{Engine, Feed, Options, PageRef};
+use holo_ext_js::index;
+use holo_ext_js::js::quickjs::QuickJsEngine;
+use holo_ext_js::net::{Net, Request, Response};
+use holo_ext_js::vm::Limits;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn fake_module(initial_mb: u32) -> Vec<u8> {
-    holo_ext_wasm::testing::fake_module_js(initial_mb).into_bytes()
+    holo_ext_js::testing::fake_module_js(initial_mb).into_bytes()
 }
 
 /// One filter of every kind the app knows, as a module is asked to give them.
@@ -231,7 +231,7 @@ fn a_module_that_wants_more_memory_than_allowed_fails_cleanly() {
 
 #[test]
 fn commands_waiting_behind_a_trap_fail_with_its_reason() {
-    use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
+    use holo_ext_js::instance::{Code, Instance, Prefs, Setup};
     let setup = Setup {
         name: "fake".into(),
         code: Arc::new(Code::Owned(fake_module(0))),
@@ -252,8 +252,8 @@ fn commands_waiting_behind_a_trap_fail_with_its_reason() {
     assert!(inst.ask("version", Duration::from_secs(5)).unwrap_err().contains("unreachable"));
 }
 
-fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
-    use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
+fn instance_with(limits: Limits) -> holo_ext_js::instance::Instance {
+    use holo_ext_js::instance::{Code, Instance, Prefs, Setup};
     Instance::start(Setup {
         name: "fake".into(),
         code: Arc::new(Code::Owned(fake_module(0))),
@@ -269,7 +269,7 @@ fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
     .unwrap()
 }
 
-fn finishes_within(inst: &holo_ext_wasm::instance::Instance, secs: u64) -> bool {
+fn finishes_within(inst: &holo_ext_js::instance::Instance, secs: u64) -> bool {
     let t = std::time::Instant::now();
     while t.elapsed() < Duration::from_secs(secs) {
         if inst.finished() {
@@ -496,7 +496,7 @@ fn entry_of(pkg: &str, module_url: &str, bytes: &[u8]) -> index::Entry {
 
 #[test]
 fn a_module_or_list_on_plain_http_is_refused_before_anything_is_sent() {
-    use holo_ext_wasm::store::Store;
+    use holo_ext_js::store::Store;
     let d = dir("http");
     let store = Store::new(&d);
     let module = fake_module(0);
@@ -513,7 +513,7 @@ fn a_module_or_list_on_plain_http_is_refused_before_anything_is_sent() {
 
 #[test]
 fn two_downloads_of_one_package_do_not_share_a_partial_file() {
-    use holo_ext_wasm::store::Store;
+    use holo_ext_js::store::Store;
     let d = dir("part");
     let store = Store::new(&d);
     let module = fake_module(0);
@@ -528,7 +528,7 @@ fn two_downloads_of_one_package_do_not_share_a_partial_file() {
 
 #[test]
 fn package_names_that_would_share_a_file_are_refused() {
-    use holo_ext_wasm::store::{Description, Store};
+    use holo_ext_js::store::{Description, Store};
     let d = dir("names");
     let store = Store::new(&d);
     let module = fake_module(0);
@@ -550,7 +550,7 @@ fn package_names_that_would_share_a_file_are_refused() {
 
 #[test]
 fn memory_cap_evicts_oldest_idle_modules() {
-    use holo_ext_wasm::net::{Net, Request, Response};
+    use holo_ext_js::net::{Net, Request, Response};
     struct MultiNet {
         inner: FakeSite,
         next_id: std::sync::atomic::AtomicI64,
@@ -580,7 +580,7 @@ fn memory_cap_evicts_oldest_idle_modules() {
     let opts = Options { max_running: Some(2), ..Options::default() };
     let net = Arc::new(MultiNet { inner: FakeSite::default(), next_id: std::sync::atomic::AtomicI64::new(101) });
     let e = Engine::new(&d, net, opts).with_js_module(Arc::new(QuickJsEngine));
-    let entries = holo_ext_wasm::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
+    let entries = holo_ext_js::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
     e.remember(&format!("{base}/index.json"), &entries);
     for entry in &entries {
         e.install(&entry.module, &entry.pkg).unwrap();
@@ -597,7 +597,7 @@ fn memory_cap_evicts_oldest_idle_modules() {
 #[test]
 fn jsc_modules_require_a_runner_and_refuse_retired_wasm() {
     use flate2::{Compression, write::GzEncoder};
-    use holo_ext_wasm::vm::{Ended, Imports, JsModuleRunner};
+    use holo_ext_js::vm::{Ended, Imports, JsModuleRunner};
     use std::io::Write;
 
     struct FakeJsRunner(&'static str);
@@ -654,7 +654,7 @@ fn jsc_modules_require_a_runner_and_refuse_retired_wasm() {
         ("/m2.js.gz".to_string(), js2_gz),
         ("/m.wasm".to_string(), wasm),
     ]));
-    let entries = holo_ext_wasm::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
+    let entries = holo_ext_js::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
 
     // Without a JS runner, a `jsc` entry is refused at install time.
     let d_no_js = dir("jsc-none");

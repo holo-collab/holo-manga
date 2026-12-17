@@ -1,13 +1,13 @@
 //! What the app asks of the phone around it: extension lists, converted extensions run inside
-//! the app (`holo_ext_wasm`), cover and page pictures from the web, and the cover cache. These are
+//! the app (`holo_ext_js`), cover and page pictures from the web, and the cover cache. These are
 //! the same requests the desktop's extension helper and Android's extension host answer, so every
 //! screen works unchanged. Work runs on a few threads, never the drawing one; answers come back
 //! through `poll`.
 
 use crate::paths::Paths;
-use holo_ext_wasm::engine::{Engine, Feed, PageRef, Title};
-use holo_ext_wasm::index;
-use holo_ext_wasm::net::Request;
+use holo_ext_js::engine::{Engine, Feed, PageRef, Title};
+use holo_ext_js::index;
+use holo_ext_js::net::Request;
 use manga_core::model::{ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::repo;
@@ -87,7 +87,7 @@ pub enum AddonNews {
     Disk(manga_core::addons::Addon, u64),
 }
 
-use holo_ext_wasm::stream::{Pool, fetch_with_jar};
+use holo_ext_js::stream::{Pool, fetch_with_jar};
 
 /// How long a source's cover request headers are reused before asking the extension again.
 const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
@@ -118,9 +118,9 @@ struct Shared {
     /// The person's own manga files (Documents/Local), which the local source lists.
     local: PathBuf,
     /// Cookies and the identity from the app's web view, for the pictures (the extension's other requests get them in its own web code).
-    jar: Arc<holo_ext_wasm::jar::Jar>,
+    jar: Arc<holo_ext_js::jar::Jar>,
     /// The extensions' own client (phone stack by default): pictures go through it too. None in tests (the pictures agent serves).
-    pnet: Option<Arc<dyn holo_ext_wasm::net::Net>>,
+    pnet: Option<Arc<dyn holo_ext_js::net::Net>>,
     /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
     search_epoch: std::sync::atomic::AtomicU64,
     /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
@@ -145,32 +145,32 @@ pub struct Host {
 impl Host {
     pub fn new(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
         // The extensions' requests carry the cookies the person earned in the app's web view.
-        let jar = Arc::new(holo_ext_wasm::jar::Jar::new(Some(paths.data.join("site-cookies.json"))));
+        let jar = Arc::new(holo_ext_js::jar::Jar::new(Some(paths.data.join("site-cookies.json"))));
         // The phone client is the default; the launch flag selects the bundled client.
-        let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = (cfg!(target_os = "ios") && !std::env::args().any(|a| a == "--rust-client")).then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
-        let net = Arc::new(holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
-        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options { max_running: Some(6), ..holo_ext_wasm::engine::Options::default() })
+        let native: Option<Arc<dyn holo_ext_js::net::Net>> = (cfg!(target_os = "ios") && !std::env::args().any(|a| a == "--rust-client")).then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_js::net::Net>);
+        let net = Arc::new(holo_ext_js::jar::RoutedNet { web: Arc::new(holo_ext_js::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
+        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_js::engine::Options { max_running: Some(6), ..holo_ext_js::engine::Options::default() })
             .with_js(Arc::new(crate::js::Jsc))
             .with_js_module(Arc::new(crate::js::Jsc));
         Host::with_jar(paths, wake, engine, jar, Some(net))
     }
 
     pub fn with_engine(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine) -> Host {
-        Host::with_jar(paths, wake, engine, Arc::new(holo_ext_wasm::jar::Jar::new(None)), None)
+        Host::with_jar(paths, wake, engine, Arc::new(holo_ext_js::jar::Jar::new(None)), None)
     }
 
-    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>, pnet: Option<Arc<holo_ext_wasm::jar::RoutedNet>>) -> Host {
+    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_js::jar::Jar>, pnet: Option<Arc<holo_ext_js::jar::RoutedNet>>) -> Host {
         let (send, got) = channel();
         let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false));
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
         let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false));
-        let route = pnet.clone().unwrap_or_else(|| Arc::new(holo_ext_wasm::jar::RoutedNet {
-            web: Arc::new(holo_ext_wasm::net::Web::default()), native: None, jar: jar.clone(), prefer_native: true,
+        let route = pnet.clone().unwrap_or_else(|| Arc::new(holo_ext_js::jar::RoutedNet {
+            web: Arc::new(holo_ext_js::net::Web::default()), native: None, jar: jar.clone(), prefer_native: true,
         }));
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
-        let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
+        let pnet = pnet.map(|n| n as Arc<dyn holo_ext_js::net::Net>);
         let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), cover_intercept_lock: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), documents: paths.documents.clone(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0), feed_epoch: std::sync::atomic::AtomicU64::new(0) });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
@@ -250,7 +250,7 @@ impl Host {
     }
 
     /// The cookies from the app's web view.
-    pub fn site_cookies(&self) -> Arc<holo_ext_wasm::jar::Jar> {
+    pub fn site_cookies(&self) -> Arc<holo_ext_js::jar::Jar> {
         self.shared.jar.clone()
     }
 
@@ -910,10 +910,10 @@ impl Shared {
         let mut response = self.video.open(req, 48 << 20)?;
         let mut prefix = Vec::new();
         response.body.by_ref().take(65536).read_to_end(&mut prefix).map_err(|e| e.to_string())?;
-        let answer = holo_ext_wasm::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
-        if let Some(failure) = holo_ext_wasm::challenge::detect(&req.url, &answer) { return Err(failure.wire()); }
+        let answer = holo_ext_js::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
+        if let Some(failure) = holo_ext_js::challenge::detect(&req.url, &answer) { return Err(failure.wire()); }
         if answer.status >= 400 {
-            return Err(format!("HTTP {} from {}", answer.status, holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
+            return Err(format!("HTTP {} from {}", answer.status, holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
         }
         let ext = image_ext(&answer.body)?;
         let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
@@ -1113,7 +1113,7 @@ impl Shared {
         if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
             return (plain, false);
         }
-        if holo_ext_wasm::engine::Engine::is_loopback_cover_url(url) {
+        if holo_ext_js::engine::Engine::is_loopback_cover_url(url) {
             return (plain, true);
         }
         if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
@@ -1148,7 +1148,7 @@ impl Shared {
         if intercept {
             // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
             let _guard = self.cover_intercept_lock.lock().unwrap();
-            let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+            let p = holo_ext_js::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
             match self.engine.image_bytes(source, &p) {
                 Ok(b) => return Ok(b),
                 Err(err) => {
@@ -1260,8 +1260,8 @@ fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use holo_ext_wasm::engine::Options;
-    use holo_ext_wasm::net::{Net, Response};
+    use holo_ext_js::engine::Options;
+    use holo_ext_js::net::{Net, Response};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -1309,7 +1309,7 @@ mod tests {
         d
     }
 
-    /// Plays the extension behind the test module (see holo_ext_wasm::testing).
+    /// Plays the extension behind the test module (see holo_ext_js::testing).
     struct Site {
         pictures: String,
         covers: String,
@@ -1372,7 +1372,7 @@ mod tests {
 
     fn rig_with(name: &str, anime: bool) -> Rig {
         let d = dir(name);
-        let module = holo_ext_wasm::testing::fake_module_js(0).into_bytes();
+        let module = holo_ext_js::testing::fake_module_js(0).into_bytes();
         let sha: String = {
             use sha2::Digest;
             sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
@@ -1395,9 +1395,9 @@ mod tests {
         let covers = serve_on("[::1]:0", HashMap::from([("/c.png".to_string(), png())]), heads.clone());
         let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
         #[cfg(target_os = "macos")]
-        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(crate::js::Jsc);
+        let js_runner: Arc<dyn holo_ext_js::vm::JsModuleRunner> = Arc::new(crate::js::Jsc);
         #[cfg(not(target_os = "macos"))]
-        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        let js_runner: Arc<dyn holo_ext_js::vm::JsModuleRunner> = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
         let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone(), covers, anime }), Options::default())
             .with_js_module(js_runner);
         let (tx, woke) = channel();
@@ -1501,7 +1501,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         // A cookie the person earned in the web view goes with the extension's picture request, with the view's identity.
         let jar = r.host.site_cookies();
-        let ck = |name: &str, value: &str| holo_ext_wasm::jar::Cookie { domain: "127.0.0.1".into(), path: "/".into(), name: name.into(), value: value.into(), secure: false, expires_ms: 0 };
+        let ck = |name: &str, value: &str| holo_ext_js::jar::Cookie { domain: "127.0.0.1".into(), path: "/".into(), name: name.into(), value: value.into(), secure: false, expires_ms: 0 };
         jar.replace_for_site(&r.base, "WebView/9", vec![ck("cf", "earned")]);
         let n = r.heads.lock().unwrap().len();
         let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p0b".into(), page_index: 0, page_url: String::new(), image_url: pages[0].image_url.clone() });
@@ -1876,9 +1876,9 @@ mod tests {
         );
         let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
         #[cfg(target_os = "macos")]
-        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(crate::js::Jsc);
+        let js_runner: Arc<dyn holo_ext_js::vm::JsModuleRunner> = Arc::new(crate::js::Jsc);
         #[cfg(not(target_os = "macos"))]
-        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        let js_runner: Arc<dyn holo_ext_js::vm::JsModuleRunner> = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
         let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone(), covers: base.clone(), anime: false }), Options::default())
             .with_js_module(js_runner);
         let (tx, woke) = channel();
@@ -1895,14 +1895,14 @@ mod tests {
 }
 
 
-pub use holo_ext_wasm::stream::fetch_through;
+pub use holo_ext_js::stream::fetch_through;
 #[cfg(test)]
-use holo_ext_wasm::stream::resolve_url as resolve_location;
+use holo_ext_js::stream::resolve_url as resolve_location;
 
 #[cfg(test)]
 mod fetch_through_tests {
     use super::*;
-    use holo_ext_wasm::net::{Net, Request as NetRequest, Response};
+    use holo_ext_js::net::{Net, Request as NetRequest, Response};
     use std::sync::Mutex;
 
     struct Hops(Mutex<Vec<String>>);

@@ -1,18 +1,18 @@
 //! iOS-specific offline episode helpers (`.movpkg` HLS packages); shared file/subtitle download
-//! logic lives in `holo_ext_wasm::episodes`.
+//! logic lives in `holo_ext_js::episodes`.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-pub use holo_ext_wasm::episodes::{
+pub use holo_ext_js::episodes::{
     Candidate, Chosen, candidates, chosen_from, dir_for, download_file, download_order, fetch_text,
     hls_min_bitrate, looks_hls, save_subtitles, subtitle_ext, videos_of,
 };
 
 /// The subtitle files into `part`, and `episode.json` naming `video.mp4`.
 pub fn finish(agent: &dyn crate::download_net::Client, c: &Chosen, part: &Path) -> Result<(), String> {
-    holo_ext_wasm::episodes::finish(agent, c, part, "video.mp4")
+    holo_ext_js::episodes::finish(agent, c, part, "video.mp4")
 }
 
 /// The system's saved package for a downloaded stream (named in the folder's `episode.json`), if there is one.
@@ -75,7 +75,7 @@ pub fn hls_servers_json(home: &str, dir: &str, episode_json: &str) -> Option<Str
 mod tests {
     use super::*;
     use crate::download_net::Client;
-    use holo_ext_wasm::net::Request;
+    use holo_ext_js::net::Request;
 
     #[test]
     fn packages_nobody_names_are_swept() {

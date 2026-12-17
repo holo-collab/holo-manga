@@ -1,11 +1,11 @@
 //! The script call as a module uses it: a module sends a script, the app's engine answers.
 
-use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
-use holo_ext_wasm::js::quickjs::QuickJsEngine;
-use holo_ext_wasm::js::{FakeJs, JsEngine};
-use holo_ext_wasm::net::{Net, Request, Response};
-use holo_ext_wasm::testing::js_module_js;
-use holo_ext_wasm::vm::Limits;
+use holo_ext_js::instance::{Code, Instance, Prefs, Setup};
+use holo_ext_js::js::quickjs::QuickJsEngine;
+use holo_ext_js::js::{FakeJs, JsEngine};
+use holo_ext_js::net::{Net, Request, Response};
+use holo_ext_js::testing::js_module_js;
+use holo_ext_js::vm::Limits;
 use std::sync::Arc;
 use std::time::Duration;
 

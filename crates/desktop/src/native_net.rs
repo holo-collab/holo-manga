@@ -3,10 +3,10 @@
 //! - Linux: `libsoup-3.0` (`csrc/nativenet_linux.c`, loaded via `dlopen`), matching `WebKitGTK` in `holo-browser`
 //! - Windows: `WinHTTP` with HTTP/2 (`csrc/nativenet_windows.c`)
 //!
-//! Used by `holo_ext_wasm::jar::RoutedNet` so Cloudflare/DDoS-Guard sites receive HTTP/2
+//! Used by `holo_ext_js::jar::RoutedNet` so Cloudflare/DDoS-Guard sites receive HTTP/2
 //! on the OS stack and accept cookies earned in `holo-browser` instead of rejecting HTTP/1.1 `ureq`.
 
-use holo_ext_wasm::net::{Net, Request, Response};
+use holo_ext_js::net::{Net, Request, Response};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::sync::OnceLock;
 
@@ -43,7 +43,7 @@ fn secure_proxy_port(url: &str) -> c_int {
     if !url.starts_with("https://") {
         return 0;
     }
-    if let Some(host) = holo_ext_wasm::jar::host_of(url) {
+    if let Some(host) = holo_ext_js::jar::host_of(url) {
         if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
             return 0;
         }
@@ -53,7 +53,7 @@ fn secure_proxy_port(url: &str) -> c_int {
 }
 
 fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, proxy: c_int) -> Result<Response, String> {
-    let sent_ms = holo_ext_wasm::net::now_ms();
+    let sent_ms = holo_ext_js::net::now_ms();
     let mut out = NativeResult {
         status: 0,
         headers: std::ptr::null_mut(),
@@ -65,7 +65,7 @@ fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, pro
     unsafe {
         hdn_send(m.as_ptr(), u.as_ptr(), h.as_ptr(), body.as_ptr(), body.len(), TIMEOUT_S, MAX_BODY, proxy, &mut out);
     }
-    let received_ms = holo_ext_wasm::net::now_ms();
+    let received_ms = holo_ext_js::net::now_ms();
     let res = if !out.error.is_null() {
         let e = unsafe { CStr::from_ptr(out.error) }.to_string_lossy().into_owned();
         Err(format!("couldn't reach {host}: {e}"))
@@ -193,7 +193,7 @@ pub fn serialize_headers(headers: &[(String, String)]) -> String {
 
 impl Net for Native {
     fn send(&self, req: &Request) -> Result<Response, String> {
-        let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
+        let host = holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
         let hdrs = serialize_headers(&req.headers);
 
         let (Ok(m), Ok(u), Ok(h)) = (
@@ -319,27 +319,27 @@ mod tests {
     fn live_animepahe_js_returns_browser_challenge_via_native_http2_without_webview_error() {
         let js_path = std::env::var("HOLO_TEST_JS").expect("set HOLO_TEST_JS");
         let native = Native::available().expect("native HTTP/2 client");
-        let jar = std::sync::Arc::new(holo_ext_wasm::jar::Jar::new(None));
-        let net: std::sync::Arc<dyn Net> = std::sync::Arc::new(holo_ext_wasm::jar::RoutedNet {
-            web: std::sync::Arc::new(holo_ext_wasm::net::Web::default()),
+        let jar = std::sync::Arc::new(holo_ext_js::jar::Jar::new(None));
+        let net: std::sync::Arc<dyn Net> = std::sync::Arc::new(holo_ext_js::jar::RoutedNet {
+            web: std::sync::Arc::new(holo_ext_js::net::Web::default()),
             native: Some(native),
             jar,
             prefer_native: true,
         });
-        let qjs = std::sync::Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
-        let setup = holo_ext_wasm::instance::Setup {
+        let qjs = std::sync::Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
+        let setup = holo_ext_js::instance::Setup {
             name: "animepahe".into(),
-            code: std::sync::Arc::new(holo_ext_wasm::instance::Code::map(std::path::Path::new(&js_path)).unwrap()),
-            limits: holo_ext_wasm::vm::Limits::default(),
+            code: std::sync::Arc::new(holo_ext_js::instance::Code::map(std::path::Path::new(&js_path)).unwrap()),
+            limits: holo_ext_js::vm::Limits::default(),
             net,
-            prefs: holo_ext_wasm::instance::Prefs::default(),
+            prefs: holo_ext_js::instance::Prefs::default(),
             thread_stack: 16 << 20,
             max_sleep: std::time::Duration::from_secs(5),
             js: Some(qjs.clone()),
-            js_limits: holo_ext_wasm::js::JsLimits::default(),
+            js_limits: holo_ext_js::js::JsLimits::default(),
             js_module: Some(qjs),
         };
-        let inst = holo_ext_wasm::instance::Instance::start(setup).unwrap();
+        let inst = holo_ext_js::instance::Instance::start(setup).unwrap();
         for attempt in 1..=2 {
             let res = inst.ask("popular en 1", std::time::Duration::from_secs(30));
             eprintln!("attempt {attempt}: {res:?}");

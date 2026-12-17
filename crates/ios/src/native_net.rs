@@ -1,7 +1,7 @@
 //! The phone's own network stack for an extension's request (`csrc/nativenet.m`, NSURLSession). Used by
-//! `holo_ext_wasm::jar::RoutedNet` for a site the person has passed a browser check for.
+//! `holo_ext_js::jar::RoutedNet` for a site the person has passed a browser check for.
 
-use holo_ext_wasm::net::{Net, Request, Response};
+use holo_ext_js::net::{Net, Request, Response};
 
 #[cfg(target_os = "ios")]
 mod ffi {
@@ -137,7 +137,7 @@ pub(crate) fn should_proxy_url(url: &str) -> bool {
     if !url.starts_with("https://") {
         return false;
     }
-    let Some(host) = holo_ext_wasm::jar::host_of(url) else {
+    let Some(host) = holo_ext_js::jar::host_of(url) else {
         return false;
     };
     !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
@@ -193,7 +193,7 @@ where
         match attempt(0) {
             Ok(v) => return Ok(v),
             Err(first_err) => {
-                if let Some(host) = holo_ext_wasm::jar::host_of(url) {
+                if let Some(host) = holo_ext_js::jar::host_of(url) {
                     distrust(&host);
                 }
                 let port = proxy_port();
@@ -243,7 +243,7 @@ pub struct Native {
 
 impl Net for Native {
     fn send(&self, req: &Request) -> Result<Response, String> {
-        let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
+        let host = holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
         // As the default client: identity encoding (the module undoes compression itself), no length/host/connection lines.
         let mut hdrs = String::new();
         let mut asked = false;
@@ -260,7 +260,7 @@ impl Net for Native {
         }
         let _ = asked;
         hdrs.push_str("Accept-Encoding\nidentity\n");
-        let sent_ms = holo_ext_wasm::net::now_ms();
+        let sent_ms = holo_ext_js::net::now_ms();
         #[cfg(target_os = "ios")]
         {
             let (status, headers, body) = send_with_mode(
@@ -276,7 +276,7 @@ impl Net for Native {
                         .map_err(|e| format!("couldn't reach {host}: {e}"))
                 },
             )?;
-            Ok(Response { status, reason: String::new(), headers, body, sent_ms, received_ms: holo_ext_wasm::net::now_ms() })
+            Ok(Response { status, reason: String::new(), headers, body, sent_ms, received_ms: holo_ext_js::net::now_ms() })
         }
         #[cfg(not(target_os = "ios"))]
         {
