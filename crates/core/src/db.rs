@@ -273,9 +273,8 @@ impl MangaDb {
             );",
         )?;
         // One-time cleanup on existing databases: clear fake `date_fetch` stamps on historical
-        // back-catalog episodes/chapters whose `date_upload` was already >30 days old when fetched
-        // (e.g. unwatched episodes filled in after DIY Sync or backup restore). Skip on empty DBs
-        // so `is_fresh()` stays true for first-run onboarding.
+        // back-catalog episodes/chapters (both manga and anime) that flooded Updates after DIY
+        // Sync, backup restore, or long-press add. Skip on empty DBs so `is_fresh()` stays true.
         let has_chapters: bool = self
             .conn
             .query_row("SELECT EXISTS(SELECT 1 FROM chapters)", [], |r| r.get::<_, i32>(0))
@@ -284,16 +283,46 @@ impl MangaDb {
         if has_chapters {
             let cleaned: Option<String> = self
                 .conn
-                .query_row("SELECT value FROM settings WHERE key = 'updates_backcatalog_cleaned_v1'", [], |r| r.get(0))
+                .query_row("SELECT value FROM settings WHERE key = 'updates_backcatalog_cleaned_v2'", [], |r| r.get(0))
                 .optional()?;
             if cleaned.is_none() {
+                // 1. Titles whose entire chapter catalog (>=5 chapters) shares one bulk `date_fetch`
+                //    timestamp (initial-fetch dump, including extensions with `date_upload = 0`).
+                let _ = self.conn.execute(
+                    "UPDATE chapters SET date_fetch = 0
+                     WHERE manga_id IN (
+                         SELECT manga_id FROM chapters
+                         GROUP BY manga_id
+                         HAVING COUNT(*) >= 5
+                            AND MIN(date_fetch) > 0
+                            AND MIN(date_fetch) = MAX(date_fetch)
+                            AND (MAX(date_upload) = 0 OR (MAX(date_fetch) - MIN(date_upload)) > ?1)
+                     )",
+                    params![BACK_CATALOG_AGE_MS],
+                );
+                // 2. Large single-timestamp bulk backfills (>=20 chapters with identical `date_fetch`)
+                //    where either no upload dates exist or >=10 chapters were already >30 days old.
+                let _ = self.conn.execute(
+                    "UPDATE chapters SET date_fetch = 0
+                     WHERE date_fetch > 0 AND (manga_id, date_fetch) IN (
+                         SELECT manga_id, date_fetch FROM chapters
+                         WHERE date_fetch > 0
+                         GROUP BY manga_id, date_fetch
+                         HAVING COUNT(*) >= 20
+                            AND (MAX(date_upload) = 0
+                                 OR SUM(CASE WHEN date_upload > 0 AND (date_fetch - date_upload) > ?1 THEN 1 ELSE 0 END) >= 10)
+                     )",
+                    params![BACK_CATALOG_AGE_MS],
+                );
+                // 3. Any remaining individual chapter/episode whose `date_upload` was already >30 days
+                //    older than `date_fetch` (e.g. a few unwatched episodes filled in after DIY Sync).
                 let _ = self.conn.execute(
                     "UPDATE chapters SET date_fetch = 0
                      WHERE date_fetch > 0 AND date_upload > 0 AND (date_fetch - date_upload) > ?1",
                     params![BACK_CATALOG_AGE_MS],
                 );
                 let _ = self.conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('updates_backcatalog_cleaned_v1', '1')",
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('updates_backcatalog_cleaned_v2', '1')",
                     [],
                 );
             }
@@ -2478,14 +2507,87 @@ mod tests {
                     params![anime.id, year_ago, now, now - 3_600_000],
                 )
                 .unwrap();
+            // Manga 1: bulk initial dump with date_upload = 0 (all 12 chapters share one date_fetch).
+            let undated = db
+                .upsert_manga(&MangaItem {
+                    source_id: 5,
+                    url: "/manga/undated".into(),
+                    title: "Undated Dump".into(),
+                    in_library: true,
+                    kind: 0,
+                    ..Default::default()
+                })
+                .unwrap();
+            for n in 1..=12 {
+                db.conn
+                    .execute(
+                        "INSERT INTO chapters (manga_id, url, name, chapter_number, date_upload, date_fetch, source_order)
+                         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+                        params![undated.id, format!("/u/{n}"), format!("Ch {n}"), n as f64, now, 12 - n],
+                    )
+                    .unwrap();
+            }
+            // Manga 2: partial backfill of 25 chapters (20 old + 5 recent) alongside 10 older read chapters.
+            let partial = db
+                .upsert_manga(&MangaItem {
+                    source_id: 5,
+                    url: "/manga/partial".into(),
+                    title: "Secret Class Dump".into(),
+                    in_library: true,
+                    kind: 0,
+                    ..Default::default()
+                })
+                .unwrap();
+            for n in 1..=25 {
+                let up = if n <= 20 { year_ago } else { now - 5 * 86_400_000 };
+                db.conn
+                    .execute(
+                        "INSERT INTO chapters (manga_id, url, name, chapter_number, date_upload, date_fetch, source_order)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![partial.id, format!("/sc/{n}"), format!("Ch {n}"), n as f64, up, now, 35 - n],
+                    )
+                    .unwrap();
+            }
+            for n in 26..=35 {
+                db.conn
+                    .execute(
+                        "INSERT INTO chapters (manga_id, url, name, chapter_number, date_upload, date_fetch, read, source_order)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 0, 1, ?6)",
+                        params![partial.id, format!("/sc/{n}"), format!("Ch {n}"), n as f64, now - 86_400_000, 35 - n],
+                    )
+                    .unwrap();
+            }
+            // Manga 3: genuine single new chapter alongside older chapters.
+            let fresh_manga = db
+                .upsert_manga(&MangaItem {
+                    source_id: 5,
+                    url: "/manga/genuine".into(),
+                    title: "Genuine Manga".into(),
+                    in_library: true,
+                    kind: 0,
+                    ..Default::default()
+                })
+                .unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO chapters (manga_id, url, name, chapter_number, date_upload, date_fetch, source_order)
+                     VALUES (?1, '/g/40', 'Ch 40', 40.0, ?2, 0, 1),
+                            (?1, '/g/41.5', 'Ch 41.5', 41.5, ?3, ?4, 0)",
+                    params![fresh_manga.id, year_ago, now - 3_600_000, now],
+                )
+                .unwrap();
             // Ensure migration hasn't run yet (DB had no chapters on first open).
             assert_eq!(db.list_updates(120, 1).unwrap().len(), 2);
+            assert!(db.list_updates(120, 0).unwrap().len() >= 38);
         }
-        // Re-opening cleans the years-old Episode 5 while keeping genuine Episode 13.
+        // Re-opening cleans polluted anime & manga bulk dumps while keeping genuine updates.
         let db2 = MangaDb::open(&path).unwrap();
-        let updates = db2.list_updates(120, 1).unwrap();
-        assert_eq!(updates.len(), 1, "polluted back-catalog row cleaned on reopen: {updates:?}");
-        assert_eq!(updates[0].chapter_name, "Episode 13");
+        let anime_updates = db2.list_updates(120, 1).unwrap();
+        assert_eq!(anime_updates.len(), 1, "polluted anime row cleaned on reopen: {anime_updates:?}");
+        assert_eq!(anime_updates[0].chapter_name, "Episode 13");
+        let manga_updates = db2.list_updates(120, 0).unwrap();
+        assert_eq!(manga_updates.len(), 1, "polluted manga dumps cleaned on reopen: {manga_updates:?}");
+        assert_eq!(manga_updates[0].chapter_name, "Ch 41.5");
         let _ = std::fs::remove_file(&path);
     }
 }

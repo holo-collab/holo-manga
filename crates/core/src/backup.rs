@@ -688,6 +688,15 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                     continue;
                 }
                 let ord = if has_positions { ch.source_order } else { i as i64 };
+                const BACK_CATALOG_AGE_MS: i64 = 30 * 86_400_000;
+                let clean_date_fetch = if ch.date_fetch > 0
+                    && ch.date_upload > 0
+                    && ch.date_fetch.saturating_sub(ch.date_upload) > BACK_CATALOG_AGE_MS
+                {
+                    0
+                } else {
+                    ch.date_fetch
+                };
                 upsert_chapter
                     .execute(params![
                         manga_id,
@@ -696,7 +705,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                         ch.scanlator,
                         ch.chapter_number,
                         ch.date_upload,
-                        ch.date_fetch,
+                        clean_date_fetch,
                         if ch.read { 1 } else { 0 },
                         ch.last_page_read,
                         ord,
