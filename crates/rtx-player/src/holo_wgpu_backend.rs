@@ -6,25 +6,19 @@
 //! with zero OpenGL/WGL context and zero CPU frame readback.
 
 use crate::anime4k_wgpu::Anime4kWgpu;
-use crate::engine::{
-    Ctl, Frame, In, Note, Options, OutputStage, Shared, TrackKind, init_rtx_only, screen_pace, wait_until,
-};
-use crate::ff::{BufferPool, FfCudaBridge, FfD3D11Blitter, FfEvent, FfLibrary, FfTrack};
-use crate::holo_backend::{
-    DecodedVideo, DemuxCmd, DemuxMeta, DemuxPipe, SubStore, ToldState, apply_look_opts, build_track_list, demux_main,
-    drain_to_pool, fnv1a_bytes, parse_opts,
-};
+use crate::engine::{Ctl, Frame, In, Note, Options, OutputStage, Shared, init_rtx_only};
+use crate::ff::{BufferPool, FfAttachment, FfCudaBridge, FfD3D11Blitter, FfEvent, FfHwFrame, FfLibrary};
+use crate::holo_session::{DecodedVideo, DemuxMeta, HoloSession, SubStore, fnv1a_bytes};
 use crate::hw_interop::{self, ImportedYuv, VkCudaStagingBuffer};
 use crate::libass_win::{LibassWin, composite_bitmap_cues};
 use crate::smooth_wgpu::SmoothWgpu;
 use crate::video_wgpu::{OutputRing, VideoWgpu};
 use crate::vk_d3d11::VkD3D11Importer;
-use crate::wasapi::AudioOutput;
 use holo_media::ass_render::AssCompositor;
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 fn compute_display_size(w: u32, h: u32, sar_num: u32, sar_den: u32, rot_deg: u16) -> (u32, u32) {
@@ -74,9 +68,264 @@ impl ScratchTarget {
     }
 }
 
+fn upload_hw_fallback_yuv(
+    video: &mut VideoWgpu,
+    hw_frame: FfHwFrame,
+    pts_ms: i64,
+    pool: &BufferPool,
+    have_yuv_uploaded: &mut bool,
+) -> bool {
+    match hw_frame.copy_to_yuv(pts_ms, pool) {
+        Ok(FfEvent::VideoYuv {
+            w,
+            h,
+            uv_w,
+            uv_h,
+            bpc,
+            color_space,
+            color_trc,
+            full_range,
+            semiplanar,
+            y_stride_px,
+            uv_stride_px,
+            y,
+            u,
+            v,
+            ..
+        }) => {
+            if semiplanar {
+                video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
+            } else {
+                video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
+            }
+            pool.put(y);
+            pool.put(u);
+            pool.put(v);
+            *have_yuv_uploaded = true;
+            true
+        }
+        Ok(_) => false,
+        Err(err) => {
+            log::warn!("{err}");
+            false
+        }
+    }
+}
+
+fn note_hdr_tonemap(
+    told: &mut bool,
+    color_trc: u8,
+    zero_copy: bool,
+    detail: impl std::fmt::Display,
+    note: &dyn Fn(Note),
+) {
+    if color_trc > 0 && !*told {
+        *told = true;
+        let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
+        let prefix = if zero_copy { "wgpu zero-copy" } else { "wgpu" };
+        note(Note::Said(format!("{prefix} HDR tone-mapping active ({trc_name}, {detail})")));
+    }
+}
+
+struct SubRenderer {
+    libass: Option<LibassWin>,
+    compositor: AssCompositor,
+    bitmap_buf: Vec<u8>,
+    libass_track_key: Option<(bool, i32, u64)>,
+    libass_chunks_fed: usize,
+    last_sub_key: (u32, u32, u64),
+    last_render: Instant,
+}
+
+impl SubRenderer {
+    fn new(scale_pct: u32) -> Self {
+        let mut libass = LibassWin::new();
+        if let Some(la) = libass.as_mut() {
+            la.set_scale_pct(scale_pct);
+        }
+        Self {
+            libass,
+            compositor: AssCompositor::new(),
+            bitmap_buf: Vec::new(),
+            libass_track_key: None,
+            libass_chunks_fed: 0,
+            last_sub_key: (0, 0, 0),
+            last_render: Instant::now() - Duration::from_secs(1),
+        }
+    }
+
+    fn is_libass_active(&self) -> bool {
+        self.libass.is_some()
+    }
+
+    fn set_scale_pct(&mut self, scale_pct: u32) {
+        if let Some(la) = self.libass.as_mut() {
+            la.set_scale_pct(scale_pct);
+        }
+    }
+
+    fn load_embedded_fonts(&mut self, attachments: Vec<FfAttachment>) {
+        if let Some(la) = self.libass.as_mut() {
+            la.reset_fonts();
+            for att in &attachments {
+                la.add_font(&att.name, &att.data);
+            }
+            if !attachments.is_empty() {
+                la.finish_fonts();
+            }
+        }
+        for att in attachments {
+            self.compositor.add_embedded_font(&att.name, att.data);
+        }
+    }
+
+    fn clear(&mut self, video: &mut VideoWgpu) -> bool {
+        if self.last_sub_key != (0, 0, 0) {
+            video.clear_subtitle();
+            self.last_sub_key = (0, 0, 0);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update(
+        &mut self,
+        video: &mut VideoWgpu,
+        subs_store: &Mutex<SubStore>,
+        sub_time_ms: i64,
+        video_size: (u32, u32),
+        output_size: (u32, u32),
+        has_ext_sub: bool,
+        subs_on: bool,
+        selected_sub_id: i32,
+        scale_pct: u32,
+        force: bool,
+    ) -> bool {
+        if !force && self.last_render.elapsed() < Duration::from_millis(16) {
+            return false;
+        }
+        self.last_render = Instant::now();
+        let store = subs_store.lock().unwrap();
+
+        if !has_ext_sub && subs_on && selected_sub_id > 0 && store.is_bitmap_track.contains(&selected_sub_id) {
+            // Blu-ray PGS / DVD VobSub / DVB bitmap subtitles.
+            let (rw, rh) = (video_size.0.clamp(320, 1920), video_size.1.clamp(180, 1080));
+            if let Some(cues) = store.bitmaps.get(&selected_sub_id)
+                && composite_bitmap_cues(cues, sub_time_ms, rw, rh, &mut self.bitmap_buf)
+            {
+                let key = (rw, rh, fnv1a_bytes(&self.bitmap_buf));
+                if key != self.last_sub_key {
+                    video.upload_subtitle(rw, rh, &self.bitmap_buf);
+                    self.last_sub_key = key;
+                    return true;
+                }
+                return false;
+            }
+            return self.clear(video);
+        }
+
+        if let Some(la) = self.libass.as_mut() {
+            // Real native libass 0.17.3 with Windows DirectWrite font fallback!
+            let active_key: Option<(bool, i32, u64)> = if has_ext_sub {
+                store.ext_raw.as_ref().map(|(g, _)| (true, 0, *g))
+            } else if subs_on && selected_sub_id > 0 {
+                Some((false, selected_sub_id, 0))
+            } else {
+                None
+            };
+
+            if active_key != self.libass_track_key {
+                self.libass_track_key = active_key;
+                self.libass_chunks_fed = 0;
+                match active_key {
+                    Some((true, _, _)) => {
+                        if let Some((_, ref txt)) = store.ext_raw {
+                            la.set_memory_script(txt);
+                        } else {
+                            la.clear_track();
+                        }
+                    }
+                    Some((false, sid, _)) => {
+                        let hdr = store.raw_headers.get(&sid).map(|v| v.as_slice()).unwrap_or(&[]);
+                        la.set_codec_private(hdr);
+                    }
+                    None => la.clear_track(),
+                }
+            }
+            if let Some((false, sid, _)) = active_key
+                && let Some(chunks) = store.raw_chunks.get(&sid)
+            {
+                if self.libass_chunks_fed > chunks.len() {
+                    la.flush_events();
+                    self.libass_chunks_fed = 0;
+                }
+                for &(pts, dur, is_ass, ref data) in &chunks[self.libass_chunks_fed..] {
+                    la.process_chunk(data, pts, dur, is_ass);
+                }
+                self.libass_chunks_fed = chunks.len();
+            }
+
+            if active_key.is_some() {
+                // Render subtitles crisp at full display/output resolution (up to 4K, not blurry 960x720!).
+                let (fw, fh) = (video_size.0.max(output_size.0.min(1920)), video_size.1.max(output_size.1.min(1080)));
+                let (fw, fh) = if video_size.0 > 0 && video_size.1 > 0 {
+                    let scale = (f64::from(fw) / f64::from(video_size.0))
+                        .min(f64::from(fh) / f64::from(video_size.1))
+                        .clamp(1.0, 2.0);
+                    (
+                        ((f64::from(video_size.0) * scale).round() as u32).clamp(320, 3840),
+                        ((f64::from(video_size.1) * scale).round() as u32).clamp(180, 2160),
+                    )
+                } else {
+                    (1280, 720)
+                };
+                return match la.render(sub_time_ms, fw, fh, video_size.0, video_size.1) {
+                    Some((sw, sh, rgba, changed)) if sw > 0 && sh > 0 => {
+                        if changed || self.last_sub_key == (0, 0, 0) {
+                            video.upload_subtitle(sw, sh, rgba);
+                            self.last_sub_key = (sw, sh, self.last_sub_key.2.wrapping_add(1).max(1));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => self.clear(video),
+                };
+            }
+            return self.clear(video);
+        }
+
+        // Fallback AssCompositor path (when built without libass static libs).
+        let doc_opt = if has_ext_sub {
+            store.ext.as_ref()
+        } else if subs_on && selected_sub_id > 0 {
+            store.docs.get(&selected_sub_id)
+        } else {
+            None
+        };
+        if let Some(doc) = doc_opt {
+            match self.compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, scale_pct) {
+                Some((sw, sh, rgba, changed)) if sw > 0 && sh > 0 => {
+                    if changed || self.last_sub_key == (0, 0, 0) {
+                        video.upload_subtitle(sw, sh, rgba);
+                        self.last_sub_key = (sw, sh, fnv1a_bytes(rgba));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => self.clear(video),
+            }
+        } else {
+            self.clear(video)
+        }
+    }
+}
+
 pub(crate) fn run(
     mut opts: Options,
-    tx: Sender<In>,
     rx: Receiver<In>,
     shared: Arc<Shared>,
     note: &dyn Fn(Note),
@@ -86,26 +335,14 @@ pub(crate) fn run(
     let queue = wgpu_host.queue;
     let ff_lib = FfLibrary::load(opts.holo_ffmpeg_lib.as_deref())?;
 
-    let mut parsed = parse_opts(&opts.set, &opts.lists, opts.frames);
     let rtx = init_rtx_only(opts.rtx.as_deref(), note);
     let mut stage = OutputStage::new(rtx, opts.frames);
-    let mut pace = screen_pace(&opts.set);
 
     let mut video = VideoWgpu::new(device.clone(), queue.clone());
     let mut ring = OutputRing::new();
-    let mut libass = LibassWin::new();
-    let libass_active = libass.is_some();
-    if let Some(la) = libass.as_mut() {
-        la.set_scale_pct(parsed.sub_scale_pct);
-    }
-    let mut compositor = AssCompositor::new();
-    let mut bitmap_sub_buf: Vec<u8> = Vec::new();
-    let mut libass_track_key: Option<(bool, i32, u64)> = None;
-    let mut libass_chunks_fed: usize = 0;
     let mut anime4k: Option<Anime4kWgpu> = None;
     let mut anime4k_failed = false;
     let mut smooth: Option<SmoothWgpu> = None;
-    let smooth_failed = false;
     let mut work_tex: Option<ScratchTarget> = None;
     let mut smooth_tex: Option<ScratchTarget> = None;
     let mut rtx_readback_buf: Vec<u8> = Vec::new();
@@ -121,285 +358,81 @@ pub(crate) fn run(
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut, unused_variables))]
     let mut cuda_vk_gen: u64 = 0;
     let mut hw_in_flight: VecDeque<ImportedYuv> = VecDeque::with_capacity(3);
-    let zero_copy_flag = Arc::new(AtomicBool::new(any_zc_supported));
     let mut zero_copy_active = false;
     let mut have_yuv_uploaded = false;
-    let pool = BufferPool::default();
+
+    let mut session = HoloSession::spawn_demux("holo-wgpu-demux", &ff_lib, &opts, any_zc_supported)?;
+    let mut sub_renderer = SubRenderer::new(session.parsed.sub_scale_pct);
 
     note(Note::Said(format!(
-        "holo-player wgpu engine started ({}, backend={:?}, zerocopy={any_zc_supported}, libass={libass_active})",
+        "holo-player wgpu engine started ({}, backend={:?}, zerocopy={any_zc_supported}, libass={})",
         ff_lib.version(),
-        wgpu_host.backend
+        wgpu_host.backend,
+        sub_renderer.is_libass_active()
     )));
-
-    let subs_store = SubStore::new();
-    let pipe = DemuxPipe::new();
-    let audio_out = AudioOutput::start(opts.start_ms, true);
-    let clock = audio_out.clock();
-
-    let (cmd_tx, cmd_rx) = channel::<DemuxCmd>();
-    let (meta_tx, meta_rx) = channel::<DemuxMeta>();
-
-    let d_lib = ff_lib.clone();
-    let d_url = opts.url.clone();
-    let d_hdr = parsed.headers_crlf.clone();
-    let d_ua = parsed.user_agent.clone();
-    let d_ref = parsed.referer.clone();
-    let d_audio_files = parsed.audio_files.clone();
-    let d_start = opts.start_ms;
-    let d_pipe = pipe.clone();
-    let d_clock = clock.clone();
-    let d_subs = subs_store.clone();
-    let d_zero_copy = zero_copy_flag.clone();
-    let d_pool = pool.clone();
-
-    let demux_thread = std::thread::Builder::new()
-        .name("holo-wgpu-demux".into())
-        .spawn(move || {
-            demux_main(
-                d_lib,
-                d_url,
-                d_hdr,
-                d_ua,
-                d_ref,
-                d_audio_files,
-                d_start,
-                d_pipe,
-                d_clock,
-                d_subs,
-                d_zero_copy,
-                d_pool,
-                cmd_rx,
-                meta_tx,
-            );
-        })
-        .map_err(|e| format!("demux thread: {e}"))?;
 
     let mut raw_video_size = (0u32, 0u32);
     let mut video_size = (0u32, 0u32);
     let mut sar_num = 1u32;
     let mut sar_den = 1u32;
     let mut rotation_deg = 0u16;
-    let mut dur_ms = 0i64;
-    let mut fps = 0.0f64;
-    let mut speed = 1.0f32;
-    let mut paused = false;
     let mut backgrounded = false;
     let mut has_first_frame = false;
     let mut want_seek_preview = false;
     let mut have_uploaded_frame = false;
     let mut frame_seq = 0u64;
     let mut drawn_frame_seq = u64::MAX;
-    let mut needs_redraw = false;
 
-    let mut internal_audio_tracks: Vec<FfTrack> = Vec::new();
-    let mut internal_sub_tracks: Vec<FfTrack> = Vec::new();
-    let mut selected_audio_id: i32 = 0;
-    let mut selected_sub_id: i32 = if parsed.subs_on { 1 } else { 0 };
-    let mut has_audio_stream = true;
-    let mut last_sub_key: (u32, u32, u64) = (0, 0, 0);
-    let mut has_ext_sub = false;
     let mut told_hwaccel_mode: Option<&'static str> = None;
     let mut told_hdr_tonemap = false;
-
-    let mut told = ToldState::default();
-    let mut told_at = Instant::now();
     let mut empty_since: Option<Instant> = None;
     let mut smooth_clock_ms: f64 = 0.0;
     let mut last_loop_wall = Instant::now();
-    let mut last_sub_render = Instant::now() - Duration::from_secs(1);
-    let mut pending_ctl: Option<Ctl> = None;
-    let _ = tx;
 
     let res = loop {
         // 1. Drain control commands in strict FIFO order.
-        let mut should_stop = false;
-        let mut handle_ctl = |c: Ctl| -> bool {
-            match c {
-                Ctl::Stop => return true,
-                Ctl::Pause(p) => {
-                    paused = p;
-                    clock.set_paused(p);
-                    if p {
-                        empty_since = None;
-                    }
+        let should_stop = session.drain_ctls(&rx, &mut opts, &mut stage, note, |sess, opts, stage, eff| {
+            if eff.paused_changed == Some(true) {
+                empty_since = None;
+            }
+            if eff.seeked {
+                if let Some(sm) = smooth.as_mut() {
+                    sm.reset();
                 }
-                Ctl::Seek(ms) => {
-                    let target = ms.max(0);
-                    let sgen = clock.clear(target);
-                    {
-                        let mut q = pipe.queue.lock().unwrap();
-                        pipe.video_gen.store(sgen, Ordering::Release);
-                        drain_to_pool(&mut q, &pool);
-                        q.eof = false;
-                    }
-                    pipe.cv.notify_all();
-                    if let Some(sm) = smooth.as_mut() {
-                        sm.reset();
-                    }
-                    if let Some(fg) = stage.frames.as_mut() {
-                        fg.have_prev = false;
-                    }
-                    want_seek_preview = true;
-                    empty_since = None;
-                    hw_in_flight.clear();
-                    clock.set_buffering(!paused);
-                    let _ = cmd_tx.send(DemuxCmd::Seek(target, sgen));
-                }
-                Ctl::Speed(s) => {
-                    speed = s.clamp(0.25, 4.0);
-                    clock.set_speed(speed);
-                }
-                Ctl::Volume(v) => clock.set_volume(v),
-                Ctl::Subtitle(wish) => {
-                    match wish {
-                        Some(path) => match std::fs::read_to_string(&path) {
-                            Ok(txt) => {
-                                subs_store.lock().unwrap().set_ext(Some(txt));
-                                has_ext_sub = true;
-                                parsed.subs_on = true;
-                            }
-                            Err(e) => note(Note::Said(format!("couldn't read subtitle {}: {e}", path.display()))),
-                        },
-                        None => {
-                            subs_store.lock().unwrap().set_ext(None);
-                            has_ext_sub = false;
-                            parsed.subs_on = false;
-                            selected_sub_id = 0;
-                        }
-                    }
-                    needs_redraw = true;
-                }
-                Ctl::Track(TrackKind::Sub, id) => {
-                    let sid = id.unwrap_or(0) as i32;
-                    selected_sub_id = sid;
-                    parsed.subs_on = sid > 0;
-                    if sid > 0 {
-                        subs_store.lock().unwrap().set_ext(None);
-                        has_ext_sub = false;
-                    }
-                    note(Note::Tracks(build_track_list(
-                        &internal_audio_tracks,
-                        &parsed.audio_files,
-                        &internal_sub_tracks,
-                        selected_audio_id,
-                        selected_sub_id,
-                    )));
-                    needs_redraw = true;
-                }
-                Ctl::Track(TrackKind::Audio, id) => {
-                    let pos = clock.clock_ms();
-                    let aid = id.map(|x| x as i32);
-                    selected_audio_id = aid.unwrap_or(0);
-                    has_audio_stream = aid.is_some();
-                    clock.set_has_audio(has_audio_stream);
-                    let sgen = clock.clear(pos);
-                    // Embedded audio switch seeks the container; drain video queue cleanly to avoid frame jumpback.
-                    if aid.is_some_and(|x| x <= internal_audio_tracks.len() as i32) {
-                        let mut q = pipe.queue.lock().unwrap();
-                        pipe.video_gen.store(sgen, Ordering::Release);
-                        drain_to_pool(&mut q, &pool);
-                        q.eof = false;
-                        drop(q);
-                        pipe.cv.notify_all();
-                        want_seek_preview = true;
-                        clock.set_buffering(!paused);
-                    }
-                    let _ = cmd_tx.send(DemuxCmd::SelectAudio(aid, pos, sgen));
-                    note(Note::Tracks(build_track_list(
-                        &internal_audio_tracks,
-                        &parsed.audio_files,
-                        &internal_sub_tracks,
-                        selected_audio_id,
-                        selected_sub_id,
-                    )));
-                }
-                Ctl::Size(w, h) => {
-                    let nw = (w.max(2), h.max(2));
-                    if opts.size != nw {
-                        stage.reset_adaptive(opts.frames);
-                    }
-                    opts.size = nw;
-                    stage.fit_rtx_stages(&mut opts, video_size, note);
-                    needs_redraw = true;
-                }
-                Ctl::Background(bg) => {
-                    backgrounded = bg;
-                    if bg {
-                        let _ = device.poll(wgpu::PollType::Wait {
-                            submission_index: None,
-                            timeout: None,
-                        });
-                    } else {
-                        needs_redraw = true;
-                    }
-                }
-                Ctl::GiveWay(w) => {
-                    if opts.give_way != w {
-                        opts.give_way = w;
-                        stage.told_lowered = None;
-                        stage.reset_adaptive(opts.frames);
-                        stage.fit_rtx_stages(&mut opts, video_size, note);
-                        needs_redraw = true;
-                    }
-                }
-                Ctl::Look(look) => {
-                    apply_look_opts(&look, &mut parsed.anime4k, &mut parsed.smooth);
-                    let has_rtx = stage.rtx.is_some();
-                    opts.vsr = look.vsr && has_rtx;
-                    opts.frames = if has_rtx { look.frames } else { 0 };
-                    opts.hdr = look.hdr.filter(|_| has_rtx);
-                    opts.app_scales = look.app_scales;
-                    if opts.frames > 0 {
-                        parsed.smooth = false;
-                    }
-                    stage.reset_look_adaptive(opts.frames);
-                    for (k, v) in &look.set {
-                        if k == "sub-scale"
-                            && let Ok(f) = v.parse::<f64>()
-                        {
-                            parsed.sub_scale_pct = (f * 100.0).round().clamp(25.0, 400.0) as u32;
-                            if let Some(la) = libass.as_mut() {
-                                la.set_scale_pct(parsed.sub_scale_pct);
-                            }
-                        } else if k == "sub-delay"
-                            && let Ok(s) = v.parse::<f64>()
-                        {
-                            parsed.sub_delay_ms = (s * 1000.0).round() as i64;
-                        } else if k == "display-fps-override"
-                            && let Ok(f) = v.parse::<f64>()
-                            && f > 1.0 && f <= 480.0
-                        {
-                            parsed.display_fps = Some(f);
-                        }
-                        match opts.set.iter_mut().find(|(n, _)| n == k) {
-                            Some(slot) => slot.1 = v.clone(),
-                            None => opts.set.push((k.clone(), v.clone())),
-                        }
-                    }
-                    pace = screen_pace(&opts.set);
-                    stage.fit_rtx_stages(&mut opts, video_size, note);
-                    needs_redraw = true;
+                want_seek_preview = true;
+                empty_since = None;
+                hw_in_flight.clear();
+                sess.clock.set_buffering(!sess.paused);
+            }
+            if eff.audio_seeked {
+                want_seek_preview = true;
+                sess.clock.set_buffering(!sess.paused);
+            }
+            if let Some(bg) = eff.background {
+                backgrounded = bg;
+                if bg {
+                    let _ = device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    });
+                } else {
+                    sess.needs_redraw = true;
                 }
             }
-            false
-        };
-        if let Some(c) = pending_ctl.take() {
-            should_stop = handle_ctl(c);
-        }
-        while !should_stop {
-            let Ok(msg) = rx.try_recv() else { break };
-            if let In::Ctl(c) = msg {
-                should_stop = handle_ctl(c);
+            if eff.sub_scale_changed {
+                sub_renderer.set_scale_pct(sess.parsed.sub_scale_pct);
             }
-        }
-        drop(handle_ctl);
+            if eff.refit {
+                stage.fit_rtx_stages(opts, video_size, note);
+            }
+            Ok::<(), String>(())
+        })?;
         if should_stop {
             break Ok(());
         }
 
         // 2. Drain demux metadata / tracks.
-        while let Ok(m) = meta_rx.try_recv() {
+        while let Ok(m) = session.meta_rx.try_recv() {
             match m {
                 DemuxMeta::Ready {
                     info,
@@ -409,23 +442,24 @@ pub(crate) fn run(
                     selected_audio,
                     selected_sub,
                 } => {
-                    dur_ms = info.dur_ms;
-                    fps = info.fps;
+                    session.dur_ms = info.dur_ms;
+                    session.fps = info.fps;
                     sar_num = info.sar_num.max(1);
                     sar_den = info.sar_den.max(1);
                     rotation_deg = info.rotation_deg % 360;
                     video.set_rotation_deg(rotation_deg);
+                    let zc_enabled = session.zero_copy_flag.load(Ordering::Acquire);
                     let hw_mode = if info.video_is_av1 {
                         "rav1d-av1"
-                    } else if info.hwaccel && cfg!(windows) && zero_copy_flag.load(Ordering::Acquire) {
+                    } else if info.hwaccel && cfg!(windows) && zc_enabled {
                         "d3d11va-vk-zerocopy"
                     } else if info.hwaccel && cfg!(windows) {
                         "d3d11va-copy"
-                    } else if info.hwaccel && cfg!(any(target_os = "macos", target_os = "ios")) && zero_copy_flag.load(Ordering::Acquire) {
+                    } else if info.hwaccel && cfg!(any(target_os = "macos", target_os = "ios")) && zc_enabled {
                         "videotoolbox-metal-zerocopy"
                     } else if info.hwaccel && cfg!(any(target_os = "macos", target_os = "ios")) {
                         "videotoolbox-yuv"
-                    } else if info.hwaccel && cfg!(target_os = "linux") && zero_copy_flag.load(Ordering::Acquire) {
+                    } else if info.hwaccel && cfg!(target_os = "linux") && zc_enabled {
                         "vaapi/nvdec-auto"
                     } else if info.hwaccel && cfg!(target_os = "android") {
                         "mediacodec-vk"
@@ -444,61 +478,36 @@ pub(crate) fn run(
                         video_size = compute_display_size(info.w, info.h, sar_num, sar_den, rotation_deg);
                         stage.fit_rtx_stages(&mut opts, video_size, note);
                     }
-                    if let Some(la) = libass.as_mut() {
-                        la.reset_fonts();
-                        for att in &attachments {
-                            la.add_font(&att.name, &att.data);
-                        }
-                        if !attachments.is_empty() {
-                            la.finish_fonts();
-                        }
-                    }
-                    for att in attachments {
-                        compositor.add_embedded_font(&att.name, att.data);
-                    }
-                    internal_audio_tracks = audio;
-                    internal_sub_tracks = subs;
-                    selected_audio_id = selected_audio;
-                    selected_sub_id = if has_ext_sub {
+                    sub_renderer.load_embedded_fonts(attachments);
+                    session.internal_audio_tracks = audio;
+                    session.internal_sub_tracks = subs;
+                    session.selected_audio_id = selected_audio;
+                    session.selected_sub_id = if session.has_ext_sub {
                         0
-                    } else if parsed.subs_on {
+                    } else if session.parsed.subs_on {
                         selected_sub
                     } else {
                         0
                     };
-                    has_audio_stream = selected_audio_id > 0;
-                    clock.set_has_audio(has_audio_stream);
-                    note(Note::Tracks(build_track_list(
-                        &internal_audio_tracks,
-                        &parsed.audio_files,
-                        &internal_sub_tracks,
-                        selected_audio_id,
-                        selected_sub_id,
-                    )));
+                    session.has_audio_stream = session.selected_audio_id > 0;
+                    session.clock.set_has_audio(session.has_audio_stream);
+                    session.emit_tracks(note);
                 }
                 DemuxMeta::AudioChanged(aid) => {
-                    selected_audio_id = aid;
-                    has_audio_stream = aid > 0;
-                    clock.set_has_audio(has_audio_stream);
+                    session.selected_audio_id = aid;
+                    session.has_audio_stream = aid > 0;
+                    session.clock.set_has_audio(session.has_audio_stream);
                 }
             }
         }
 
         // 3. Check demuxer errors or queue status.
-        let (demux_eof, demux_err, next_pts_ms, q_empty) = {
-            let q = pipe.queue.lock().unwrap();
-            (
-                q.eof,
-                q.error.clone(),
-                q.frames.front().map(DecodedVideo::pts_ms),
-                q.frames.is_empty(),
-            )
-        };
+        let (demux_eof, demux_err, next_pts_ms, q_empty) = session.queue_status();
         if let Some(err) = demux_err {
             break Err(err);
         }
 
-        let buffering = if paused && has_first_frame && !want_seek_preview {
+        let buffering = if session.paused && has_first_frame && !want_seek_preview {
             empty_since = None;
             false
         } else if !has_first_frame {
@@ -511,28 +520,28 @@ pub(crate) fn run(
             empty_since = None;
             false
         };
-        clock.set_buffering(buffering);
+        session.clock.set_buffering(buffering);
 
         // 4. Consume next video frame whose PTS has arrived (with seek-while-paused preview & late-frame catch-up).
         // Never submit GPU work while mobile app is in the background (iOS Metal kills background submissions).
-        let now_ms = clock.clock_ms();
+        let now_ms = session.clock.clock_ms();
         let should_pop = if backgrounded {
             false
         } else {
             match next_pts_ms {
-                Some(pts) => !has_first_frame || want_seek_preview || (!paused && pts <= now_ms + 4),
+                Some(pts) => !has_first_frame || want_seek_preview || (!session.paused && pts <= now_ms + 4),
                 None => false,
             }
         };
         let popped = if should_pop {
-            let mut q = pipe.queue.lock().unwrap();
+            let mut q = session.pipe.queue.lock().unwrap();
             let mut chosen = q.frames.pop_front();
             // Late-frame dropping: when playing and >45ms behind clock, skip intermediate stale frames.
-            if !paused && has_first_frame && !want_seek_preview {
+            if !session.paused && has_first_frame && !want_seek_preview {
                 while let Some(next_f) = q.frames.front() {
                     if next_f.pts_ms() <= now_ms - 45 {
                         if let Some(old) = chosen.take() {
-                            old.recycle(&pool);
+                            old.recycle(&session.pool);
                         }
                         chosen = q.frames.pop_front();
                     } else {
@@ -541,7 +550,7 @@ pub(crate) fn run(
                 }
             }
             drop(q);
-            pipe.cv.notify_all();
+            session.pipe.cv.notify_all();
             chosen
         } else {
             None
@@ -597,13 +606,7 @@ pub(crate) fn run(
                             };
                             match copy_res {
                                 Ok((y_pitch, uv_offset, uv_pitch)) => {
-                                    if color_trc > 0 && !told_hdr_tonemap {
-                                        told_hdr_tonemap = true;
-                                        let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
-                                        note(Note::Said(format!(
-                                            "wgpu zero-copy HDR tone-mapping active ({trc_name}, {bpc}-bit, semiplanar=true)"
-                                        )));
-                                    }
+                                    note_hdr_tonemap(&mut told_hdr_tonemap, color_trc, true, format_args!("{bpc}-bit, semiplanar=true"), note);
                                     if told_hwaccel_mode != Some("nvdec-vk-zerocopy") {
                                         told_hwaccel_mode = Some("nvdec-vk-zerocopy");
                                         note(Note::Said("wgpu zero-copy active: nvdec-vk-zerocopy".into()));
@@ -644,45 +647,11 @@ pub(crate) fn run(
                         if cuda_ok {
                             true
                         } else {
-                            zero_copy_flag.store(false, Ordering::Release);
+                            session.zero_copy_flag.store(false, Ordering::Release);
                             drop(cuda_bridge.take());
                             drop(cuda_vk_buf.take());
                             zero_copy_active = false;
-                            match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
-                                Ok(FfEvent::VideoYuv {
-                                    w,
-                                    h,
-                                    uv_w,
-                                    uv_h,
-                                    bpc,
-                                    color_space,
-                                    color_trc,
-                                    full_range,
-                                    semiplanar,
-                                    y_stride_px,
-                                    uv_stride_px,
-                                    y,
-                                    u,
-                                    v,
-                                    ..
-                                }) => {
-                                    if semiplanar {
-                                        video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
-                                    } else {
-                                        video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
-                                    }
-                                    pool.put(y);
-                                    pool.put(u);
-                                    pool.put(v);
-                                    have_yuv_uploaded = true;
-                                    true
-                                }
-                                Ok(_) => false,
-                                Err(err) => {
-                                    log::warn!("{err}");
-                                    false
-                                }
-                            }
+                            upload_hw_fallback_yuv(&mut video, hw_frame, frame_pts_ms, &session.pool, &mut have_yuv_uploaded)
                         }
                     }
                     DecodedVideo::DmaBuf {
@@ -706,14 +675,7 @@ pub(crate) fn run(
                         };
                         match import_res {
                             Ok(imported) => {
-                                if color_trc > 0 && !told_hdr_tonemap {
-                                    told_hdr_tonemap = true;
-                                    let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
-                                    note(Note::Said(format!(
-                                        "wgpu zero-copy HDR tone-mapping active ({trc_name}, {}-bit, semiplanar=true)",
-                                        imported.bpc
-                                    )));
-                                }
+                                note_hdr_tonemap(&mut told_hdr_tonemap, color_trc, true, format_args!("{}-bit, semiplanar=true", imported.bpc), note);
                                 let zc_label = if cfg!(any(target_os = "macos", target_os = "ios")) {
                                     "videotoolbox-metal-zerocopy"
                                 } else {
@@ -755,45 +717,11 @@ pub(crate) fn run(
                             }
                             Err((hw_frame, e)) => {
                                 log::warn!("zero-copy surface import failed ({e}), falling back to hw-yuv copy");
-                                zero_copy_flag.store(false, Ordering::Release);
+                                session.zero_copy_flag.store(false, Ordering::Release);
                                 hw_in_flight.clear();
                                 zero_copy_active = false;
                                 note(Note::Said(format!("zero-copy unavailable ({e}), switched to hw-yuv copy")));
-                                match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
-                                    Ok(FfEvent::VideoYuv {
-                                        w,
-                                        h,
-                                        uv_w,
-                                        uv_h,
-                                        bpc,
-                                        color_space,
-                                        color_trc,
-                                        full_range,
-                                        semiplanar,
-                                        y_stride_px,
-                                        uv_stride_px,
-                                        y,
-                                        u,
-                                        v,
-                                        ..
-                                    }) => {
-                                        if semiplanar {
-                                            video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
-                                        } else {
-                                            video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
-                                        }
-                                        pool.put(y);
-                                        pool.put(u);
-                                        pool.put(v);
-                                        have_yuv_uploaded = true;
-                                        true
-                                    }
-                                    Ok(_) => false,
-                                    Err(err) => {
-                                        log::warn!("{err}");
-                                        false
-                                    }
-                                }
+                                upload_hw_fallback_yuv(&mut video, hw_frame, frame_pts_ms, &session.pool, &mut have_yuv_uploaded)
                             }
                         }
                     }
@@ -818,13 +746,7 @@ pub(crate) fn run(
                                             let hdr_10bit = color_trc > 0;
                                             match imp.import(&device, handle, hgen, bw.max(w), bh.max(h), hdr_10bit) {
                                                 Ok(imported_tex) => {
-                                                    if color_trc > 0 && !told_hdr_tonemap {
-                                                        told_hdr_tonemap = true;
-                                                        let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
-                                                        note(Note::Said(format!(
-                                                            "wgpu zero-copy HDR tone-mapping active ({trc_name}, 10-bit R10G10B10A2)"
-                                                        )));
-                                                    }
+                                                    note_hdr_tonemap(&mut told_hdr_tonemap, color_trc, true, "10-bit R10G10B10A2", note);
                                                     let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", dw, dh);
                                                     let iv = imported_tex.create_view(&wgpu::TextureViewDescriptor::default());
                                                     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -857,7 +779,7 @@ pub(crate) fn run(
                         if zc_ok {
                             true
                         } else {
-                            zero_copy_flag.store(false, Ordering::Release);
+                            session.zero_copy_flag.store(false, Ordering::Release);
                             hw_in_flight.clear();
                             drop(cuda_bridge.take());
                             drop(cuda_vk_buf.take());
@@ -870,41 +792,7 @@ pub(crate) fn run(
                                 told_hwaccel_mode = Some("d3d11va-copy");
                                 note(Note::Said("switched from d3d11va-vk-zerocopy to d3d11va-copy".into()));
                             }
-                            match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
-                                Ok(FfEvent::VideoYuv {
-                                    w,
-                                    h,
-                                    uv_w,
-                                    uv_h,
-                                    bpc,
-                                    color_space,
-                                    color_trc,
-                                    full_range,
-                                    semiplanar,
-                                    y_stride_px,
-                                    uv_stride_px,
-                                    y,
-                                    u,
-                                    v,
-                                    ..
-                                }) => {
-                                    if semiplanar {
-                                        video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
-                                    } else {
-                                        video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
-                                    }
-                                    pool.put(y);
-                                    pool.put(u);
-                                    pool.put(v);
-                                    have_yuv_uploaded = true;
-                                    true
-                                }
-                                Ok(_) => false,
-                                Err(e) => {
-                                    log::warn!("{e}");
-                                    false
-                                }
-                            }
+                            upload_hw_fallback_yuv(&mut video, hw_frame, frame_pts_ms, &session.pool, &mut have_yuv_uploaded)
                         }
                     }
                     DecodedVideo::Yuv {
@@ -929,34 +817,21 @@ pub(crate) fn run(
                             told_hwaccel_mode = Some("sw-yuv");
                             note(Note::Said("wgpu video path active: sw-yuv (decoder output software frames)".into()));
                         }
-                        if color_trc > 0 && !told_hdr_tonemap {
-                            told_hdr_tonemap = true;
-                            let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
-                            note(Note::Said(format!(
-                                "wgpu HDR tone-mapping active ({trc_name}, {bpc}-bit, semiplanar={semiplanar})"
-                            )));
-                        }
+                        note_hdr_tonemap(&mut told_hdr_tonemap, color_trc, false, format_args!("{bpc}-bit, semiplanar={semiplanar}"), note);
                         if semiplanar {
                             video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
                         } else {
                             video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
                         }
-                        pool.put(y);
-                        pool.put(u);
-                        pool.put(v);
+                        session.pool.put(y);
+                        session.pool.put(u);
+                        session.pool.put(v);
                         have_yuv_uploaded = true;
                         true
                     }
                     DecodedVideo::Av1 { color_trc, frame: av1, .. } => {
                         zero_copy_active = false;
-                        if color_trc > 0 && !told_hdr_tonemap {
-                            told_hdr_tonemap = true;
-                            let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
-                            note(Note::Said(format!(
-                                "wgpu HDR tone-mapping active ({trc_name}, {}-bit, rav1d-av1)",
-                                av1.bpc()
-                            )));
-                        }
+                        note_hdr_tonemap(&mut told_hdr_tonemap, color_trc, false, format_args!("{}-bit, rav1d-av1", av1.bpc()), note);
                         video.upload_av1(&av1, color_trc);
                         have_yuv_uploaded = true;
                         true
@@ -966,15 +841,15 @@ pub(crate) fn run(
                     if !has_first_frame || want_seek_preview {
                         has_first_frame = true;
                         want_seek_preview = false;
-                        clock.set_buffering(false);
-                        clock.snap_ms(frame_pts_ms);
+                        session.clock.set_buffering(false);
+                        session.clock.snap_ms(frame_pts_ms);
                     }
                     have_uploaded_frame = true;
                     fresh_frame = true;
                     frame_seq = frame_seq.wrapping_add(1);
                 }
             } else {
-                frame.recycle(&pool);
+                frame.recycle(&session.pool);
             }
         }
 
@@ -982,191 +857,37 @@ pub(crate) fn run(
         let now_loop = Instant::now();
         let dt_ms = now_loop.duration_since(last_loop_wall).as_secs_f64() * 1000.0;
         last_loop_wall = now_loop;
-        if !paused && !buffering {
+        if !session.paused && !buffering {
             smooth_clock_ms += dt_ms.min(100.0);
         }
         let wall_ms = smooth_clock_ms;
 
-        let use_smooth = parsed.smooth && !smooth_failed && stage.frames.is_none();
-        let smooth_tick = !paused && use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
+        let use_smooth = session.parsed.smooth && stage.frames.is_none();
+        let smooth_tick = !session.paused && use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
 
-        let sub_time_ms = clock.clock_ms() - parsed.sub_delay_ms;
-        let eval_subs = have_uploaded_frame
+        let sub_time_ms = session.clock.clock_ms() - session.parsed.sub_delay_ms;
+        let sub_changed = have_uploaded_frame
             && !want_seek_preview
-            && (fresh_frame || needs_redraw || smooth_tick || last_sub_render.elapsed() >= Duration::from_millis(16));
-        let sub_changed = if !eval_subs {
-            false
-        } else {
-            last_sub_render = Instant::now();
-            let store = subs_store.lock().unwrap();
-            if !have_uploaded_frame {
-                false
-            } else if !has_ext_sub && parsed.subs_on && selected_sub_id > 0 && store.is_bitmap_track.contains(&selected_sub_id) {
-                // Blu-ray PGS / DVD VobSub / DVB bitmap subtitles.
-                let (rw, rh) = (video_size.0.clamp(320, 1920), video_size.1.clamp(180, 1080));
-                if let Some(cues) = store.bitmaps.get(&selected_sub_id)
-                    && composite_bitmap_cues(cues, sub_time_ms, rw, rh, &mut bitmap_sub_buf)
-                {
-                    let key = (rw, rh, fnv1a_bytes(&bitmap_sub_buf));
-                    if key != last_sub_key {
-                        video.upload_subtitle(rw, rh, &bitmap_sub_buf);
-                        last_sub_key = key;
-                        true
-                    } else {
-                        false
-                    }
-                } else if last_sub_key != (0, 0, 0) {
-                    video.clear_subtitle();
-                    last_sub_key = (0, 0, 0);
-                    true
-                } else {
-                    false
-                }
-            } else if let Some(la) = libass.as_mut() {
-                // Real native libass 0.17.3 with Windows DirectWrite font fallback!
-                let active_key: Option<(bool, i32, u64)> = if has_ext_sub {
-                    store.ext_raw.as_ref().map(|(g, _)| (true, 0, *g))
-                } else if parsed.subs_on && selected_sub_id > 0 {
-                    Some((false, selected_sub_id, 0))
-                } else {
-                    None
-                };
-
-                if active_key != libass_track_key {
-                    libass_track_key = active_key;
-                    libass_chunks_fed = 0;
-                    match active_key {
-                        Some((true, _, _)) => {
-                            if let Some((_, ref txt)) = store.ext_raw {
-                                la.set_memory_script(txt);
-                            } else {
-                                la.clear_track();
-                            }
-                        }
-                        Some((false, sid, _)) => {
-                            let hdr = store.raw_headers.get(&sid).map(|v| v.as_slice()).unwrap_or(&[]);
-                            la.set_codec_private(hdr);
-                        }
-                        None => la.clear_track(),
-                    }
-                }
-                if let Some((false, sid, _)) = active_key
-                    && let Some(chunks) = store.raw_chunks.get(&sid)
-                {
-                    if libass_chunks_fed > chunks.len() {
-                        la.flush_events();
-                        libass_chunks_fed = 0;
-                    }
-                    for &(pts, dur, is_ass, ref data) in &chunks[libass_chunks_fed..] {
-                        la.process_chunk(data, pts, dur, is_ass);
-                    }
-                    libass_chunks_fed = chunks.len();
-                }
-
-                if active_key.is_some() {
-                    // Render subtitles crisp at full display/output resolution (up to 4K, not blurry 960x720!).
-                    let (fw, fh) = (video_size.0.max(opts.size.0.min(1920)), video_size.1.max(opts.size.1.min(1080)));
-                    let (fw, fh) = if video_size.0 > 0 && video_size.1 > 0 {
-                        let scale = (f64::from(fw) / f64::from(video_size.0))
-                            .min(f64::from(fh) / f64::from(video_size.1))
-                            .clamp(1.0, 2.0);
-                        (
-                            ((f64::from(video_size.0) * scale).round() as u32).clamp(320, 3840),
-                            ((f64::from(video_size.1) * scale).round() as u32).clamp(180, 2160),
-                        )
-                    } else {
-                        (1280, 720)
-                    };
-                    match la.render(sub_time_ms, fw, fh, video_size.0, video_size.1) {
-                        Some((sw, sh, rgba, changed)) => {
-                            if sw == 0 || sh == 0 {
-                                if last_sub_key != (0, 0, 0) {
-                                    video.clear_subtitle();
-                                    last_sub_key = (0, 0, 0);
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else if changed || last_sub_key == (0, 0, 0) {
-                                video.upload_subtitle(sw, sh, rgba);
-                                last_sub_key = (sw, sh, last_sub_key.2.wrapping_add(1).max(1));
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        None => {
-                            if last_sub_key != (0, 0, 0) {
-                                video.clear_subtitle();
-                                last_sub_key = (0, 0, 0);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    }
-                } else if last_sub_key != (0, 0, 0) {
-                    video.clear_subtitle();
-                    last_sub_key = (0, 0, 0);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                // Fallback AssCompositor path (when built without libass static libs).
-                let doc_opt = if has_ext_sub {
-                    store.ext.as_ref()
-                } else if parsed.subs_on && selected_sub_id > 0 {
-                    store.docs.get(&selected_sub_id)
-                } else {
-                    None
-                };
-                if let Some(doc) = doc_opt {
-                    match compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, parsed.sub_scale_pct) {
-                        Some((sw, sh, rgba, changed)) => {
-                            if sw == 0 || sh == 0 {
-                                if last_sub_key != (0, 0, 0) {
-                                    video.clear_subtitle();
-                                    last_sub_key = (0, 0, 0);
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else if changed || last_sub_key == (0, 0, 0) {
-                                video.upload_subtitle(sw, sh, rgba);
-                                last_sub_key = (sw, sh, fnv1a_bytes(rgba));
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        None => {
-                            if last_sub_key != (0, 0, 0) {
-                                video.clear_subtitle();
-                                last_sub_key = (0, 0, 0);
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    }
-                } else if last_sub_key != (0, 0, 0) {
-                    video.clear_subtitle();
-                    last_sub_key = (0, 0, 0);
-                    true
-                } else {
-                    false
-                }
-            }
-        };
+            && sub_renderer.update(
+                &mut video,
+                &session.subs_store,
+                sub_time_ms,
+                video_size,
+                opts.size,
+                session.has_ext_sub,
+                session.parsed.subs_on,
+                session.selected_sub_id,
+                session.parsed.sub_scale_pct,
+                fresh_frame || session.needs_redraw || smooth_tick,
+            );
 
         let mut did_pace_sleep = false;
-        if !backgrounded && have_uploaded_frame && (fresh_frame || needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
+        if !backgrounded && have_uploaded_frame && (fresh_frame || session.needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
             let begin = Instant::now();
             stage.check_chain(note);
             let (vw, vh) = video_size;
             // Allow Anime4K even when RTX libs are loaded (e.g. RTX FrameGen/HDR or live switch from VSR -> Anime4K).
-            let use_anime4k = parsed.anime4k && !anime4k_failed && !opts.app_scales && !opts.vsr;
+            let use_anime4k = session.parsed.anime4k && !anime4k_failed && !opts.app_scales && !opts.vsr;
 
             if use_anime4k && anime4k.is_none() {
                 match Anime4kWgpu::new(device.clone(), queue.clone()) {
@@ -1179,8 +900,9 @@ pub(crate) fn run(
             }
             if use_smooth && smooth.is_none() {
                 let mut sm = SmoothWgpu::new(device.clone(), queue.clone());
-                let eff_fps = (fps * f64::from(speed)).max(1.0);
-                let rate = parsed
+                let eff_fps = (session.fps * f64::from(session.speed)).max(1.0);
+                let rate = session
+                    .parsed
                     .display_fps
                     .map_or(2u32, |disp| (disp / eff_fps).round().clamp(2.0, 5.0) as u32);
                 sm.set_fps(eff_fps);
@@ -1189,7 +911,11 @@ pub(crate) fn run(
             }
 
             // Ensure base RGBA working texture exists when Smooth, Anime4K, or D3D11 zero-copy needs it.
-            if (use_anime4k || use_smooth) && !zero_copy_active && have_yuv_uploaded && (fresh_frame || !use_smooth || work_tex.as_ref().is_none_or(|t| (t.w, t.h) != (vw, vh))) {
+            if (use_anime4k || use_smooth)
+                && !zero_copy_active
+                && have_yuv_uploaded
+                && (fresh_frame || !use_smooth || work_tex.as_ref().is_none_or(|t| (t.w, t.h) != (vw, vh)))
+            {
                 let wk = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", vw, vh);
                 let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("wgpu-base-yuv") });
                 video.draw_yuv(&mut enc, &wk.view);
@@ -1197,8 +923,9 @@ pub(crate) fn run(
             }
 
             if use_smooth && let Some(sm) = smooth.as_mut() {
-                let eff_fps = (fps * f64::from(speed)).max(1.0);
-                let rate = parsed
+                let eff_fps = (session.fps * f64::from(session.speed)).max(1.0);
+                let rate = session
+                    .parsed
                     .display_fps
                     .map_or(2u32, |disp| (disp / eff_fps).round().clamp(2.0, 5.0) as u32);
                 sm.set_fps(eff_fps);
@@ -1208,7 +935,7 @@ pub(crate) fn run(
                         log::warn!("smooth_wgpu push: {e}");
                     }
                 }
-                if !paused {
+                if !session.paused {
                     sm.advance(wall_ms);
                 }
             }
@@ -1282,9 +1009,9 @@ pub(crate) fn run(
                     fresh_frame,
                     &mut opts,
                     video_size,
-                    fps,
-                    f64::from(speed),
-                    paused,
+                    session.fps,
+                    f64::from(session.speed),
+                    session.paused,
                     note,
                 )?;
             } else {
@@ -1301,54 +1028,16 @@ pub(crate) fn run(
                 );
             }
 
-            if let Some(p) = pace {
-                let now = Instant::now();
-                let next = match stage.last_swap {
-                    Some(last) if now < last + p * 2 => last + p,
-                    _ => now,
-                };
-                let t = Instant::now();
-                wait_until(next);
-                stage.stats.borrow_mut().swap += t.elapsed();
-                stage.last_swap = Some(next);
-                did_pace_sleep = true;
-            }
-            {
-                let mut st = stage.stats.borrow_mut();
-                let took = begin.elapsed();
-                st.total += took;
-                st.worst = st.worst.max(took);
-            }
-            stage.report_stats(note);
+            did_pace_sleep = stage.pace_and_record(session.pace, begin, note);
             drawn_frame_seq = frame_seq;
-            needs_redraw = false;
+            session.needs_redraw = false;
         }
 
         // 6. State updates (4 Hz throttled for pos_ms).
-        let now_state = ToldState {
-            playing: !paused,
-            buffering,
-            pos_ms: if dur_ms > 0 { clock.clock_ms().clamp(0, dur_ms) } else { clock.clock_ms().max(0) },
-            dur_ms,
-            w: video_size.0,
-            h: video_size.1,
-        };
-        let moved_only = ToldState { pos_ms: told.pos_ms, ..now_state } == told;
-        if now_state != told && (!moved_only || told_at.elapsed() >= Duration::from_millis(250)) {
-            told = now_state;
-            told_at = Instant::now();
-            note(Note::State {
-                playing: now_state.playing,
-                buffering: now_state.buffering,
-                pos_ms: now_state.pos_ms,
-                dur_ms: now_state.dur_ms,
-                w: now_state.w,
-                h: now_state.h,
-            });
-        }
+        session.notify_state(buffering, video_size, note);
 
         // 7. End playback cleanly.
-        if demux_eof && q_empty && (!has_audio_stream || clock.queued_ms() <= 15) {
+        if session.is_eof_drained(demux_eof, q_empty) {
             note(Note::Ended);
             break Ok(());
         }
@@ -1359,15 +1048,15 @@ pub(crate) fn run(
                 if matches!(c, Ctl::Stop) {
                     break Ok(());
                 }
-                pending_ctl = Some(c);
+                session.pending_ctl = Some(c);
             }
         } else {
             let wait_ms = if backgrounded {
                 100
             } else if smooth_tick {
-                pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
-            } else if let Some(pts) = next_pts_ms && !paused && !buffering {
-                let delta = pts - clock.clock_ms();
+                session.pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
+            } else if let Some(pts) = next_pts_ms && !session.paused && !buffering {
+                let delta = pts - session.clock.clock_ms();
                 delta.clamp(2, 16) as u64
             } else {
                 16
@@ -1376,12 +1065,12 @@ pub(crate) fn run(
                 if matches!(c, Ctl::Stop) {
                     break Ok(());
                 }
-                pending_ctl = Some(c);
+                session.pending_ctl = Some(c);
             }
         }
     };
 
-    pipe.abort_all();
+    session.pipe.abort_all();
     // Release GPU/CUDA/VAAPI/D3D11 interop objects BEFORE joining `demux_thread`,
     // which destroys FFmpeg's HW device contexts (notably NVIDIA CUDA `CUcontext`).
     hw_in_flight.clear();
@@ -1391,22 +1080,8 @@ pub(crate) fn run(
         imp.clear();
     }
     drop(d3d11_blitter.take());
-    drop(demux_thread.join());
-    drain_to_pool(&mut pipe.queue.lock().unwrap(), &pool);
-    drop(audio_out);
-    if let Some(r) = stage.rtx.as_ref() {
-        for p in stage.frames.take().into_iter().flat_map(|f| [f.prev, f.cur, f.mid]) {
-            r.cuda.free(p);
-        }
-        if let Some(u) = stage.up.take() {
-            r.cuda.free(u.input);
-            r.cuda.free(u.output);
-        }
-        if let Some(h) = stage.hdr.take() {
-            r.cuda.free(h.input);
-            r.cuda.free(h.output);
-        }
-    }
+    session.finish_shutdown();
+    stage.release_rtx();
 
     res
 }

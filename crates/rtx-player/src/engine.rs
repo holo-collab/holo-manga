@@ -240,14 +240,14 @@ impl Engine {
                 let force_gl = backend_env.as_deref() == Some("gl");
                 if !force_mpv && crate::ff::available(opts.holo_ffmpeg_lib.as_deref()) {
                     if !force_gl && opts.wgpu.is_some() {
-                        if let Err(e) = crate::holo_wgpu_backend::run(opts, tx2, rx, shared2, &note) {
+                        if let Err(e) = crate::holo_wgpu_backend::run(opts, rx, shared2, &note) {
                             note(Note::Failed(e));
                         }
                         return;
                     }
                     #[cfg(windows)]
                     {
-                        if let Err(e) = crate::holo_backend::run(opts, tx2, rx, shared2, &note) {
+                        if let Err(e) = crate::holo_backend::run(opts, rx, shared2, &note) {
                             note(Note::Failed(e));
                         }
                         return;
@@ -675,13 +675,7 @@ pub(crate) fn init_rtx_only(libs: Option<&std::path::Path>, note: &dyn Fn(Note))
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub(crate) fn init_rtx_and_gl(host: &GlHost, libs: Option<&std::path::Path>, note: &dyn Fn(Note)) -> Result<(Box<VideoDisplay>, GlContext, glow::Context, Option<Rtx>), String> {
-    let rtx = libs.and_then(|libs| match Vfx::open(libs).and_then(|v| Ok(Rtx { cuda: Cuda::new()?, vfx: Arc::new(v) })) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            note(Note::Said(format!("{e}, so this plays without RTX")));
-            None
-        }
-    });
+    let rtx = init_rtx_only(libs, note);
     let (display, ctx) = open_gl(host, rtx.is_some())?;
     use glutin::prelude::GlDisplay as _;
     let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
@@ -836,13 +830,36 @@ fn make_frames(r: &Rtx, w: u32, h: u32) -> Result<FrameGen, String> {
 // ---- The thread ----
 
 #[derive(Default, Clone, Copy, PartialEq)]
-struct State {
-    playing: bool,
-    buffering: bool,
-    pos_ms: i64,
-    dur_ms: i64,
-    w: u32,
-    h: u32,
+pub(crate) struct PlaybackState {
+    pub(crate) playing: bool,
+    pub(crate) buffering: bool,
+    pub(crate) pos_ms: i64,
+    pub(crate) dur_ms: i64,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+}
+
+/// Emits `Note::State` immediately when anything other than `pos_ms` changes,
+/// or at most 4x/sec (every 250 ms) when only `pos_ms` moves.
+pub(crate) struct StateNotifier {
+    told: PlaybackState,
+    told_at: Instant,
+}
+
+impl StateNotifier {
+    pub(crate) fn new() -> Self {
+        Self { told: PlaybackState::default(), told_at: Instant::now() }
+    }
+
+    pub(crate) fn notify(&mut self, s: PlaybackState, note: &dyn Fn(Note)) {
+        let moved_only = PlaybackState { pos_ms: self.told.pos_ms, ..s } == self.told;
+        if s == self.told || (moved_only && self.told_at.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.told = s;
+        self.told_at = Instant::now();
+        note(Note::State { playing: s.playing, buffering: s.buffering, pos_ms: s.pos_ms, dur_ms: s.dur_ms, w: s.w, h: s.h });
+    }
 }
 
 /// Is the person waiting for the picture? From the pick until the first frame, after a seek
@@ -1029,13 +1046,27 @@ impl OutputStage {
         self.rtx.is_some() && (self.frames.is_some() || self.up.is_some() || self.hdr.is_some())
     }
 
+    fn rtx_input_ptr(&self) -> Option<DevPtr> {
+        match &self.frames {
+            Some(f) => Some(f.cur),
+            None => match (&self.up, &self.hdr) {
+                (Some(u), _) => Some(u.input),
+                (None, Some(th)) => Some(th.input),
+                (None, None) => None,
+            },
+        }
+    }
+
+    /// Runs RTX FrameGen (if active), VSR/HDR download & publish, and adaptive step-down
+    /// when the card misses its frame budget three frames in a row.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn process_rgba(
+    fn run_rtx_pipeline(
         &mut self,
-        rgba: &[u8],
+        now: DevPtr,
         w: u32,
         h: u32,
         shared: &Shared,
+        start: Instant,
         begin: Instant,
         fresh: bool,
         opts: &mut Options,
@@ -1044,28 +1075,8 @@ impl OutputStage {
         speed: f64,
         paused: bool,
         note: &dyn Fn(Note),
-    ) -> Result<bool, String> {
-        let Some(r) = &self.rtx else {
-            return Ok(false);
-        };
-        let now = match &self.frames {
-            Some(f) => f.cur,
-            None => match (&self.up, &self.hdr) {
-                (Some(u), _) => u.input,
-                (None, Some(th)) => th.input,
-                (None, None) => return Ok(false),
-            },
-        };
-        {
-            let mut st = self.stats.borrow_mut();
-            st.draws += 1;
-            st.fresh += u32::from(fresh);
-        }
-        let start = Instant::now();
-        let t_copy = Instant::now();
-        r.cuda.upload(now, rgba)?;
-        self.stats.borrow_mut().copy += t_copy.elapsed();
-
+        refit: impl FnOnce(&mut Self, &mut Options) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut late_plan = None;
         if let Some(f) = &self.frames {
             let period = if fps > 0.0 { 1.0 / (fps * speed.max(0.01)) } else { 0.0 };
@@ -1101,6 +1112,7 @@ impl OutputStage {
                 }
             }
             if fresh {
+                let r = self.rtx.as_ref().ok_or("no RTX")?;
                 r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
                 self.frames.as_mut().unwrap().have_prev = true;
             }
@@ -1112,7 +1124,7 @@ impl OutputStage {
             self.late_streak = 0;
             if plan.size != was.1 {
                 self.up_size = plan.size;
-                self.fit_rtx_stages(opts, video, note);
+                refit(self, opts)?;
             }
             note(Note::Said(format!(
                 "the card can't keep up: {} pictures for each video frame, enlarging {:?}",
@@ -1121,6 +1133,45 @@ impl OutputStage {
             let first = self.chain.map_or(was, |(c, _)| c);
             self.chain = Some((first, Instant::now()));
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn process_rgba(
+        &mut self,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        shared: &Shared,
+        begin: Instant,
+        fresh: bool,
+        opts: &mut Options,
+        video: (u32, u32),
+        fps: f64,
+        speed: f64,
+        paused: bool,
+        note: &dyn Fn(Note),
+    ) -> Result<bool, String> {
+        let Some(r) = &self.rtx else {
+            return Ok(false);
+        };
+        let Some(now) = self.rtx_input_ptr() else {
+            return Ok(false);
+        };
+        {
+            let mut st = self.stats.borrow_mut();
+            st.draws += 1;
+            st.fresh += u32::from(fresh);
+        }
+        let start = Instant::now();
+        let t_copy = Instant::now();
+        r.cuda.upload(now, rgba)?;
+        self.stats.borrow_mut().copy += t_copy.elapsed();
+
+        self.run_rtx_pipeline(now, w, h, shared, start, begin, fresh, opts, video, fps, speed, paused, note, |s, opts| {
+            s.fit_rtx_stages(opts, video, note);
+            Ok(())
+        })?;
         Ok(true)
     }
 
@@ -1146,58 +1197,10 @@ impl OutputStage {
                 target_changed = true;
             }
         }
-        let Some(r) = &self.rtx else { return Ok(target_changed) };
-        let want_frames = opts.frames >= 2 && r.vfx.can_generate_frames() && vw > 0;
-        if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
-            let f = self.frames.take().unwrap();
-            for p in [f.prev, f.cur, f.mid] {
-                r.cuda.free(p);
-            }
+        if self.rtx.is_none() {
+            return Ok(target_changed);
         }
-        if want_frames && self.frames.is_none() {
-            match make_frames(r, vw, vh) {
-                Ok(f) => self.frames = Some(f),
-                Err(e) => {
-                    note(Note::Said(format!(
-                        "NVIDIA's frame generation won't run on this card ({e}), so this plays without the extra frames"
-                    )));
-                    opts.frames = 0;
-                }
-            }
-        }
-        let want_up = match self.up_size {
-            UpSize::Screen => rtx_upscale_size(opts.vsr, (vw, vh), (aw, ah)),
-            UpSize::P1440 => rtx_upscale_size(opts.vsr, (vw, vh), area_of_height((aw, ah), 1440)),
-            UpSize::Video => None,
-        };
-        if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
-            if let Some(u) = self.up.take() {
-                r.cuda.free(u.input);
-                r.cuda.free(u.output);
-            }
-            if let Some(out) = want_up {
-                match make_upscaler(r, opts.quality, (vw, vh), out) {
-                    Ok(u) => self.up = Some(u),
-                    Err(e) => note(Note::Said(format!("RTX Video Super Resolution won't run ({e})"))),
-                }
-            }
-        }
-        let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((vw, vh));
-        let want_hdr = opts.hdr.filter(|_| vw > 0 && vh > 0);
-        if self.hdr.as_ref().is_some_and(|t| want_hdr.is_none() || (t.w, t.h) != out) {
-            let t = self.hdr.take().unwrap();
-            r.cuda.free(t.input);
-            r.cuda.free(t.output);
-        }
-        if let (Some(nits), None) = (want_hdr, &self.hdr) {
-            match make_hdr(r, nits, out.0, out.1) {
-                Ok(t) => self.hdr = Some(t),
-                Err(e) => {
-                    note(Note::Said(format!("RTX Video HDR won't run ({e}), so this plays without HDR")));
-                    opts.hdr = None;
-                }
-            }
-        }
+        self.fit_rtx_stages(opts, video, note);
         let now = (
             self.up.as_ref().map(|u| (u.w, u.h)),
             if self.frames.is_some() { self.live_frames } else { 0 },
@@ -1304,24 +1307,16 @@ impl OutputStage {
             st.draws += 1;
             st.fresh += u32::from(fresh);
         }
-        if self.rtx.is_none() {
+        let Some(r) = &self.rtx else {
             self.publish_fbo(gl, shared, t.fbo, t.w, t.h, note);
             return Ok(());
-        }
-        let r = self.rtx.as_ref().unwrap();
+        };
         let start = Instant::now();
         let shared_res = t.shared.ok_or("no RTX texture")?;
         let (w, h) = (t.w, t.h);
-        let now = match &self.frames {
-            Some(f) => f.cur,
-            None => match (&self.up, &self.hdr) {
-                (Some(u), _) => u.input,
-                (None, Some(th)) => th.input,
-                (None, None) => {
-                    self.publish_fbo(gl, shared, t.fbo, t.w, t.h, note);
-                    return Ok(());
-                }
-            },
+        let Some(now) = self.rtx_input_ptr() else {
+            self.publish_fbo(gl, shared, t.fbo, t.w, t.h, note);
+            return Ok(());
         };
         let t_copy = Instant::now();
         let mut res = [shared_res];
@@ -1331,62 +1326,10 @@ impl OutputStage {
         copied?;
         self.stats.borrow_mut().copy += t_copy.elapsed();
 
-        let mut late_plan = None;
-        if let Some(f) = &self.frames {
-            let period = if fps > 0.0 { 1.0 / (fps * speed.max(0.01)) } else { 0.0 };
-            let mut made = 0;
-            let mut waited = Duration::ZERO;
-            if fresh && f.have_prev && !paused && period > 0.0 {
-                let n = frames_for(self.live_frames, fps * speed, None);
-                let step = Duration::from_secs_f64(period / n as f64);
-                made = n;
-                for k in 1..n {
-                    let t_gen = Instant::now();
-                    f.effect.set_f32("Timestep", k as f32 / n as f32)?;
-                    f.effect.run()?;
-                    self.stats.borrow_mut().gen_t += t_gen.elapsed();
-                    self.publish_mem(shared, f.mid, w, h, note)?;
-                    let t_wait = Instant::now();
-                    if !wait_until(start + step * k) {
-                        self.stats.borrow_mut().late += 1;
-                    }
-                    waited += t_wait.elapsed();
-                }
-            }
-            self.publish_mem(shared, f.cur, w, h, note)?;
-            if made > 0 {
-                let work = (begin.elapsed().saturating_sub(waited)).as_secs_f64() * 1000.0;
-                let slot = period * 1000.0;
-                self.late_streak = if work > slot * 0.95 { self.late_streak + 1 } else { 0 };
-                if self.late_streak >= 3 {
-                    let sizes = Self::up_sizes(video, opts.size);
-                    if let Some(plan) = plan_when_late(opts.give_way, self.live_frames, self.up_size, sizes, work, slot) {
-                        late_plan = Some((plan, (self.live_frames, self.up_size)));
-                    }
-                }
-            }
-            if fresh {
-                r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
-                self.frames.as_mut().unwrap().have_prev = true;
-            }
-        } else {
-            self.publish_mem(shared, now, w, h, note)?;
-        }
-        if let Some((plan, was)) = late_plan {
-            self.live_frames = plan.pictures;
-            self.late_streak = 0;
-            if plan.size != was.1 {
-                self.up_size = plan.size;
-                self.fit(gl, opts, video, note)?;
-            }
-            note(Note::Said(format!(
-                "the card can't keep up: {} pictures for each video frame, enlarging {:?}",
-                plan.pictures, plan.size
-            )));
-            let first = self.chain.map_or(was, |(c, _)| c);
-            self.chain = Some((first, Instant::now()));
-        }
-        Ok(())
+        self.run_rtx_pipeline(now, w, h, shared, start, begin, fresh, opts, video, fps, speed, paused, note, |s, opts| {
+            s.fit(gl, opts, video, note)?;
+            Ok(())
+        })
     }
 
     fn publish_mem(&self, shared: &Shared, from: DevPtr, w: u32, h: u32, note: &dyn Fn(Note)) -> Result<(), String> {
@@ -1454,12 +1397,42 @@ impl OutputStage {
         note(Note::Frame);
     }
 
-    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-    pub(crate) fn release(&mut self, gl: &glow::Context) {
-        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
-        if let Some(t) = self.target.take() {
-            drop_target(gl, cuda, t);
+    pub(crate) fn pace_swap(&mut self, pace: Duration) {
+        let now = Instant::now();
+        let next = match self.last_swap {
+            Some(last) if now < last + pace * 2 => last + pace,
+            _ => now,
+        };
+        let t = Instant::now();
+        wait_until(next);
+        self.stats.borrow_mut().swap += t.elapsed();
+        self.last_swap = Some(next);
+    }
+
+    pub(crate) fn record_frame(&mut self, begin: Instant, note: &dyn Fn(Note)) {
+        {
+            let mut st = self.stats.borrow_mut();
+            let took = begin.elapsed();
+            st.total += took;
+            st.worst = st.worst.max(took);
         }
+        self.report_stats(note);
+    }
+
+    /// Waits for the screen refresh pace (if active), records frame time, and emits periodic stats.
+    /// Returns `true` if a pace sleep occurred.
+    pub(crate) fn pace_and_record(&mut self, pace: Option<Duration>, begin: Instant, note: &dyn Fn(Note)) -> bool {
+        let slept = if let Some(p) = pace {
+            self.pace_swap(p);
+            true
+        } else {
+            false
+        };
+        self.record_frame(begin, note);
+        slept
+    }
+
+    pub(crate) fn release_rtx(&mut self) {
         if let Some(r) = &self.rtx {
             if let Some(f) = self.frames.take() {
                 for p in [f.prev, f.cur, f.mid] {
@@ -1475,6 +1448,15 @@ impl OutputStage {
                 r.cuda.free(t.output);
             }
         }
+    }
+
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    pub(crate) fn release(&mut self, gl: &glow::Context) {
+        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
+        if let Some(t) = self.target.take() {
+            drop_target(gl, cuda, t);
+        }
+        self.release_rtx();
     }
 }
 
@@ -1508,9 +1490,8 @@ struct Player<'a> {
     /// mpv's `core-idle`: nothing is being shown or played yet (at the start, after a seek, or
     /// while it waits). True before the first property arrives.
     core_idle: bool,
-    state: State,
-    told: State,
-    told_at: Instant,
+    state: PlaybackState,
+    notifier: StateNotifier,
     ended: bool,
 }
 
@@ -1619,9 +1600,8 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         video_checked: false,
         cache_wait: false,
         core_idle: true,
-        state: State::default(),
-        told: State::default(),
-        told_at: Instant::now(),
+        state: PlaybackState::default(),
+        notifier: StateNotifier::new(),
         ended: false,
         pace: None,
         tracks: Vec::new(),
@@ -1845,14 +1825,7 @@ impl Player<'_> {
     /// Tells the app where playback is: at once when it starts, stops or changes size,
     /// the position at most four times a second.
     fn tell(&mut self) {
-        let s = self.state;
-        let moved_only = State { pos_ms: self.told.pos_ms, ..s } == self.told;
-        if s == self.told || (moved_only && self.told_at.elapsed() < Duration::from_millis(250)) {
-            return;
-        }
-        self.told = s;
-        self.told_at = Instant::now();
-        (self.note)(Note::State { playing: s.playing, buffering: s.buffering, pos_ms: s.pos_ms, dur_ms: s.dur_ms, w: s.w, h: s.h });
+        self.notifier.notify(self.state, self.note);
     }
 
     /// Makes the textures and effects match the video and the area.
@@ -1868,15 +1841,7 @@ impl Player<'_> {
     /// else would hold them back and the video would race.
     fn swap(&mut self) {
         if let Some(pace) = self.pace {
-            let now = Instant::now();
-            let next = match self.stage.last_swap {
-                Some(last) if now < last + pace * 2 => last + pace,
-                _ => now,
-            };
-            let t = Instant::now();
-            wait_until(next);
-            self.stage.stats.borrow_mut().swap += t.elapsed();
-            self.stage.last_swap = Some(next);
+            self.stage.pace_swap(pace);
         }
         self.mpv.swapped();
     }
@@ -1885,13 +1850,7 @@ impl Player<'_> {
     fn render(&mut self) -> Result<(), String> {
         let start = Instant::now();
         let r = self.render_inner();
-        {
-            let mut st = self.stage.stats.borrow_mut();
-            let took = start.elapsed();
-            st.total += took;
-            st.worst = st.worst.max(took);
-        }
-        self.stage.report_stats(self.note);
+        self.stage.record_frame(start, self.note);
         r
     }
 

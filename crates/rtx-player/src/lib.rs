@@ -6,6 +6,7 @@ pub mod cuda;
 pub mod engine;
 pub mod ff;
 pub mod holo_backend;
+pub mod holo_session;
 pub mod holo_wgpu_backend;
 pub mod libass_win;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
