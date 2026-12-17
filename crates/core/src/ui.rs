@@ -5186,10 +5186,10 @@ impl AppState {
             return (self.rail_tab_rect(0).y, self.rail_item_h());
         }
         if self.modern() {
-            // Inside the inset panel: below the app mark, rows 44 high with 4 between.
-            return (ui_parts::DESK_ROWS_TOP_DP * self.density, 48.0 * self.density);
+            // Inside the inset glass panel (top at 10 dp): rows 44 high with 4 between.
+            return (20.0 * self.density, 48.0 * self.density);
         }
-        (72.0 * self.density, 48.0 * self.density)
+        (16.0 * self.density, 48.0 * self.density)
     }
 
     /// The Modern layout is in use: always. The Modern look has it, and the Classic look takes the

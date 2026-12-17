@@ -67,9 +67,9 @@ fn a_wide_desktop_window_has_the_labelled_sidebar_and_a_narrower_one_the_rail() 
 }
 
 #[test]
-fn the_sidebar_lists_its_tabs_from_under_the_app_name() {
+fn the_sidebar_lists_its_tabs_from_the_top_of_the_panel() {
     let (start, item) = library(true, 1280.0).nav_rail_layout();
-    assert_eq!((start, item), (ui_parts::DESK_ROWS_TOP_DP * 1.5, 48.0 * 1.5));
+    assert_eq!((start, item), (20.0 * 1.5, 48.0 * 1.5));
 }
 
 #[test]

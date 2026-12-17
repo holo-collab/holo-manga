@@ -2210,12 +2210,7 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     }
 }
 
-/// The desktop's sidebar: the app's name, then each tab with its icon and name.
-/// How far in from the column's left edge the app's mark sits: the rows' own inset.
-fn ui_parts_side_inset(d: f32) -> f32 {
-    manga_core::ui::ui_parts::SIDE_ROW_INSET_DP * d
-}
-
+/// The desktop's sidebar: each tab with its icon and name.
 fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, w: f32) {
     let pal = palette(st);
     let d = st.density;
@@ -2263,25 +2258,6 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     } else {
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
         batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
-    }
-    // The mark: an open page and a filled one (Modern: on an accent-tinted rounded glass badge,
-    // 44 across, 16 in from the panel's edge; the name 12 past it).
-    let (lx, ly) = if modern { (panel.x + ui_parts_side_inset(d), panel.y + 24.0 * d) } else { (20.0 * d, 22.0 * d) };
-    if modern {
-        let badge = Rect::new(lx, ly, 44.0 * d, 44.0 * d);
-        batch.rect(badge, Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
-        if !square && glass_on(st) {
-            batch.outline(badge, Rgba::hex(pal.accent).with_alpha(0.32), 12.0 * d, d);
-        }
-        let (mx, my) = (lx + 9.0 * d, ly + 8.0 * d);
-        batch.outline(Rect::new(mx + 3.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
-        batch.rect(Rect::new(mx + 15.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
-        let wem = pal.px(Role::Wordmark, d);
-        r.text(gl, batch, "Holo Manga", lx + 56.0 * d, label_baseline(ly, 44.0 * d, wem), wem, panel.w - 88.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
-    } else {
-        batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
-        batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
-        r.text(gl, batch, "Holo Manga", lx + 40.0 * d, ly + 20.0 * d, pal.px(Role::Wordmark, d), w - 72.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
     }
     let (start, item_h) = st.sidebar_layout();
     if modern && !square {

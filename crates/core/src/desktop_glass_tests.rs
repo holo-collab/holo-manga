@@ -52,9 +52,9 @@ fn the_side_panel_is_a_flat_264_wide_column_and_the_page_starts_where_it_ends() 
         assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 264.0, 800.0), "{screen:?}: Apple's sidebar, top to bottom");
         assert_eq!(st.side_frame(), 264.0, "{screen:?}: the page starts where the column ends");
         assert_eq!(st.desk_right_gap(), 16.0);
-        // Its rows are 44 high with 4 between, under the app mark and inside the panel.
+        // Its rows are 44 high with 4 between, starting near the top of the panel.
         let (start, item) = st.sidebar_layout();
-        assert_eq!((start, item), (100.0, 48.0));
+        assert_eq!((start, item), (20.0, 48.0));
         assert!(start + 4.0 * item + 44.0 < p.y + p.h);
     }
     // Classic's panel is the same column.
