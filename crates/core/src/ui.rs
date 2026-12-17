@@ -222,6 +222,8 @@ pub enum Screen {
     MigrateSearch,
     /// More > "Switch sources": each source the library uses.
     MigrateList,
+    /// Choosing & prioritizing replacement sources before or during migration.
+    MigrateTargets,
     Settings,
     SettingsSub(SettingsSection),
     Player,
@@ -814,7 +816,11 @@ mod ui_check_writes;
 pub use ui_check_writes::{library_list, read_library, save_check_answer, CheckAnswer, CheckSaved, LibraryRead, LibraryReadAsk};
 #[path = "ui_bulk_migrate.rs"]
 mod ui_bulk_migrate;
-pub use ui_bulk_migrate::{title_match, BulkItem, BulkMigrate, BulkState, BULK_ROW_H};
+pub use ui_bulk_migrate::{
+    title_match, BulkItem, BulkMigrate, BulkState, MigrateTargetRow, MigrateTargetsNext,
+    MigrateTargetsState, BULK_MIGRATE_CONCURRENCY, BULK_ROW_H, BULK_SEARCH_CONCURRENCY,
+    MIGRATE_TARGET_QUICK_H, MIGRATE_TARGET_ROW_H, MIGRATE_TARGET_SEC_H,
+};
 /// The "Select all" line on a source's migrate list.
 pub const MIGRATE_ALL_ROW_H: f32 = 48.0;
 #[path = "ui_languages.rs"]
@@ -1402,6 +1408,7 @@ pub struct AppState {
     /// Sources ticked on the Migrate tab, to move all their manga.
     pub migrate_sources_selected: HashSet<i64>,
     pub bulk: Option<BulkMigrate>,
+    pub migrate_targets: Option<MigrateTargetsState>,
 
     // Active Manga Detail state
     pub detail_manga: Option<MangaItem>,
@@ -2077,6 +2084,7 @@ impl AppState {
             migrate_selected: HashSet::new(),
             migrate_sources_selected: HashSet::new(),
             bulk: None,
+            migrate_targets: None,
             migrate_source_name: String::new(),
             migrate_manga: None,
             migrate_query: String::new(),
@@ -4362,11 +4370,21 @@ impl AppState {
         self.search_row_offsets.clear();
         self.scroll_y = 0.0;
         let old_sid = self.migrate_manga.as_ref().map(|m| m.source_id).unwrap_or(-1);
-        let targets: Vec<SourceInfo> = self
-            .all_searchable_sources()
-            .into_iter()
-            .filter(|s| s.id != old_sid && !is_torrentio_source(s.id))
-            .collect();
+        let configured = self.active_migrate_target_ids();
+        let targets: Vec<SourceInfo> = if !configured.is_empty() {
+            let avail: HashMap<i64, SourceInfo> = self
+                .migrate_available_sources()
+                .into_iter()
+                .filter(|s| s.id != old_sid)
+                .map(|s| (s.id, s))
+                .collect();
+            configured.into_iter().filter_map(|sid| avail.get(&sid).cloned()).collect()
+        } else {
+            self.all_searchable_sources()
+                .into_iter()
+                .filter(|s| s.id != old_sid && !is_torrentio_source(s.id))
+                .collect()
+        };
         if targets.is_empty() {
             return;
         }
@@ -4981,6 +4999,7 @@ impl AppState {
                 | Screen::Categories
                 | Screen::MigrateList
                 | Screen::MigrateSource
+                | Screen::MigrateTargets
         )
     }
 
@@ -5865,6 +5884,31 @@ impl AppState {
         }
     }
 
+    /// Opens a migration candidate's full Manga Detail page to inspect its chapters and
+    /// latest upload dates before committing to it. Always fetches fresh details & chapters.
+    pub fn open_manga_detail_preview(&mut self, manga: MangaItem) {
+        self.remember_title_before_opening();
+        let source_id = manga.source_id;
+        let manga_url = manga.url.clone();
+        let manga_title = manga.title.clone();
+        self.detail_manga = Some(manga);
+        self.detail_chapters = Vec::new();
+        self.chapter_selection = None;
+        self.close_title_menu();
+        self.detail_desc_expanded = false;
+        self.detail_unread_only = false;
+        let missing_addon = is_torrentio_source(source_id) && !self.torrentio_ready;
+        self.detail_loading = !missing_addon;
+        self.detail_error = None;
+        self.push_screen(Screen::MangaDetail);
+        if missing_addon {
+            self.toast_with(Addon::Torrentio.title_needs_line(), ToastAction::Addons);
+        } else {
+            self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone(), manga_title: manga_title.clone() });
+            self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, manga_title, background: false });
+        }
+    }
+
     pub fn open_manga_detail(&mut self, manga: MangaItem, db: &MangaDb) {
         self.remember_title_before_opening();
         let saved = db.upsert_manga(&manga).unwrap_or(manga);
@@ -6009,7 +6053,7 @@ impl AppState {
                 }
             }
             self.note_library_sync(source_id, manga_url, saved_id, saved.title.clone(), added, db);
-            let detail_open = self.detail_manga.as_ref().is_some_and(|d| d.id == saved_id);
+            let detail_open = self.detail_manga.as_ref().is_some_and(|d| d.id == saved_id || (d.source_id == source_id && d.url == manga_url));
             let player_open = self.player.as_ref().is_some_and(|p| p.manga.id == saved_id || (p.manga.source_id == source_id && p.manga.url == manga_url));
             let fresh_chapters = if detail_open || player_open { Some(db.list_chapters(saved_id).unwrap_or_default()) } else { None };
             if detail_open {
@@ -6074,6 +6118,20 @@ impl AppState {
                     }
                     self.private_count = db.count_private_library(self.kind());
                 }
+            }
+        } else if is_detail {
+            // Preview opened without pre-upserting (e.g. hold-click on MigrateSearch):
+            // persist now as non-library and show fresh chapters immediately.
+            if let Some(m) = self.detail_manga.clone() {
+                if let Ok(saved) = db.upsert_manga(&m) {
+                    let _ = db.refresh_chapters(saved.id, &chapters, now_ms);
+                    self.detail_chapters = db.list_chapters(saved.id).unwrap_or(chapters);
+                    self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
+                } else {
+                    self.detail_chapters = chapters;
+                }
+                self.refresh_secure_screen();
+                self.maybe_show_select_tip(db);
             }
         }
     }
@@ -8950,6 +9008,13 @@ impl AppState {
                 if self.touch.travel_in_window(LIFT_WINDOW_MS) < LIFT_TRAVEL_DP * self.density {
                     self.touch.vel_y = 0.0;
                 }
+                // If the finger/mouse stayed down past LONG_PRESS_MS before releasing, fire the
+                // hold-click action now even if no intermediate frame tick fired yet.
+                if !self.touch.moved && !self.touch.long_fired && !self.modal_open() {
+                    self.touch.active = true;
+                    self.check_long_press(now_ms);
+                    self.touch.active = false;
+                }
                 if std::mem::take(&mut self.touch.long_fired) {
                     // The hold already picked the row; letting go does nothing more.
                     self.last_frame = Instant::now();
@@ -9491,6 +9556,11 @@ impl AppState {
                         self.tracking_header_tap(db);
                     }
                 }
+                Screen::MigrateList | Screen::MigrateSource => {
+                    if self.header_box_hit(0, x, y, x > self.width - 96.0 * d) {
+                        self.open_migrate_targets(MigrateTargetsNext::Configure);
+                    }
+                }
                 Screen::Categories => {
                     if self.header_box_hit(0, x, y, x > self.width - 80.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
@@ -9736,7 +9806,7 @@ impl AppState {
                 // right selects it, the rest migrates just that one. With any
                 // ticked, a bar at the bottom starts the bulk migration.
                 if !self.migrate_selected.is_empty() && y >= self.bulk_bar_top() {
-                    self.start_bulk_migrate();
+                    self.prepare_bulk_migrate();
                     return;
                 }
                 let list = self.migrate_source_mangas();
@@ -9955,6 +10025,7 @@ impl AppState {
             Screen::SourceFilters => self.handle_filters_tap(x, y),
             Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
+            Screen::MigrateTargets => self.handle_migrate_targets_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(x, y, db),
             Screen::Statistics => self.handle_statistics_tap(x, y, db),
             Screen::StatisticsList(kind) => self.handle_statistics_list_tap(kind, x, y, db),

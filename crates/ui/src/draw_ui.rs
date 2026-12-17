@@ -454,13 +454,17 @@ fn draw_app_frame(
         }
         Screen::MigrateList => {
             draw_migrate_list(gl, r, batch, st);
-            draw_sub_header(gl, r, batch, st, st.tr("Switch sources"), &[]);
+            draw_sub_header(gl, r, batch, st, st.tr("Switch sources"), &[st.tr("Targets")]);
             draw_more_col_list(gl, r, batch, st);
         }
         Screen::MigrateSource => {
             draw_migrate_source(gl, r, batch, st);
             let title = interpolate(st.tr("Migrate · {name}"), &[("name", &st.migrate_source_name)]);
-            draw_sub_header(gl, r, batch, st, &title, &[]);
+            draw_sub_header(gl, r, batch, st, &title, &[st.tr("Targets")]);
+        }
+        Screen::MigrateTargets => {
+            draw_migrate_targets(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, st.tr("Migration sources"), &[]);
         }
         Screen::MigrateSearch => {
             draw_grouped_search(gl, r, batch, st, true);
@@ -4164,6 +4168,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
                 String::new(),
                 pal.error_text,
             ),
+            BulkState::Queued => (st.tr("Queued").to_string(), String::new(), pal.sub),
             BulkState::Migrating => (st.tr("Moving...").to_string(), String::new(), pal.accent),
             BulkState::Done => (st.tr("Moved").to_string(), it.target.as_ref().map(|t| t.title.clone()).unwrap_or_default(), pal.green),
             BulkState::Failed(e) => (st.tr("Failed").to_string(), e.clone(), pal.error_text),
@@ -4186,6 +4191,192 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let by = bar_top + 10.0 * d;
     draw_button(gl, r, batch, pal, d, Rect::new(16.0 * d, by, w, 44.0 * d), st.tr("Copy"), ButtonKind::Tinted, false);
     draw_button(gl, r, batch, pal, d, Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), st.tr("Migrate"), ButtonKind::Primary, false);
+}
+
+fn draw_up_down_chevron(batch: &mut Batch, cx: f32, cy: f32, d: f32, up: bool, col: Rgba) {
+    let w = 4.8 * d;
+    let h = 2.6 * d;
+    let sw = 1.8 * d;
+    if up {
+        batch.line(cx - w, cy + h, cx, cy - h, sw, col);
+        batch.line(cx, cy - h, cx + w, cy + h, sw, col);
+    } else {
+        batch.line(cx - w, cy - h, cx, cy + h, sw, col);
+        batch.line(cx, cy + h, cx + w, cy - h, sw, col);
+    }
+}
+
+fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::ui::{MigrateTargetRow, MigrateTargetsNext};
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let bar_top = st.bulk_bar_top();
+    let view_h = (bar_top - hb).max(1.0);
+    let (cx, cw) = (st.content_left(), st.content_width());
+    let layout = st.migrate_targets_layout();
+    let total_h = layout.last().map(|(ry, rh, _)| ry + rh).unwrap_or(0.0);
+    st.max_scroll = (total_h + 12.0 * d - view_h).max(0.0);
+    let top = hb - st.scroll_y;
+    let modern = pal.round;
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    let sel_count = st.migrate_targets.as_ref().map(|t| t.selected.len()).unwrap_or(0);
+
+    // Draw grouped rounded cards behind contiguous Selected / Unselected runs in Modern look.
+    if modern {
+        let mut i = 0usize;
+        while i < layout.len() {
+            let is_sel = matches!(layout[i].2, MigrateTargetRow::Selected { .. });
+            let is_unsel = matches!(layout[i].2, MigrateTargetRow::Unselected { .. });
+            if is_sel || is_unsel {
+                let start_y = top + layout[i].0;
+                let row_h = layout[i].1;
+                let mut count = 1usize;
+                while i + count < layout.len()
+                    && ((is_sel && matches!(layout[i + count].2, MigrateTargetRow::Selected { .. }))
+                        || (is_unsel && matches!(layout[i + count].2, MigrateTargetRow::Unselected { .. })))
+                {
+                    count += 1;
+                }
+                crate::parts::draw_list_card_at(batch, pal, d, cx, cw, start_y, count, row_h, CARD_INSET);
+                i += count;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    let mut prev_group_row = false;
+    for (ry, rh, row) in &layout {
+        let y = top + *ry;
+        let visible = y + *rh >= hb && y <= bar_top;
+        match row {
+            MigrateTargetRow::QuickBar => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                let chips = st.migrate_targets_quick_chips();
+                let labels = [st.tr("Pinned"), st.tr("Select all"), st.tr("Use all")];
+                let chosen = [false, false, sel_count == 0];
+                for (idx, chip) in chips.into_iter().enumerate() {
+                    crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, labels[idx], chosen[idx], st.settings.frosted_glass);
+                }
+            }
+            MigrateTargetRow::Section(label) => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                r.text(
+                    gl,
+                    batch,
+                    label,
+                    cx + 16.0 * d,
+                    y + 23.0 * d,
+                    pal.px(Role::SectionLabel, d),
+                    cw - 32.0 * d,
+                    Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }),
+                    pal.weight(Role::SectionLabel),
+                );
+            }
+            MigrateTargetRow::Selected { rank, source_id } => {
+                let draw_div = prev_group_row;
+                prev_group_row = true;
+                if !visible {
+                    continue;
+                }
+                if modern {
+                    if draw_div {
+                        crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 52.0, y, CARD_INSET);
+                    }
+                } else {
+                    crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, *rh - d));
+                }
+                let cy = y + *rh * 0.5;
+                // Priority number pill (#1, #2, ...)
+                let num = (*rank + 1).to_string();
+                let badge = Rect::new(cx + 14.0 * d + sh, cy - 13.0 * d, 26.0 * d, 26.0 * d);
+                batch.rect(badge, Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, badge.h));
+                let nw = r.measure(&num, pal.px(Role::Chip, d), badge.w, pal.weight(Role::Chip));
+                r.text(gl, batch, &num, badge.x + (badge.w - nw) * 0.5, cy + 5.0 * d, pal.px(Role::Chip, d), badge.w, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+
+                let name = st.source_by_id(*source_id).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
+                let sub = st.source_second_line(*source_id);
+                let tx = badge.x + badge.w + 12.0 * d;
+                let right = cx + cw;
+                let text_w = (right - 142.0 * d - sh - tx).max(40.0 * d);
+                r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+
+                // Up / Down priority buttons
+                let up_col = if *rank > 0 { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
+                let dn_col = if *rank + 1 < sel_count { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
+                let up_cx = right - 115.0 * d - sh * 0.4;
+                let dn_cx = right - 77.0 * d - sh * 0.4;
+                let btn_bg = Rgba::hex(pal.div).with_alpha(if pal.round { 0.45 } else { 0.3 });
+                batch.rect(Rect::new(up_cx - 15.0 * d, cy - 15.0 * d, 30.0 * d, 30.0 * d), btn_bg, pill(pal, 30.0 * d));
+                batch.rect(Rect::new(dn_cx - 15.0 * d, cy - 15.0 * d, 30.0 * d, 30.0 * d), btn_bg, pill(pal, 30.0 * d));
+                draw_up_down_chevron(batch, up_cx, cy, d, true, up_col);
+                draw_up_down_chevron(batch, dn_cx, cy, d, false, dn_col);
+
+                crate::parts::draw_tri_tick(batch, pal, right - 36.0 * d - sh, cy, d, 1);
+            }
+            MigrateTargetRow::Unselected { source_id } => {
+                let draw_div = prev_group_row;
+                prev_group_row = true;
+                if !visible {
+                    continue;
+                }
+                if modern {
+                    if draw_div {
+                        crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 16.0, y, CARD_INSET);
+                    }
+                } else {
+                    crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, *rh - d));
+                }
+                let cy = y + *rh * 0.5;
+                let name = st.source_by_id(*source_id).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
+                let sub = st.source_second_line(*source_id);
+                let tx = cx + 16.0 * d + sh;
+                let right = cx + cw;
+                let text_w = (right - 68.0 * d - sh - tx).max(40.0 * d);
+                r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                crate::parts::draw_tri_tick(batch, pal, right - 36.0 * d - sh, cy, d, 0);
+            }
+        }
+    }
+
+    // Bottom sticky action bar
+    batch.rect(Rect::new(cx, bar_top, cw, st.height - bar_top), Rgba::hex(bar_fill(st, pal)), 0.0);
+    batch.rect(Rect::new(cx, bar_top, cw, d), Rgba::hex(pal.div), 0.0);
+    let btn_rect = Rect::new(cx + 16.0 * d, bar_top + 10.0 * d, cw - 32.0 * d, 44.0 * d);
+    let btn_lbl = match st.migrate_targets.as_ref().map(|t| &t.next) {
+        Some(MigrateTargetsNext::Bulk(olds)) => {
+            let titles = st.titles_label_tr(olds.len());
+            if sel_count == 0 {
+                interpolate(st.tr("Migrate {titles} · all sources"), &[("titles", &titles)])
+            } else {
+                interpolate(st.tr("Migrate {titles} · {n} sources"), &[("titles", &titles), ("n", &sel_count.to_string())])
+            }
+        }
+        Some(MigrateTargetsNext::Research) => {
+            if sel_count == 0 {
+                st.tr("Search all sources").to_string()
+            } else {
+                interpolate(st.tr("Search {n} sources"), &[("n", &sel_count.to_string())])
+            }
+        }
+        _ => {
+            if sel_count == 0 {
+                st.tr("Use all sources").to_string()
+            } else {
+                interpolate(st.tr("Save {n} target sources"), &[("n", &sel_count.to_string())])
+            }
+        }
+    };
+    draw_button(gl, r, batch, pal, d, btn_rect, &btn_lbl, ButtonKind::Primary, false);
 }
 
 fn draw_grouped_search(
@@ -4222,16 +4413,28 @@ fn draw_grouped_search(
                 }
             }
             SearchRow::Chips => {
-                // The chip fits its words; the summary beside it gives way.
+                // The chip fits its words; on MigrateSearch a Sources chip sits beside it,
+                // and the summary beside them gives way.
                 let lbl = st.lang_chip_text();
                 let em = pal.px(Role::Chip, d);
                 let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
                 let chip = Rect::new(16.0 * d, y + 8.0 * d, lw + 2.0 * gp::CHIP_PAD_DP * d + 2.0 * d, 28.0 * d);
                 crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &lbl, true, false);
+                let mut sx = chip.x + chip.w + 12.0 * d;
+                if is_migrate {
+                    let src_lbl = st.migrate_sources_chip_label();
+                    let src_w = r.measure(&src_lbl, em, st.width * 0.5, pal.weight(Role::Chip)) + 2.0 * gp::CHIP_PAD_DP * d + 2.0 * d;
+                    let src_chip = Rect::new(chip.x + chip.w + gp::CHIP_GAP_DP * d, y + 8.0 * d, src_w, 28.0 * d);
+                    let custom = !st.active_migrate_target_ids().is_empty();
+                    crate::parts::draw_row_chip(gl, r, batch, pal, d, src_chip, &src_lbl, custom, st.settings.frosted_glass);
+                    sx = src_chip.x + src_chip.w + 12.0 * d;
+                }
                 if !groups.is_empty() {
                     let sum = st.search_summary(is_migrate);
-                    let sx = chip.x + chip.w + 12.0 * d;
-                    r.text(gl, batch, &sum, sx, y + 26.5 * d, pal.px(Role::RowDesc, d), (st.width - 16.0 * d - sx).max(0.0), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                    let avail_w = (st.width - 16.0 * d - sx).max(0.0);
+                    if avail_w > 48.0 * d {
+                        r.text(gl, batch, &sum, sx, y + 26.5 * d, pal.px(Role::RowDesc, d), avail_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                    }
                 }
             }
             SearchRow::Header(i) => {
@@ -4293,8 +4496,13 @@ fn draw_grouped_search(
 
     if groups.is_empty() {
         let msg = if let Some(button) = st.migrate_add_source_button() {
-            crate::parts::draw_button(gl, r, batch, pal, d, button, st.tr("Add source"), ButtonKind::Primary, false);
-            st.tr("No other sources in this language")
+            if !st.active_migrate_target_ids().is_empty() {
+                crate::parts::draw_button(gl, r, batch, pal, d, button, st.tr("Choose sources"), ButtonKind::Primary, false);
+                st.tr("No other selected migration sources")
+            } else {
+                crate::parts::draw_button(gl, r, batch, pal, d, button, st.tr("Add source"), ButtonKind::Primary, false);
+                st.tr("No other sources in this language")
+            }
         } else if query.trim().is_empty() {
             st.tr("Search every source")
         } else if !is_migrate && st.search_pinned_only {

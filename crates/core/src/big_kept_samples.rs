@@ -17,6 +17,7 @@ pub enum KeptPage {
     MigrateSource,
     MigrateSearch,
     MigrateList,
+    MigrateTargets,
     Settings,
     Section(SettingsSection),
     UpdateErrors,
@@ -37,7 +38,7 @@ pub enum KeptPage {
 }
 
 impl KeptPage {
-    pub const ALL: [KeptPage; 40] = [
+    pub const ALL: [KeptPage; 41] = [
         KeptPage::History,
         KeptPage::More,
         KeptPage::PrivateLibrary,
@@ -46,6 +47,7 @@ impl KeptPage {
         KeptPage::MigrateSource,
         KeptPage::MigrateSearch,
         KeptPage::MigrateList,
+        KeptPage::MigrateTargets,
         KeptPage::Settings,
         KeptPage::Section(SettingsSection::Appearance),
         KeptPage::Section(SettingsSection::Library),
@@ -90,6 +92,7 @@ impl KeptPage {
             KeptPage::MigrateSource => Screen::MigrateSource,
             KeptPage::MigrateSearch => Screen::MigrateSearch,
             KeptPage::MigrateList => Screen::MigrateList,
+            KeptPage::MigrateTargets => Screen::MigrateTargets,
             KeptPage::Settings => Screen::Settings,
             KeptPage::Section(s) => Screen::SettingsSub(s),
             KeptPage::UpdateErrors => Screen::UpdateErrors,
@@ -124,6 +127,7 @@ impl KeptPage {
             Screen::MigrateSource => KeptPage::MigrateSource,
             Screen::MigrateSearch => KeptPage::MigrateSearch,
             Screen::MigrateList => KeptPage::MigrateList,
+            Screen::MigrateTargets => KeptPage::MigrateTargets,
             Screen::Settings => KeptPage::Settings,
             Screen::SettingsSub(s) => KeptPage::Section(*s),
             Screen::UpdateErrors => KeptPage::UpdateErrors,
@@ -211,14 +215,16 @@ pub fn kept_sample(p: KeptPage, s: SampleSetup) -> (MangaDb, AppState) {
                 .map(|g| SearchGroup { source_id: 5 + g, name: format!("Site {g} (EN)"), loading: false, items: (0..4).map(manga).collect(), error: None })
                 .collect();
         }
+        KeptPage::MigrateTargets => {
+            st.migrate_targets = Some(MigrateTargetsState {
+                selected: vec![5],
+                next: MigrateTargetsNext::Configure,
+            });
+        }
         KeptPage::BulkMigrate => {
             st.bulk = Some(BulkMigrate {
                 items: (0..6).map(|i| BulkItem { old: manga(i), state: if i % 2 == 0 { BulkState::Found { new: manga(i + 20), source: "Site Two (EN)".into() } } else { BulkState::NotFound }, include: i % 2 == 0, target: None, targets: Vec::new() }).collect(),
-                current: None,
-                waiting: Default::default(),
-                candidates: Vec::new(),
-                pick: None,
-                delete_old: false,
+                ..Default::default()
             });
         }
         KeptPage::Extensions => {

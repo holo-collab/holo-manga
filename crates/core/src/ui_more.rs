@@ -590,7 +590,7 @@ impl AppState {
     pub(crate) fn migrate_list_tap(&mut self, x: f32, y: f32) {
         let d = self.density;
         if !self.migrate_sources_selected.is_empty() && y >= self.migrate_sources_bar_top() {
-            self.start_bulk_migrate_sources();
+            self.prepare_bulk_migrate_sources();
             return;
         }
         let list = self.migrate_sources();

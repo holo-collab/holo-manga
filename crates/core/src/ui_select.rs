@@ -146,22 +146,32 @@ impl AppState {
         (row < self.visible_detail_chapters().len()).then_some(row)
     }
 
-    /// A finger is resting on a chapter row and may become a hold.
+    /// A finger is resting on a chapter row, cover, source, or migration candidate and may become a hold.
     pub fn long_press_pending(&self) -> bool {
         self.touch.active
             && !self.touch.moved
             && !self.touch.long_fired
             && !self.modal_open()
-            && ((self.screen == Screen::MangaDetail && self.detail_row_at(self.touch.start_x, self.touch.start_y).is_some()) || self.library_hold_pending() || self.source_hold_pending())
+            && ((self.screen == Screen::MangaDetail && self.detail_row_at(self.touch.start_x, self.touch.start_y).is_some())
+                || self.library_hold_pending()
+                || self.source_hold_pending()
+                || self.migrate_search_hold_pending()
+                || self.bulk_migrate_hold_pending())
     }
 
-    /// Called from [AppState::tick_taps]: a hold long enough picks the row under it.
+    /// Called from [AppState::tick_taps] (and on touch release): a hold long enough fires its action.
     pub(crate) fn check_long_press(&mut self, now_ms: u64) {
         if self.long_press_pending() && now_ms.saturating_sub(self.touch.down_ms) >= LONG_PRESS_MS {
             let on_source = self.source_hold_pending();
+            let on_migrate_search = self.migrate_search_hold_pending();
+            let on_bulk_migrate = self.bulk_migrate_hold_pending();
             self.touch.long_fired = true;
             if self.screen == Screen::MangaDetail {
                 self.select_chapter_at(self.touch.start_x, self.touch.start_y);
+            } else if on_migrate_search {
+                self.migrate_search_hold(self.touch.start_x, self.touch.start_y);
+            } else if on_bulk_migrate {
+                self.bulk_migrate_hold(self.touch.start_x, self.touch.start_y);
             } else if on_source {
                 self.source_hold(self.touch.start_x, self.touch.start_y);
             } else {
@@ -218,10 +228,16 @@ impl AppState {
         }
     }
 
-    /// A right-click on the computer, at window position (x, y). True when it picked a row.
+    /// A right-click on the computer, at window position (x, y). True when it handled the click.
     pub fn on_secondary_click(&mut self, x: f32, y: f32, _db: &MangaDb) -> bool {
         self.fit_frame();
         let x = x - self.frame_shift();
+        if self.screen == Screen::MigrateSearch {
+            return self.migrate_search_hold(x, y);
+        }
+        if self.screen == Screen::BulkMigrate {
+            return self.bulk_migrate_hold(x, y);
+        }
         if self.screen != Screen::MangaDetail || self.detail_row_at(x, y).is_none() {
             return false;
         }

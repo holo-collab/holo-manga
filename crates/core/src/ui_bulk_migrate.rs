@@ -7,6 +7,10 @@ use super::*;
 
 /// A title counts as the same manga from this score up.
 const MATCH_AT: f32 = 0.8;
+/// Maximum titles searched in parallel during bulk migration.
+pub const BULK_SEARCH_CONCURRENCY: usize = 4;
+/// Maximum titles fetching chapters & migrating in parallel during bulk migration.
+pub const BULK_MIGRATE_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Debug)]
 pub enum BulkState {
@@ -16,6 +20,8 @@ pub enum BulkState {
     NotFound,
     /// No installed source in the manga's language (the code).
     NoSources(String),
+    /// Queued to migrate once a parallel worker slot opens.
+    Queued,
     Migrating,
     Done,
     Failed(String),
@@ -44,14 +50,46 @@ pub struct BulkItem {
     pub targets: Vec<(i64, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub enum MigrateTargetsNext {
+    /// Configuring default migration targets; bottom button saves and returns.
+    Configure,
+    /// Pending bulk migration; bottom button saves and starts `Screen::BulkMigrate`.
+    Bulk(Vec<MangaItem>),
+    /// Opened from `Screen::MigrateSearch`; bottom button saves, returns, and re-runs search.
+    Research,
+}
+
+#[derive(Clone, Debug)]
+pub struct MigrateTargetsState {
+    /// Ordered list of selected target source IDs (index 0 = highest priority).
+    pub selected: Vec<i64>,
+    pub next: MigrateTargetsNext,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MigrateTargetRow {
+    QuickBar,
+    Section(String),
+    Selected { rank: usize, source_id: i64 },
+    Unselected { source_id: i64 },
+}
+
+pub const MIGRATE_TARGET_ROW_H: f32 = 64.0;
+pub const MIGRATE_TARGET_QUICK_H: f32 = 48.0;
+pub const MIGRATE_TARGET_SEC_H: f32 = 34.0;
+
+#[derive(Clone, Debug, Default)]
+pub struct BulkSearchSlot {
+    pub waiting: HashSet<i64>,
+    pub candidates: Vec<(usize, f32, MangaItem)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BulkMigrate {
     pub items: Vec<BulkItem>,
-    /// The item being searched and the sources yet to answer.
-    pub current: Option<usize>,
-    pub waiting: HashSet<i64>,
-    /// (rank of the source, title score, result) for the current item.
-    pub candidates: Vec<(usize, f32, MangaItem)>,
+    /// In-flight parallel searches keyed by item index (up to `BULK_SEARCH_CONCURRENCY`).
+    pub active_searches: HashMap<usize, BulkSearchSlot>,
     /// The item being matched by hand.
     pub pick: Option<usize>,
     pub delete_old: bool,
@@ -65,7 +103,10 @@ impl BulkMigrate {
         self.items.iter().any(|i| matches!(i.state, BulkState::Waiting | BulkState::Searching))
     }
     pub fn migrating(&self) -> bool {
-        self.items.iter().any(|i| i.state == BulkState::Migrating)
+        self.items.iter().any(|i| matches!(i.state, BulkState::Queued | BulkState::Migrating))
+    }
+    pub fn active_migrates(&self) -> usize {
+        self.items.iter().filter(|i| i.state == BulkState::Migrating).count()
     }
 }
 
@@ -158,15 +199,286 @@ impl AppState {
         (2..=6).contains(&inner.len()).then(|| inner.to_ascii_lowercase())
     }
 
-    /// Where to look for a manga from `old_source`: installed sources in the
-    /// same language (plus multi-language ones if those are ticked). A source
-    /// that covers many languages falls back to the ticked languages.
+    /// Configured target source IDs in priority order for the active side (Manga/Anime).
+    /// Empty means "use all searchable sources" (default).
+    pub fn migrate_target_ids(&self) -> &[i64] {
+        if self.kind() == 1 {
+            &self.settings.migrate_anime_sources
+        } else {
+            &self.settings.migrate_sources
+        }
+    }
+
+    pub fn migrate_target_ids_mut(&mut self) -> &mut Vec<i64> {
+        if self.kind() == 1 {
+            &mut self.settings.migrate_anime_sources
+        } else {
+            &mut self.settings.migrate_sources
+        }
+    }
+
+    /// All installed non-local, non-addon sources of the active kind that can serve as migration targets.
+    pub fn migrate_available_sources(&self) -> Vec<SourceInfo> {
+        self.all_searchable_sources_any_lang()
+            .into_iter()
+            .filter(|s| !s.is_local && !is_torrentio_source(s.id))
+            .collect()
+    }
+
+    /// Configured target source IDs that are currently installed for the active side, in priority order.
+    pub fn active_migrate_target_ids(&self) -> Vec<i64> {
+        let avail: HashSet<i64> = self.migrate_available_sources().into_iter().map(|s| s.id).collect();
+        let mut seen = HashSet::new();
+        self.migrate_target_ids()
+            .iter()
+            .copied()
+            .filter(|id| avail.contains(id) && seen.insert(*id))
+            .collect()
+    }
+
+    /// Opens the migration target & priority picker screen.
+    pub fn open_migrate_targets(&mut self, next: MigrateTargetsNext) {
+        let selected = self.active_migrate_target_ids();
+        self.migrate_targets = Some(MigrateTargetsState { selected, next });
+        self.push_screen(Screen::MigrateTargets);
+    }
+
+    /// Opens target & priority picker before bulk-migrating the manga ticked on `Screen::MigrateSource`.
+    pub fn prepare_bulk_migrate(&mut self) {
+        let olds: Vec<MangaItem> =
+            self.migrate_source_mangas().into_iter().filter(|m| self.migrate_selected.contains(&m.id)).collect();
+        if olds.is_empty() {
+            self.toast(self.tr("Tick what to migrate first"));
+            return;
+        }
+        self.open_migrate_targets(MigrateTargetsNext::Bulk(olds));
+    }
+
+    /// Opens target & priority picker before bulk-migrating every manga of the sources ticked on `Screen::MigrateList`.
+    pub fn prepare_bulk_migrate_sources(&mut self) {
+        let mut olds: Vec<MangaItem> =
+            self.library.iter().filter(|m| self.migrate_sources_selected.contains(&m.source_id)).cloned().collect();
+        if olds.is_empty() {
+            self.toast(self.tr("Tick what to migrate first"));
+            return;
+        }
+        olds.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        self.open_migrate_targets(MigrateTargetsNext::Bulk(olds));
+    }
+
+    /// Quick chips at the top of `Screen::MigrateTargets`: [Pinned, Select all, All sources].
+    pub fn migrate_targets_quick_chips(&self) -> [Rect; 3] {
+        let d = self.density;
+        let per = if self.desktop { 8.4 } else { 7.2 };
+        let labels = [self.tr("Pinned"), self.tr("Select all"), self.tr("Use all")];
+        let y = self.header_bottom() - self.scroll_y + (MIGRATE_TARGET_QUICK_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
+        let mut x = self.content_left() + 16.0 * d;
+        std::array::from_fn(|i| {
+            let w = (labels[i].chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP) * d;
+            let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
+            x += w + super::glass_parts::CHIP_GAP_DP * d;
+            r
+        })
+    }
+
+    /// Layout rows for `Screen::MigrateTargets`: `(y_from_header, height, row)`.
+    pub fn migrate_targets_layout(&self) -> Vec<(f32, f32, MigrateTargetRow)> {
+        let d = self.density;
+        let mut out = vec![(0.0, MIGRATE_TARGET_QUICK_H * d, MigrateTargetRow::QuickBar)];
+        let mut y = MIGRATE_TARGET_QUICK_H * d;
+        let avail = self.migrate_available_sources();
+        let avail_set: HashSet<i64> = avail.iter().map(|s| s.id).collect();
+        let selected: Vec<i64> = self
+            .migrate_targets
+            .as_ref()
+            .map(|t| t.selected.iter().copied().filter(|id| avail_set.contains(id)).collect())
+            .unwrap_or_default();
+        let sel_set: HashSet<i64> = selected.iter().copied().collect();
+        if !selected.is_empty() {
+            let lbl = crate::i18n::interpolate(
+                self.tr("Priority order ({n}) · searched first"),
+                &[("n", &selected.len().to_string())],
+            );
+            out.push((y, MIGRATE_TARGET_SEC_H * d, MigrateTargetRow::Section(lbl)));
+            y += MIGRATE_TARGET_SEC_H * d;
+            for (rank, sid) in selected.iter().copied().enumerate() {
+                out.push((y, MIGRATE_TARGET_ROW_H * d, MigrateTargetRow::Selected { rank, source_id: sid }));
+                y += MIGRATE_TARGET_ROW_H * d;
+            }
+        }
+        let unselected: Vec<i64> = avail.iter().map(|s| s.id).filter(|id| !sel_set.contains(id)).collect();
+        if !unselected.is_empty() {
+            let lbl = if selected.is_empty() {
+                crate::i18n::interpolate(
+                    self.tr("Installed sources ({n}) · tap to select & prioritize"),
+                    &[("n", &unselected.len().to_string())],
+                )
+            } else {
+                crate::i18n::interpolate(
+                    self.tr("Other sources ({n}) · tap to include"),
+                    &[("n", &unselected.len().to_string())],
+                )
+            };
+            out.push((y, MIGRATE_TARGET_SEC_H * d, MigrateTargetRow::Section(lbl)));
+            y += MIGRATE_TARGET_SEC_H * d;
+            for sid in unselected {
+                out.push((y, MIGRATE_TARGET_ROW_H * d, MigrateTargetRow::Unselected { source_id: sid }));
+                y += MIGRATE_TARGET_ROW_H * d;
+            }
+        }
+        out
+    }
+
+    pub fn migrate_targets_toggle(&mut self, source_id: i64) {
+        let Some(t) = self.migrate_targets.as_mut() else { return };
+        if let Some(pos) = t.selected.iter().position(|&id| id == source_id) {
+            t.selected.remove(pos);
+        } else {
+            t.selected.push(source_id);
+        }
+    }
+
+    pub fn migrate_targets_move(&mut self, rank: usize, up: bool) {
+        let Some(t) = self.migrate_targets.as_mut() else { return };
+        if up {
+            if rank > 0 && rank < t.selected.len() {
+                t.selected.swap(rank, rank - 1);
+            }
+        } else if rank + 1 < t.selected.len() {
+            t.selected.swap(rank, rank + 1);
+        }
+    }
+
+    pub fn confirm_migrate_targets(&mut self, db: &MangaDb) {
+        let Some(state) = self.migrate_targets.take() else { return };
+        let avail: HashSet<i64> = self.migrate_available_sources().into_iter().map(|s| s.id).collect();
+        let mut seen = HashSet::new();
+        let clean: Vec<i64> = state.selected.into_iter().filter(|id| avail.contains(id) && seen.insert(*id)).collect();
+        *self.migrate_target_ids_mut() = clean;
+        let _ = db.save_settings(&self.settings);
+        if let Some((prev, prev_scroll)) = self.back_stack.pop() {
+            self.screen = prev;
+            self.scroll_y = prev_scroll;
+            self.fling_vel = 0.0;
+            self.refresh_secure_screen();
+            self.sync_inline_search();
+        }
+        match state.next {
+            MigrateTargetsNext::Configure => {
+                let n = self.migrate_target_ids().len();
+                if n == 0 {
+                    self.toast(self.tr("Migration will search all sources"));
+                } else {
+                    self.toast(crate::i18n::interpolate(
+                        self.tr("Saved {n} prioritized migration sources"),
+                        &[("n", &n.to_string())],
+                    ));
+                }
+            }
+            MigrateTargetsNext::Bulk(olds) => {
+                self.migrate_selected.clear();
+                self.migrate_sources_selected.clear();
+                self.start_bulk(olds);
+            }
+            MigrateTargetsNext::Research => {
+                let q = self.migrate_query.clone();
+                self.run_migrate_search(q);
+            }
+        }
+    }
+
+    pub(super) fn handle_migrate_targets_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let d = self.density;
+        if y >= self.bulk_bar_top() {
+            self.confirm_migrate_targets(db);
+            return;
+        }
+        let rel = y - self.header_bottom() + self.scroll_y;
+        if rel < 0.0 {
+            return;
+        }
+        let Some((_, _, row)) = self.migrate_targets_layout().into_iter().find(|(ry, rh, _)| rel >= *ry && rel < ry + rh) else {
+            return;
+        };
+        let (cx, cw) = (self.content_left(), self.content_width());
+        match row {
+            MigrateTargetRow::QuickBar => {
+                let chips = self.migrate_targets_quick_chips();
+                let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
+                match chips.iter().position(|c| x >= c.x - half && x < c.x + c.w + half) {
+                    Some(0) => {
+                        let pinned_names = self.pinned_source_names();
+                        let pinned: Vec<i64> = self
+                            .migrate_available_sources()
+                            .into_iter()
+                            .filter(|s| {
+                                self.settings.pinned_sources.contains(&s.id)
+                                    || pinned_names.contains(&s.name.to_lowercase())
+                            })
+                            .map(|s| s.id)
+                            .collect();
+                        if pinned.is_empty() {
+                            self.toast(self.tr("No pinned sources yet"));
+                        } else if let Some(t) = self.migrate_targets.as_mut() {
+                            t.selected = pinned;
+                        }
+                    }
+                    Some(1) => {
+                        let all: Vec<i64> = self.migrate_available_sources().into_iter().map(|s| s.id).collect();
+                        if let Some(t) = self.migrate_targets.as_mut() {
+                            t.selected = all;
+                        }
+                    }
+                    Some(2) => {
+                        if let Some(t) = self.migrate_targets.as_mut() {
+                            t.selected.clear();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            MigrateTargetRow::Section(_) => {}
+            MigrateTargetRow::Selected { rank, source_id } => {
+                let right = cx + cw;
+                if x >= right - 134.0 * d && x < right - 96.0 * d {
+                    self.migrate_targets_move(rank, true);
+                } else if x >= right - 96.0 * d && x < right - 58.0 * d {
+                    self.migrate_targets_move(rank, false);
+                } else {
+                    self.migrate_targets_toggle(source_id);
+                }
+            }
+            MigrateTargetRow::Unselected { source_id } => {
+                self.migrate_targets_toggle(source_id);
+            }
+        }
+    }
+
+    /// Where to look for a manga from `old_source`: if the user selected specific
+    /// migration target sources, search ONLY those in their priority order; otherwise
+    /// fall back to installed sources in the same language (plus generic sources).
     fn bulk_targets_for(&self, old_source: i64) -> (Vec<(i64, String)>, String) {
         let lang = self.source_lang(old_source).unwrap_or_else(|| "all".into());
+        let configured = self.active_migrate_target_ids();
+        if !configured.is_empty() {
+            let avail: HashMap<i64, SourceInfo> = self
+                .migrate_available_sources()
+                .into_iter()
+                .filter(|s| s.id != old_source)
+                .map(|s| (s.id, s))
+                .collect();
+            let targets = configured
+                .into_iter()
+                .filter_map(|sid| {
+                    avail.get(&sid).map(|s| (s.id, format!("{} ({})", s.name, s.lang.to_ascii_uppercase())))
+                })
+                .collect();
+            return (targets, lang);
+        }
         let targets = self
             .all_searchable_sources_any_lang()
             .into_iter()
-            .filter(|s| s.id != old_source && !s.is_local)
+            .filter(|s| s.id != old_source && !s.is_local && !is_torrentio_source(s.id))
             .filter(|s| {
                 let sl = s.lang.to_ascii_lowercase();
                 if ui_languages::is_generic_lang(&lang) {
@@ -196,63 +508,95 @@ impl AppState {
             .collect();
         self.bulk = Some(BulkMigrate { items, ..Default::default() });
         self.push_screen(Screen::BulkMigrate);
-        self.next_bulk_search();
+        self.fill_bulk_searches();
     }
 
-    /// Search the next manga still waiting, on every target source.
-    fn next_bulk_search(&mut self) {
+    /// Launch searches for waiting manga up to `BULK_SEARCH_CONCURRENCY` in flight at once.
+    fn fill_bulk_searches(&mut self) {
         let Some(b) = self.bulk.as_mut() else { return };
-        b.current = None;
-        b.waiting.clear();
-        b.candidates.clear();
-        let Some(i) = b.items.iter().position(|it| it.state == BulkState::Waiting) else { return };
-        b.items[i].state = BulkState::Searching;
-        b.current = Some(i);
-        let query = b.items[i].old.title.clone();
-        for (sid, _) in &b.items[i].targets {
-            b.waiting.insert(*sid);
-            self.cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: query.clone() });
+        for i in 0..b.items.len() {
+            if b.active_searches.len() >= BULK_SEARCH_CONCURRENCY {
+                break;
+            }
+            if b.items[i].state != BulkState::Waiting {
+                continue;
+            }
+            b.items[i].state = BulkState::Searching;
+            let query = b.items[i].old.title.clone();
+            let mut slot = BulkSearchSlot::default();
+            for (sid, _) in &b.items[i].targets {
+                slot.waiting.insert(*sid);
+                self.cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: query.clone() });
+            }
+            b.active_searches.insert(i, slot);
         }
     }
 
-    /// A source answered a search; if it was for the manga being matched, keep
-    /// its close titles, and once every source has answered pick the best.
+    /// A source answered a search; match against any active bulk search waiting on
+    /// `(source_id, query)`, pick the best title once ready, and fill any freed slot.
     pub(super) fn bulk_on_answer(&mut self, source_id: i64, query: &str, items: &[MangaItem]) {
-        let Some(b) = self.bulk.as_mut() else { return };
-        let Some(i) = b.current else { return };
-        if b.items[i].old.title != query || !b.waiting.remove(&source_id) {
-            return;
-        }
-        let rank = b.items[i].targets.iter().position(|(sid, _)| *sid == source_id).unwrap_or(usize::MAX);
-        for m in items {
-            let score = title_match(query, &m.title);
-            if score >= MATCH_AT {
-                b.candidates.push((rank, score, m.clone()));
+        let has_priority = !self.migrate_target_ids().is_empty();
+        let mut finished = Vec::new();
+        {
+            let Some(b) = self.bulk.as_mut() else { return };
+            let keys: Vec<usize> = b.active_searches.keys().copied().collect();
+            for i in keys {
+                if b.items.get(i).is_none_or(|it| it.state != BulkState::Searching || it.old.title != query) {
+                    continue;
+                }
+                let Some(slot) = b.active_searches.get_mut(&i) else { continue };
+                if !slot.waiting.remove(&source_id) {
+                    continue;
+                }
+                let rank = b.items[i].targets.iter().position(|(sid, _)| *sid == source_id).unwrap_or(usize::MAX);
+                for m in items {
+                    let score = title_match(query, &m.title);
+                    if score >= MATCH_AT {
+                        slot.candidates.push((rank, score, m.clone()));
+                    }
+                }
+                // Wait for the rest unless an exact match arrived. When the user set a custom
+                // source priority order, still wait for any higher-priority source that has not
+                // answered yet so #1 beats #2 even if #2 responds faster.
+                let best_exact_rank = slot.candidates.iter().filter(|c| c.1 >= 1.0).map(|c| c.0).min();
+                let done = if slot.waiting.is_empty() {
+                    true
+                } else {
+                    match best_exact_rank {
+                        None => false,
+                        Some(r) if has_priority => !slot.waiting.iter().any(|sid| {
+                            b.items[i].targets.iter().position(|(id, _)| id == sid).unwrap_or(usize::MAX) < r
+                        }),
+                        Some(_) => true,
+                    }
+                };
+                if done {
+                    let best = slot
+                        .candidates
+                        .iter()
+                        .max_by(|x, y| x.1.total_cmp(&y.1).then_with(|| y.0.cmp(&x.0)))
+                        .map(|(r, _, m)| (*r, m.clone()));
+                    let item = &mut b.items[i];
+                    match best {
+                        Some((r, new)) => {
+                            let source = item.targets.get(r).map(|t| t.1.clone()).unwrap_or_default();
+                            item.state = BulkState::Found { new, source };
+                        }
+                        None => {
+                            item.state = BulkState::NotFound;
+                            item.include = false;
+                        }
+                    }
+                    finished.push(i);
+                }
+            }
+            for i in &finished {
+                b.active_searches.remove(i);
             }
         }
-        // Wait for the rest unless a title matched exactly.
-        if !b.waiting.is_empty() && !b.candidates.iter().any(|c| c.1 >= 1.0) {
-            return;
+        if !finished.is_empty() {
+            self.fill_bulk_searches();
         }
-        let best = b
-            .candidates
-            .iter()
-            .max_by(|x, y| x.1.total_cmp(&y.1).then_with(|| y.0.cmp(&x.0)))
-            .map(|(rank, _, m)| (*rank, m.clone()));
-        let item = &mut b.items[i];
-        if item.state == BulkState::Searching {
-            match best {
-                Some((rank, new)) => {
-                    let source = item.targets.get(rank).map(|t| t.1.clone()).unwrap_or_default();
-                    item.state = BulkState::Found { new, source };
-                }
-                None => {
-                    item.state = BulkState::NotFound;
-                    item.include = false;
-                }
-            }
-        }
-        self.next_bulk_search();
     }
 
     /// Match item `i` by hand on the normal migrate search page.
@@ -273,10 +617,14 @@ impl AppState {
             it.state = BulkState::Found { new, source };
             it.include = true;
         }
+        let freed = b.active_searches.remove(&i).is_some();
         if let Some((prev, _)) = self.back_stack.pop() {
             self.screen = prev;
             self.refresh_secure_screen();
             self.sync_inline_search();
+        }
+        if freed {
+            self.fill_bulk_searches();
         }
         true
     }
@@ -289,24 +637,45 @@ impl AppState {
         }
     }
 
-    /// Move every ticked, matched manga: fetch its chapters on the new source,
-    /// then carry over what was read. `delete_old` false is Copy.
+    fn fill_bulk_migrates(&mut self) {
+        let Some(b) = self.bulk.as_mut() else { return };
+        let mut active = b.active_migrates();
+        for it in b.items.iter_mut() {
+            if active >= BULK_MIGRATE_CONCURRENCY {
+                break;
+            }
+            if it.state != BulkState::Queued {
+                continue;
+            }
+            let Some(new) = it.target.clone() else { continue };
+            self.cmds.push(AppCmd::FetchChapters {
+                source_id: new.source_id,
+                manga_url: new.url.clone(),
+                manga_title: new.title.clone(),
+                background: false,
+            });
+            it.state = BulkState::Migrating;
+            active += 1;
+        }
+    }
+
+    /// Move every ticked, matched manga in bounded parallel batches: fetch its
+    /// chapters on the new source, then carry over what was read. `delete_old` false is Copy.
     pub fn run_bulk_migrate(&mut self, delete_old: bool, _now_ms: i64, _db: &MangaDb) {
         let Some(b) = self.bulk.as_mut() else { return };
         b.delete_old = delete_old;
         let mut n = 0;
         for it in b.items.iter_mut() {
             if let (true, BulkState::Found { new, .. }) = (it.include, &it.state) {
-                let new = new.clone();
-                self.cmds.push(AppCmd::FetchChapters { source_id: new.source_id, manga_url: new.url.clone(), manga_title: new.title.clone(), background: false });
-                it.target = Some(new);
-                it.state = BulkState::Migrating;
+                it.target = Some(new.clone());
+                it.state = BulkState::Queued;
                 n += 1;
             }
         }
         if n == 0 {
             self.toast(self.tr("Nothing ticked and matched to move"));
         } else {
+            self.fill_bulk_migrates();
             let tpl = if delete_old { self.tr("Migrating {n} manga...") } else { self.tr("Copying {n} manga...") };
             self.toast(crate::i18n::interpolate(tpl, &[("n", &n.to_string())]));
         }
@@ -322,29 +691,38 @@ impl AppState {
         now_ms: i64,
         db: &MangaDb,
     ) -> bool {
-        let Some(b) = self.bulk.as_mut() else { return false };
-        let delete_old = b.delete_old;
-        let Some(it) = b.items.iter_mut().find(|it| {
-            it.state == BulkState::Migrating && it.target.as_ref().is_some_and(|t| t.source_id == source_id && t.url == manga_url)
-        }) else {
-            return false;
-        };
-        let new = it.target.clone().unwrap_or_default();
         let mut moved: Option<i64> = None;
-        it.state = match error {
-            Some(e) => BulkState::Failed(e.clone()),
-            None if chapters.is_empty() => BulkState::Failed("No chapters or episodes found. Original kept.".into()),
-            None => match db.migrate_manga(it.old.id, &new, chapters, true, true, delete_old, now_ms) {
-                Ok(saved) => {
-                    moved = Some(saved.id);
-                    BulkState::Done
-                }
-                Err(e) => BulkState::Failed(e.to_string()),
-            },
-        };
-        if !b.migrating() {
-            let done = b.items.iter().filter(|i| i.state == BulkState::Done).count();
-            let failed = b.items.iter().filter(|i| matches!(i.state, BulkState::Failed(_))).count();
+        let delete_old;
+        {
+            let Some(b) = self.bulk.as_mut() else { return false };
+            delete_old = b.delete_old;
+            let Some(it) = b.items.iter_mut().find(|it| {
+                it.state == BulkState::Migrating && it.target.as_ref().is_some_and(|t| t.source_id == source_id && t.url == manga_url)
+            }) else {
+                return false;
+            };
+            let new = it.target.clone().unwrap_or_default();
+            it.state = match error {
+                Some(e) => BulkState::Failed(e.clone()),
+                None if chapters.is_empty() => BulkState::Failed("No chapters or episodes found. Original kept.".into()),
+                None => match db.migrate_manga(it.old.id, &new, chapters, true, true, delete_old, now_ms) {
+                    Ok(saved) => {
+                        moved = Some(saved.id);
+                        BulkState::Done
+                    }
+                    Err(e) => BulkState::Failed(e.to_string()),
+                },
+            };
+        }
+        self.fill_bulk_migrates();
+        let all_done = self.bulk.as_ref().is_some_and(|b| !b.migrating());
+        if all_done {
+            let (done, failed) = self.bulk.as_ref().map_or((0, 0), |b| {
+                (
+                    b.items.iter().filter(|i| i.state == BulkState::Done).count(),
+                    b.items.iter().filter(|i| matches!(i.state, BulkState::Failed(_))).count(),
+                )
+            });
             let verb = if delete_old { "Migrated" } else { "Copied" };
             let msg = if failed > 0 { format!("{verb} {done} manga, {failed} failed") } else { format!("{verb} {done} manga") };
             self.reload_library(db);
@@ -369,6 +747,10 @@ impl AppState {
                 self.bulk = None;
                 false
             }
+            Screen::MigrateTargets => {
+                self.migrate_targets = None;
+                false
+            }
             Screen::MigrateSearch => {
                 if let Some(b) = self.bulk.as_mut() {
                     b.pick = None;
@@ -386,6 +768,43 @@ impl AppState {
         self.height - self.bot_ins - 64.0 * self.density
     }
 
+    /// Returns the matched replacement manga under `(x, y)` on `Screen::BulkMigrate`, if any.
+    pub fn bulk_matched_item_at(&self, x: f32, y: f32) -> Option<MangaItem> {
+        if self.screen != Screen::BulkMigrate || y < self.header_bottom() || y >= self.bulk_bar_top() {
+            return None;
+        }
+        let d = self.density;
+        if x < 56.0 * d {
+            return None;
+        }
+        let rel = y - self.header_bottom() + self.scroll_y;
+        if rel < 0.0 {
+            return None;
+        }
+        let i = (rel / (BULK_ROW_H * d)) as usize;
+        match self.bulk.as_ref()?.items.get(i)?.state {
+            BulkState::Found { ref new, .. } => Some(new.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bulk_migrate_hold_pending(&self) -> bool {
+        self.touch.active
+            && !self.touch.moved
+            && !self.touch.long_fired
+            && self.screen == Screen::BulkMigrate
+            && self.bulk_matched_item_at(self.touch.start_x, self.touch.start_y).is_some()
+    }
+
+    pub(crate) fn bulk_migrate_hold(&mut self, x: f32, y: f32) -> bool {
+        let Some(m) = self.bulk_matched_item_at(x, y) else { return false };
+        if !self.desktop {
+            self.cmds.push(AppCmd::Haptic);
+        }
+        self.open_manga_detail_preview(m);
+        true
+    }
+
     pub(super) fn handle_bulk_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let d = self.density;
         if y >= self.bulk_bar_top() {
@@ -399,7 +818,7 @@ impl AppState {
         }
         let i = (rel / (BULK_ROW_H * d)) as usize;
         let Some(state) = self.bulk.as_ref().and_then(|b| b.items.get(i)).map(|it| it.state.clone()) else { return };
-        if matches!(state, BulkState::Migrating | BulkState::Done) {
+        if matches!(state, BulkState::Queued | BulkState::Migrating | BulkState::Done) {
             return;
         }
         if x < 56.0 * d {

@@ -2990,7 +2990,7 @@ impl ApplicationHandler<Msg> for App {
         } else {
             self.big_status_minute = u64::MAX;
         }
-        if self.state.pending_center_tap.is_some() {
+        if self.state.pending_center_tap.is_some() || self.state.long_press_pending() {
             self.state.tick_taps(now);
             self.dirty = true;
         }

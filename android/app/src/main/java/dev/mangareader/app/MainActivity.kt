@@ -1618,12 +1618,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /** A bulk migration's search, one manga at a time; a typed search never drops it. */
+    /** A bulk migration's search (bounded parallel batch); a typed search never drops it. */
     fun onFetchMigrateMatch(sourceId: Long, query: String) {
         latestMigrateMatch = query
         globalSearchPool.execute {
-            // Once the app moves on to the next manga, this one's leftovers are dropped.
-            if (query != latestMigrateMatch) return@execute
             searchOneSource(sourceId, query)
         }
     }

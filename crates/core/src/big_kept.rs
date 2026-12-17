@@ -232,6 +232,24 @@ impl AppState {
                 add(Rect::new(0.0, bar, w * 0.5, 64.0 * d), &mut bars);
                 add(Rect::new(w * 0.5, bar, w * 0.5, 64.0 * d), &mut bars);
             }
+            Screen::MigrateTargets => {
+                let top = self.header_bottom() - self.scroll_y;
+                for (ry, rh, row) in self.migrate_targets_layout() {
+                    let y = top + ry;
+                    match row {
+                        MigrateTargetRow::QuickBar => {
+                            for c in self.migrate_targets_quick_chips() {
+                                add(c, &mut out);
+                            }
+                        }
+                        MigrateTargetRow::Section(_) => {}
+                        MigrateTargetRow::Selected { .. } | MigrateTargetRow::Unselected { .. } => {
+                            add(self.card_row_rect(Rect::new(0.0, y, w, rh)), &mut out);
+                        }
+                    }
+                }
+                add(Rect::new(0.0, self.bulk_bar_top(), w, 64.0 * d), &mut bars);
+            }
             Screen::BulkMigrate => {
                 let rh = BULK_ROW_H * d;
                 if let Some(b) = self.bulk.as_ref() {

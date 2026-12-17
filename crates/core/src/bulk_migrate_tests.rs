@@ -57,15 +57,14 @@ fn titles_that_differ_only_in_case_and_marks_match_fully() {
 }
 
 #[test]
-fn ticked_manga_are_searched_one_at_a_time_on_the_other_sources() {
+fn ticked_manga_are_searched_in_bounded_parallel_batches() {
     let (_db, st, _) = started();
     assert_eq!(st.screen, Screen::BulkMigrate);
     let b = st.bulk.as_ref().unwrap();
     assert_eq!(b.items.len(), 2);
-    let first = b.items[0].old.title.clone();
     let asked = searched(&st);
-    assert_eq!(asked.len(), 2, "one search per other source: {asked:?}");
-    assert!(asked.iter().all(|(sid, q)| *sid != 5 && *q == first));
+    assert_eq!(asked.len(), 4, "both manga searched concurrently across 2 other sources: {asked:?}");
+    assert!(asked.iter().all(|(sid, _)| *sid != 5));
 }
 
 #[test]
@@ -403,4 +402,160 @@ fn adding_a_source_returns_to_the_prefilled_migration_search() {
     assert_eq!(st.search_text, olds[0].title);
     assert_eq!(st.migrate_results[0].source_id, 6);
     assert!(st.migrate_add_source_button().is_none());
+}
+
+#[test]
+fn target_source_selection_and_priority_restricts_and_orders_both_bulk_and_manual_search() {
+    let (db, mut st, olds) = state();
+    st.sources.push(src(8, "Eight"));
+    st.sources.push(src(9, "Nine"));
+
+    // Configure targets via Screen::MigrateTargets: pick 8 then 6, move 6 up to #1 -> [6, 8].
+    st.open_migrate_targets(MigrateTargetsNext::Configure);
+    assert_eq!(st.screen, Screen::MigrateTargets);
+    st.migrate_targets_toggle(8);
+    st.migrate_targets_toggle(6);
+    st.migrate_targets_move(1, true);
+    assert_eq!(st.migrate_targets.as_ref().unwrap().selected, vec![6, 8]);
+    st.confirm_migrate_targets(&db);
+    assert_eq!(st.screen, Screen::MigrateSource);
+    assert_eq!(st.settings.migrate_sources, vec![6, 8]);
+    assert_eq!(db.load_settings().migrate_sources, vec![6, 8], "persisted to db");
+
+    // Manual MigrateSearch only asks 6 and 8 (never 7 or 9), and keeps #1 (6) above #2 (8).
+    st.cmds.clear();
+    st.start_migrate_for_manga(olds[0].clone());
+    let ids: Vec<i64> = st.migrate_results.iter().map(|g| g.source_id).collect();
+    assert_eq!(ids, vec![6, 8], "only selected target sources in priority order");
+    // Even if source 8 answers first, source 6 (#1) sorts above source 8 (#2) once both have items.
+    let q = st.migrate_query.clone();
+    st.on_global_search_loaded(8, &q, vec![hit(8, &q)], None);
+    st.on_global_search_loaded(6, &q, vec![hit(6, &q)], None);
+    let ordered: Vec<i64> = st.migrate_results.iter().map(|g| g.source_id).collect();
+    assert_eq!(ordered, vec![6, 8], "priority #1 stays above #2 regardless of name or arrival");
+    st.handle_back(&db);
+
+    // Bulk migration respects priority: if #2 (8) returns an exact match first while #1 (6)
+    // is still waiting, it waits for #1 so #1 wins when both match exactly.
+    st.select_all_for_migrate();
+    st.cmds.clear();
+    st.start_bulk_migrate();
+    let asked_ids: HashSet<i64> = searched(&st).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(asked_ids, HashSet::from([6, 8]), "bulk search never asks unselected sources 7/9");
+    let first = st.bulk.as_ref().unwrap().items[0].old.title.clone();
+    st.on_global_search_loaded(8, &first, vec![hit(8, &first)], None);
+    assert_eq!(st.bulk.as_ref().unwrap().items[0].state, BulkState::Searching, "waits for higher-priority source #1");
+    st.on_global_search_loaded(6, &first, vec![hit(6, &first)], None);
+    assert!(
+        matches!(&st.bulk.as_ref().unwrap().items[0].state, BulkState::Found { new, .. } if new.source_id == 6),
+        "priority #1 wins over #2 even when #2 answered first"
+    );
+}
+
+#[test]
+fn bulk_migration_bounds_parallel_searches_and_chapter_moves() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for i in 1..=6 {
+        let m = db.upsert_manga(&hit(5, &format!("Series {i}"))).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+    }
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&db);
+    st.sources = vec![src(5, "Old"), src(6, "Six")];
+    st.migrate_source_id = 5;
+    st.push_screen(Screen::MigrateSource);
+    st.select_all_for_migrate();
+    st.cmds.clear();
+    st.start_bulk_migrate();
+
+    // Only BULK_SEARCH_CONCURRENCY (4) items start searching; items 4 and 5 remain Waiting.
+    let b = st.bulk.as_ref().unwrap();
+    assert_eq!(b.active_searches.len(), BULK_SEARCH_CONCURRENCY);
+    assert_eq!(searched(&st).len(), BULK_SEARCH_CONCURRENCY);
+    assert_eq!(b.items[4].state, BulkState::Waiting);
+    assert_eq!(b.items[5].state, BulkState::Waiting);
+
+    // Finish all 6 searches (each completion immediately refills a waiting slot).
+    for i in 0..6 {
+        let q = st.bulk.as_ref().unwrap().items[i].old.title.clone();
+        st.on_global_search_loaded(6, &q, vec![hit(6, &q)], None);
+    }
+    assert!(st.bulk.as_ref().unwrap().items.iter().all(|it| matches!(it.state, BulkState::Found { .. })));
+
+    // Starting bulk migrate dispatches at most BULK_MIGRATE_CONCURRENCY (4) FetchChapters at once.
+    st.cmds.clear();
+    st.run_bulk_migrate(true, 1000, &db);
+    let initial_fetches = st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchChapters { .. })).count();
+    assert_eq!(initial_fetches, BULK_MIGRATE_CONCURRENCY);
+    assert_eq!(st.bulk.as_ref().unwrap().active_migrates(), BULK_MIGRATE_CONCURRENCY);
+    assert_eq!(st.bulk.as_ref().unwrap().items[4].state, BulkState::Queued);
+    assert_eq!(st.bulk.as_ref().unwrap().items[5].state, BulkState::Queued);
+
+    // Completing one moving item immediately promotes a Queued item to Migrating.
+    let first_url = st.bulk.as_ref().unwrap().items[0].target.as_ref().unwrap().url.clone();
+    st.cmds.clear();
+    st.on_chapters_loaded(6, &first_url, destination_chapters(), None, 2000, &db);
+    assert_eq!(st.bulk.as_ref().unwrap().items[0].state, BulkState::Done);
+    assert_eq!(st.bulk.as_ref().unwrap().items[4].state, BulkState::Migrating);
+    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchChapters { .. })).count(), 1);
+}
+
+#[test]
+fn hold_click_and_right_click_preview_replacement_manga_detail_and_return_cleanly() {
+    let (db, mut st, _) = started();
+    st.bulk_pick(1);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    let q = st.migrate_query.clone();
+    let cand = hit(6, "Frieren: Beyond Journey's End");
+    st.on_global_search_loaded(6, &q, vec![cand.clone()], None);
+
+    let y = st.header_bottom()
+        + st.search_page_layout(true)
+            .into_iter()
+            .find(|r| matches!(r.2, SearchRow::Carousel(_)))
+            .map(|r| r.0 + r.1 * 0.5)
+            .unwrap();
+    let x = st.search_card_x(0) + 20.0;
+
+    // Hold-click (touch down -> wait >= LONG_PRESS_MS -> release) opens MangaDetail preview,
+    // fetches fresh details & chapters, and does NOT trigger migration selection on release.
+    st.cmds.clear();
+    st.on_touch(0, x, y, 1_000, &db);
+    assert!(st.long_press_pending());
+    st.on_touch(2, x, y, 1_000 + LONG_PRESS_MS + 50, &db);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().unwrap().url, cand.url);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { source_id: 6, .. })));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 6, .. })));
+
+    // Fresh chapters arriving populate the detail preview so the user can check update dates.
+    let expected = destination_chapters().len();
+    st.on_chapters_loaded(6, &cand.url, destination_chapters(), None, 2_000, &db);
+    assert_eq!(st.detail_chapters.len(), expected);
+
+    // Back returns directly to MigrateSearch with results and bulk.pick still intact!
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    assert_eq!(st.bulk.as_ref().unwrap().pick, Some(1));
+    assert!(!st.migrate_results.is_empty());
+
+    // Desktop right-click also previews MangaDetail cleanly.
+    assert!(st.on_secondary_click(x + st.side_frame(), y, &db));
+    assert_eq!(st.screen, Screen::MangaDetail);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+
+    // Short tap still picks the replacement and returns to BulkMigrate!
+    st.on_touch(0, x, y, 3_000, &db);
+    st.on_touch(2, x, y, 3_050, &db);
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert!(matches!(&st.bulk.as_ref().unwrap().items[1].state, BulkState::Found { new, .. } if new.url == cand.url));
+
+    // Right-clicking the matched row on BulkMigrate also previews that replacement's MangaDetail.
+    let row_y = st.header_bottom() + 1.5 * BULK_ROW_H * st.density;
+    assert!(st.on_secondary_click(st.width * 0.7 + st.side_frame(), row_y, &db));
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().unwrap().url, cand.url);
 }

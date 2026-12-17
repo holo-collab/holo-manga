@@ -44,6 +44,13 @@ impl SearchGroup {
 
 /// Results first, then sources still searching, then failures, then empty; by name within each.
 pub(super) fn sort_groups(groups: &mut [SearchGroup]) {
+    sort_groups_with_priority(groups, &[]);
+}
+
+/// Results first, then sources still searching, then failures, then empty.
+/// When `priority` is non-empty, sources are ordered by their priority index first,
+/// then alphabetically by name.
+pub(super) fn sort_groups_with_priority(groups: &mut [SearchGroup], priority: &[i64]) {
     groups.sort_by_key(|g| {
         let bucket = if !g.items.is_empty() {
             0u8
@@ -54,7 +61,12 @@ pub(super) fn sort_groups(groups: &mut [SearchGroup]) {
         } else {
             3
         };
-        (bucket, g.name.to_lowercase())
+        let rank = if priority.is_empty() {
+            usize::MAX
+        } else {
+            priority.iter().position(|&id| id == g.source_id).unwrap_or(usize::MAX)
+        };
+        (bucket, rank, g.name.to_lowercase())
     });
 }
 
@@ -245,6 +257,7 @@ impl AppState {
         items.iter_mut().for_each(MangaItem::decode_site_text);
         let error = error.filter(|e| !e.trim().is_empty());
         self.bulk_on_answer(source_id, query, &items);
+        let priority = self.migrate_target_ids().to_vec();
         for migrate in [false, true] {
             let current = if migrate { &self.migrate_query } else { &self.global_query };
             if current != query {
@@ -259,7 +272,8 @@ impl AppState {
                 hit = true;
             }
             if hit {
-                sort_groups(groups);
+                let prio = if migrate { priority.as_slice() } else { &[] };
+                sort_groups_with_priority(groups, prio);
             }
         }
     }
@@ -296,6 +310,62 @@ impl AppState {
         true
     }
 
+    pub fn migrate_sources_chip_label(&self) -> String {
+        let n = self.active_migrate_target_ids().len();
+        if n == 0 {
+            self.tr("All sources").to_string()
+        } else {
+            crate::i18n::interpolate(self.tr("Sources ({n})"), &[("n", &n.to_string())])
+        }
+    }
+
+    /// The "Sources (N)" / "All sources" chip beside the Language chip on `Screen::MigrateSearch`.
+    pub fn migrate_sources_chip_rect(&self, lang_chip_right: f32, row_y: f32) -> Rect {
+        let d = self.density;
+        let per = if self.desktop { 8.4 } else { 7.2 };
+        let lbl = self.migrate_sources_chip_label();
+        let w = (lbl.chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP + 4.0) * d;
+        Rect::new(lang_chip_right + super::glass_parts::CHIP_GAP_DP * d, row_y + 8.0 * d, w, 28.0 * d)
+    }
+
+    /// Returns the result item under page position `(x, y)` on `Screen::MigrateSearch`.
+    pub fn migrate_search_item_at(&self, x: f32, y: f32) -> Option<MangaItem> {
+        if self.screen != Screen::MigrateSearch || y < self.header_bottom() {
+            return None;
+        }
+        let d = self.density;
+        let rel = y - self.header_bottom() + self.scroll_y;
+        let (_, _, row) = self.search_page_layout(true).into_iter().find(|(ry, rh, _)| rel >= *ry && rel < ry + rh)?;
+        let SearchRow::Carousel(i) = row else { return None };
+        let groups = self.shown_search_groups(true);
+        let g = groups.get(i)?;
+        let pos = x + self.search_row_offset(g.source_id) - ROW_PAD * d;
+        if pos < 0.0 {
+            return None;
+        }
+        let (cw, step) = (self.search_card_w(), self.search_card_w() + CARD_GAP * d);
+        let idx = (pos / step) as usize;
+        let in_card = pos - idx as f32 * step <= cw;
+        g.items.get(idx).cloned().filter(|_| in_card)
+    }
+
+    pub(crate) fn migrate_search_hold_pending(&self) -> bool {
+        self.touch.active
+            && !self.touch.moved
+            && !self.touch.long_fired
+            && self.screen == Screen::MigrateSearch
+            && self.migrate_search_item_at(self.touch.start_x, self.touch.start_y).is_some()
+    }
+
+    pub(crate) fn migrate_search_hold(&mut self, x: f32, y: f32) -> bool {
+        let Some(m) = self.migrate_search_item_at(x, y) else { return false };
+        if !self.desktop {
+            self.cmds.push(AppCmd::Haptic);
+        }
+        self.open_manga_detail_preview(m);
+        true
+    }
+
     pub fn migrate_add_source_button(&self) -> Option<Rect> {
         if self.screen != Screen::MigrateSearch || !self.migrate_results.is_empty() {
             return None;
@@ -310,8 +380,12 @@ impl AppState {
     /// A tap on the search page.
     pub(super) fn search_page_tap(&mut self, x: f32, y: f32, migrate: bool, db: &MangaDb) {
         if self.migrate_add_source_button().is_some_and(|b| b.contains(x, y)) {
-            self.push_screen(Screen::Main(MainTab::Browse));
-            self.open_extensions_tab();
+            if !self.active_migrate_target_ids().is_empty() {
+                self.open_migrate_targets(MigrateTargetsNext::Research);
+            } else {
+                self.push_screen(Screen::Main(MainTab::Browse));
+                self.open_extensions_tab();
+            }
             return;
         }
         let d = self.density;
@@ -333,8 +407,15 @@ impl AppState {
                 }
             }
             SearchRow::Chips => {
-                if x < self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d {
+                let lang_right = self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d;
+                if x < lang_right {
                     self.open_language_picker();
+                } else if migrate {
+                    let src_chip = self.migrate_sources_chip_rect(lang_right, self.header_bottom() - self.scroll_y);
+                    let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
+                    if x >= src_chip.x - half && x <= src_chip.x + src_chip.w + half {
+                        self.open_migrate_targets(MigrateTargetsNext::Research);
+                    }
                 }
             }
             SearchRow::Header(i) if !migrate => {

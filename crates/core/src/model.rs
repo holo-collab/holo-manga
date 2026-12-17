@@ -813,6 +813,10 @@ pub struct AppSettings {
     pub recent_sources: Vec<i64>,
     /// Sources pinned to the top of Browse.
     pub pinned_sources: Vec<i64>,
+    /// Prioritized target source IDs for Manga migration (empty = all searchable sources).
+    pub migrate_sources: Vec<i64>,
+    /// Prioritized target source IDs for Anime migration (empty = all searchable sources).
+    pub migrate_anime_sources: Vec<i64>,
     /// Check pre-release / preview app builds in addition to stable releases.
     pub app_update_prerelease: bool,
     /// Unix epoch seconds when the app last completed an update check.
@@ -940,6 +944,8 @@ impl Default for AppSettings {
             select_tip_seen: false,
             recent_sources: Vec::new(),
             pinned_sources: Vec::new(),
+            migrate_sources: Vec::new(),
+            migrate_anime_sources: Vec::new(),
             app_update_prerelease: false,
             app_update_last_check: 0,
             sync_url: String::new(),
