@@ -10,6 +10,10 @@ use crate::model::{
     MangaItem, MediaKind, ReaderMode, TranslateRun, UpdateEntry,
 };
 
+/// A chapter/episode whose upload date is more than 30 days older than when it was fetched
+/// is historical back-catalog (not a fresh release) and must not flood the Updates feed.
+const BACK_CATALOG_AGE_MS: i64 = 30 * 86_400_000;
+
 /// Only unambiguous matches receive progress. Use the same plan for the
 /// confirmation screen and the transaction, including partial episodes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -268,6 +272,32 @@ impl MangaDb {
                 log TEXT NOT NULL DEFAULT ''
             );",
         )?;
+        // One-time cleanup on existing databases: clear fake `date_fetch` stamps on historical
+        // back-catalog episodes/chapters whose `date_upload` was already >30 days old when fetched
+        // (e.g. unwatched episodes filled in after DIY Sync or backup restore). Skip on empty DBs
+        // so `is_fresh()` stays true for first-run onboarding.
+        let has_chapters: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM chapters)", [], |r| r.get::<_, i32>(0))
+            .map(|v| v != 0)
+            .unwrap_or(false);
+        if has_chapters {
+            let cleaned: Option<String> = self
+                .conn
+                .query_row("SELECT value FROM settings WHERE key = 'updates_backcatalog_cleaned_v1'", [], |r| r.get(0))
+                .optional()?;
+            if cleaned.is_none() {
+                let _ = self.conn.execute(
+                    "UPDATE chapters SET date_fetch = 0
+                     WHERE date_fetch > 0 AND date_upload > 0 AND (date_fetch - date_upload) > ?1",
+                    params![BACK_CATALOG_AGE_MS],
+                );
+                let _ = self.conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('updates_backcatalog_cleaned_v1', '1')",
+                    [],
+                );
+            }
+        }
         Ok(())
     }
 
@@ -893,15 +923,15 @@ impl MangaDb {
             return Ok(0);
         }
         let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
-        let in_library: bool = self
+        let prev_last_updated: i64 = self
             .conn
-            .query_row("SELECT in_library FROM manga WHERE id = ?1", params![manga_id], |r| r.get::<_, i32>(0))
-            .map(|v| v != 0)
-            .unwrap_or(false);
+            .query_row("SELECT last_updated FROM manga WHERE id = ?1", params![manga_id], |r| r.get(0))
+            .unwrap_or(0);
         let before = self.list_chapters(manga_id)?;
-        // Browsing a title outside the library loads its back-catalog: do not stamp those
-        // historical chapters with `now_ms`, or tapping "Add to library" immediately floods Updates.
-        let non_library_initial = !in_library && before.is_empty();
+        // First fetch for a title on this device (whether browsed outside the library, added via
+        // long-press, restored from backup, or synced via DIY Sync with only watched chapters)
+        // populates its back-catalog silently (`date_fetch = 0`) instead of flooding Updates.
+        let initial_fetch = prev_last_updated == 0;
         let mut old_fetch_dates: HashMap<i64, i64> = HashMap::new();
         if !before.is_empty() {
             let mut stmt = self.conn.prepare_cached("SELECT id, date_fetch FROM chapters WHERE manga_id = ?1 AND date_fetch > 0")?;
@@ -914,11 +944,20 @@ impl MangaDb {
         let fresh_plain: HashSet<&str> = chapters.iter().map(|c| plain_chapter_url(&c.url)).collect();
         let known_plain: HashSet<&str> = before.iter().map(|c| plain_chapter_url(&c.url)).collect();
         let stale: Vec<&ChapterItem> = before.iter().filter(|c| !fresh_plain.contains(plain_chapter_url(&c.url))).collect();
-        let new_date_fetch = if non_library_initial { 0 } else { now_ms };
-        let inserted = self.sync_chapters_with_fetch(manga_id, chapters, now_ms, new_date_fetch)?;
-        let mut replaced: HashSet<i64> = HashSet::new();
+        let (_, inserted_updates) = self.sync_chapters_with_policy(manga_id, chapters, now_ms, initial_fetch, prev_last_updated)?;
+        let mut replaced_updates: HashSet<i64> = HashSet::new();
+        let mut replaced_any: HashSet<i64> = HashSet::new();
         if !stale.is_empty() {
             let now = self.list_chapters(manga_id)?;
+            let mut new_fetch_dates: HashMap<i64, i64> = HashMap::new();
+            {
+                let mut stmt = self.conn.prepare_cached("SELECT id, date_fetch FROM chapters WHERE manga_id = ?1 AND date_fetch > 0")?;
+                let rows = stmt.query_map(params![manga_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+                for r in rows {
+                    let (cid, df) = r?;
+                    new_fetch_dates.insert(cid, df);
+                }
+            }
             let fresh: Vec<&ChapterItem> = now.iter().filter(|c| fresh_plain.contains(plain_chapter_url(&c.url))).collect();
             for old in stale {
                 let numbered = old.chapter_number >= 0.0;
@@ -934,8 +973,11 @@ impl MangaDb {
                     Some(new) if new.id == old.id => continue,
                     Some(new) => {
                         let old_df = old_fetch_dates.get(&old.id).copied().unwrap_or(0);
-                        let is_fresh_replacement = !known_plain.contains(plain_chapter_url(&new.url)) && replaced.insert(new.id);
+                        let is_fresh_replacement = !known_plain.contains(plain_chapter_url(&new.url)) && replaced_any.insert(new.id);
                         if is_fresh_replacement {
+                            if new_fetch_dates.contains_key(&new.id) {
+                                replaced_updates.insert(new.id);
+                            }
                             self.conn.execute(
                                 "UPDATE chapters SET read = MAX(read, ?2),
                                      last_page_read = CASE WHEN last_page_read = 0 THEN ?3 ELSE last_page_read END,
@@ -991,7 +1033,7 @@ impl MangaDb {
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(if non_library_initial { 0 } else { inserted.saturating_sub(replaced.len()) })
+        Ok(if initial_fetch { 0 } else { inserted_updates.saturating_sub(replaced_updates.len()) })
     }
 
     fn sync_chapters_inner(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
@@ -999,6 +1041,22 @@ impl MangaDb {
     }
 
     fn sync_chapters_with_fetch(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64, new_date_fetch: i64) -> rusqlite::Result<usize> {
+        let (inserted, _) = self.sync_chapters_with_policy(manga_id, chapters, now_ms, new_date_fetch == 0, 0)?;
+        Ok(inserted)
+    }
+
+    /// Upserts `chapters` for `manga_id` and returns `(total_inserted, update_stamped_inserted)`.
+    /// When `suppress_all_fetch` is true (initial fetch or migration) or a newly inserted chapter's
+    /// `date_upload` is historical (>30 days old and predating `prev_last_updated`), `date_fetch`
+    /// is stored as `0` so old back-catalog episodes never appear as new updates today.
+    fn sync_chapters_with_policy(
+        &self,
+        manga_id: i64,
+        chapters: &[ChapterItem],
+        now_ms: i64,
+        suppress_all_fetch: bool,
+        prev_last_updated: i64,
+    ) -> rusqlite::Result<(usize, usize)> {
         // Saved chapters by their plain address: an extension's carried details (see plain_chapter_url) may change
         // between refreshes, and the chapter, with its read marks, stays the same one.
         let mut existing: HashMap<String, String> = {
@@ -1017,6 +1075,7 @@ impl MangaDb {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         let mut inserted = 0usize;
+        let mut inserted_updates = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
             let plain = plain_chapter_url(&ch.url).to_string();
             if let Some(saved) = existing.get(&plain).cloned() {
@@ -1026,6 +1085,10 @@ impl MangaDb {
                 }
                 update_stmt.execute(params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url])?;
             } else {
+                let historical_back_catalog = ch.date_upload > 0
+                    && now_ms.saturating_sub(ch.date_upload) > BACK_CATALOG_AGE_MS
+                    && (prev_last_updated == 0 || ch.date_upload < prev_last_updated);
+                let ch_date_fetch = if suppress_all_fetch || historical_back_catalog { 0 } else { now_ms };
                 insert_stmt.execute(params![
                     manga_id,
                     ch.url,
@@ -1033,19 +1096,22 @@ impl MangaDb {
                     ch.scanlator,
                     ch.chapter_number,
                     ch.date_upload,
-                    new_date_fetch,
+                    ch_date_fetch,
                     idx as i64,
                     ch.downloaded_path,
                 ])?;
                 existing.insert(plain, ch.url.clone());
                 inserted += 1;
+                if ch_date_fetch > 0 {
+                    inserted_updates += 1;
+                }
             }
         }
         self.conn.execute(
             "UPDATE manga SET last_updated = ?1 WHERE id = ?2",
             params![now_ms, manga_id],
         )?;
-        Ok(inserted)
+        Ok((inserted, inserted_updates))
     }
 
     /// Saves where an episode's playback stopped and how long it is.
@@ -2285,6 +2351,142 @@ mod tests {
         assert!(updates.iter().any(|u| u.manga_id == older.id), "older history stays visible despite 250-chapter bulk entry");
         assert!(updates.iter().any(|u| u.manga_id == single.id));
         assert_eq!(updates.iter().filter(|u| u.manga_id == bulk.id).count(), 250);
+    }
+
+    #[test]
+    fn refresh_chapters_after_sync_does_not_mark_missing_unwatched_episodes_as_new() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let now = 1_796_328_000_000i64;
+        let year_ago = now - 400 * 86_400_000;
+        let anime = db
+            .upsert_manga(&MangaItem {
+                source_id: 5,
+                url: "/anime/natsume-s7".into(),
+                title: "Natsume's Book of Friends Season 7".into(),
+                in_library: true,
+                kind: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        // Simulate DIY Sync restoring only the 9 watched/started episodes (leaving 5, 6, 11 absent
+        // and `manga.last_updated = 0`).
+        for n in [1, 2, 3, 4, 7, 8, 9, 10, 12] {
+            db.conn
+                .execute(
+                    "INSERT INTO chapters (manga_id, url, name, chapter_number, date_upload, date_fetch, read, source_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 1, ?6)",
+                    params![anime.id, format!("/ep/{n}"), format!("Episode {n}"), n as f64, year_ago, n],
+                )
+                .unwrap();
+        }
+        let all_twelve: Vec<ChapterItem> = (1..=12)
+            .rev()
+            .map(|n| ChapterItem {
+                url: format!("/ep/{n}"),
+                name: format!("Episode {n}"),
+                chapter_number: n as f32,
+                date_upload: year_ago,
+                ..Default::default()
+            })
+            .collect();
+        // First library update fills in Episodes 5, 6, 11 silently (not "3 new episodes Today").
+        assert_eq!(db.refresh_chapters(anime.id, &all_twelve, now).unwrap(), 0);
+        assert_eq!(db.list_chapters(anime.id).unwrap().len(), 12);
+        assert!(db.list_updates(120, 1).unwrap().is_empty(), "synced unwatched episodes must not flood Updates");
+
+        // A genuinely new Episode 13 released today still appears in Updates.
+        let mut with_ep13 = all_twelve;
+        with_ep13.insert(
+            0,
+            ChapterItem {
+                url: "/ep/13".into(),
+                name: "Episode 13".into(),
+                chapter_number: 13.0,
+                date_upload: now - 3_600_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(db.refresh_chapters(anime.id, &with_ep13, now + 60_000).unwrap(), 1);
+        let updates = db.list_updates(120, 1).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].chapter_name, "Episode 13");
+    }
+
+    #[test]
+    fn refresh_chapters_ignores_historical_back_catalog_even_after_prior_check() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let now = 1_796_328_000_000i64;
+        let year_ago = now - 400 * 86_400_000;
+        let anime = db
+            .upsert_manga(&MangaItem {
+                source_id: 5,
+                url: "/anime/old".into(),
+                title: "Old Completed Anime".into(),
+                in_library: true,
+                kind: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        // Prior check saw Episode 12 (setting last_updated = now - 1 day).
+        let ep12 = [ChapterItem {
+            url: "/old/12".into(),
+            name: "Episode 12".into(),
+            chapter_number: 12.0,
+            date_upload: year_ago,
+            ..Default::default()
+        }];
+        assert_eq!(db.refresh_chapters(anime.id, &ep12, now - 86_400_000).unwrap(), 0);
+
+        // Next check brings back missing Episode 5 (uploaded over a year ago) plus a brand-new OVA today.
+        let next = [
+            ChapterItem { url: "/old/ova".into(), name: "OVA".into(), chapter_number: 13.0, date_upload: now - 1_000, ..Default::default() },
+            ep12[0].clone(),
+            ChapterItem { url: "/old/5".into(), name: "Episode 5".into(), chapter_number: 5.0, date_upload: year_ago, ..Default::default() },
+        ];
+        assert_eq!(db.refresh_chapters(anime.id, &next, now).unwrap(), 1);
+        let updates = db.list_updates(120, 1).unwrap();
+        assert_eq!(updates.len(), 1, "only the genuinely new OVA appears in Updates: {updates:?}");
+        assert_eq!(updates[0].chapter_name, "OVA");
+    }
+
+    #[test]
+    fn reopen_cleans_polluted_back_catalog_updates_and_preserves_fresh_db() {
+        let fresh = MangaDb::open_in_memory().unwrap();
+        assert!(fresh.is_fresh(), "cleanup migration must not break is_fresh() on empty DB");
+
+        let path = std::env::temp_dir().join(format!("holo-backcatalog-clean-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let now = 1_796_328_000_000i64;
+        let year_ago = now - 400 * 86_400_000;
+        {
+            let db = MangaDb::open(&path).unwrap();
+            let anime = db
+                .upsert_manga(&MangaItem {
+                    source_id: 5,
+                    url: "/anime/polluted".into(),
+                    title: "Polluted".into(),
+                    in_library: true,
+                    kind: 1,
+                    ..Default::default()
+                })
+                .unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO chapters (manga_id, url, name, chapter_number, date_upload, date_fetch, source_order)
+                     VALUES (?1, '/p/5', 'Episode 5', 5.0, ?2, ?3, 1),
+                            (?1, '/p/13', 'Episode 13', 13.0, ?4, ?3, 0)",
+                    params![anime.id, year_ago, now, now - 3_600_000],
+                )
+                .unwrap();
+            // Ensure migration hasn't run yet (DB had no chapters on first open).
+            assert_eq!(db.list_updates(120, 1).unwrap().len(), 2);
+        }
+        // Re-opening cleans the years-old Episode 5 while keeping genuine Episode 13.
+        let db2 = MangaDb::open(&path).unwrap();
+        let updates = db2.list_updates(120, 1).unwrap();
+        assert_eq!(updates.len(), 1, "polluted back-catalog row cleaned on reopen: {updates:?}");
+        assert_eq!(updates[0].chapter_name, "Episode 13");
+        let _ = std::fs::remove_file(&path);
     }
 }
 

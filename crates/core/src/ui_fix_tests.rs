@@ -178,6 +178,10 @@ fn progress_cmds(st: &AppState) -> Vec<(usize, usize)> {
 fn library_update_reports_progress_and_a_summary() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library_with(&db, 2);
+    // Mark titles as previously checked so newly arriving chapters count as updates.
+    for m in &st.library {
+        db.sync_chapters(m.id, &[], 1).unwrap();
+    }
     assert_eq!(st.queue_library_sync(), 2);
     assert_eq!(progress_cmds(&st), vec![(0, 2)]);
     assert_eq!(st.queue_library_sync(), 0, "a second press while running starts nothing");

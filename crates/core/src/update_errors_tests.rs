@@ -275,6 +275,9 @@ fn no_connection_is_said_once_not_per_title() {
 fn the_summary_lists_each_title_with_its_count() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library_with(&db, 2);
+    for m in &st.library {
+        db.sync_chapters(m.id, &[], 1).unwrap();
+    }
     st.queue_library_sync();
     let two = vec![
         ChapterItem { url: "/m/0/1".into(), name: "1".into(), ..Default::default() },

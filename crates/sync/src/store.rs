@@ -665,6 +665,14 @@ fn upsert_chapter_progress_row(
     history_cleared_ms: i64,
     report: &mut ApplyReport,
 ) -> rusqlite::Result<()> {
+    // Never propagate a polluted back-catalog `date_fetch` from an older device when the episode
+    // itself was uploaded more than 30 days earlier.
+    const BACK_CATALOG_AGE_MS: i64 = 30 * 86_400_000;
+    let clean_date_fetch = if c.date_fetch > 0 && c.date_upload > 0 && c.date_fetch.saturating_sub(c.date_upload) > BACK_CATALOG_AGE_MS {
+        0
+    } else {
+        c.date_fetch
+    };
     conn.execute(
         "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch,
                                read, last_page_read, total_pages, source_order, position_ms, duration_ms)
@@ -687,7 +695,7 @@ fn upsert_chapter_progress_row(
             c.scanlator,
             c.chapter_number as f64,
             c.date_upload,
-            c.date_fetch,
+            clean_date_fetch,
             if c.read { 1 } else { 0 },
             c.last_page_read,
             c.total_pages,
