@@ -1916,6 +1916,7 @@ dependencies = [
  "gilrs",
  "holo-ext-js",
  "holo-infer",
+ "holo-js-host",
  "holo-logsafe",
  "holo-packfile",
  "holo-rtx-player",
@@ -1929,7 +1930,6 @@ dependencies = [
  "log",
  "manga-core",
  "manga-draw",
- "manga-ext-host",
  "manga-platform",
  "manga-ui",
  "objc2 0.6.5",
@@ -2023,6 +2023,7 @@ dependencies = [
  "cc",
  "holo-ext-js",
  "holo-infer",
+ "holo-js-host",
  "holo-logsafe",
  "holo-media 0.4.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
  "holo-packfile",
@@ -2036,7 +2037,6 @@ dependencies = [
  "log",
  "manga-core",
  "manga-draw",
- "manga-ext-host",
  "manga-platform",
  "manga-ui",
  "objc2 0.6.5",
@@ -2049,6 +2049,20 @@ dependencies = [
  "sha2 0.11.3",
  "ureq",
  "wgpu",
+]
+
+[[package]]
+name = "holo-js-host"
+version = "0.0.2-beta"
+dependencies = [
+ "holo-ext-js",
+ "holo-securedns",
+ "log",
+ "manga-core",
+ "manga-draw",
+ "manga-ext-host",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

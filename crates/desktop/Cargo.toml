@@ -12,12 +12,12 @@ path = "src/main.rs"
 holo-logsafe = { path = "../logsafe" }
 holo-securedns = { path = "../securedns" }
 holo-ext-js = { path = "../ext-js", features = ["quickjs"] }
+holo-js-host = { path = "../js-host" }
 zeroize = "1.8"
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform", features = ["wgpu"] }
 manga-ui = { path = "../ui", features = ["wgpu"] }
-manga-ext-host = { path = "../ext-host" }
 holo-translate = { path = "../translate", features = ["card"] }
 holo-packfile = { path = "../packfile" }
 holo-sharpen = { path = "../sharpen" }

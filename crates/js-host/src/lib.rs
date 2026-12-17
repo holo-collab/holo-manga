@@ -1,0 +1,1028 @@
+//! Shared JavaScript extension host worker core used by both `holo-desktop` and `holo-ios`.
+//!
+//! Owns the worker thread pools (`lists`, `search`, `images`, `downloads`), extension engine,
+//! cookie jar, cover/page disk caching, chapter downloads, episode file downloads, and common
+//! `AppCmd` dispatch. Platform hosts wrap [`HostCore`] to layer on platform-specific features
+//! (Torrentio / native dialogs / self-update on desktop; AVAssetDownloadTask HLS / Photos on iOS).
+
+pub mod convert;
+
+use holo_ext_js::anime;
+use holo_ext_js::engine::{Engine, Feed, PageRef};
+use holo_ext_js::episodes;
+use holo_ext_js::index;
+use holo_ext_js::jar::Jar;
+use holo_ext_js::net::{Net, Request};
+use holo_ext_js::stream::{Client, Pool, fetch_through, fetch_with_jar};
+use manga_core::addons::is_torrentio_source;
+use manga_core::app_update::{MAX_RELEASE_JSON_BYTES, ReleaseInfo, UpdateTarget, is_allowed_url_with, parse_release_json_for};
+use manga_core::model::{ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo, TRACKER_COVERS_SOURCE_ID};
+use manga_core::ui::{AppCmd, BrowseFeed};
+use manga_ext_host::repo;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a source's cover request headers are reused before asking the extension again.
+const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Messages produced by [`HostCore`] and [`SharedCore`] that both desktop and iOS deliver to the UI.
+pub enum HostMsg {
+    Sources(Vec<SourceInfo>),
+    /// Installed extensions' version codes, names, and module checksums, by package.
+    Versions(HashMap<String, i64>, HashMap<String, String>, HashMap<String, String>),
+    Repo(String, Result<Vec<RepoExtension>, String>),
+    /// A list's `repo.json` text (kept for Mihon/Aniyomi backup compatibility).
+    RepoMeta(String, String),
+    Installed { pkg: String, ok: bool, msg: String },
+    Removed { pkg: String, ok: bool, msg: String },
+    Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
+    GlobalSearch { source_id: i64, query: String, items: Vec<MangaItem>, err: Option<String> },
+    Details { item: Box<MangaItem>, err: Option<String> },
+    Chapters { source_id: i64, url: String, chapters: Vec<ChapterItem>, err: Option<String> },
+    PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
+    Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
+    PageFailed { key: String, index: i32, err: String },
+    /// A cover's pixels; 0 x 0 when it couldn't be fetched or decoded.
+    Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
+    DownloadProgress { chapter_id: i64, done: i32, total: i32 },
+    DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
+    Filters { source_id: i64, json: String },
+    Videos { json: String, err: String },
+    Hoster { token: String, json: String, err: String },
+    Resolved { token: String, json: String, err: String },
+    Subtitle { url: String, text: String, err: String },
+    Settings { source_id: i64, json: String, err: String },
+    OpenPage { url: String, title: String },
+    Toast(String),
+}
+
+pub type HostSender = Arc<dyn Fn(HostMsg) + Send + Sync>;
+
+/// Disk folders used by [`HostCore`].
+#[derive(Clone, Debug)]
+pub struct HostPaths {
+    pub downloads: PathBuf,
+    pub pages: PathBuf,
+    pub covers: PathBuf,
+    /// Optional separate persistent folder for library (`cov:`) covers (used on iOS).
+    pub persistent_covers: Option<PathBuf>,
+}
+
+/// Worker thread counts for each pool.
+#[derive(Clone, Copy, Debug)]
+pub struct PoolSizes {
+    pub lists: usize,
+    pub search: usize,
+    pub images: usize,
+    pub downloads: usize,
+}
+
+/// Platform-specific tuning knobs for [`HostCore`].
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    pub paths: HostPaths,
+    pub pools: PoolSizes,
+    pub cover_px: u32,
+    pub install_err_msg: &'static str,
+    pub toast_empty_settings: bool,
+    pub setting_err_prefix: &'static str,
+    /// Preserve `.part` directories containing a `stream` marker (iOS background HLS downloads).
+    pub keep_stream_parts: bool,
+}
+
+/// Shared `ureq::Agent` configured for picture/text requests with Secure DNS and manual redirects.
+pub fn pictures_agent() -> ureq::Agent {
+    holo_securedns::with_lookup(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .max_redirects(0)
+            .http_status_as_error(false),
+    )
+}
+
+/// Shared `ureq::Agent` configured for large streaming/video downloads (no global timeout).
+pub fn video_agent() -> ureq::Agent {
+    holo_securedns::with_lookup(
+        ureq::Agent::config_builder()
+            .timeout_global(None)
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .max_redirects(0)
+            .http_status_as_error(false),
+    )
+}
+
+/// Removes incomplete chapter downloads (`downloads/s*/m*/c*.part`) left behind from a previous run.
+pub fn remove_half_downloads(downloads: &Path, keep_stream_parts: bool) {
+    let dirs = |p: &Path| {
+        std::fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect::<Vec<_>>()
+    };
+    for source in dirs(downloads) {
+        for manga in dirs(&source) {
+            for ch in dirs(&manga) {
+                if ch.extension().is_some_and(|e| e == "part") && (!keep_stream_parts || !ch.join("stream").exists()) {
+                    let _ = std::fs::remove_dir_all(&ch);
+                }
+            }
+        }
+    }
+}
+
+/// Returns a non-colliding file path in `dir` (`{stem}.{ext}`, `{stem}_2.{ext}`, ...).
+pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999 {
+        let cand = dir.join(format!("{stem}_{n}.{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    first
+}
+
+/// Writes `bytes` to a unique filename under `dir`, creating parent directories as needed.
+pub fn write_unique_page(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = unique_path(dir, stem, ext);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Fetches and parses the latest GitHub release JSON for `target`.
+pub fn check_github_release(
+    agent: &ureq::Agent,
+    url: &str,
+    user_agent: &str,
+    include_prerelease: bool,
+    target: UpdateTarget,
+    current_version: &str,
+    allow_loopback: bool,
+) -> Result<Option<ReleaseInfo>, String> {
+    if !is_allowed_url_with(url, allow_loopback) {
+        return Err("Update check address is not allowed".into());
+    }
+    let resp = agent
+        .get(url)
+        .header("User-Agent", user_agent)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("Couldn't check for updates: {e}"))?;
+    let status = resp.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("Update server returned HTTP {status}"));
+    }
+    let mut body = String::new();
+    resp.into_body()
+        .into_reader()
+        .take(MAX_RELEASE_JSON_BYTES)
+        .read_to_string(&mut body)
+        .map_err(|e| format!("Couldn't read update response: {e}"))?;
+    parse_release_json_for(&body, include_prerelease, target, current_version, allow_loopback)
+}
+
+/// Worker-shared state owned by [`HostCore`].
+pub struct SharedCore {
+    pub engine: Engine,
+    pub jar: Arc<Jar>,
+    pub pnet: Option<Arc<dyn Net>>,
+    pub pictures: ureq::Agent,
+    pub video: Arc<dyn Client>,
+    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
+    cover_intercept_lock: Mutex<()>,
+    pub cancelled: Mutex<HashSet<i64>>,
+    pub search_epoch: AtomicU64,
+    pub page_epoch: AtomicU64,
+    pub feed_epoch: AtomicU64,
+    pub cfg: HostConfig,
+    send: HostSender,
+}
+
+impl SharedCore {
+    pub fn send(&self, m: HostMsg) {
+        (self.send)(m);
+    }
+
+    /// Sends installed extensions' sources, version codes, names, and checksums from disk metadata.
+    pub fn send_installed(&self) {
+        let installed = self.engine.installed_with_checksums();
+        let sources: Vec<SourceInfo> = installed
+            .iter()
+            .flat_map(|d| d.sources.iter().map(move |s| convert::source_info(s, &d.pkg, d.nsfw != 0)))
+            .collect();
+        let codes = installed.iter().map(|d| (d.pkg.clone(), d.code)).collect();
+        let names = installed.iter().map(|d| (d.pkg.clone(), d.version.clone())).collect();
+        let checksums = installed
+            .iter()
+            .filter_map(|d| d.module_sha256.clone().map(|sha| (d.pkg.clone(), sha)))
+            .collect();
+        self.send(HostMsg::Sources(sources));
+        self.send(HostMsg::Versions(codes, names, checksums));
+    }
+
+    /// Fetches a converted JS extension repo list, or marks a Mihon/Aniyomi APK repo incompatible.
+    pub fn repo(&self, url: &str) {
+        if url == manga_core::ui::OFFICIAL_LIST {
+            log::info!("extensions: fetching published list");
+        }
+        let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
+        match ours {
+            Ok(Some(entries)) => {
+                let had_entries = !entries.is_empty();
+                let supported: Vec<index::Entry> = entries
+                    .into_iter()
+                    .filter(|e| self.engine.supports_build(&e.build))
+                    .collect();
+                if had_entries && supported.is_empty() {
+                    self.send(HostMsg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    return;
+                }
+                self.engine.remember(url, &supported);
+                let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
+                let base = index::base_of(url);
+                let list = supported
+                    .iter()
+                    .map(|e| convert::index_entry_extension(e, url, &base, installed.get(&e.pkg).copied().unwrap_or(0)))
+                    .collect();
+                self.send(HostMsg::Repo(url.to_string(), Ok(list)));
+            }
+            Ok(None) => match repo::fetch(url) {
+                Ok(_) => {
+                    if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
+                        self.send(HostMsg::RepoMeta(url.to_string(), text));
+                    }
+                    self.send(HostMsg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                }
+                Err(e) => self.send(HostMsg::Repo(url.to_string(), Err(e))),
+            },
+            Err(e) => self.send(HostMsg::Repo(url.to_string(), Err(e))),
+        }
+    }
+
+    pub fn install(&self, module_url: &str, pkg: &str) {
+        let t = Instant::now();
+        let lower = module_url.split(['?', '#']).next().unwrap_or(module_url).to_ascii_lowercase();
+        let is_converted = lower.ends_with(".js") || lower.ends_with(".js.gz");
+        let r = if self.engine.entry_for(module_url).is_none() && !is_converted {
+            Err(self.cfg.install_err_msg.to_string())
+        } else {
+            self.engine.install(module_url, pkg)
+        };
+        match r {
+            Ok(d) => {
+                log::info!("extension {pkg} {} installed in {} ms, {} sources", d.version, t.elapsed().as_millis(), d.sources.len());
+                self.send(HostMsg::Installed { pkg: pkg.to_string(), ok: true, msg: d.code.to_string() });
+                self.cover_headers.lock().unwrap().clear();
+                self.send_installed();
+            }
+            Err(e) => {
+                log::warn!("extension {pkg} not installed: {e}");
+                self.send(HostMsg::Installed { pkg: pkg.to_string(), ok: false, msg: e });
+            }
+        }
+    }
+
+    pub fn remove(&self, pkg: &str) {
+        match self.engine.remove(pkg) {
+            Ok(()) => {
+                self.send(HostMsg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.cover_headers.lock().unwrap().clear();
+                self.send_installed();
+            }
+            Err(e) => self.send(HostMsg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
+        }
+    }
+
+    pub fn send_settings(&self, source_id: i64) {
+        match self.engine.settings(source_id) {
+            Ok(json) if self.cfg.toast_empty_settings && json == "[]" => {
+                self.send(HostMsg::Toast("No settings".into()));
+            }
+            Ok(json) => self.send(HostMsg::Settings { source_id, json, err: String::new() }),
+            Err(err) => self.send(HostMsg::Settings { source_id, json: "[]".into(), err }),
+        }
+    }
+
+    /// Sends a picture or text request with the extension's headers and jar cookies, following redirects.
+    pub fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
+        if let Some(net) = &self.pnet {
+            return fetch_through(net.as_ref(), req);
+        }
+        fetch_with_jar(&self.pictures, &self.jar, req)
+    }
+
+    pub fn local_page(&self, key: String, index: i32, uri: &str) {
+        match manga_core::local::decode_local_image(uri, 4096) {
+            Ok((w, h, rgba)) => self.send(HostMsg::Page { key, index, w, h, rgba }),
+            Err(err) => self.send(HostMsg::PageFailed { key, index, err }),
+        }
+    }
+
+    /// Reads raw bytes for a reader page (local file/cbz, disk cache, or remote extension fetch).
+    pub fn fetch_page_bytes(
+        &self,
+        source: i64,
+        index: i32,
+        page_url: String,
+        image_url: String,
+        read_file_url: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(raw_path) = image_url.strip_prefix("file://") {
+            return read_file_url(raw_path);
+        }
+        if source == LOCAL_SOURCE_ID || image_url.starts_with("cbz://") {
+            return manga_core::local::read_local_image_bytes(&image_url);
+        }
+        let p = PageRef { index, url: page_url, image_url };
+        let (req, intercept) = self.engine.image_request_info(source, &p)?;
+        let cache_addr = if req.url.is_empty() { p.image_url.as_str() } else { req.url.as_str() };
+        if cache_addr.starts_with("http") {
+            let cf = self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr));
+            if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
+                return Ok(cached);
+            }
+        }
+        if intercept {
+            self.engine.image_bytes(source, &p)
+        } else {
+            self.fetch(&req)
+        }
+    }
+
+    pub fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String, epoch: u64) {
+        if self.page_epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let p = PageRef { index, url: page_url, image_url };
+        let req_info = self.engine.image_request_info(source, &p);
+        if self.page_epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
+        let cache_file = cache_addr
+            .starts_with("http")
+            .then(|| self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr)));
+        if let Some(cf) = cache_file.as_ref()
+            && let Some(cached) = manga_core::disk_cache::read_hit(cf)
+            && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&cached)
+        {
+            if self.page_epoch.load(Ordering::Acquire) == epoch {
+                self.send(HostMsg::Page { key, index, w, h, rgba });
+            }
+            return;
+        }
+        let fetched = req_info.and_then(|(req, intercept)| {
+            if self.page_epoch.load(Ordering::Acquire) != epoch {
+                return Err(String::new());
+            }
+            if intercept {
+                self.engine.image_bytes(source, &p)
+            } else {
+                self.fetch(&req)
+            }
+        });
+        if self.page_epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let got = fetched.and_then(|b| {
+            let decoded = manga_core::avif::decode_rgba(&b)?;
+            if let Some(cf) = cache_file.as_ref() {
+                let stored = manga_core::disk_cache::optimize_page_bytes(&b);
+                if manga_core::disk_cache::write_atomic(cf, &stored).is_ok() {
+                    manga_core::disk_cache::trim_lru(
+                        &self.cfg.paths.pages,
+                        manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
+                        manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
+                    );
+                }
+            }
+            Ok(decoded)
+        });
+        if self.page_epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        match got {
+            Ok((w, h, rgba)) => self.send(HostMsg::Page { key, index, w, h, rgba }),
+            Err(err) => self.send(HostMsg::PageFailed { key, index, err }),
+        }
+    }
+
+    /// Returns the cover request (with cached per-source headers) and whether the extension intercepts it.
+    pub fn cover_request_info(&self, source: i64, url: &str) -> (Request, bool) {
+        let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
+        if is_torrentio_source(source) || source == TRACKER_COVERS_SOURCE_ID {
+            return (plain, false);
+        }
+        if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
+            return (plain, false);
+        }
+        if Engine::is_loopback_cover_url(url) {
+            return (plain, true);
+        }
+        if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
+            if at.elapsed() < COVER_HEADERS_FOR {
+                return (Request { headers: headers.clone(), ..plain }, *intercept);
+            }
+        }
+        match self.engine.cover_request_info(source, url) {
+            Ok((r, intercept)) => {
+                let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
+                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
+                (Request { headers, ..plain }, intercept)
+            }
+            Err(e) => {
+                log::info!("cover headers for {source}: {e}");
+                (plain, false)
+            }
+        }
+    }
+
+    pub fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
+        if !url.starts_with("http") {
+            return Err("no address".to_string());
+        }
+        let (req, intercept) = self.cover_request_info(source, url);
+        if intercept {
+            // Serialize intercepted cover fetches so image workers don't queue ahead of reader pages.
+            let _guard = self.cover_intercept_lock.lock().unwrap();
+            let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+            match self.engine.image_bytes(source, &p) {
+                Ok(b) => return Ok(b),
+                Err(err) => {
+                    log::debug!("cover intercept fallback for {source} {url}: {err}");
+                    if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
+                        entry.2 = false;
+                    }
+                }
+            }
+        }
+        self.fetch(&req)
+    }
+
+    /// Loads or fetches a cover, fits it to a `cover_px` square, and updates the disk cache.
+    pub fn cover(&self, source: i64, key: String, url: &str) -> HostMsg {
+        let cover_px = self.cfg.cover_px;
+        if source == LOCAL_SOURCE_ID || url.starts_with("file://") || url.starts_with("cbz://") {
+            return match manga_core::local::decode_local_image(url, cover_px * 3) {
+                Ok((w, h, rgba)) => {
+                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px);
+                    HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq }
+                }
+                Err(e) => {
+                    log::debug!("cover {url}: {e}");
+                    HostMsg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
+                }
+            };
+        }
+        let persistent = key.starts_with("cov:");
+        let persistent_dir = self.cfg.paths.persistent_covers.as_deref();
+        let dir = if persistent {
+            persistent_dir.unwrap_or(&self.cfg.paths.covers)
+        } else {
+            &self.cfg.paths.covers
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let url_name = manga_core::disk_cache::cover_url_name(url);
+        let file = dir.join(&url_name);
+        let legacy = (persistent && persistent_dir.is_some()).then(|| self.cfg.paths.covers.join(&url_name));
+        let key_file = persistent.then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
+        let cached = manga_core::disk_cache::read_hit(&file)
+            .or_else(|| legacy.as_ref().and_then(|p| manga_core::disk_cache::read_hit(p)));
+        let fresh = cached.is_none();
+        let bytes = cached
+            .ok_or_else(|| "cache miss".to_string())
+            .or_else(|_| self.fetch_cover_bytes(source, url))
+            .or_else(|err| {
+                if let Some(kf) = key_file.as_ref()
+                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
+                {
+                    return Ok(b);
+                }
+                Err(err)
+            });
+        match bytes.and_then(|b| manga_core::avif::decode_rgba(&b)) {
+            Ok((w, h, rgba)) if (w, h) != (cover_px, cover_px) || fresh => {
+                let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px);
+                if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
+                    let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                    if let Some(kf) = key_file.as_ref() {
+                        let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                    }
+                }
+                HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq }
+            }
+            Ok((w, h, rgba)) => HostMsg::Cover { key, w, h, rgba },
+            Err(e) => {
+                log::debug!("cover {url}: {e}");
+                HostMsg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
+            }
+        }
+    }
+
+    fn save_bytes(bytes: &[u8], part: &Path, index: usize) -> Result<(), String> {
+        let ext = manga_core::avif::image_ext(bytes)?;
+        std::fs::write(part.join(format!("{index:04}.{ext}")), bytes).map_err(|e| e.to_string())
+    }
+
+    fn save_page(&self, req: &Request, part: &Path, index: usize, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        use std::io::Write;
+        let mut response = self.video.open(req, 48 << 20)?;
+        let mut prefix = Vec::new();
+        response.body.by_ref().take(65536).read_to_end(&mut prefix).map_err(|e| e.to_string())?;
+        let answer = holo_ext_js::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
+        if let Some(failure) = holo_ext_js::challenge::detect(&req.url, &answer) {
+            return Err(failure.wire());
+        }
+        if answer.status >= 400 {
+            return Err(format!("HTTP {} from {}", answer.status, holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
+        }
+        let ext = manga_core::avif::image_ext(&answer.body)?;
+        let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
+        if cancelled() {
+            return Err("Cancelled".into());
+        }
+        file.write_all(&answer.body).map_err(|e| e.to_string())?;
+        let mut buf = [0; 64 * 1024];
+        loop {
+            if cancelled() {
+                return Err("Cancelled".into());
+            }
+            let n = response.body.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Downloads a chapter's pages into `downloads/s<source>/m<manga>/c<chapter>` via a `.part` folder.
+    pub fn download_chapter(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
+        let parent = self.cfg.paths.downloads.join(format!("s{source}")).join(format!("m{manga}"));
+        let done = parent.join(format!("c{chapter}"));
+        let part = parent.join(format!("c{chapter}.part"));
+        let _ = std::fs::remove_dir_all(&part);
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        let r = (|| {
+            let pages = self.engine.pages(source, url)?;
+            if pages.is_empty() {
+                return Err("No pages returned".to_string());
+            }
+            let total = pages.len() as i32;
+            self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: 0, total });
+            for (i, p) in pages.into_iter().enumerate() {
+                if self.cancelled.lock().unwrap().contains(&chapter) {
+                    return Err("Cancelled".to_string());
+                }
+                let (req, intercept) = self.engine.image_request_info(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
+                if intercept {
+                    let bytes = self.engine.image_bytes(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
+                    Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
+                } else {
+                    self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
+                        .map_err(|e| format!("page {}: {e}", i + 1))?;
+                }
+                self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
+            }
+            let _ = std::fs::remove_dir_all(&done);
+            std::fs::rename(&part, &done).map_err(|e| e.to_string())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        r.map(|_| done)
+    }
+
+    /// Downloads an episode's direct video file or hands an HLS candidate to `on_hls`.
+    /// Returns `Ok(Some(done_dir))` when complete, or `Ok(None)` when handed off asynchronously (iOS HLS).
+    pub fn download_episode_with_hls<F>(
+        &self,
+        source: i64,
+        manga: i64,
+        chapter: i64,
+        url: &str,
+        quality: &str,
+        on_hls: F,
+    ) -> Result<Option<PathBuf>, String>
+    where
+        F: FnOnce(&episodes::Chosen, &Path, &Path, &dyn Fn(i32, i32), &dyn Fn() -> bool) -> Result<Option<PathBuf>, String>,
+    {
+        let (done, part) = episodes::dir_for(&self.cfg.paths.downloads, source, manga, chapter);
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        let cancelled = || self.cancelled.lock().unwrap().contains(&chapter);
+        let progress = |d: i32, t: i32| self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: d, total: t });
+        let r = (|| {
+            self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: 0, total: 0 });
+            let (mut cands, lazy) = episodes::candidates(&self.engine.videos(source, url)?);
+            if cands.is_empty() {
+                for tok in lazy {
+                    if let Ok(j) = self.engine.hoster(source, &tok) {
+                        cands.extend(episodes::videos_of(&serde_json::from_str(&j).unwrap_or_default()));
+                    }
+                }
+            }
+            let mut stream: Option<episodes::Chosen> = None;
+            for i in episodes::download_order(&cands, quality) {
+                if cancelled() {
+                    return Err("Cancelled".into());
+                }
+                let Some(ch) = self.engine.resolve(source, &cands[i].token).ok().and_then(|j| episodes::chosen_from(&j)) else {
+                    continue;
+                };
+                if episodes::looks_hls(&ch.title, &ch.url) {
+                    stream.get_or_insert(ch);
+                    continue;
+                }
+                if episodes::download_file(self.video.as_ref(), &ch, &part, &progress, &cancelled)? {
+                    episodes::finish(self.video.as_ref(), &ch, &part, "video.mp4")?;
+                    let _ = std::fs::remove_dir_all(&done);
+                    std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
+                    return Ok(Some(done.clone()));
+                }
+                let _ = std::fs::remove_file(part.join("video.mp4"));
+                stream.get_or_insert(ch);
+            }
+            let Some(ch) = stream else {
+                return Err("No downloadable video for this episode".to_string());
+            };
+            on_hls(&ch, &part, &done, &progress, &cancelled)
+        })();
+        if r.as_ref().is_err_and(|e| e == "Cancelled") {
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        r
+    }
+}
+
+/// Shared worker pools and command dispatcher for JS-extension hosts.
+pub struct HostCore {
+    pub shared: Arc<SharedCore>,
+    pub lists: Pool,
+    pub search: Pool,
+    pub images: Pool,
+    pub downloads: Pool,
+}
+
+impl HostCore {
+    pub fn new(
+        engine: Engine,
+        jar: Arc<Jar>,
+        pnet: Option<Arc<dyn Net>>,
+        video: Arc<dyn Client>,
+        cfg: HostConfig,
+        send: HostSender,
+    ) -> HostCore {
+        remove_half_downloads(&cfg.paths.downloads, cfg.keep_stream_parts);
+        let pools = cfg.pools;
+        let shared = Arc::new(SharedCore {
+            engine,
+            jar,
+            pnet,
+            pictures: pictures_agent(),
+            video,
+            cover_headers: Mutex::default(),
+            cover_intercept_lock: Mutex::default(),
+            cancelled: Mutex::default(),
+            search_epoch: AtomicU64::new(0),
+            page_epoch: AtomicU64::new(0),
+            feed_epoch: AtomicU64::new(0),
+            cfg,
+            send,
+        });
+        let weak = Arc::downgrade(&shared);
+        let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let Some(s) = weak.upgrade() else { break };
+                s.engine.stop_idle();
+            }
+        });
+        HostCore {
+            shared,
+            lists: Pool::new(pools.lists, "lists"),
+            search: Pool::new(pools.search, "search"),
+            images: Pool::new(pools.images, "images"),
+            downloads: Pool::new(pools.downloads, "downloads"),
+        }
+    }
+
+    pub fn site_cookies(&self) -> Arc<Jar> {
+        self.shared.jar.clone()
+    }
+
+    pub fn reset_extensions(&self) {
+        self.shared.engine.stop_all();
+    }
+
+    /// Changes one extension setting (JSON value), then refreshes its settings screen.
+    pub fn set_source_setting(&self, source_id: i64, key: String, value_json: String) {
+        let s = self.shared.clone();
+        self.lists.run(move || {
+            if let Err(e) = s.engine.set_setting(source_id, &key, &value_json) {
+                let prefix = s.cfg.setting_err_prefix;
+                s.send(HostMsg::Toast(if prefix.is_empty() { e } else { format!("{prefix}{e}") }));
+            }
+            s.send_settings(source_id);
+        });
+    }
+
+    /// Handles requests targeting the local folder source (`LOCAL_SOURCE_ID`); returns all others.
+    pub fn handle_local(&self, cmd: AppCmd, root: &Path) -> Option<AppCmd> {
+        let s = self.shared.clone();
+        match cmd {
+            AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => {
+                let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    s.feed_epoch.load(Ordering::Acquire)
+                };
+                self.lists.run(move || {
+                    if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let mut items = manga_core::local::scan_local_manga(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.send(HostMsg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
+                })
+            }
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query }
+            | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
+                let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
+                let epoch = s.search_epoch.load(Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let mut items = manga_core::local::scan_local_manga(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.send(HostMsg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
+                });
+            }
+            AppCmd::FetchMangaDetails { source_id: LOCAL_SOURCE_ID, .. } => {}
+            AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
+                let chapters = manga_core::local::scan_local_chapters(Path::new(&manga_url));
+                s.send(HostMsg::Chapters { source_id: LOCAL_SOURCE_ID, url: manga_url, chapters, err: None });
+            }),
+            AppCmd::FetchPageList { source_id: LOCAL_SOURCE_ID, chapter_url } => self.lists.run(move || {
+                let pages = manga_core::local::list_local_pages(Path::new(&chapter_url));
+                let err = pages.is_empty().then(|| "No pages in this folder".to_string());
+                s.send(HostMsg::PageList { source_id: LOCAL_SOURCE_ID, url: chapter_url, pages, err });
+            }),
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Handles common non-platform-specific extension, media, and download commands.
+    /// Platform hosts should intercept platform-specific cases (e.g. Torrentio, HLS, `file://` subtitles) first.
+    pub fn handle_common(&self, cmd: AppCmd) -> Option<AppCmd> {
+        let s = self.shared.clone();
+        match cmd {
+            AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
+            AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
+            AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
+            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => {
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    s.feed_epoch.load(Ordering::Acquire)
+                };
+                self.lists.run(move || {
+                    if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let f = match feed {
+                        BrowseFeed::Popular => Feed::Popular,
+                        BrowseFeed::Latest => Feed::Latest,
+                        BrowseFeed::Search => Feed::Filtered(&query, &filters),
+                    };
+                    let t = Instant::now();
+                    let anime = s.engine.is_anime(source_id);
+                    let got = s.engine.feed(source_id, f, page.max(1) as u32);
+                    if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    log::info!(
+                        "feed {source_id} page {page}: {} in {} ms",
+                        got.as_ref().map_or_else(|e| e.clone(), |g| format!("{} titles", g.0.len())),
+                        t.elapsed().as_millis()
+                    );
+                    let err = got.as_ref().err().cloned();
+                    let (items, more) = got.unwrap_or_default();
+                    let items = items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect();
+                    s.send(HostMsg::Feed { source_id, page, items, more, err });
+                })
+            }
+            AppCmd::CancelGlobalSearch => {
+                s.search_epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => {
+                let epoch = s.search_epoch.load(Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let anime = s.engine.is_anime(source_id);
+                    let got = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
+                    if s.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let err = got.as_ref().err().cloned();
+                    let items = got
+                        .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, anime, t)).collect())
+                        .unwrap_or_default();
+                    s.send(HostMsg::GlobalSearch { source_id, query, items, err });
+                });
+            }
+            AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
+                let json = s.engine.filters(source_id).unwrap_or_else(|e| {
+                    log::info!("filters {source_id}: {e}");
+                    "[]".into()
+                });
+                s.send(HostMsg::Filters { source_id, json });
+            }),
+            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => self.lists.run(move || {
+                let page = s.engine.web_url(source_id, &url, &title);
+                s.send(HostMsg::OpenPage { url: page.unwrap_or(fallback), title });
+            }),
+            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
+                let t = Instant::now();
+                let anime = s.engine.is_anime(source_id);
+                let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
+                log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
+                let err = got.as_ref().err().cloned();
+                s.send(HostMsg::Details { item: Box::new(got.map(|t| convert::manga_item(source_id, anime, &t)).unwrap_or_default()), err });
+            }),
+            AppCmd::FetchChapters { source_id, manga_url, manga_title, .. } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
+                log::info!(
+                    "chapters {source_id}: {} in {} ms",
+                    got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
+                    t.elapsed().as_millis()
+                );
+                let err = got.as_ref().err().cloned();
+                let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
+                s.send(HostMsg::Chapters { source_id, url: manga_url, chapters, err });
+            }),
+            AppCmd::FetchPageList { source_id, chapter_url } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.pages(source_id, &chapter_url);
+                log::info!(
+                    "page list {source_id}: {} in {} ms",
+                    got.as_ref().map_or_else(|e| e.clone(), |p| p.len().to_string()),
+                    t.elapsed().as_millis()
+                );
+                let err = got.as_ref().err().cloned();
+                let pages = got.unwrap_or_default().iter().map(convert::page_info).collect();
+                s.send(HostMsg::PageList { source_id, url: chapter_url, pages, err });
+            }),
+            AppCmd::CancelReaderPages => {
+                s.page_epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
+                if source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") =>
+            {
+                let epoch = s.page_epoch.load(Ordering::Acquire);
+                self.images.run(move || {
+                    if s.page_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.local_page(page_key, page_index, &image_url);
+                })
+            }
+            AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
+                let epoch = s.page_epoch.load(Ordering::Acquire);
+                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
+            }
+            AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || {
+                let msg = s.cover(source_id, cover_key, &url);
+                s.send(msg);
+            }),
+            AppCmd::ClearCoverCache => {
+                let c1 = s.cfg.paths.covers.clone();
+                let c2 = s.cfg.paths.persistent_covers.clone();
+                let p = s.cfg.paths.pages.clone();
+                self.images.run(move || {
+                    let _ = std::fs::remove_dir_all(c1);
+                    if let Some(c2) = c2 {
+                        let _ = std::fs::remove_dir_all(c2);
+                    }
+                    let _ = std::fs::remove_dir_all(p);
+                })
+            }
+            AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, .. } => {
+                s.cancelled.lock().unwrap().remove(&chapter_id);
+                self.downloads.run(move || {
+                    let (dir, err) = match s.download_chapter(source_id, manga_id, chapter_id, &chapter_url) {
+                        Ok(d) => (d.display().to_string(), None),
+                        Err(e) => (String::new(), Some(e)),
+                    };
+                    s.cancelled.lock().unwrap().remove(&chapter_id);
+                    s.send(HostMsg::DownloadDone { chapter_id, dir, err });
+                })
+            }
+            AppCmd::CancelDownload { chapter_id } => {
+                s.cancelled.lock().unwrap().insert(chapter_id);
+            }
+            AppCmd::ClearAllDownloads => {
+                let dl = s.cfg.paths.downloads.clone();
+                self.lists.run(move || {
+                    let _ = std::fs::remove_dir_all(dl);
+                })
+            }
+            AppCmd::FetchVideos { source_id, episode_url } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.videos(source_id, &episode_url);
+                log::info!("videos {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |_| "ok".into()), t.elapsed().as_millis());
+                s.send(match got {
+                    Ok(json) => HostMsg::Videos { json: anime::wrap_servers(source_id, &json), err: String::new() },
+                    Err(err) => HostMsg::Videos { json: "[]".into(), err },
+                });
+            }),
+            AppCmd::LoadHoster { token } => self.lists.run(move || {
+                let got = anime::unwrap(&token)
+                    .ok_or_else(|| "the server isn't known".to_string())
+                    .and_then(|(src, t)| s.engine.hoster(src, t).map(|j| anime::wrap_videos(src, &j)));
+                s.send(match got {
+                    Ok(json) => HostMsg::Hoster { token, json, err: String::new() },
+                    Err(err) => HostMsg::Hoster { token, json: "[]".into(), err },
+                });
+            }),
+            AppCmd::ResolveVideo { token } => self.lists.run(move || {
+                let got = anime::unwrap(&token)
+                    .ok_or_else(|| "the video isn't known".to_string())
+                    .and_then(|(src, t)| s.engine.resolve(src, t).map(|j| anime::wrap_one(src, &j)));
+                s.send(match got {
+                    Ok(json) => HostMsg::Resolved { token, json, err: String::new() },
+                    Err(err) => HostMsg::Resolved { token, json: String::new(), err },
+                });
+            }),
+            AppCmd::FetchSubtitle { url, headers } if !url.starts_with("file://") => self.images.run(move || {
+                let req = Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() };
+                s.send(match s.fetch(&req) {
+                    Ok(b) => HostMsg::Subtitle { url, text: String::from_utf8_lossy(&b).into_owned(), err: String::new() },
+                    Err(err) => HostMsg::Subtitle { url, text: String::new(), err },
+                });
+            }),
+            AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
+            AppCmd::SetSourceSetting { source_id, key, value_json } => self.set_source_setting(source_id, key, value_json),
+            other => return Some(other),
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_path_and_remove_half_downloads_work() {
+        let dir = std::env::temp_dir().join(format!("holo-js-host-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p1 = write_unique_page(&dir, "Page_p001", "png", b"a").unwrap();
+        let p2 = write_unique_page(&dir, "Page_p001", "png", b"b").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "Page_p001.png");
+        assert_eq!(p2.file_name().unwrap(), "Page_p001_2.png");
+
+        let dl = dir.join("downloads");
+        let part_plain = dl.join("s1/m2/c3.part");
+        let part_stream = dl.join("s1/m2/c4.part");
+        let done_dir = dl.join("s1/m2/c5");
+        std::fs::create_dir_all(&part_plain).unwrap();
+        std::fs::create_dir_all(&part_stream).unwrap();
+        std::fs::create_dir_all(&done_dir).unwrap();
+        std::fs::write(part_stream.join("stream"), "").unwrap();
+
+        remove_half_downloads(&dl, true);
+        assert!(!part_plain.exists());
+        assert!(part_stream.exists());
+        assert!(done_dir.exists());
+
+        remove_half_downloads(&dl, false);
+        assert!(!part_stream.exists());
+        assert!(done_dir.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

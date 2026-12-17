@@ -3,7 +3,7 @@
 
 use crate::addons::{CANCELLED, Stop, Throttle};
 use manga_core::app_update::{
-    CURRENT_VERSION, MAX_CHECKSUM_BYTES, MAX_RELEASE_JSON_BYTES, ReleaseInfo, UpdateTarget, api_url, is_allowed_url_with, parse_release_json_for, parse_sha256_for,
+    CURRENT_VERSION, MAX_CHECKSUM_BYTES, ReleaseInfo, UpdateTarget, api_url, is_allowed_url_with, parse_sha256_for,
 };
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -117,30 +117,7 @@ pub fn check_release(include_prerelease: bool) -> Result<Option<ReleaseInfo>, St
 }
 
 pub fn check_release_at(url: &str, include_prerelease: bool, target: UpdateTarget, allow_loopback: bool) -> Result<Option<ReleaseInfo>, String> {
-    if !is_allowed_url_with(url, allow_loopback) {
-        return Err("Update check address is not allowed".into());
-    }
-    let agent = build_agent();
-    let resp = agent
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("Couldn't check for updates: {e}"))?;
-    let status = resp.status().as_u16();
-    if status == 404 {
-        return Ok(None);
-    }
-    if !(200..300).contains(&status) {
-        return Err(format!("Update server returned HTTP {status}"));
-    }
-    let mut body = String::new();
-    resp.into_body()
-        .into_reader()
-        .take(MAX_RELEASE_JSON_BYTES)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Couldn't read update response: {e}"))?;
-    parse_release_json_for(&body, include_prerelease, target, CURRENT_VERSION, allow_loopback)
+    holo_js_host::check_github_release(&build_agent(), url, USER_AGENT, include_prerelease, target, CURRENT_VERSION, allow_loopback)
 }
 
 fn safe_filename(name: &str) -> Result<&str, String> {

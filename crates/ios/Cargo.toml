@@ -19,10 +19,9 @@ manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform", features = ["wgpu"] }
 manga-ui = { path = "../ui", features = ["wgpu"] }
-# Only the repo lists are read here; the JavaScript engine has no iOS build.
-manga-ext-host = { path = "../ext-host", default-features = false }
 # Converted extensions, run inside the app.
 holo-ext-js = { path = "../ext-js", features = ["jsc"] }
+holo-js-host = { path = "../js-host" }
 holo-track = { path = "../track" }
 holo-sync-client = { path = "../sync" }
 # Translating chapters: the shared worker, the models run on the graphics chip (as on the desktop).

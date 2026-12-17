@@ -5,12 +5,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addons;
-pub(crate) use holo_ext_js::anime;
 mod app_update;
 mod awake;
 mod browser;
 mod bundle;
-mod convert;
 mod episodes;
 mod hdr_window;
 mod icon;

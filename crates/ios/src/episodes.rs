@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 pub use holo_ext_js::episodes::{
-    Candidate, Chosen, candidates, chosen_from, dir_for, download_file, download_order, fetch_text,
-    hls_min_bitrate, looks_hls, save_subtitles, subtitle_ext, videos_of,
+    Chosen, dir_for, download_file, fetch_text, hls_min_bitrate, save_subtitles,
 };
+#[cfg(test)]
+use holo_ext_js::episodes::{Candidate, candidates, chosen_from, download_order, looks_hls, subtitle_ext};
 
 /// The subtitle files into `part`, and `episode.json` naming `video.mp4`.
 pub fn finish(agent: &dyn crate::download_net::Client, c: &Chosen, part: &Path) -> Result<(), String> {
@@ -74,8 +75,6 @@ pub fn hls_servers_json(home: &str, dir: &str, episode_json: &str) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download_net::Client;
-    use holo_ext_js::net::Request;
 
     #[test]
     fn packages_nobody_names_are_swept() {
@@ -146,136 +145,5 @@ mod tests {
         assert_eq!(hls_min_bitrate(m, ""), 0, "no choice: the system takes the largest as before");
         assert_eq!(hls_min_bitrate(m, "best"), 0);
         assert_eq!(hls_min_bitrate("#EXTM3U\n#EXTINF:4,\na.ts\n", "720"), 0, "not a master playlist");
-    }
-}
-
-#[cfg(test)]
-mod stream_tests {
-    use super::*;
-    use crate::download_net::Response;
-    use std::sync::Mutex;
-
-    struct Fake {
-        calls: Mutex<Vec<Request>>,
-        status: u16,
-        headers: Vec<(String, String)>,
-        bytes: Vec<u8>,
-    }
-    struct Pieces(std::io::Cursor<Vec<u8>>);
-    impl Read for Pieces {
-        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-            let len = b.len().min(1);
-            self.0.read(&mut b[..len])
-        }
-    }
-    impl Client for Fake {
-        fn open(&self, req: &Request, _: u64) -> Result<Response, String> {
-            self.calls.lock().unwrap().push(req.clone());
-            Ok(Response { status: self.status, headers: self.headers.clone(), body: Box::new(Pieces(std::io::Cursor::new(self.bytes.clone()))) })
-        }
-    }
-    struct Folder(PathBuf);
-    impl Folder {
-        fn new(name: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("episode-stream-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&p);
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-    fn chosen() -> Chosen {
-        Chosen { title: String::new(), url: "https://site.example/video".into(), headers: vec![], subtitles: vec![] }
-    }
-    fn fake(status: u16, bytes: &[u8], headers: &[(&str, &str)]) -> Fake {
-        Fake { calls: Mutex::default(), status, bytes: bytes.to_vec(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
-    }
-    #[test]
-    fn partial_files_append_only_for_the_requested_range() {
-        let dir = Folder::new("resume");
-        std::fs::write(dir.0.join("video.mp4"), b"abc").unwrap();
-        std::fs::write(dir.0.join("size"), "6").unwrap();
-        let net = fake(206, b"def", &[("Content-Range", "bytes 3-5/6")]);
-        assert!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap());
-        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"abcdef");
-        assert!(net.calls.lock().unwrap()[0].headers.contains(&("Range".into(), "bytes=3-".into())));
-    }
-    #[test]
-    fn ignored_ranges_restart_the_file_and_report_progress() {
-        let dir = Folder::new("restart");
-        std::fs::write(dir.0.join("video.mp4"), b"old").unwrap();
-        std::fs::write(dir.0.join("size"), "6").unwrap();
-        let net = fake(200, b"abcdef", &[("Content-Length", "6")]);
-        let progress = Mutex::new(Vec::new());
-        assert!(download_file(&net, &chosen(), &dir.0, &|d, t| progress.lock().unwrap().push((d, t)), &|| false).unwrap());
-        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"abcdef");
-        assert!(!progress.lock().unwrap().is_empty());
-    }
-    #[test]
-    fn a_changed_total_discards_the_old_file_before_retrying() {
-        let dir = Folder::new("changed");
-        std::fs::write(dir.0.join("video.mp4"), b"old").unwrap();
-        std::fs::write(dir.0.join("size"), "6").unwrap();
-        let net = fake(200, b"new-file", &[("Content-Length", "8")]);
-        assert!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap());
-        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"new-file");
-        let calls = net.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert!(!calls[1].headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range")));
-    }
-    #[test]
-    fn wrong_ranges_never_append_and_cancellation_never_opens() {
-        let dir = Folder::new("wrong-range");
-        std::fs::write(dir.0.join("video.mp4"), b"abc").unwrap();
-        std::fs::write(dir.0.join("size"), "6").unwrap();
-        let net = fake(206, b"bad", &[("Content-Range", "bytes 0-2/6")]);
-        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap_err(), "the video returned a different range");
-        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"abc");
-        net.calls.lock().unwrap().clear();
-        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| true).unwrap_err(), "Cancelled");
-        assert!(net.calls.lock().unwrap().is_empty());
-    }
-    #[test]
-    fn playlist_detection_handles_fragmented_signatures() {
-        let dir = Folder::new("playlist");
-        let net = fake(200, b"#EXTM3U\n", &[]);
-        assert!(!download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap());
-        assert!(std::fs::read(dir.0.join("video.mp4")).unwrap().is_empty());
-    }
-    #[test]
-    fn cancellation_between_chunks_drops_the_response() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-        struct Body { cancel: Arc<AtomicBool>, dropped: Arc<AtomicBool> }
-        impl Read for Body {
-            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-                b[0] = b'x';
-                self.cancel.store(true, Ordering::Relaxed);
-                Ok(1)
-            }
-        }
-        impl Drop for Body { fn drop(&mut self) { self.dropped.store(true, Ordering::Relaxed); } }
-        struct Cancelling { cancel: Arc<AtomicBool>, dropped: Arc<AtomicBool> }
-        impl Client for Cancelling {
-            fn open(&self, _: &Request, _: u64) -> Result<Response, String> {
-                Ok(Response { status: 200, headers: vec![], body: Box::new(Body { cancel: self.cancel.clone(), dropped: self.dropped.clone() }) })
-            }
-        }
-        let dir = Folder::new("cancel-chunk");
-        let net = Cancelling { cancel: Arc::new(AtomicBool::new(false)), dropped: Arc::new(AtomicBool::new(false)) };
-        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| net.cancel.load(Ordering::Relaxed)).unwrap_err(), "Cancelled");
-        assert!(net.dropped.load(Ordering::Relaxed));
-    }
-    #[test]
-    fn advertised_sizes_over_the_cap_are_rejected_before_writing() {
-        let dir = Folder::new("cap");
-        let mut net = fake(200, b"", &[]);
-        net.headers.push(("Content-Length".into(), (MAX_VIDEO_BYTES + 1).to_string()));
-        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap_err(), "the answer is too large");
-        assert!(!dir.0.join("video.mp4").exists());
-    }
-    #[test]
-    fn text_fetches_reject_oversized_answers_from_test_clients_too() {
-        let net = fake(200, b"text", &[]);
-        assert_eq!(fetch_limited(&net, &chosen().url, &[], 3).unwrap_err(), "the answer is too large");
     }
 }

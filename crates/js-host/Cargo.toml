@@ -1,0 +1,15 @@
+[package]
+name = "holo-js-host"
+edition.workspace = true
+version.workspace = true
+description = "Shared JavaScript extension host worker core for desktop and iOS"
+
+[dependencies]
+holo-ext-js = { path = "../ext-js" }
+holo-securedns = { path = "../securedns" }
+manga-core = { path = "../core" }
+manga-draw = { path = "../draw" }
+manga-ext-host = { path = "../ext-host" }
+log = "0.4"
+serde_json = "1"
+ureq = "3"

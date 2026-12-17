@@ -10,6 +10,7 @@ members = [
     "crates/desktop",
     "crates/ios",
     "crates/ext-js",
+    "crates/js-host",
     "crates/browser",
     "crates/infer",
     "crates/rtx-player",

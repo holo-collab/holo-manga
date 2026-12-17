@@ -1,25 +1,23 @@
 //! Answers the app's requests for extensions, titles, chapters, pages, covers, videos,
 //! downloads, Torrentio and app updates on worker threads; answers come back as [`Msg`]s.
-//! Extensions run in-process via `holo-ext-js` (QuickJS / Apple JavaScriptCore).
+//! Shared JS-extension worker logic lives in [`holo_js_host`].
 
-use crate::anime;
-use crate::convert;
-use crate::episodes::{self, Client as _};
+use crate::episodes;
 use crate::torrentio::{self, Torrentio};
-use holo_ext_js::engine::{Engine, Feed, Options, PageRef};
-use holo_ext_js::index;
+use holo_ext_js::engine::{Engine, Options};
 use holo_ext_js::jar::{Jar, RoutedNet};
-use holo_ext_js::net::{Net, Request, Web};
+use holo_ext_js::net::{Net, Web};
+use holo_ext_js::stream::Pool;
+use holo_js_host::{HostConfig, HostCore, HostMsg, HostPaths, PoolSizes, SharedCore, write_unique_page};
 use manga_core::addons::{Addon, TORRENTIO_TOKEN, is_torrentio_source};
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_core::ui::{AppCmd, BrowseFeed};
-use manga_ext_host::repo;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// An answer for the window to hand to the app.
 pub enum Msg {
@@ -97,6 +95,37 @@ pub enum Msg {
     AppUpdate(AppUpdateNews),
 }
 
+impl From<HostMsg> for Msg {
+    fn from(m: HostMsg) -> Self {
+        match m {
+            HostMsg::Sources(v) => Msg::Sources(v),
+            HostMsg::Versions(c, n, s) => Msg::Versions(c, n, s),
+            HostMsg::Repo(u, r) => Msg::Repo(u, r),
+            HostMsg::RepoMeta(u, t) => Msg::RepoMeta(u, t),
+            HostMsg::Installed { pkg, ok, msg } => Msg::Installed { pkg, ok, msg },
+            HostMsg::Removed { pkg, ok, msg } => Msg::Removed { pkg, ok, msg },
+            HostMsg::Feed { source_id, page, items, more, err } => Msg::Feed { source_id, page, items, more, err },
+            HostMsg::GlobalSearch { source_id, query, items, err } => Msg::GlobalSearch { source_id, query, items, err },
+            HostMsg::Details { item, err } => Msg::Details { item, err },
+            HostMsg::Chapters { source_id, url, chapters, err } => Msg::Chapters { source_id, url, chapters, err },
+            HostMsg::PageList { source_id, url, pages, err } => Msg::PageList { source_id, url, pages, err },
+            HostMsg::Page { key, index, w, h, rgba } => Msg::Page { key, index, w, h, rgba },
+            HostMsg::PageFailed { key, index, err } => Msg::PageFailed { key, index, err },
+            HostMsg::Cover { key, w, h, rgba } => Msg::Cover { key, w, h, rgba },
+            HostMsg::DownloadProgress { chapter_id, done, total } => Msg::DownloadProgress { chapter_id, done, total },
+            HostMsg::DownloadDone { chapter_id, dir, err } => Msg::DownloadDone { chapter_id, dir, err },
+            HostMsg::Filters { source_id, json } => Msg::Filters { source_id, json },
+            HostMsg::Videos { json, err } => Msg::Videos { json, err },
+            HostMsg::Hoster { token, json, err } => Msg::Hoster { token, json, err },
+            HostMsg::Resolved { token, json, err } => Msg::Resolved { token, json, err },
+            HostMsg::Subtitle { url, text, err } => Msg::Subtitle { url, text, err },
+            HostMsg::Settings { source_id, json, err } => Msg::Settings { source: source_id, json, err },
+            HostMsg::OpenPage { url, title } => Msg::OpenPage { url, title },
+            HostMsg::Toast(t) => Msg::Toast(t),
+        }
+    }
+}
+
 /// What the desktop self-updater reports to the window.
 #[derive(Debug)]
 pub enum AppUpdateNews {
@@ -144,29 +173,16 @@ pub enum AddonNews {
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
 
-use holo_ext_js::stream::{Pool, fetch_with_jar};
-
 /// Idle module instances stop after this long unused, giving their memory back.
 pub const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
-
-/// How long a source's cover request headers are reused before asking the extension again.
-const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// Covers are kept as squares this many pixels a side: desktop cards are bigger than the
 /// phone's, so they get more than its 192.
 pub const COVER_PX: u32 = 320;
 
-struct Shared {
-    engine: Engine,
-    jar: Arc<Jar>,
-    #[allow(dead_code)]
+struct DesktopExtra {
+    core: Arc<SharedCore>,
     net: Arc<dyn Net>,
-    pnet: Option<Arc<RoutedNet>>,
-    pictures: ureq::Agent,
-    video: episodes::JarClient,
-    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
-    cover_intercept_lock: Mutex<()>,
-    cancelled: Mutex<HashSet<i64>>,
     send: Sender,
     data: PathBuf,
     /// The Torrentio add-on, running: started by the first call that needs it, never before.
@@ -181,21 +197,11 @@ struct Shared {
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
     app_update_stop: crate::addons::Stop,
-    /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
-    search_epoch: std::sync::atomic::AtomicU64,
-    /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
-    page_epoch: std::sync::atomic::AtomicU64,
-    /// Incremented on each fresh source feed request (page <= 1) so stale in-flight responses drop.
-    feed_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
-    shared: Arc<Shared>,
-    lists: Pool,
-    search: Pool,
-    images: Pool,
-    /// Two chapters at a time, so a big queue doesn't crowd out browsing.
-    downloads: Pool,
+    core: HostCore,
+    extra: Arc<DesktopExtra>,
     /// The add-on's quick calls (numbers, close), apart from the busy lists.
     tio_calls: Pool,
     /// The player's close has a place of its own, so a stats call that hangs never holds it back.
@@ -203,33 +209,11 @@ pub struct Host {
     db_worker: Option<manga_core::db_worker::DbWorker>,
 }
 
-fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
-    manga_core::avif::image_ext(bytes)
-}
-
-fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    manga_core::avif::decode_rgba(bytes)
-}
-
 fn some_err<T>(r: &Result<T, String>) -> Option<String> {
     r.as_ref().err().cloned()
 }
 
-/// Chapters still downloading when the app last closed (`downloads/s*/m*/c*.part`).
-fn remove_half_downloads(downloads: &Path) {
-    let dirs = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
-    for source in dirs(downloads) {
-        for manga in dirs(&source) {
-            for ch in dirs(&manga) {
-                if ch.extension().is_some_and(|e| e == "part") {
-                    let _ = std::fs::remove_dir_all(&ch);
-                }
-            }
-        }
-    }
-}
-
-impl Shared {
+impl DesktopExtra {
     fn send(&self, m: Msg) {
         (self.send)(m)
     }
@@ -280,440 +264,19 @@ impl Shared {
         Ok((items, answer["more"].as_bool().unwrap_or(false)))
     }
 
-    /// The installed extensions' sources, version codes, names and checksums from disk metadata
-    /// (never starts any WASM module).
-    fn send_installed(&self) {
-        let installed = self.engine.installed_with_checksums();
-        let sources: Vec<SourceInfo> = installed
-            .iter()
-            .flat_map(|d| d.sources.iter().map(move |s| convert::source_info(s, &d.pkg, d.nsfw != 0)))
-            .collect();
-        let codes = installed.iter().map(|d| (d.pkg.clone(), d.code)).collect();
-        let names = installed.iter().map(|d| (d.pkg.clone(), d.version.clone())).collect();
-        let checksums = installed.iter().filter_map(|d| d.module_sha256.clone().map(|sha| (d.pkg.clone(), sha))).collect();
-        self.send(Msg::Sources(sources));
-        self.send(Msg::Versions(codes, names, checksums));
-    }
-
-    /// A list of converted extensions, or marks a Mihon/Aniyomi APK list incompatible.
-    fn repo(&self, url: &str) {
-        if url == manga_core::ui::OFFICIAL_LIST {
-            log::info!("extensions: fetching published list");
-        }
-        let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
-        match ours {
-            Ok(Some(entries)) => {
-                let had_entries = !entries.is_empty();
-                let supported: Vec<index::Entry> = entries
-                    .into_iter()
-                    .filter(|e| self.engine.supports_build(&e.build))
-                    .collect();
-                if had_entries && supported.is_empty() {
-                    self.send(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
-                    return;
-                }
-                self.engine.remember(url, &supported);
-                let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
-                let base = index::base_of(url);
-                let list = supported
-                    .iter()
-                    .map(|e| RepoExtension {
-                        name: e.name.clone(),
-                        pkg: e.pkg.clone(),
-                        apk: e.module.clone(),
-                        lang: e.lang.clone(),
-                        code: e.code,
-                        version: e.version.clone(),
-                        nsfw: e.nsfw,
-                        repo_base_url: base.clone(),
-                        repo_url: url.trim().trim_end_matches('/').to_string(),
-                        installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
-                        installed_version: String::new(),
-                        unpacked_sha256: (!e.unpacked_sha256.is_empty()).then(|| e.unpacked_sha256.clone()),
-                        installed_sha256: None,
-                        source_ids: e.sources.iter().map(|s| s.id).collect(),
-                        kind: i32::from(e.kind == "anime"),
-                        stand_in: false,
-                    })
-                    .collect();
-                self.send(Msg::Repo(url.to_string(), Ok(list)));
-            }
-            Ok(None) => {
-                match repo::fetch(url) {
-                    Ok(_) => {
-                        if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
-                            self.send(Msg::RepoMeta(url.to_string(), text));
-                        }
-                        self.send(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
-                    }
-                    Err(e) => self.send(Msg::Repo(url.to_string(), Err(e))),
-                }
-            }
-            Err(e) => self.send(Msg::Repo(url.to_string(), Err(e))),
-        }
-    }
-
-    fn install(&self, module_url: &str, pkg: &str) {
-        let t = Instant::now();
-        let lower = module_url.split(['?', '#']).next().unwrap_or(module_url).to_ascii_lowercase();
-        let is_converted = lower.ends_with(".js") || lower.ends_with(".js.gz");
-        let r = if self.engine.entry_for(module_url).is_none() && !is_converted {
-            Err("this extension has no converted version".to_string())
-        } else {
-            self.engine.install(module_url, pkg)
-        };
-        match r {
-            Ok(d) => {
-                log::info!("extension {pkg} {} installed in {} ms, {} sources", d.version, t.elapsed().as_millis(), d.sources.len());
-                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: d.code.to_string() });
-                self.cover_headers.lock().unwrap().clear();
-                self.send_installed();
-            }
-            Err(e) => {
-                log::warn!("extension {pkg} not installed: {e}");
-                self.send(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e });
-            }
-        }
-    }
-
-    fn remove(&self, pkg: &str) {
-        match self.engine.remove(pkg) {
-            Ok(()) => {
-                self.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
-                self.cover_headers.lock().unwrap().clear();
-                self.send_installed();
-            }
-            Err(e) => self.send(Msg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
-        }
-    }
-
-    fn send_settings(&self, source: i64) {
-        if is_torrentio_source(source) {
-            return self.send(Msg::Settings { source, json: "[]".into(), err: String::new() });
-        }
-        let (json, err) = match self.engine.settings(source) {
-            Ok(j) => (j, String::new()),
-            Err(e) => ("[]".to_string(), e),
-        };
-        self.send(Msg::Settings { source, json, err });
-    }
-
-    /// Sends a picture or text request with the extension's headers and jar cookies, following redirects.
-    fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
-        if let Some(net) = &self.pnet {
-            return fetch_through(net.as_ref(), req);
-        }
-        fetch_with_jar(&self.pictures, &self.jar, req)
-    }
-
-    fn local_page(&self, key: String, index: i32, uri: &str) {
-        match manga_core::local::decode_local_image(uri, 4096) {
-            Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
-            Err(err) => self.send(Msg::PageFailed { key, index, err }),
-        }
-    }
-
-    fn fetch_page_bytes(&self, source: i64, index: i32, page_url: String, image_url: String) -> Result<Vec<u8>, String> {
-        if source == manga_core::model::LOCAL_SOURCE_ID
-            || image_url.starts_with("file://")
-            || image_url.starts_with("cbz://")
-        {
-            return manga_core::local::read_local_image_bytes(&image_url);
-        }
-        let p = PageRef { index, url: page_url, image_url };
-        let (req, intercept) = self.engine.image_request_info(source, &p)?;
-        let cache_addr = if req.url.is_empty() { p.image_url.as_str() } else { req.url.as_str() };
-        if cache_addr.starts_with("http") {
-            let cf = self.data.join("pages").join(manga_core::disk_cache::page_cache_name(source, cache_addr));
-            if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
-                return Ok(cached);
-            }
-        }
-        if intercept {
-            self.engine.image_bytes(source, &p)
-        } else {
-            self.fetch(&req)
-        }
-    }
-
-    fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String, epoch: u64) {
-        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-            return;
-        }
-        let p = PageRef { index, url: page_url, image_url };
-        let req_info = self.engine.image_request_info(source, &p);
-        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-            return;
-        }
-        let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
-        let pages_dir = self.data.join("pages");
-        let cache_file = cache_addr
-            .starts_with("http")
-            .then(|| pages_dir.join(manga_core::disk_cache::page_cache_name(source, cache_addr)));
-        if let Some(cf) = cache_file.as_ref()
-            && let Some(cached) = manga_core::disk_cache::read_hit(cf)
-            && let Ok((w, h, rgba)) = decode(&cached)
-        {
-            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
-                self.send(Msg::Page { key, index, w, h, rgba });
-            }
-            return;
-        }
-        let fetched = req_info.and_then(|(req, intercept)| {
-            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-                return Err(String::new());
-            }
-            if intercept {
-                self.engine.image_bytes(source, &p)
-            } else {
-                self.fetch(&req)
-            }
-        });
-        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-            return;
-        }
-        let got = fetched.and_then(|b| {
-            let decoded = decode(&b)?;
-            if let Some(cf) = cache_file.as_ref() {
-                let stored = manga_core::disk_cache::optimize_page_bytes(&b);
-                if manga_core::disk_cache::write_atomic(cf, &stored).is_ok() {
-                    manga_core::disk_cache::trim_lru(
-                        &pages_dir,
-                        manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
-                        manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
-                    );
-                }
-            }
-            Ok(decoded)
-        });
-        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-            return;
-        }
-        match got {
-            Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
-            Err(err) => self.send(Msg::PageFailed { key, index, err }),
-        }
-    }
-
-    fn cover_request_info(&self, source: i64, url: &str) -> (Request, bool) {
-        let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
-        if is_torrentio_source(source) || source == manga_core::model::TRACKER_COVERS_SOURCE_ID {
-            return (plain, false);
-        }
-        if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
-            return (plain, false);
-        }
-        if holo_ext_js::engine::Engine::is_loopback_cover_url(url) {
-            return (plain, true);
-        }
-        if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
-            if at.elapsed() < COVER_HEADERS_FOR {
-                return (Request { headers: headers.clone(), ..plain }, *intercept);
-            }
-        }
-        match self.engine.cover_request_info(source, url) {
-            Ok((r, intercept)) => {
-                let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
-                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
-                (Request { headers, ..plain }, intercept)
-            }
-            Err(e) => {
-                log::info!("cover headers for {source}: {e}");
-                (plain, false)
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    fn cover_request(&self, source: i64, url: &str) -> Request {
-        self.cover_request_info(source, url).0
-    }
-
-    fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
-        if !url.starts_with("http") {
-            return Err("no address".into());
-        }
-        let (req, intercept) = self.cover_request_info(source, url);
-        if intercept {
-            // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
-            let _guard = self.cover_intercept_lock.lock().unwrap();
-            let p = holo_ext_js::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
-            match self.engine.image_bytes(source, &p) {
-                Ok(b) => return Ok(b),
-                Err(err) => {
-                    log::debug!("cover intercept fallback for {source} {url}: {err}");
-                    if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
-                        entry.2 = false;
-                    }
-                }
-            }
-        }
-        self.fetch(&req)
-    }
-
-    fn cover(&self, source: i64, key: String, url: &str) {
-        let dir = self.data.join("covers");
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join(manga_core::disk_cache::cover_url_name(url));
-        let key_file = key
-            .starts_with("cov:")
-            .then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
-        let cached = manga_core::disk_cache::read_hit(&file);
-        let fresh = cached.is_none();
-        let bytes = cached
-            .ok_or_else(|| "cache miss".to_string())
-            .or_else(|_| self.fetch_cover_bytes(source, url))
-            .or_else(|err| {
-                if let Some(kf) = key_file.as_ref()
-                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
-                {
-                    return Ok(b);
-                }
-                Err(err)
-            });
-        match bytes.and_then(|b| decode(&b)) {
-            Ok((w, h, rgba)) => {
-                if (w, h) != (COVER_PX, COVER_PX) || fresh {
-                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
-                    if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, COVER_PX, 85) {
-                        let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
-                        if let Some(kf) = key_file.as_ref() {
-                            let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
-                        }
-                    }
-                    self.send(Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq });
-                } else {
-                    self.send(Msg::Cover { key, w, h, rgba });
-                }
-            }
-            Err(e) => {
-                log::debug!("cover {url}: {e}");
-                self.send(Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() });
-            }
-        }
-    }
-
-    fn save_bytes(bytes: &[u8], part: &Path, index: usize) -> Result<(), String> {
-        let ext = image_ext(bytes)?;
-        std::fs::write(part.join(format!("{index:04}.{ext}")), bytes).map_err(|e| e.to_string())
-    }
-
-    fn save_page(&self, req: &Request, part: &Path, index: usize, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
-        use std::io::{Read, Write};
-        let mut response = self.video.open(req, 48 << 20)?;
-        let mut prefix = Vec::new();
-        response.body.by_ref().take(65536).read_to_end(&mut prefix).map_err(|e| e.to_string())?;
-        let answer = holo_ext_js::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
-        if let Some(failure) = holo_ext_js::challenge::detect(&req.url, &answer) {
-            return Err(failure.wire());
-        }
-        if answer.status >= 400 {
-            return Err(format!("HTTP {} from {}", answer.status, holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
-        }
-        let ext = image_ext(&answer.body)?;
-        let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
-        if cancelled() {
-            return Err("Cancelled".into());
-        }
-        file.write_all(&answer.body).map_err(|e| e.to_string())?;
-        let mut buf = [0; 64 * 1024];
-        loop {
-            if cancelled() {
-                return Err("Cancelled".into());
-            }
-            let n = response.body.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    fn download(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
-        let parent = self.downloads().join(format!("s{source}")).join(format!("m{manga}"));
-        let done = parent.join(format!("c{chapter}"));
-        let part = parent.join(format!("c{chapter}.part"));
-        let _ = std::fs::remove_dir_all(&part);
-        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
-        let r = (|| {
-            let pages = self.engine.pages(source, url)?;
-            if pages.is_empty() {
-                return Err("No pages returned".to_string());
-            }
-            let total = pages.len() as i32;
-            self.send(Msg::DownloadProgress { chapter_id: chapter, done: 0, total });
-            for (i, p) in pages.into_iter().enumerate() {
-                if self.cancelled.lock().unwrap().contains(&chapter) {
-                    return Err("Cancelled".to_string());
-                }
-                let (req, intercept) = self.engine.image_request_info(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
-                if intercept {
-                    let bytes = self.engine.image_bytes(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
-                    Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
-                } else {
-                    self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
-                        .map_err(|e| format!("page {}: {e}", i + 1))?;
-                }
-                self.send(Msg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
-            }
-            let _ = std::fs::remove_dir_all(&done);
-            std::fs::rename(&part, &done).map_err(|e| e.to_string())
-        })();
-        if r.is_err() {
-            let _ = std::fs::remove_dir_all(&part);
-        }
-        r.map(|_| done)
-    }
-
     fn download_episode(&self, source: i64, manga: i64, chapter: i64, url: &str, quality: &str) -> Result<PathBuf, String> {
         if is_torrentio_source(source) {
             return Err("Saving episodes isn't available for this source.".to_string());
         }
-        let (done, part) = episodes::dir_for(&self.downloads(), source, manga, chapter);
-        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
-        let cancelled = || self.cancelled.lock().unwrap().contains(&chapter);
-        let r = (|| {
-            self.send(Msg::DownloadProgress { chapter_id: chapter, done: 0, total: 0 });
-            let (mut cands, lazy) = episodes::candidates(&self.engine.videos(source, url)?);
-            if cands.is_empty() {
-                for tok in lazy {
-                    if let Ok(j) = self.engine.hoster(source, &tok) {
-                        cands.extend(episodes::videos_of(&serde_json::from_str(&j).unwrap_or_default()));
-                    }
-                }
-            }
-            let mut stream: Option<episodes::Chosen> = None;
-            let progress = |d: i32, t: i32| self.send(Msg::DownloadProgress { chapter_id: chapter, done: d, total: t });
-            for i in episodes::download_order(&cands, quality) {
-                if cancelled() {
-                    return Err("Cancelled".into());
-                }
-                let Some(ch) = self.engine.resolve(source, &cands[i].token).ok().and_then(|j| episodes::chosen_from(&j)) else { continue };
-                if episodes::looks_hls(&ch.title, &ch.url) {
-                    stream.get_or_insert(ch);
-                    continue;
-                }
-                if episodes::download_file(&self.video, &ch, &part, &progress, &cancelled)? {
-                    episodes::finish(&self.video, &ch, &part, "video.mp4")?;
-                    let _ = std::fs::remove_dir_all(&done);
-                    std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
-                    return Ok(done.clone());
-                }
-                let _ = std::fs::remove_file(part.join("video.mp4"));
-                stream.get_or_insert(ch);
-            }
-            let Some(ch) = stream else { return Err("No downloadable video for this episode".to_string()) };
-            let video_name = episodes::download_hls(&self.video, &ch, quality, &part, &progress, &cancelled)?;
-            episodes::finish(&self.video, &ch, &part, video_name)?;
-            let _ = std::fs::remove_dir_all(&done);
-            std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
-            Ok(done.clone())
-        })();
-        if r.as_ref().is_err_and(|e| e == "Cancelled") {
-            let _ = std::fs::remove_dir_all(&part);
-        }
-        r
+        let core = &self.core;
+        let done = core.download_episode_with_hls(source, manga, chapter, url, quality, |ch, part, done, progress, cancelled| {
+            let video_name = episodes::download_hls(core.video.as_ref(), ch, quality, part, progress, cancelled)?;
+            episodes::finish(core.video.as_ref(), ch, part, video_name)?;
+            let _ = std::fs::remove_dir_all(done);
+            std::fs::rename(part, done).map_err(|e| e.to_string())?;
+            Ok(Some(done.to_path_buf()))
+        })?;
+        done.ok_or_else(|| "No downloadable video for this episode".to_string())
     }
 }
 
@@ -735,7 +298,6 @@ impl Host {
     /// and stop idle instances after `idle_limit`.
     pub fn start(data: &Path, idle_limit: Duration, send: Sender) -> Host {
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
-        // Passes kept by older builds named the site without its dot (one address only).
         let widened = jar.widen_bare_domains();
         if widened > 0 {
             log::info!("site cookies: {widened} kept for one address now cover their whole site");
@@ -764,32 +326,33 @@ impl Host {
 
     fn with_parts(data: &Path, engine: Engine, jar: Arc<Jar>, net: Arc<dyn Net>, pnet: Option<Arc<RoutedNet>>, send: Sender) -> Host {
         let _ = std::fs::create_dir_all(data);
-        remove_half_downloads(&data.join("downloads"));
-        let pictures: ureq::Agent = holo_securedns::with_lookup(
-            ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(60)))
-                .max_redirects(0)
-                .http_status_as_error(false),
-        );
-        let video_agent: ureq::Agent = holo_securedns::with_lookup(
-            ureq::Agent::config_builder()
-                .timeout_global(None)
-                .timeout_connect(Some(Duration::from_secs(30)))
-                .timeout_recv_response(Some(Duration::from_secs(60)))
-                .max_redirects(0)
-                .http_status_as_error(false),
-        );
-        let video = episodes::JarClient { agent: video_agent, jar: jar.clone() };
-        let shared = Arc::new(Shared {
-            engine,
-            jar,
+        let video: Arc<dyn episodes::Client> = Arc::new(episodes::JarClient {
+            agent: holo_js_host::video_agent(),
+            jar: jar.clone(),
+        });
+        let cfg = HostConfig {
+            paths: HostPaths {
+                downloads: data.join("downloads"),
+                pages: data.join("pages"),
+                covers: data.join("covers"),
+                persistent_covers: None,
+            },
+            pools: PoolSizes { lists: 4, search: 8, images: 6, downloads: 2 },
+            cover_px: COVER_PX,
+            install_err_msg: "this extension has no converted version",
+            toast_empty_settings: false,
+            setting_err_prefix: "Couldn't change the setting: ",
+            keep_stream_parts: false,
+        };
+        let host_send = {
+            let s = send.clone();
+            Arc::new(move |m: HostMsg| s(Msg::from(m)))
+        };
+        let pnet = pnet.map(|r| r as Arc<dyn Net>);
+        let core = HostCore::new(engine, jar, pnet, video, cfg, host_send);
+        let extra = Arc::new(DesktopExtra {
+            core: core.shared.clone(),
             net,
-            pnet,
-            pictures,
-            video,
-            cover_headers: Mutex::default(),
-            cover_intercept_lock: Mutex::default(),
-            cancelled: Mutex::default(),
             send,
             data: data.to_path_buf(),
             torrentio: Mutex::new(None),
@@ -799,24 +362,10 @@ impl Host {
             tio_stop: crate::addons::Stop::default(),
             tio_settings: Mutex::new(None),
             app_update_stop: crate::addons::Stop::default(),
-            search_epoch: std::sync::atomic::AtomicU64::new(0),
-            page_epoch: std::sync::atomic::AtomicU64::new(0),
-            feed_epoch: std::sync::atomic::AtomicU64::new(0),
-        });
-        let weak = Arc::downgrade(&shared);
-        let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_secs(30));
-                let Some(s) = weak.upgrade() else { break };
-                s.engine.stop_idle();
-            }
         });
         Host {
-            shared,
-            lists: Pool::new(4, "lists"),
-            search: Pool::new(8, "search"),
-            images: Pool::new(6, "images"),
-            downloads: Pool::new(2, "downloads"),
+            core,
+            extra,
             tio_calls: Pool::new(1, "tio-calls"),
             tio_close: Pool::new(1, "tio-close"),
             db_worker: None,
@@ -828,25 +377,25 @@ impl Host {
         if self.db_worker.is_some() {
             return true;
         }
-        let send = self.shared.send.clone();
+        let send = self.extra.send.clone();
         self.db_worker = manga_core::db_worker::DbWorker::start(db_path, move |r| send(Msg::Db(r)));
         self.db_worker.is_some()
     }
 
     /// The site cookie jar shared by extension requests, downloads, covers, and playback.
     pub fn site_cookies(&self) -> Arc<Jar> {
-        self.shared.jar.clone()
+        self.core.site_cookies()
     }
 
     /// Stops cached extension instances so the next request starts fresh with newly earned cookies.
     pub fn reset_extensions(&self) {
-        self.shared.engine.stop_all();
+        self.core.reset_extensions();
     }
 
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
     /// the pinned size and sum. Only the Add-ons page asks for it.
     fn get_torrentio(&self, source: String, keys: String) {
-        let s = self.shared.clone();
+        let s = self.extra.clone();
         if s.tio_getting.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -876,7 +425,9 @@ impl Host {
                     &|src, key| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string()))),
                     &old,
                 )
-            } else if torrentio::present(&s.data, &torrentio::pinned_in(&s.data, base_pin)) && torrentio::recorded_source(&s.data).as_deref() == Some(source.as_str()) {
+            } else if torrentio::present(&s.data, &torrentio::pinned_in(&s.data, base_pin))
+                && torrentio::recorded_source(&s.data).as_deref() == Some(source.as_str())
+            {
                 Ok(())
             } else {
                 torrentio::get_from_source(
@@ -902,7 +453,7 @@ impl Host {
     }
 
     fn check_torrentio_update(&self, source: String, keys: String) {
-        let s = self.shared.clone();
+        let s = self.extra.clone();
         let _ = std::thread::Builder::new().name("torrentio-check".into()).spawn(move || {
             let base_pin = *s.tio_pin.lock().unwrap();
             let over = s.tio_base.lock().unwrap().clone();
@@ -915,7 +466,7 @@ impl Host {
     }
 
     fn update_torrentio(&self, source: String, keys: String) {
-        let s = self.shared.clone();
+        let s = self.extra.clone();
         if s.tio_getting.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -953,7 +504,7 @@ impl Host {
     }
 
     fn delete_torrentio(&self) {
-        let s = self.shared.clone();
+        let s = self.extra.clone();
         let _ = std::thread::Builder::new().name("torrentio-delete".into()).spawn(move || {
             let running = s.torrentio.lock().unwrap().take();
             match torrentio::delete(&s.data, running) {
@@ -965,13 +516,7 @@ impl Host {
 
     /// Changes one of a source's settings, then sends its entries again.
     pub fn set_setting(&self, source: i64, key: String, value: Value) {
-        let s = self.shared.clone();
-        self.lists.run(move || {
-            if let Err(e) = s.engine.set_setting(source, &key, &value.to_string()) {
-                s.send(Msg::Toast(format!("Couldn't change the setting: {e}")));
-            }
-            s.send_settings(source);
-        });
+        self.core.set_source_setting(source, key, value.to_string());
     }
 
     /// Saves the reader's current page image to a chosen file or automatically to Pictures/Holo Manga.
@@ -986,9 +531,11 @@ impl Host {
         dialog_title: String,
         filter_label: String,
     ) {
-        let s = self.shared.clone();
-        self.images.run(move || {
-            let bytes = match s.fetch_page_bytes(source_id, page_index, page_url, image_url) {
+        let s = self.extra.clone();
+        self.core.images.run(move || {
+            let bytes = match s.core.fetch_page_bytes(source_id, page_index, page_url, image_url, |raw| {
+                manga_core::local::read_local_image_bytes(&format!("file://{raw}"))
+            }) {
                 Ok(b) => b,
                 Err(e) => {
                     s.send(Msg::PageSaved { place: None, err: Some(e) });
@@ -1030,10 +577,10 @@ impl Host {
 
     /// The gate a self-hosted server's tracker updates go through.
     pub fn gate(&self) -> crate::tracking_gate::WasmGate {
-        let s_has = self.shared.clone();
-        let s_set = self.shared.clone();
+        let s_has = self.core.shared.clone();
+        let s_set = self.core.shared.clone();
         crate::tracking_gate::WasmGate::new(
-            self.shared.net.clone(),
+            self.extra.net.clone(),
             Arc::new(move |id| s_has.engine.installed().iter().any(|d| d.sources.iter().any(|x| x.id == id))),
             Arc::new(move |id| s_set.engine.settings(id)),
         )
@@ -1041,97 +588,36 @@ impl Host {
 
     #[cfg(test)]
     pub fn use_torrentio(&self, pin: torrentio::Pin, base: &str) {
-        *self.shared.tio_pin.lock().unwrap() = pin;
-        *self.shared.tio_base.lock().unwrap() = Some(base.to_string());
+        *self.extra.tio_pin.lock().unwrap() = pin;
+        *self.extra.tio_base.lock().unwrap() = Some(base.to_string());
     }
 
     /// Takes on a request about the local folder source (`root`); gives back every other request.
     pub fn handle_local(&self, cmd: AppCmd, root: &str) -> Option<AppCmd> {
-        use manga_core::{local, model::LOCAL_SOURCE_ID};
-        let s = self.shared.clone();
-        match cmd {
-            AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => {
-                let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
-                let epoch = if page <= 1 {
-                    s.feed_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
-                } else {
-                    s.feed_epoch.load(std::sync::atomic::Ordering::Acquire)
-                };
-                self.lists.run(move || {
-                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-                        return;
-                    }
-                    let mut items = local::scan_local_manga(&root);
-                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
-                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-                        return;
-                    }
-                    s.send(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
-                })
-            }
-            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
-                let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
-                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
-                self.search.run(move || {
-                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-                        return;
-                    }
-                    let mut items = local::scan_local_manga(&root);
-                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
-                    s.send(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
-                })
-            }
-            AppCmd::FetchMangaDetails { source_id: LOCAL_SOURCE_ID, .. } => {}
-            AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
-                let chapters = local::scan_local_chapters(Path::new(&manga_url));
-                s.send(Msg::Chapters { source_id: LOCAL_SOURCE_ID, url: manga_url, chapters, err: None });
-            }),
-            AppCmd::FetchPageList { source_id: LOCAL_SOURCE_ID, chapter_url } => self.lists.run(move || {
-                let pages = local::list_local_pages(Path::new(&chapter_url));
-                let err = pages.is_empty().then(|| "No pages in this folder".to_string());
-                s.send(Msg::PageList { source_id: LOCAL_SOURCE_ID, url: chapter_url, pages, err });
-            }),
-            other => return Some(other),
-        }
-        None
+        self.core.handle_local(cmd, Path::new(root))
     }
 
     /// Takes on an app request about extensions; gives back the ones that are the window's.
     pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
-        let s = self.shared.clone();
+        let s = self.extra.clone();
         match cmd {
             cmd @ (AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_)) => match self.db_worker.as_ref() {
                 Some(w) => return w.take(cmd),
                 None => return Some(cmd),
             },
-            AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
-            AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
-            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
-            AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
-            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => {
+            // Torrentio-specific overrides before delegating to the shared JS-extension core.
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, .. } if is_torrentio_source(source_id) => {
                 let epoch = if page <= 1 {
-                    s.feed_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                    s.core.feed_epoch.fetch_add(1, Ordering::SeqCst) + 1
                 } else {
-                    s.feed_epoch.load(std::sync::atomic::Ordering::Acquire)
+                    s.core.feed_epoch.load(Ordering::Acquire)
                 };
-                self.lists.run(move || {
-                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                self.core.lists.run(move || {
+                    if s.core.feed_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
-                    let got = if is_torrentio_source(source_id) {
-                        s.tio_feed(source_id, feed, &query, page)
-                    } else {
-                        let f = match feed {
-                            BrowseFeed::Popular => Feed::Popular,
-                            BrowseFeed::Latest => Feed::Latest,
-                            BrowseFeed::Search => Feed::Filtered(&query, &filters),
-                        };
-                        let anime = s.engine.is_anime(source_id);
-                        s.engine.feed(source_id, f, page.max(1) as u32).map(|(items, more)| {
-                            (items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect(), more)
-                        })
-                    };
-                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                    let got = s.tio_feed(source_id, feed, &query, page);
+                    if s.core.feed_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let err = some_err(&got);
@@ -1139,170 +625,64 @@ impl Host {
                     s.send(Msg::Feed { source_id, page, items, more, err });
                 })
             }
-            AppCmd::CancelGlobalSearch => {
-                s.search_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => {
-                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
-                self.search.run(move || {
-                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } if is_torrentio_source(source_id) => {
+                let epoch = s.core.search_epoch.load(Ordering::Acquire);
+                self.core.search.run(move || {
+                    if s.core.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
-                    let got = if is_torrentio_source(source_id) {
-                        s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i)
-                    } else {
-                        let anime = s.engine.is_anime(source_id);
-                        s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20)).map(|(items, _)| {
-                            items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect()
-                        })
-                    };
-                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                    let got = s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i);
+                    if s.core.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let err = some_err(&got);
                     s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
-                });
+                })
             }
-            AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
-                let json = if is_torrentio_source(source_id) {
-                    "[]".into()
-                } else {
-                    s.engine.filters(source_id).unwrap_or_else(|e| {
-                        log::info!("filters for {source_id}: {e}");
-                        "[]".into()
-                    })
-                };
-                s.send(Msg::Filters { source_id, json });
-            }),
-            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => self.lists.run(move || {
-                let page = if is_torrentio_source(source_id) { None } else { s.engine.web_url(source_id, &url, &title) };
-                s.send(Msg::OpenPage { url: page.unwrap_or(fallback), title });
-            }),
-            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
-                let got = if is_torrentio_source(source_id) {
-                    s.tio()
-                        .and_then(|t| t.details(source_id, &manga_url))
-                        .and_then(|v| serde_json::from_value(v).map_err(|e| format!("The add-on's answer couldn't be read: {e}")))
-                } else {
-                    let anime = s.engine.is_anime(source_id);
-                    s.engine.details_with_title(source_id, &manga_url, &manga_title).map(|t| convert::manga_item(source_id, anime, &t))
-                };
+            AppCmd::FetchSourceFilters { source_id } if is_torrentio_source(source_id) => {
+                self.core.lists.run(move || s.send(Msg::Filters { source_id, json: "[]".into() }))
+            }
+            AppCmd::OpenTitleWebsite { source_id, title, fallback, .. } if is_torrentio_source(source_id) => {
+                self.core.lists.run(move || s.send(Msg::OpenPage { url: fallback, title }))
+            }
+            AppCmd::FetchMangaDetails { source_id, manga_url, .. } if is_torrentio_source(source_id) => self.core.lists.run(move || {
+                let got = s
+                    .tio()
+                    .and_then(|t| t.details(source_id, &manga_url))
+                    .and_then(|v| serde_json::from_value(v).map_err(|e| format!("The add-on's answer couldn't be read: {e}")));
                 let err = some_err(&got);
                 s.send(Msg::Details { item: Box::new(got.unwrap_or_default()), err });
             }),
-            AppCmd::FetchChapters { source_id, manga_url, manga_title, .. } => self.lists.run(move || {
-                let got = if is_torrentio_source(source_id) {
-                    s.tio()
-                        .and_then(|t| t.episodes(source_id, &manga_url))
-                        .and_then(|v| serde_json::from_value(v).map_err(|e| format!("The add-on's answer couldn't be read: {e}")))
-                } else {
-                    s.engine.chapters_with_title(source_id, &manga_url, &manga_title).map(|list| list.iter().map(convert::chapter_item).collect())
-                };
+            AppCmd::FetchChapters { source_id, manga_url, .. } if is_torrentio_source(source_id) => self.core.lists.run(move || {
+                let got = s
+                    .tio()
+                    .and_then(|t| t.episodes(source_id, &manga_url))
+                    .and_then(|v| serde_json::from_value(v).map_err(|e| format!("The add-on's answer couldn't be read: {e}")));
                 let err = some_err(&got);
                 s.send(Msg::Chapters { source_id, url: manga_url, chapters: got.unwrap_or_default(), err });
             }),
-            AppCmd::FetchPageList { source_id, chapter_url } => self.lists.run(move || {
-                let got = if is_torrentio_source(source_id) {
-                    Err("This source has no pages.".to_string())
-                } else {
-                    s.engine.pages(source_id, &chapter_url).map(|list| list.iter().map(convert::page_info).collect())
-                };
-                let err = some_err(&got);
-                s.send(Msg::PageList { source_id, url: chapter_url, pages: got.unwrap_or_default(), err });
+            AppCmd::FetchPageList { source_id, chapter_url } if is_torrentio_source(source_id) => self.core.lists.run(move || {
+                s.send(Msg::PageList { source_id, url: chapter_url, pages: Vec::new(), err: Some("This source has no pages.".to_string()) });
             }),
-            AppCmd::CancelReaderPages => {
-                s.page_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
-                if source_id == manga_core::model::LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") =>
-            {
-                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
-                self.images.run(move || {
-                    if s.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
-                        return;
-                    }
-                    s.local_page(page_key, page_index, &image_url);
-                })
-            }
-            AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.lists.run(move || {
-                let dir = if translated { holo_translate::chapter::translated_dir(Path::new(&downloaded_path)) } else { PathBuf::from(&downloaded_path) };
-                let pages = manga_core::local::list_local_pages(&dir);
-                let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
-                s.send(Msg::PageList { source_id, url: chapter_url, pages, err });
-            }),
-            AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, .. } => {
-                s.cancelled.lock().unwrap().remove(&chapter_id);
-                self.downloads.run(move || {
-                    let (dir, err) = match s.download(source_id, manga_id, chapter_id, &chapter_url) {
-                        Ok(d) => (d.display().to_string(), None),
-                        Err(e) => (String::new(), Some(e)),
-                    };
-                    s.cancelled.lock().unwrap().remove(&chapter_id);
-                    s.send(Msg::DownloadDone { chapter_id, dir, err });
-                })
-            }
-            AppCmd::DownloadEpisode { source_id, manga_id, chapter_id, episode_url, quality, .. } => {
-                s.cancelled.lock().unwrap().remove(&chapter_id);
-                self.downloads.run(move || {
-                    let (dir, err) = match s.download_episode(source_id, manga_id, chapter_id, &episode_url, &quality) {
-                        Ok(d) => (d.display().to_string(), None),
-                        Err(e) => (String::new(), Some(e)),
-                    };
-                    s.cancelled.lock().unwrap().remove(&chapter_id);
-                    s.send(Msg::DownloadDone { chapter_id, dir, err });
-                })
-            }
-            AppCmd::LoadDownloadedEpisode { path } => self.lists.run(move || {
-                let (json, err) = match std::fs::read_to_string(Path::new(&path).join("episode.json")) {
-                    Ok(desc) => match manga_core::player::downloaded_servers_json(&path, &desc) {
-                        Some(j) => (j, String::new()),
-                        None => ("[]".to_string(), "The download is damaged; delete it and download again".to_string()),
-                    },
-                    Err(_) => ("[]".to_string(), "The downloaded file is missing; delete it and download again".to_string()),
+            AppCmd::FetchVideos { source_id, episode_url } if is_torrentio_source(source_id) => self.core.lists.run(move || {
+                let (json, err) = match s.tio().and_then(|t| t.videos(source_id, &episode_url)) {
+                    Ok(v) => (v.to_string(), String::new()),
+                    Err(e) => ("[]".to_string(), e),
                 };
                 s.send(Msg::Videos { json, err });
             }),
-            AppCmd::ClearCoverCache => self.lists.run(move || {
-                let _ = std::fs::remove_dir_all(s.data.join("covers"));
-                let _ = std::fs::remove_dir_all(s.data.join("pages"));
-            }),
-            AppCmd::CancelDownload { chapter_id } => {
-                s.cancelled.lock().unwrap().insert(chapter_id);
+            AppCmd::OpenSourceSettings { source_id } if is_torrentio_source(source_id) => {
+                self.core.lists.run(move || s.send(Msg::Settings { source: source_id, json: "[]".into(), err: String::new() }))
             }
-            AppCmd::DeleteDownloadedChapter { downloaded_path } => self.lists.run(move || {
-                let p = PathBuf::from(&downloaded_path);
-                if p.starts_with(s.downloads()) {
-                    let _ = std::fs::remove_dir_all(&p);
-                }
-            }),
-            AppCmd::ClearAllDownloads => self.lists.run(move || {
-                let _ = std::fs::remove_dir_all(s.downloads());
-            }),
-            AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
-                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
-                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
+            AppCmd::LoadHoster { token } if token.starts_with(TORRENTIO_TOKEN) => {
+                s.send(Msg::Hoster { token, json: "[]".into(), err: String::new() })
             }
-            AppCmd::FetchCoverImage { source_id, cover_key, url } if source_id == manga_core::model::LOCAL_SOURCE_ID => self.images.run(move || {
-                let msg = match manga_core::local::decode_local_image(&url, COVER_PX * 3) {
-                    Ok((w, h, rgba)) => Msg::Cover { key: cover_key, w: COVER_PX, h: COVER_PX, rgba: manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX) },
-                    Err(_) => Msg::Cover { key: cover_key, w: 0, h: 0, rgba: Vec::new() },
+            AppCmd::ResolveVideo { token } if token.starts_with(TORRENTIO_TOKEN) => self.core.lists.run(move || {
+                let (json, err) = match s.tio().and_then(|t| t.resolve(&token)) {
+                    Ok(v) => (v.to_string(), String::new()),
+                    Err(e) => (String::new(), e),
                 };
-                s.send(msg);
-            }),
-            AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || s.cover(source_id, cover_key, &url)),
-            AppCmd::FetchVideos { source_id, episode_url } => self.lists.run(move || {
-                let (json, err) = if is_torrentio_source(source_id) {
-                    match s.tio().and_then(|t| t.videos(source_id, &episode_url)) {
-                        Ok(v) => (v.to_string(), String::new()),
-                        Err(e) => ("[]".to_string(), e),
-                    }
-                } else {
-                    match s.engine.videos(source_id, &episode_url) {
-                        Ok(j) => (anime::wrap_servers(source_id, &j), String::new()),
-                        Err(e) => ("[]".to_string(), e),
-                    }
-                };
-                s.send(Msg::Videos { json, err });
+                s.send(Msg::Resolved { token, json, err });
             }),
             AppCmd::GetTorrentio { source, keys } => self.get_torrentio(source, keys),
             AppCmd::CheckTorrentioUpdate { source, keys, .. } => self.check_torrentio_update(source, keys),
@@ -1311,7 +691,7 @@ impl Host {
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
                 let want = json!({"store_limit_bytes": store_limit_bytes, "up_limit_bps": up_limit_bps, "mobile_data": mobile_data, "torrentio_base": torrentio_base});
                 *s.tio_settings.lock().unwrap() = Some(want.clone());
-                self.lists.run(move || {
+                self.core.lists.run(move || {
                     if let Some(t) = s.tio_running() {
                         if let Err(e) = t.set_settings(&want) {
                             s.send(Msg::Toast(e));
@@ -1320,41 +700,6 @@ impl Host {
                 });
             }
             AppCmd::DeleteAddon(Addon::Torrentio) => self.delete_torrentio(),
-            AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
-            AppCmd::SetSourceSetting { source_id, key, value_json } => self.lists.run(move || {
-                if let Err(e) = s.engine.set_setting(source_id, &key, &value_json) {
-                    s.send(Msg::Toast(format!("Couldn't change the setting: {e}")));
-                }
-                s.send_settings(source_id);
-            }),
-            AppCmd::LoadHoster { token } if token.starts_with(TORRENTIO_TOKEN) => s.send(Msg::Hoster { token, json: "[]".into(), err: String::new() }),
-            AppCmd::LoadHoster { token } => self.lists.run(move || {
-                let got = anime::unwrap(&token)
-                    .ok_or_else(|| "the server isn't known".to_string())
-                    .and_then(|(src, t)| s.engine.hoster(src, t).map(|j| anime::wrap_videos(src, &j)));
-                let (json, err) = match got {
-                    Ok(j) => (j, String::new()),
-                    Err(e) => ("[]".to_string(), e),
-                };
-                s.send(Msg::Hoster { token, json, err });
-            }),
-            AppCmd::ResolveVideo { token } => self.lists.run(move || {
-                let (json, err) = if token.starts_with(TORRENTIO_TOKEN) {
-                    match s.tio().and_then(|t| t.resolve(&token)) {
-                        Ok(v) => (v.to_string(), String::new()),
-                        Err(e) => (String::new(), e),
-                    }
-                } else {
-                    match anime::unwrap(&token)
-                        .ok_or_else(|| "the video isn't known".to_string())
-                        .and_then(|(src, t)| s.engine.resolve(src, t).map(|j| anime::wrap_one(src, &j)))
-                    {
-                        Ok(j) => (j, String::new()),
-                        Err(e) => (String::new(), e),
-                    }
-                };
-                s.send(Msg::Resolved { token, json, err });
-            }),
             AppCmd::PollTorrentStats { hash } => self.tio_calls.run(move || {
                 let Some(t) = s.tio_running() else { return };
                 if let Ok(v) = t.stats(&hash) {
@@ -1366,7 +711,41 @@ impl Host {
                     let _ = t.close();
                 }
             }),
-            AppCmd::FetchSubtitle { url, .. } if url.starts_with("file://") => self.images.run(move || {
+            // Desktop-specific download, subtitle, playback, and self-update handlers.
+            AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.core.lists.run(move || {
+                let dir = if translated { holo_translate::chapter::translated_dir(Path::new(&downloaded_path)) } else { PathBuf::from(&downloaded_path) };
+                let pages = manga_core::local::list_local_pages(&dir);
+                let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
+                s.send(Msg::PageList { source_id, url: chapter_url, pages, err });
+            }),
+            AppCmd::DownloadEpisode { source_id, manga_id, chapter_id, episode_url, quality, .. } => {
+                s.core.cancelled.lock().unwrap().remove(&chapter_id);
+                self.core.downloads.run(move || {
+                    let (dir, err) = match s.download_episode(source_id, manga_id, chapter_id, &episode_url, &quality) {
+                        Ok(d) => (d.display().to_string(), None),
+                        Err(e) => (String::new(), Some(e)),
+                    };
+                    s.core.cancelled.lock().unwrap().remove(&chapter_id);
+                    s.send(Msg::DownloadDone { chapter_id, dir, err });
+                })
+            }
+            AppCmd::LoadDownloadedEpisode { path } => self.core.lists.run(move || {
+                let (json, err) = match std::fs::read_to_string(Path::new(&path).join("episode.json")) {
+                    Ok(desc) => match manga_core::player::downloaded_servers_json(&path, &desc) {
+                        Some(j) => (j, String::new()),
+                        None => ("[]".to_string(), "The download is damaged; delete it and download again".to_string()),
+                    },
+                    Err(_) => ("[]".to_string(), "The downloaded file is missing; delete it and download again".to_string()),
+                };
+                s.send(Msg::Videos { json, err });
+            }),
+            AppCmd::DeleteDownloadedChapter { downloaded_path } => self.core.lists.run(move || {
+                let p = PathBuf::from(&downloaded_path);
+                if p.starts_with(s.downloads()) {
+                    let _ = std::fs::remove_dir_all(&p);
+                }
+            }),
+            AppCmd::FetchSubtitle { url, .. } if url.starts_with("file://") => self.core.images.run(move || {
                 let rest = url.strip_prefix("file://").unwrap_or(&url);
                 let after = rest.strip_prefix("localhost/").or_else(|| rest.strip_prefix('/'));
                 let path = match after {
@@ -1386,22 +765,14 @@ impl Host {
                 };
                 s.send(Msg::Subtitle { url, text, err });
             }),
-            AppCmd::FetchSubtitle { url, headers } => self.images.run(move || {
-                let req = Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() };
-                let (text, err) = match s.fetch(&req) {
-                    Ok(b) => (String::from_utf8_lossy(&b).into_owned(), String::new()),
-                    Err(e) => (String::new(), e),
-                };
-                s.send(Msg::Subtitle { url, text, err });
-            }),
-            AppCmd::PlayVideo { url, mut headers, resume_ms, title, audio } => self.lists.run(move || {
+            AppCmd::PlayVideo { url, mut headers, resume_ms, title, audio } => self.core.lists.run(move || {
                 if url.starts_with("file://") || url.starts_with('/') {
                     return s.send(Msg::PlayAt { url, title, resume_ms, headers: Vec::new(), audio: Vec::new() });
                 }
                 if s.tio_running().is_some_and(|t| t.owns_url(&url)) {
                     return s.send(Msg::PlayAt { url, title, resume_ms, headers: Vec::new(), audio: Vec::new() });
                 }
-                s.jar.apply(&url, &mut headers, holo_ext_js::net::now_ms());
+                s.core.jar.apply(&url, &mut headers, holo_ext_js::net::now_ms());
                 let audio: Vec<(String, String)> = audio
                     .into_iter()
                     .filter(|t| t.url.starts_with("http"))
@@ -1409,13 +780,13 @@ impl Host {
                     .collect();
                 s.send(Msg::PlayAt { url, title, resume_ms, headers, audio });
             }),
-            AppCmd::CheckAppUpdate { include_prerelease, quiet } => self.lists.run(move || {
+            AppCmd::CheckAppUpdate { include_prerelease, quiet } => self.core.lists.run(move || {
                 let result = crate::app_update::check_release(include_prerelease);
                 s.send(Msg::AppUpdate(AppUpdateNews::Checked { quiet, result }));
             }),
             AppCmd::DownloadAppUpdate { version: _, url, asset_name, size, sha256, checksums_url } => {
                 s.app_update_stop.clear();
-                self.downloads.run(move || {
+                self.core.downloads.run(move || {
                     let stage = s.data.join("app-update");
                     match crate::app_update::download_and_verify(&stage, &url, &asset_name, size, &sha256, &checksums_url, &s.app_update_stop, |done, total| {
                         s.send(Msg::AppUpdate(AppUpdateNews::Progress { done, total }));
@@ -1432,20 +803,39 @@ impl Host {
                     }
                 });
             }
-            AppCmd::CancelAppUpdate => self.shared.app_update_stop.press(),
-            other => return Some(other),
+            AppCmd::CancelAppUpdate => self.extra.app_update_stop.press(),
+            other => return self.core.handle_common(other),
         }
         None
+    }
+}
+
+fn default_pictures_dir(data: &Path) -> PathBuf {
+    if let Some(pic) = std::env::var_os("XDG_PICTURES_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return pic.join("Holo Manga");
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    if let Some(pic) = home.map(|h| h.join("Pictures")).filter(|p| p.parent().is_some_and(Path::is_dir)) {
+        return pic.join("Holo Manga");
+    }
+    data.join("saved_pages")
+}
+
+fn short_save_place(path: &Path) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("page");
+    match path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+        Some(dir) if !dir.is_empty() => format!("{dir}/{name}"),
+        _ => name.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
-    use holo_ext_js::net::Response;
+    use holo_ext_js::net::{Request, Response};
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     fn png() -> Vec<u8> {
         let mut out = Vec::new();
@@ -1603,13 +993,11 @@ mod tests {
         assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "p0".into(), page_index: 0, page_url: String::new(), image_url: "/p0.png".into() }).is_none());
         let Msg::Page { w: 40, h: 60, .. } = r.next() else { panic!("expected page") };
 
-        // Intercepted page runs through image_bytes without hitting HTTP.
         let before = r.heads.lock().unwrap().len();
         assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "sc".into(), page_index: 0, page_url: String::new(), image_url: "/scrambled.png".into() }).is_none());
         let Msg::Page { w: 40, h: 60, .. } = r.next() else { panic!("expected intercepted page") };
         assert_eq!(r.heads.lock().unwrap().len(), before);
 
-        // APK URLs are rejected with a clear message.
         assert!(r.host.handle(AppCmd::InstallExtension { apk_url: "https://example.org/x.apk".into(), pkg_name: "x".into() }).is_none());
         let Msg::Installed { ok: false, msg, .. } = r.next() else { panic!("expected install error") };
         assert!(msg.contains("converted version"), "{msg}");
@@ -1626,7 +1014,6 @@ mod tests {
         let r = rig("anime", true);
         r.install_fake();
 
-        // Site cookies from holo-browser flow into PlayAt headers.
         r.host.site_cookies().replace_for_site(
             &r.base,
             "WebView/Desktop",
@@ -1678,7 +1065,6 @@ mod tests {
         assert!(p.join("sub0.vtt").is_file());
         assert!(p.join("episode.json").is_file());
 
-        // Local downloaded subtitle reads cleanly.
         assert!(r.host.handle(AppCmd::FetchSubtitle { url: format!("file://{}/sub0.vtt", p.display()), headers: vec![] }).is_none());
         let Msg::Subtitle { text, err, .. } = r.next() else { panic!("expected subtitle") };
         assert!(err.is_empty() && text.contains("Hello"), "{text} {err}");
@@ -1735,8 +1121,6 @@ mod tests {
                     }} else if (op === "popular") {{
                         holoHost.result("OK\nhasNextPage\tfalse\n/t/1\tFirst JS\t{actual_base}/c.png\n");
                     }} else if (op === "cover") {{
-                        // Regression: JS extensions with OkHttp interceptors (e.g. MangaDex) mark covers
-                        // `intercept: true`, even though their `imageRequest` rejects cover URLs.
                         holoHost.result("OK\nurl\t{actual_base}/c.png\nintercept\ttrue\n");
                     }} else if (op === "image") {{
                         var u = cmd.split("\t").pop();
@@ -1885,8 +1269,8 @@ mod tests {
     fn unique_page_path_avoids_overwrites_and_saves_bytes() {
         let dir = std::env::temp_dir().join(format!("holo-save-page-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let p1 = super::write_unique_page(&dir, "Frieren_p001", "png", b"img1").unwrap();
-        let p2 = super::write_unique_page(&dir, "Frieren_p001", "png", b"img2").unwrap();
+        let p1 = write_unique_page(&dir, "Frieren_p001", "png", b"img1").unwrap();
+        let p2 = write_unique_page(&dir, "Frieren_p001", "png", b"img2").unwrap();
         assert_eq!(p1.file_name().unwrap(), "Frieren_p001.png");
         assert_eq!(p2.file_name().unwrap(), "Frieren_p001_2.png");
         assert_eq!(std::fs::read(&p1).unwrap(), b"img1");
@@ -1895,45 +1279,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-
-fn default_pictures_dir(data: &Path) -> PathBuf {
-    if let Some(pic) = std::env::var_os("XDG_PICTURES_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
-        return pic.join("Holo Manga");
-    }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-    if let Some(pic) = home.map(|h| h.join("Pictures")).filter(|p| p.parent().is_some_and(Path::is_dir)) {
-        return pic.join("Holo Manga");
-    }
-    data.join("saved_pages")
-}
-
-fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let first = dir.join(format!("{stem}.{ext}"));
-    if !first.exists() {
-        return first;
-    }
-    for n in 2..=9999 {
-        let cand = dir.join(format!("{stem}_{n}.{ext}"));
-        if !cand.exists() {
-            return cand;
-        }
-    }
-    first
-}
-
-fn write_unique_page(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let path = unique_path(dir, stem, ext);
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
-}
-
-fn short_save_place(path: &Path) -> String {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("page");
-    match path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
-        Some(dir) if !dir.is_empty() => format!("{dir}/{name}"),
-        _ => name.to_string(),
-    }
-}
-
-use holo_ext_js::stream::fetch_through;

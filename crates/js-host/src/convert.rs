@@ -1,6 +1,7 @@
 //! Turns converted extension and repo answers into the shapes the shared app uses.
 
 use holo_ext_js::engine::{Chapter, PageRef, Title};
+use holo_ext_js::index;
 use holo_ext_js::store::SourceDesc;
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_ext_host::repo::RepoEntry;
@@ -53,6 +54,28 @@ pub fn chapter_item(c: &Chapter) -> ChapterItem {
 
 pub fn page_info(p: &PageRef) -> PageInfo {
     PageInfo { index: p.index, url: p.url.clone(), image_url: p.image_url.clone() }
+}
+
+/// A converted extension index entry turned into a repo list item for the UI.
+pub fn index_entry_extension(e: &index::Entry, repo_url: &str, base: &str, installed_code: i64) -> RepoExtension {
+    RepoExtension {
+        name: e.name.clone(),
+        pkg: e.pkg.clone(),
+        apk: e.module.clone(),
+        lang: e.lang.clone(),
+        code: e.code,
+        version: e.version.clone(),
+        nsfw: e.nsfw,
+        repo_base_url: base.to_string(),
+        repo_url: repo_url.trim().trim_end_matches('/').to_string(),
+        installed_code,
+        installed_version: String::new(),
+        unpacked_sha256: (!e.unpacked_sha256.is_empty()).then(|| e.unpacked_sha256.clone()),
+        installed_sha256: None,
+        source_ids: e.sources.iter().map(|s| s.id).collect(),
+        kind: i32::from(e.kind == "anime"),
+        stand_in: false,
+    }
 }
 
 /// A Mihon/Aniyomi repo's extension entry (kept for repo parsing tests).
