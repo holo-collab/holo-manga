@@ -2,6 +2,7 @@
 //! ticked. (Rows with two values still flip on a tap.)
 
 use super::glass_parts as gp;
+use super::ui_settings_wide::{secure_dns_mode_label, secure_dns_provider_label};
 use super::*;
 use crate::i18n::LANGUAGES;
 use super::glass_parts;
@@ -65,7 +66,12 @@ pub enum Choice {
     Language,
     LibraryDisplay,
     GridColumns,
+    UiScale,
     LibrarySort,
+    SortDirection,
+    AutoUpdate,
+    SecureDnsMode,
+    SecureDnsProvider,
     ReaderMode,
     PageUpscaler,
     PlayerQuality,
@@ -75,6 +81,12 @@ pub enum Choice {
     PlayerSmooth,
     PlayerSmoothMethod,
     PlayerGivesWay,
+    TranslatePages,
+    TranslateKind,
+    TranslateEffort,
+    TrackAfterMarkRead,
+    AutoBackup,
+    AutoBackupKeep,
     /// The Torrentio add-on's page: how much kept videos may take, and the upload limit.
     TorrentioStore,
     TorrentioUpload,
@@ -428,12 +440,20 @@ impl AppState {
                 Some(AppearanceRow::Language) => Some(Choice::Language),
                 Some(AppearanceRow::Display) => Some(Choice::LibraryDisplay),
                 Some(AppearanceRow::Columns) => Some(Choice::GridColumns),
+                Some(AppearanceRow::Size) => Some(Choice::UiScale),
                 _ => None,
             },
-            SettingsSection::Library if idx == 1 => Some(Choice::LibrarySort),
+            SettingsSection::Library => match idx {
+                1 => Some(Choice::LibrarySort),
+                2 => Some(Choice::SortDirection),
+                7 => Some(Choice::AutoUpdate),
+                10 if !self.desktop => Some(Choice::SecureDnsMode),
+                11 if !self.desktop => Some(Choice::SecureDnsProvider),
+                _ => None,
+            },
             SettingsSection::Reader => match idx {
                 0 => Some(Choice::ReaderMode),
-                4 if self.page_upscalers().len() > 2 => Some(Choice::PageUpscaler),
+                4 => Some(Choice::PageUpscaler),
                 _ => None,
             },
             SettingsSection::Player => match idx {
@@ -444,6 +464,18 @@ impl AppState {
                 5 => Some(Choice::PlayerSmooth),
                 i if Some(i) == self.player_method_row() => Some(Choice::PlayerSmoothMethod),
                 i if Some(i) == self.player_gives_way_row() => Some(Choice::PlayerGivesWay),
+                _ => None,
+            },
+            SettingsSection::Translation if idx == ui_translate::TR_PAGES => Some(Choice::TranslatePages),
+            SettingsSection::AiService => match idx {
+                ui_translate::AI_KIND => Some(Choice::TranslateKind),
+                ui_translate::AI_EFFORT => Some(Choice::TranslateEffort),
+                _ => None,
+            },
+            SettingsSection::Tracking => self.tracking_choice_at(idx),
+            SettingsSection::DataStorage => match DataRow::from_index(idx) {
+                Some(DataRow::AutoBackup) => Some(Choice::AutoBackup),
+                Some(DataRow::BackupKeep) => Some(Choice::AutoBackupKeep),
                 _ => None,
             },
             SettingsSection::Torrentio => self.torrentio_choice_at(idx),
@@ -514,10 +546,30 @@ impl AppState {
                 pos(LibraryDisplay::ALL.iter().position(|v| *v == s.library_display)),
             ),
             Choice::GridColumns => (COLUMNS.iter().map(|n| self.tr("{n} columns").replace("{n}", &n.to_string())).collect(), pos(COLUMNS.iter().position(|n| *n == s.library_columns))),
+            Choice::UiScale => (
+                UI_SCALES.iter().map(|&v| self.tr(ui_scale_label(v)).to_string()).collect(),
+                pos(UI_SCALES.iter().position(|&v| (v - s.ui_scale).abs() < 0.01)),
+            ),
             Choice::LibrarySort => (
                 // The words of the half that shows: an anime never says read or chapter.
                 if self.settings.media_kind == MediaKind::Anime { self.lib_words().sort.iter().map(|w| self.tr(w).to_string()).collect() } else { LibrarySort::ALL.iter().map(|v| self.tr(v.label()).to_string()).collect() },
                 pos(LibrarySort::ALL.iter().position(|v| *v == s.library_sort)),
+            ),
+            Choice::SortDirection => (
+                vec![self.tr("Ascending").to_string(), self.tr("Descending").to_string()],
+                usize::from(!s.library_sort_asc),
+            ),
+            Choice::AutoUpdate => (
+                AUTO_UPDATE_HOURS.iter().map(|&h| self.tr(auto_update_label(h)).to_string()).collect(),
+                pos(AUTO_UPDATE_HOURS.iter().position(|&h| h == s.auto_update_hours)),
+            ),
+            Choice::SecureDnsMode => (
+                [0u8, 1, 2].iter().map(|&m| self.tr(secure_dns_mode_label(m)).to_string()).collect(),
+                usize::from(s.secure_dns_mode.min(2)),
+            ),
+            Choice::SecureDnsProvider => (
+                [0u8, 1, 2].iter().map(|&p| secure_dns_provider_label(p).to_string()).collect(),
+                usize::from(s.secure_dns_provider.min(2)),
             ),
             Choice::ReaderMode => (MODES.iter().map(|m| self.tr(m.label()).to_string()).collect(), pos(MODES.iter().position(|m| *m == s.default_reader_mode))),
             Choice::PageUpscaler => {
@@ -558,6 +610,30 @@ impl AppState {
             Choice::PlayerGivesWay => (
                 vec![self.tr("Keep sharpness").to_string(), self.tr("Keep smooth motion").to_string()],
                 pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
+            ),
+            Choice::TranslatePages => (
+                ui_translate::PAGES_CHOICES.iter().map(|n| n.to_string()).collect(),
+                pos(ui_translate::PAGES_CHOICES.iter().position(|&n| n == s.translate_pages)),
+            ),
+            Choice::TranslateKind => (
+                ui_translate::SERVICE_KINDS.iter().map(|k| ui_translate::service_name(k).to_string()).collect(),
+                pos(ui_translate::SERVICE_KINDS.iter().position(|&k| k == s.translate_kind)),
+            ),
+            Choice::TranslateEffort => (
+                ui_translate::EFFORT_CHOICES.iter().map(|&(_, label)| self.tr(label).to_string()).collect(),
+                pos(ui_translate::EFFORT_CHOICES.iter().position(|&(k, _)| k == s.translate_effort)),
+            ),
+            Choice::TrackAfterMarkRead => (
+                vec![self.tr("Always").to_string(), self.tr("Never").to_string()],
+                usize::from(!s.tracking_after_mark_read),
+            ),
+            Choice::AutoBackup => (
+                AUTO_BACKUP_HOURS.iter().map(|&h| self.tr(auto_backup_label(h)).to_string()).collect(),
+                pos(AUTO_BACKUP_HOURS.iter().position(|&h| h == s.auto_backup_hours)),
+            ),
+            Choice::AutoBackupKeep => (
+                AUTO_BACKUP_KEEP.iter().map(|k| k.to_string()).collect(),
+                pos(AUTO_BACKUP_KEEP.iter().position(|&k| k == s.auto_backup_keep)),
             ),
         }
     }
@@ -782,10 +858,31 @@ impl AppState {
             }
             Choice::LibraryDisplay => self.settings.library_display = LibraryDisplay::ALL[i.min(2)],
             Choice::GridColumns => self.settings.library_columns = COLUMNS[i.min(2)],
+            Choice::UiScale => {
+                self.set_ui_scale(UI_SCALES[i.min(UI_SCALES.len() - 1)], db);
+                return;
+            }
             Choice::LibrarySort => {
                 if let Some(&v) = LibrarySort::ALL.get(i) {
                     self.settings.library_sort = v;
                 }
+            }
+            Choice::SortDirection => self.settings.library_sort_asc = i == 0,
+            Choice::AutoUpdate => {
+                self.set_auto_update_hours(AUTO_UPDATE_HOURS[i.min(AUTO_UPDATE_HOURS.len() - 1)], db);
+                return;
+            }
+            Choice::SecureDnsMode => {
+                self.settings.secure_dns_mode = i.min(2) as u8;
+                let _ = db.save_settings(&self.settings);
+                self.announce_secure_dns();
+                return;
+            }
+            Choice::SecureDnsProvider => {
+                self.settings.secure_dns_provider = i.min(2) as u8;
+                let _ = db.save_settings(&self.settings);
+                self.announce_secure_dns();
+                return;
             }
             Choice::ReaderMode => self.settings.default_reader_mode = MODES[i.min(3)],
             Choice::PageUpscaler => {
@@ -825,6 +922,30 @@ impl AppState {
             }
             Choice::PlayerGivesWay => {
                 self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
+            }
+            Choice::TranslatePages => {
+                self.settings.translate_pages = ui_translate::PAGES_CHOICES[i.min(ui_translate::PAGES_CHOICES.len() - 1)];
+            }
+            Choice::TranslateKind => {
+                let kind = ui_translate::SERVICE_KINDS[i.min(ui_translate::SERVICE_KINDS.len() - 1)];
+                if self.settings.translate_kind != kind {
+                    self.settings.translate_kind = kind.into();
+                    self.settings.translate_checked = false;
+                }
+            }
+            Choice::TranslateEffort => {
+                self.settings.translate_effort = ui_translate::EFFORT_CHOICES[i.min(ui_translate::EFFORT_CHOICES.len() - 1)].0.into();
+            }
+            Choice::TrackAfterMarkRead => {
+                self.settings.tracking_after_mark_read = i == 0;
+            }
+            Choice::AutoBackup => {
+                self.set_auto_backup_hours(AUTO_BACKUP_HOURS[i.min(AUTO_BACKUP_HOURS.len() - 1)], db);
+                return;
+            }
+            Choice::AutoBackupKeep => {
+                self.set_auto_backup_keep(AUTO_BACKUP_KEEP[i.min(AUTO_BACKUP_KEEP.len() - 1)], db);
+                return;
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => {}
             Choice::ExtList(row) => {

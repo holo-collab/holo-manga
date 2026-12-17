@@ -456,15 +456,15 @@ mod appearance_row {
             assert_eq!(names(&st), ["Library display mode", "Grid columns", "Show unread count badges", "Interface size", "App language"]);
             assert_eq!(st.appearance_row_words(3).0, "Interface size");
         }
-        // The glass page's old places are exactly where they were.
+        // The glass page's places with the 20 dp gap under Theme.
         let (_db, st) = page(true, Look::Modern);
         let g = st.appearance_geom();
-        assert_eq!(&g.rows[..2], &[(477.0, 60.0), (537.0, 56.0)]);
-        assert_eq!((g.look_label_y, g.theme_label_y, g.library_label_y, g.size_label_y, g.size_card_y), (11.0, 225.0, 445.0, 621.0, 653.0));
-        assert_eq!(g.rows[2], (653.0, 60.0), "Interface size keeps its card");
+        assert_eq!(&g.rows[..2], &[(485.0, 60.0), (545.0, 56.0)]);
+        assert_eq!((g.look_label_y, g.theme_label_y, g.library_label_y, g.size_label_y, g.size_card_y), (11.0, 225.0, 453.0, 629.0, 661.0));
+        assert_eq!(g.rows[2], (661.0, 60.0), "Interface size keeps its card");
         let (_db, st) = page(false, Look::Modern);
         let g = st.appearance_geom();
-        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(477.0, 60.0), (537.0, 60.0), (597.0, 56.0), (713.0, 60.0)][..], (833.0, 60.0), 5, 893.0));
+        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(485.0, 60.0), (545.0, 60.0), (605.0, 56.0), (721.0, 60.0)][..], (841.0, 60.0), 5, 901.0));
         // Classic's head is unchanged.
         let (_db, st) = page(true, Look::Classic);
         assert_eq!(st.appearance_head_h(), st.appearance_geom().library_card_y);

@@ -129,6 +129,11 @@ impl AppState {
         self.tracking_plan().iter().map(|(_, t, s, k)| (t.clone(), s.clone(), k.clone())).collect()
     }
 
+    /// The list behind row `idx` of Settings → Tracking, if it has one.
+    pub(crate) fn tracking_choice_at(&self, idx: usize) -> Option<Choice> {
+        matches!(self.tracking_plan().get(idx).map(|r| r.0), Some(TrackRowAct::AfterMarkRead)).then_some(Choice::TrackAfterMarkRead)
+    }
+
     /// A tap on row `idx` of the page.
     pub(crate) fn on_tracking_row(&mut self, idx: usize, db: &MangaDb) {
         let Some(act) = self.tracking_plan().get(idx).map(|r| r.0) else { return };

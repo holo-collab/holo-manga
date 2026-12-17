@@ -57,12 +57,45 @@ fn the_reading_mode_list_has_all_four() {
 }
 
 #[test]
-fn a_two_value_row_still_just_flips() {
+fn named_option_rows_open_choice_pickers() {
     let (db, mut st) = settings(false, SettingsSection::Library);
-    let before = st.settings.library_sort_asc;
     tap_row(&mut st, &db, 2, 1000);
+    assert_eq!(labels(&st), ["Ascending", "Descending"]);
+    pick(&mut st, &db, "Descending", 1200);
+    assert!(!st.settings.library_sort_asc);
+
+    // Interface size opens an options picker on both mobile and desktop.
+    let (db, mut st) = settings(true, SettingsSection::Appearance);
+    tap_row(&mut st, &db, 2, 2000);
+    assert_eq!(labels(&st), ["Automatic", "Small", "Normal", "Large", "Larger"]);
+    pick(&mut st, &db, "Large", 2200);
+    assert!((st.settings.ui_scale - 1.15).abs() < 0.01);
     assert!(st.choice_menu.is_none());
-    assert_eq!(st.settings.library_sort_asc, !before);
+
+    // Sharpening model opens a picker even when only 2 models exist.
+    let (db, mut st) = settings(false, SettingsSection::Reader);
+    st.settings.npu_upscale = true;
+    tap_row(&mut st, &db, 4, 3000);
+    assert_eq!(labels(&st), ["XLSR", "Real-ESRGAN"]);
+    pick(&mut st, &db, "Real-ESRGAN", 3200);
+    assert_eq!(st.page_upscaler_name(), "Real-ESRGAN");
+
+    // Translation and AI service option rows open pickers.
+    let (db, mut st) = settings(true, SettingsSection::Translation);
+    tap_row(&mut st, &db, ui_translate::TR_PAGES, 4000);
+    assert_eq!(labels(&st), ["1", "2", "4", "8"]);
+    pick(&mut st, &db, "8", 4200);
+    assert_eq!(st.settings.translate_pages, 8);
+
+    let (db, mut st) = settings(true, SettingsSection::AiService);
+    tap_row(&mut st, &db, ui_translate::AI_KIND, 5000);
+    assert_eq!(labels(&st), ["OpenAI-compatible", "Anthropic", "Google Gemini"]);
+    pick(&mut st, &db, "Google Gemini", 5200);
+    assert_eq!(st.settings.translate_kind, "gemini");
+    tap_row(&mut st, &db, ui_translate::AI_EFFORT, 6000);
+    assert_eq!(labels(&st), ["Default", "Low", "Medium", "High"]);
+    pick(&mut st, &db, "High", 6200);
+    assert_eq!(st.settings.translate_effort, "high");
 }
 
 #[test]

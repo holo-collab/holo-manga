@@ -171,7 +171,15 @@ fn library_settings_rows_set_the_schedule() {
     let (db, mut st) = state();
     st.screen = Screen::SettingsSub(SettingsSection::Library);
     st.cmds.clear();
+    let pick = |st: &mut AppState, label: &str, t: u64| {
+        let r = st.choice_rows().into_iter().find(|(_, l, _)| l == label).unwrap_or_else(|| panic!("no option {label:?}")).0;
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        st.on_touch(0, x, y, t, &db);
+        st.on_touch(2, x, y, t + 40, &db);
+    };
     tap_library_row(&mut st, &db, 7, 10_000);
+    assert!(st.choice_menu.is_some(), "Auto-update opens an options picker");
+    pick(&mut st, "Every 12 hours", 10_200);
     assert_eq!(db.load_settings().auto_update_hours, 12);
     assert_eq!(schedules(&st), vec![(12, true, false)]);
     tap_library_row(&mut st, &db, 8, 11_000);
@@ -179,10 +187,9 @@ fn library_settings_rows_set_the_schedule() {
     let s = db.load_settings();
     assert_eq!((s.auto_update_wifi_only, s.auto_update_charging), (false, true));
     assert_eq!(schedules(&st).last(), Some(&(12, false, true)), "every change reaches Android");
-    for t in 0..5 {
-        tap_library_row(&mut st, &db, 7, 13_000 + t * 1_000);
-    }
-    assert_eq!(db.load_settings().auto_update_hours, 0, "round to Off");
+    tap_library_row(&mut st, &db, 7, 13_000);
+    pick(&mut st, "Off", 13_200);
+    assert_eq!(db.load_settings().auto_update_hours, 0, "picked Off directly");
 }
 
 #[test]

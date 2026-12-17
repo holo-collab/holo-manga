@@ -44,12 +44,17 @@ impl AppState {
         self.apply_ui_scale();
     }
 
-    pub fn cycle_ui_scale(&mut self, db: &MangaDb) {
-        let cur = UI_SCALES.iter().position(|s| (s - self.settings.ui_scale).abs() < 0.01).unwrap_or(0);
-        self.settings.ui_scale = UI_SCALES[(cur + 1) % UI_SCALES.len()];
+    pub fn set_ui_scale(&mut self, scale: f32, db: &MangaDb) {
+        self.settings.ui_scale = scale;
         let _ = db.save_settings(&self.settings);
         self.apply_ui_scale();
+        self.fit_frame();
         // Positions were measured at the old size.
         self.scroll_y = 0.0;
+    }
+
+    pub fn cycle_ui_scale(&mut self, db: &MangaDb) {
+        let cur = UI_SCALES.iter().position(|s| (s - self.settings.ui_scale).abs() < 0.01).unwrap_or(0);
+        self.set_ui_scale(UI_SCALES[(cur + 1) % UI_SCALES.len()], db);
     }
 }

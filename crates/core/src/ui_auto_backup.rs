@@ -82,10 +82,9 @@ impl AppState {
         self.cmds.push(AppCmd::ScheduleAutoBackup { hours: s.auto_backup_hours, folder: s.auto_backup_folder.clone(), keep: s.auto_backup_keep });
     }
 
-    /// The next interval in the list. Switching it on with no folder yet asks for one.
-    pub fn cycle_auto_backup(&mut self, db: &MangaDb) {
-        let cur = AUTO_BACKUP_HOURS.iter().position(|&h| h == self.settings.auto_backup_hours).unwrap_or(0);
-        self.settings.auto_backup_hours = AUTO_BACKUP_HOURS[(cur + 1) % AUTO_BACKUP_HOURS.len()];
+    /// Sets the automatic backup interval. Switching it on with no folder yet asks for one.
+    pub fn set_auto_backup_hours(&mut self, hours: u32, db: &MangaDb) {
+        self.settings.auto_backup_hours = hours;
         let _ = db.save_settings(&self.settings);
         if self.settings.auto_backup_hours > 0 && self.settings.auto_backup_folder.is_empty() {
             self.toast(self.tr("No backup folder chosen"));
@@ -94,11 +93,21 @@ impl AppState {
         self.announce_auto_backup();
     }
 
-    pub fn cycle_auto_backup_keep(&mut self, db: &MangaDb) {
-        let cur = AUTO_BACKUP_KEEP.iter().position(|&k| k == self.settings.auto_backup_keep).unwrap_or(1);
-        self.settings.auto_backup_keep = AUTO_BACKUP_KEEP[(cur + 1) % AUTO_BACKUP_KEEP.len()];
+    /// The next interval in the list. Switching it on with no folder yet asks for one.
+    pub fn cycle_auto_backup(&mut self, db: &MangaDb) {
+        let cur = AUTO_BACKUP_HOURS.iter().position(|&h| h == self.settings.auto_backup_hours).unwrap_or(0);
+        self.set_auto_backup_hours(AUTO_BACKUP_HOURS[(cur + 1) % AUTO_BACKUP_HOURS.len()], db);
+    }
+
+    pub fn set_auto_backup_keep(&mut self, keep: u32, db: &MangaDb) {
+        self.settings.auto_backup_keep = keep;
         let _ = db.save_settings(&self.settings);
         self.announce_auto_backup();
+    }
+
+    pub fn cycle_auto_backup_keep(&mut self, db: &MangaDb) {
+        let cur = AUTO_BACKUP_KEEP.iter().position(|&k| k == self.settings.auto_backup_keep).unwrap_or(1);
+        self.set_auto_backup_keep(AUTO_BACKUP_KEEP[(cur + 1) % AUTO_BACKUP_KEEP.len()], db);
     }
 
     /// The folder picker answered.

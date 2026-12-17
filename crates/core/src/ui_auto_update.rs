@@ -116,12 +116,17 @@ impl AppState {
         });
     }
 
+    /// Sets the automatic update interval, saves it, and announces the schedule.
+    pub(crate) fn set_auto_update_hours(&mut self, hours: u32, db: &MangaDb) {
+        self.settings.auto_update_hours = hours;
+        let _ = db.save_settings(&self.settings);
+        self.announce_auto_update();
+    }
+
     /// The next interval in the list, saved and passed on.
     pub(crate) fn cycle_auto_update(&mut self, db: &MangaDb) {
         let cur = AUTO_UPDATE_HOURS.iter().position(|&h| h == self.settings.auto_update_hours).unwrap_or(0);
-        self.settings.auto_update_hours = AUTO_UPDATE_HOURS[(cur + 1) % AUTO_UPDATE_HOURS.len()];
-        let _ = db.save_settings(&self.settings);
-        self.announce_auto_update();
+        self.set_auto_update_hours(AUTO_UPDATE_HOURS[(cur + 1) % AUTO_UPDATE_HOURS.len()], db);
     }
 }
 

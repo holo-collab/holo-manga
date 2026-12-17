@@ -28,10 +28,12 @@ pub const AI_EFFORT: usize = 4;
 pub const AI_CHECK: usize = 5;
 pub const AI_COUNT: usize = 6;
 
-const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
+pub(super) const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
+/// AI service kinds offered in Settings -> Translation -> AI service -> Service.
+pub(super) const SERVICE_KINDS: [&str; 3] = ["openai", "anthropic", "gemini"];
 /// Reasoning levels in the order a tap steps through them, with their names.
 /// Empty leaves it to the service: nothing is sent.
-const EFFORT_CHOICES: [(&str, &str); 4] = [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
+pub(super) const EFFORT_CHOICES: [(&str, &str); 4] = [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 /// The readers that can be ticked, in the order of their rows: the code the
 /// pack download knows them by, and what they are called.
 const SOURCES: [(&str, Script, &str); 4] = [

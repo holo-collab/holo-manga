@@ -171,12 +171,22 @@ fn storage_rows_reach_the_backup_settings() {
         st.on_touch(0, x, y, t, &db);
         st.on_touch(2, x, y, t + 40, &db);
     };
+    let pick = |st: &mut AppState, label: &str, t: u64| {
+        let r = st.choice_rows().into_iter().find(|(_, l, _)| l == label).unwrap_or_else(|| panic!("no option {label:?}")).0;
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        st.on_touch(0, x, y, t, &db);
+        st.on_touch(2, x, y, t + 40, &db);
+    };
     tap(&mut st, 3, 10_000);
+    assert!(st.choice_menu.is_some(), "Automatic backups opens an options picker");
+    pick(&mut st, "Every hour", 10_200);
     assert_eq!(db.load_settings().auto_backup_hours, 1);
     st.cmds.clear();
     tap(&mut st, 4, 11_000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickAutoBackupFolder)));
     tap(&mut st, 5, 12_000);
+    assert!(st.choice_menu.is_some(), "Backups to keep opens an options picker");
+    pick(&mut st, "10", 12_200);
     assert_eq!(db.load_settings().auto_backup_keep, 10);
     st.cmds.clear();
     tap(&mut st, 6, 13_000);
