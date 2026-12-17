@@ -135,6 +135,7 @@ pub(crate) fn draw_statistics(
             let labels = [st.tr("All"), st.tr("Manga"), st.tr("Anime")];
             if pal.round {
                 let seg = gp::segmented(whole.x, whole.y, whole.w, 3, d);
+                let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::StatsMedia);
                 crate::glass::draw_segmented_interactive(
                     gl,
                     r,
@@ -143,9 +144,9 @@ pub(crate) fn draw_statistics(
                     d,
                     &seg,
                     &labels,
-                    Some(active_idx as f32),
+                    Some(drag_place.unwrap_or(active_idx as f32)),
                     1.0,
-                    false,
+                    drag_held,
                     Some((crate::draw_ui::bar_glass(st), crate::draw_ui::bg(st))),
                 );
             } else {

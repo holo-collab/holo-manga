@@ -1487,11 +1487,15 @@ pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let seg = gp::segmented(p.x, p.y, p.w, 2, d);
         // Going up under the header it fades away as a whole (track, thumb, its shadow and the
         // words), so nothing is left on the page.
-        let (target, held) = if st.media_switch_rect() == p {
-            (st.seg_drag_place.unwrap_or(anime as usize as f32), st.seg_drag_active)
+        let same_rect = |a: Rect, b: Rect| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5;
+        let (drag_place, held) = if same_rect(st.media_switch_rect(), p) {
+            st.seg_drag_state(manga_core::ui::SegDragKind::MediaSwitch)
+        } else if st.ext_kind_tabs_rect().is_some_and(|r| same_rect(r, p)) {
+            st.seg_drag_state(manga_core::ui::SegDragKind::ExtKindTabs)
         } else {
-            (anime as usize as f32, false)
+            (None, false)
         };
+        let target = drag_place.unwrap_or(anime as usize as f32);
         glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))));
         return;
     }
@@ -3832,7 +3836,13 @@ fn draw_source_browse_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let n = if supported { 3 } else { 2 };
         let seg = gp::segmented(popular.x, popular.y, track_w, n, d);
         let labels: &[&str] = if supported { &[st.tr("Popular"), st.tr("Latest"), ""] } else { &[st.tr("Popular"), ""] };
-        glass::draw_segmented_interactive(
+        let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::SourceFeed);
+        let lift_rect = if supported {
+            Rect::new(popular.x, popular.y, (latest.x + latest.w - popular.x).max(1.0), popular.h)
+        } else {
+            popular
+        };
+        glass::draw_segmented_sticky(
             gl,
             r,
             batch,
@@ -3840,10 +3850,11 @@ fn draw_source_browse_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             d,
             &seg,
             labels,
-            active.map(|a| a as f32),
+            drag_place.or(active.map(|a| a as f32)),
             1.0,
-            false,
+            drag_held,
             Some((bar_glass(st), bg(st))),
+            lift_rect,
         );
     } else {
         batch.rect(Rect::new(st.content_left(), hb, st.content_width(), bar_h), Rgba::hex(bg(st)), 0.0);
@@ -6213,7 +6224,26 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let modes = [(st.tr("Dark"), ThemeMode::Dark), (st.tr("Light"), ThemeMode::Light), (st.tr("System"), ThemeMode::System)];
     let opts = st.theme_option_rects();
     let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
-    crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+    if pal.round {
+        let track = Rect::new(opts[0].x, opts[0].y, (opts[2].x + opts[2].w) - opts[0].x, opts[0].h);
+        let seg = gp::segmented(track.x, track.y, track.w, 3, d);
+        let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::ThemeMode);
+        glass::draw_segmented_interactive(
+            gl,
+            r,
+            batch,
+            pal,
+            d,
+            &seg,
+            &[modes[0].0, modes[1].0, modes[2].0],
+            Some(drag_place.unwrap_or(active as f32)),
+            1.0,
+            drag_held,
+            None,
+        );
+    } else {
+        crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+    }
     // Frosted glass: a row on the grid, its switch in the end part and its one grey line cut
     // to the room before the switch.
     let g = st.frosted_row_rect();

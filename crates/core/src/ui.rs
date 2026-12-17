@@ -70,6 +70,18 @@ impl BrowseSubTab {
     }
 }
 
+/// Which glass segmented pill control is currently being held or scrubbed under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegDragKind {
+    MediaSwitch,
+    ExtKindTabs,
+    SourceFeed,
+    ThemeMode,
+    StatsMedia,
+    LibPanelTab,
+    LibPanelDisplay,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibSheetTab {
     Filter,
@@ -1846,8 +1858,10 @@ pub struct AppState {
     pub nav_drag_active: bool,
     pub nav_drag_scrubbed: bool,
     pub nav_drag_place: Option<f32>,
-    /// Touch began on the top Manga | Anime glass segmented control: lifts and scrubs cleanly.
+    /// Touch began on a glass segmented pill (Manga | Anime, Popular | Latest, Theme, Statistics,
+    /// or Library sheet tabs/display): lifts into glass on touch-down and scrubs cleanly.
     pub seg_drag_active: bool,
+    pub seg_drag_kind: Option<SegDragKind>,
     pub seg_drag_scrubbed: bool,
     pub seg_drag_place: Option<f32>,
     /// A touch began where a sideways swipe switches Manga | Anime, and who owns it once it has
@@ -2326,6 +2340,7 @@ impl AppState {
             nav_drag_scrubbed: false,
             nav_drag_place: None,
             seg_drag_active: false,
+            seg_drag_kind: None,
             seg_drag_scrubbed: false,
             seg_drag_place: None,
             media_swipe_start: false,
@@ -8842,7 +8857,8 @@ impl AppState {
                 self.nav_drag_active = self.can_scrub_glass_nav(x, y);
                 self.nav_drag_scrubbed = false;
                 self.nav_drag_place = None;
-                self.seg_drag_active = !self.nav_drag_active && self.can_scrub_media_switch(x, y);
+                self.seg_drag_kind = if self.nav_drag_active { None } else { self.hit_scrub_seg(x, y) };
+                self.seg_drag_active = self.seg_drag_kind.is_some();
                 self.seg_drag_scrubbed = false;
                 self.seg_drag_place = None;
                 if self.nav_drag_active || self.seg_drag_active {
@@ -8885,6 +8901,25 @@ impl AppState {
             1 if self.scrubbing => {
                 if let Some(p) = self.reader_bar_page_at_x(x) {
                     self.scrub_to(p);
+                }
+            }
+            1 if self.seg_drag_active => {
+                if !self.touch.active || self.pinching {
+                    return;
+                }
+                if (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop {
+                    self.touch.moved = true;
+                    self.pressed = None;
+                }
+                self.touch.last_x = x;
+                self.touch.last_y = y;
+                self.touch.last_ms = now_ms;
+                self.last_frame = Instant::now();
+                if self.touch.moved || (x - self.touch.start_x).abs() > slop * 0.5 {
+                    self.seg_drag_scrubbed = true;
+                    if let Some(kind) = self.seg_drag_kind {
+                        self.seg_drag_place = self.scrub_seg_place(kind, x);
+                    }
                 }
             }
             1 if self.title_menu == Some(TitleMenu::Search) && self.touch.active && (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop => {
@@ -8952,13 +8987,6 @@ impl AppState {
                         let bar = self.nav_bar_rect();
                         let it0 = self.tab_item_rect(bar, 0);
                         self.nav_drag_place = Some(Self::scrub_place_along(x, it0.x + it0.w * 0.5, it0.w, (MainTab::ALL.len() - 1) as f32, 0.12));
-                    }
-                } else if self.seg_drag_active {
-                    if self.touch.moved || (x - self.touch.start_x).abs() > slop * 0.5 {
-                        self.seg_drag_scrubbed = true;
-                        let p = self.media_switch_rect();
-                        let half = p.w * 0.5;
-                        self.seg_drag_place = Some(Self::scrub_place_along(x, p.x + half * 0.5, half, 1.0, 0.08));
                     }
                 } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
@@ -9047,6 +9075,7 @@ impl AppState {
                 let nav_scrubbed = std::mem::take(&mut self.nav_drag_scrubbed);
                 self.nav_drag_place = None;
                 let seg_was_active = std::mem::take(&mut self.seg_drag_active);
+                let seg_kind = self.seg_drag_kind.take();
                 let seg_scrubbed = std::mem::take(&mut self.seg_drag_scrubbed);
                 self.seg_drag_place = None;
                 // A finger that rested before lifting has no speed left: an old reading must
@@ -9083,6 +9112,12 @@ impl AppState {
                 if self.pinching {
                     return;
                 }
+                if seg_was_active && seg_scrubbed {
+                    if let Some(kind) = seg_kind {
+                        self.finish_seg_scrub(kind, x, db);
+                    }
+                    return;
+                }
                 if self.touch.moved && self.modal_open() {
                     if self.choice_menu.is_none() && self.tracking_panel().is_some() {
                         self.tracking_settle();
@@ -9111,14 +9146,6 @@ impl AppState {
                     let target_tab = MainTab::ALL[idx];
                     if self.tab_owner() != Some(target_tab) {
                         self.switch_main_tab(target_tab, db);
-                    }
-                    return;
-                }
-                if seg_was_active && seg_scrubbed {
-                    let p = self.media_switch_rect();
-                    let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
-                    if kind != self.media_kind() {
-                        self.set_media_kind(kind, db);
                     }
                     return;
                 }
@@ -9213,6 +9240,199 @@ impl AppState {
             max_c + ((col - max_c) * 0.35).min(edge)
         } else {
             col
+        }
+    }
+
+    /// Live drag state `(place, held)` for a specific segmented pill control.
+    pub fn seg_drag_state(&self, kind: SegDragKind) -> (Option<f32>, bool) {
+        if self.seg_drag_active && self.seg_drag_kind == Some(kind) {
+            (self.seg_drag_place, true)
+        } else {
+            (None, false)
+        }
+    }
+
+    /// Screen-space rect of the Extensions screen's `Manga | Anime` pill, when shown.
+    pub fn ext_kind_tabs_rect(&self) -> Option<Rect> {
+        if self.screen != Screen::Main(MainTab::Browse)
+            || self.browse_subtab != BrowseSubTab::Extensions
+            || self.extensions_empty_page().is_some()
+        {
+            return None;
+        }
+        let d = self.density;
+        let (cx, cw) = (self.content_left(), self.content_width());
+        let y0 = self.page_top() - self.scroll_y;
+        self.ext_top_rows()
+            .into_iter()
+            .find(|(_, _, r)| *r == ExtRow::KindTabs)
+            .map(|(ry, rh, _)| Rect::new(cx + 16.0 * d, y0 + ry, cw - 32.0 * d, rh))
+    }
+
+    /// Screen-space rect of the `Dark | Light | System` Theme segmented track, when shown.
+    pub fn theme_track_rect(&self) -> Option<Rect> {
+        if !self.look_rows_shown() {
+            return None;
+        }
+        if self.screen == Screen::SettingsSub(SettingsSection::Appearance) {
+            let opts = self.theme_option_rects();
+            if opts[0].w > 0.0 {
+                return Some(Rect::new(opts[0].x, opts[0].y, (opts[2].x + opts[2].w) - opts[0].x, opts[0].h));
+            }
+        } else if self.settings_wide() {
+            let top = self.header_bottom() - self.scroll_y;
+            let lay = self.settings_wide_layout();
+            return lay.boxes.iter().find_map(|b| {
+                b.theme.as_ref().map(|(_, opts)| {
+                    Rect::new(opts[0].x, opts[0].y + top, (opts[2].x + opts[2].w) - opts[0].x, opts[0].h)
+                })
+            });
+        }
+        None
+    }
+
+    /// Screen-space rect of the Statistics `All | Manga | Anime` segmented track, when shown.
+    pub fn stats_media_track_rect(&self) -> Option<Rect> {
+        if self.screen != Screen::Statistics {
+            return None;
+        }
+        let lay = self.statistics_layout();
+        let first = lay.media_pills[0].1;
+        let last = lay.media_pills[2].1;
+        let w = (last.x + last.w) - first.x;
+        (w > 0.0 && first.h > 0.0).then(|| Rect::new(first.x, first.y, w, first.h))
+    }
+
+    pub(crate) fn hit_scrub_seg(&self, x: f32, y: f32) -> Option<SegDragKind> {
+        if !self.animate_ui() || !self.modern() || !self.settings.frosted_glass || self.jump_open {
+            return None;
+        }
+        // Library glass sheet pills live inside the sheet modal.
+        if self.lib_sheet_open && self.choice_menu.is_none() && self.cover_menu.is_none() {
+            if let Some(p) = self.lib_panel() {
+                if p.tabs.track.contains(x, y) {
+                    return Some(SegDragKind::LibPanelTab);
+                }
+                if p.modes.is_some_and(|m| m.track.contains(x, y)) {
+                    return Some(SegDragKind::LibPanelDisplay);
+                }
+            }
+            return None;
+        }
+        if self.modal_open() {
+            return None;
+        }
+        if self.can_scrub_media_switch(x, y) {
+            return Some(SegDragKind::MediaSwitch);
+        }
+        let hb = self.header_bottom();
+        if self.screen == Screen::SourceBrowse && self.local_empty_page().is_none() {
+            let (pop, lat, _) = self.browse_bar_parts();
+            if lat.w > 0.0 && (pop.contains(x, y) || lat.contains(x, y)) {
+                return Some(SegDragKind::SourceFeed);
+            }
+        }
+        if y >= hb {
+            if self.ext_kind_tabs_rect().is_some_and(|r| r.contains(x, y)) {
+                return Some(SegDragKind::ExtKindTabs);
+            }
+            if self.theme_track_rect().is_some_and(|r| r.contains(x, y)) {
+                return Some(SegDragKind::ThemeMode);
+            }
+            if self.stats_media_track_rect().is_some_and(|r| r.contains(x, y)) {
+                return Some(SegDragKind::StatsMedia);
+            }
+        }
+        None
+    }
+
+    fn seg_scrub_metrics(&self, kind: SegDragKind) -> Option<(f32, f32, usize)> {
+        match kind {
+            SegDragKind::MediaSwitch => {
+                let p = self.media_switch_rect();
+                let step = p.w * 0.5;
+                Some((p.x + step * 0.5, step, 2))
+            }
+            SegDragKind::ExtKindTabs => {
+                let p = self.ext_kind_tabs_rect()?;
+                let step = p.w * 0.5;
+                Some((p.x + step * 0.5, step, 2))
+            }
+            SegDragKind::SourceFeed => {
+                let (pop, lat, _) = self.browse_bar_parts();
+                if lat.w <= 0.0 {
+                    return None;
+                }
+                Some((pop.x + pop.w * 0.5, pop.w, 2))
+            }
+            SegDragKind::ThemeMode => {
+                let p = self.theme_track_rect()?;
+                let step = p.w / 3.0;
+                Some((p.x + step * 0.5, step, 3))
+            }
+            SegDragKind::StatsMedia => {
+                let p = self.stats_media_track_rect()?;
+                let step = p.w / 3.0;
+                Some((p.x + step * 0.5, step, 3))
+            }
+            SegDragKind::LibPanelTab => {
+                let p = self.lib_panel()?.tabs.track;
+                let n = LibSheetTab::ALL.len();
+                let step = p.w / n as f32;
+                Some((p.x + step * 0.5, step, n))
+            }
+            SegDragKind::LibPanelDisplay => {
+                let p = self.lib_panel()?.modes?.track;
+                let n = LibraryDisplay::ALL.len();
+                let step = p.w / n as f32;
+                Some((p.x + step * 0.5, step, n))
+            }
+        }
+    }
+
+    fn scrub_seg_place(&self, kind: SegDragKind, x: f32) -> Option<f32> {
+        let (first_center, step, count) = self.seg_scrub_metrics(kind)?;
+        Some(Self::scrub_place_along(x, first_center, step, (count - 1) as f32, 0.08))
+    }
+
+    fn finish_seg_scrub(&mut self, kind: SegDragKind, x: f32, db: &MangaDb) {
+        let Some((first_center, step, count)) = self.seg_scrub_metrics(kind) else { return };
+        let start_x = first_center - step * 0.5;
+        let idx = (((x - start_x) / step.max(1.0)).floor().max(0.0) as usize).min(count - 1);
+        match kind {
+            SegDragKind::MediaSwitch | SegDragKind::ExtKindTabs => {
+                let m = if idx == 0 { MediaKind::Manga } else { MediaKind::Anime };
+                if m != self.media_kind() {
+                    self.set_media_kind(m, db);
+                }
+            }
+            SegDragKind::SourceFeed => {
+                let feed = if idx == 0 { BrowseFeed::Popular } else { BrowseFeed::Latest };
+                if !self.browse_feed_selected(feed) {
+                    self.set_browse_feed(feed, String::new());
+                }
+            }
+            SegDragKind::ThemeMode => {
+                let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+                self.set_theme_mode(modes[idx], db);
+            }
+            SegDragKind::StatsMedia => {
+                let modes = [crate::stats::StatsMedia::All, crate::stats::StatsMedia::Manga, crate::stats::StatsMedia::Anime];
+                let m = modes[idx];
+                if self.stats_ui.filter.media != m {
+                    self.stats_ui.filter.media = m;
+                    self.stats_ui.selected_bar = None;
+                    self.stats_ui.selected_heatmap = None;
+                    self.reload_statistics(db);
+                }
+            }
+            SegDragKind::LibPanelTab => {
+                self.lib_sheet_tab = LibSheetTab::ALL[idx];
+            }
+            SegDragKind::LibPanelDisplay => {
+                self.lib_sheet_row(0, idx, db);
+                self.scroll_y = 0.0;
+            }
         }
     }
 

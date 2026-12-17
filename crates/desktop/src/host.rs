@@ -212,6 +212,8 @@ struct Shared {
     search_epoch: std::sync::atomic::AtomicU64,
     /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
     page_epoch: std::sync::atomic::AtomicU64,
+    /// Incremented on each fresh source feed request (page <= 1) so stale in-flight responses drop.
+    feed_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
@@ -864,6 +866,7 @@ impl Host {
             app_update_stop: crate::addons::Stop::default(),
             search_epoch: std::sync::atomic::AtomicU64::new(0),
             page_epoch: std::sync::atomic::AtomicU64::new(0),
+            feed_epoch: std::sync::atomic::AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -1114,9 +1117,20 @@ impl Host {
         match cmd {
             AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => {
                 let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                } else {
+                    s.feed_epoch.load(std::sync::atomic::Ordering::Acquire)
+                };
                 self.lists.run(move || {
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
                     let mut items = local::scan_local_manga(&root);
                     items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
                     s.send(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
                 })
             }
@@ -1159,24 +1173,37 @@ impl Host {
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
-            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
-                let got = if is_torrentio_source(source_id) {
-                    s.tio_feed(source_id, feed, &query, page)
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => {
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
                 } else {
-                    let f = match feed {
-                        BrowseFeed::Popular => Feed::Popular,
-                        BrowseFeed::Latest => Feed::Latest,
-                        BrowseFeed::Search => Feed::Filtered(&query, &filters),
-                    };
-                    let anime = s.engine.is_anime(source_id);
-                    s.engine.feed(source_id, f, page.max(1) as u32).map(|(items, more)| {
-                        (items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect(), more)
-                    })
+                    s.feed_epoch.load(std::sync::atomic::Ordering::Acquire)
                 };
-                let err = some_err(&got);
-                let (items, more) = got.unwrap_or_default();
-                s.send(Msg::Feed { source_id, page, items, more, err });
-            }),
+                self.lists.run(move || {
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let got = if is_torrentio_source(source_id) {
+                        s.tio_feed(source_id, feed, &query, page)
+                    } else {
+                        let f = match feed {
+                            BrowseFeed::Popular => Feed::Popular,
+                            BrowseFeed::Latest => Feed::Latest,
+                            BrowseFeed::Search => Feed::Filtered(&query, &filters),
+                        };
+                        let anime = s.engine.is_anime(source_id);
+                        s.engine.feed(source_id, f, page.max(1) as u32).map(|(items, more)| {
+                            (items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect(), more)
+                        })
+                    };
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let err = some_err(&got);
+                    let (items, more) = got.unwrap_or_default();
+                    s.send(Msg::Feed { source_id, page, items, more, err });
+                })
+            }
             AppCmd::CancelGlobalSearch => {
                 s.search_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }

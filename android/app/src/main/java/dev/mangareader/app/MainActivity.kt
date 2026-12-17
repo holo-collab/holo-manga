@@ -815,9 +815,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private val sourceFeedGen = java.util.concurrent.atomic.AtomicLong(0)
+
     fun onFetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filters: String) {
+        val gen = if (page <= 1) sourceFeedGen.incrementAndGet() else sourceFeedGen.get()
         searchPool.execute {
+            if (sourceFeedGen.get() != gen) return@execute
             val (json, hasNext, err) = extHost.fetchSourceFeed(sourceId, feedKind, query, page, filters)
+            if (sourceFeedGen.get() != gen) return@execute
             nativeSourceFeedLoaded(sourceId, page, json, hasNext, err)
         }
     }

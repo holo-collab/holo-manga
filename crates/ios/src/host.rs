@@ -153,6 +153,8 @@ struct Shared {
     search_epoch: std::sync::atomic::AtomicU64,
     /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
     page_epoch: std::sync::atomic::AtomicU64,
+    /// Incremented on each fresh source feed request (page <= 1) so stale in-flight responses drop.
+    feed_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
@@ -197,7 +199,7 @@ impl Host {
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
         let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), cover_intercept_lock: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), documents: paths.documents.clone(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0) });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), cover_intercept_lock: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), documents: paths.documents.clone(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0), feed_epoch: std::sync::atomic::AtomicU64::new(0) });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -304,12 +306,25 @@ impl Host {
                 None => return Some(cmd),
             },
             // The person's own files: no extension is asked.
-            AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => self.lists.run(move || {
-                let q = query.trim().to_lowercase();
-                let mut items = manga_core::local::scan_local_manga(&s.local);
-                items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
-                s.say(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
-            }),
+            AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => {
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                } else {
+                    s.feed_epoch.load(std::sync::atomic::Ordering::Acquire)
+                };
+                self.lists.run(move || {
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let q = query.trim().to_lowercase();
+                    let mut items = manga_core::local::scan_local_manga(&s.local);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.say(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
+                })
+            }
             // The folder's name is all there is to know about a title.
             AppCmd::FetchMangaDetails { source_id: LOCAL_SOURCE_ID, .. } => {}
             AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
@@ -325,21 +340,34 @@ impl Host {
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
             AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
-            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
-                let feed = match feed {
-                    BrowseFeed::Popular => Feed::Popular,
-                    BrowseFeed::Latest => Feed::Latest,
-                    BrowseFeed::Search => Feed::Filtered(&query, &filters),
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => {
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                } else {
+                    s.feed_epoch.load(std::sync::atomic::Ordering::Acquire)
                 };
-                let t = Instant::now();
-                let anime = s.engine.is_anime(source_id);
-                let got = s.engine.feed(source_id, feed, page.max(1) as u32);
-                log::info!("feed {source_id} page {page}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |g| format!("{} titles", g.0.len())), t.elapsed().as_millis());
-                let err = got.as_ref().err().cloned();
-                let (items, more) = got.unwrap_or_default();
-                let items = items.iter().map(|t| manga_item(source_id, anime, t)).collect();
-                s.say(Msg::Feed { source_id, page, items, more, err });
-            }),
+                self.lists.run(move || {
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let feed = match feed {
+                        BrowseFeed::Popular => Feed::Popular,
+                        BrowseFeed::Latest => Feed::Latest,
+                        BrowseFeed::Search => Feed::Filtered(&query, &filters),
+                    };
+                    let t = Instant::now();
+                    let anime = s.engine.is_anime(source_id);
+                    let got = s.engine.feed(source_id, feed, page.max(1) as u32);
+                    if s.feed_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    log::info!("feed {source_id} page {page}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |g| format!("{} titles", g.0.len())), t.elapsed().as_millis());
+                    let err = got.as_ref().err().cloned();
+                    let (items, more) = got.unwrap_or_default();
+                    let items = items.iter().map(|t| manga_item(source_id, anime, t)).collect();
+                    s.say(Msg::Feed { source_id, page, items, more, err });
+                })
+            }
             AppCmd::CancelGlobalSearch => {
                 s.search_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }

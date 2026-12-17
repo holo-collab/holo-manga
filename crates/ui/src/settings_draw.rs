@@ -85,7 +85,26 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         let modes = [(st.tr("Dark"), ThemeMode::Dark), (st.tr("Light"), ThemeMode::Light), (st.tr("System"), ThemeMode::System)];
         let opts = st.theme_option_rects();
         let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
-        crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+        if pal.round {
+            let track = Rect::new(opts[0].x, opts[0].y, (opts[2].x + opts[2].w) - opts[0].x, opts[0].h);
+            let seg = gp::segmented(track.x, track.y, track.w, 3, d);
+            let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::ThemeMode);
+            glass::draw_segmented_interactive(
+                gl,
+                r,
+                batch,
+                pal,
+                d,
+                &seg,
+                &[modes[0].0, modes[1].0, modes[2].0],
+                Some(drag_place.unwrap_or(active as f32)),
+                1.0,
+                drag_held,
+                Some((crate::draw_ui::bar_glass(st), bg(st))),
+            );
+        } else {
+            crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+        }
     }
     // Frosted glass and Reduce motion: the rows of one card.
     let mut rows: Vec<(Rect, &str, bool)> = Vec::with_capacity(2);
@@ -363,7 +382,26 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             let modes = [(st.tr("Dark"), ThemeMode::Dark), (st.tr("Light"), ThemeMode::Light), (st.tr("System"), ThemeMode::System)];
             let o = [at(&opts[0]), at(&opts[1]), at(&opts[2])];
             let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
-            crate::parts::draw_segmented(gl, r, batch, pal, d, &o, &[modes[0].0, modes[1].0, modes[2].0], active);
+            if pal.round {
+                let track = Rect::new(o[0].x, o[0].y, (o[2].x + o[2].w) - o[0].x, o[0].h);
+                let seg = gp::segmented(track.x, track.y, track.w, 3, d);
+                let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::ThemeMode);
+                glass::draw_segmented_interactive(
+                    gl,
+                    r,
+                    batch,
+                    pal,
+                    d,
+                    &seg,
+                    &[modes[0].0, modes[1].0, modes[2].0],
+                    Some(drag_place.unwrap_or(active as f32)),
+                    1.0,
+                    drag_held,
+                    None,
+                );
+            } else {
+                crate::parts::draw_segmented(gl, r, batch, pal, d, &o, &[modes[0].0, modes[1].0, modes[2].0], active);
+            }
         }
         // Frosted glass and Reduce motion draw as every other row does: the note wraps to the
         // lines the row was made for.

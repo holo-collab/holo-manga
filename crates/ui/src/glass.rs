@@ -123,16 +123,24 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
 /// The shared track with an optional feed selection; actions never receive the thumb.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_optional(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: Option<usize>, fade: f32) {
-    draw_segmented_live(gl, r, batch, pal, d, seg, labels, active.map(|a| a as f32), fade, false, false, None);
+    draw_segmented_live(gl, r, batch, pal, d, seg, labels, active.map(|a| a as f32), fade, false, false, None, false, None);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_interactive(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, bar_fill: Option<(Fill, u32)>) {
-    draw_segmented_live(gl, r, batch, pal, d, seg, labels, target, fade, held, true, bar_fill);
+    draw_segmented_live(gl, r, batch, pal, d, seg, labels, target, fade, held, true, bar_fill, false, None);
+}
+
+/// Interactive segmented pill for a sticky bar whose `(x, y)` does not move with `scroll_y`
+/// (e.g. SourceBrowse's `Popular | Latest | Filter` bar), with an explicit `lift_rect` so
+/// touching trailing action segments (`Filter`) does not falsely lift the feed droplet.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented_sticky(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, bar_fill: Option<(Fill, u32)>, lift_rect: Rect) {
+    draw_segmented_live(gl, r, batch, pal, d, seg, labels, target, fade, held, true, bar_fill, true, Some(lift_rect));
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, overlay: bool, bar_fill: Option<(Fill, u32)>) {
+fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, overlay: bool, bar_fill: Option<(Fill, u32)>, sticky: bool, lift_rect: Option<Rect>) {
     if fade <= 0.0 || (bar_fill.is_some() && fade < 0.02) {
         return;
     }
@@ -147,7 +155,11 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let t0 = seg.thumbs[0];
     let (place, vel) = target.map(|goal| {
         if pal.round && !pal.square {
-            let (p, v, _) = manga_core::motion::knob_motion(seg.track.x, seg.track.y, goal);
+            let (p, v, _) = if sticky {
+                manga_core::motion::knob_motion_sticky(seg.track.x, seg.track.y, goal)
+            } else {
+                manga_core::motion::knob_motion(seg.track.x, seg.track.y, goal)
+            };
             (p, v)
         } else {
             (goal, 0.0)
@@ -160,8 +172,13 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     };
     let thumb = Rect::new(t0.x + place * t0.w - stretch * 0.5, t0.y, t0.w + stretch, t0.h);
     let moving = target.is_some_and(|goal| held || (place - goal).abs() > 0.08);
+    let lr = lift_rect.unwrap_or(seg.track);
     let lift = if target.is_some() && pal.round && !pal.square && manga_core::motion::lens_on() {
-        manga_core::motion::lift_mark((seg.track.x, seg.track.y, seg.track.w, seg.track.h), moving)
+        if sticky {
+            manga_core::motion::lift_mark_sticky((lr.x, lr.y, lr.w, lr.h), moving)
+        } else {
+            manga_core::motion::lift_mark((lr.x, lr.y, lr.w, lr.h), moving)
+        }
     } else {
         0.0
     };

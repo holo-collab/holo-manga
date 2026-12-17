@@ -33,7 +33,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
     let active = LibSheetTab::ALL.iter().position(|t| *t == st.lib_sheet_tab).unwrap_or(0);
     let labels: Vec<&str> = LibSheetTab::ALL.iter().map(|t| st.tr(t.label())).collect();
-    crate::parts::draw_segmented(gl, r, batch, pal, d, &p.tabs.taps[..p.tabs.n], &labels, active);
+    let (tab_place, tab_held) = st.seg_drag_state(manga_core::ui::SegDragKind::LibPanelTab);
+    glass::draw_segmented_interactive(gl, r, batch, pal, d, &p.tabs, &labels, Some(tab_place.unwrap_or(active as f32)), 1.0, tab_held, None);
 
     let pad = gp::SHEET_CONTENT_DP * d;
     // The lines between rows start at the words and stop the content inset short of the sheet's edge.
@@ -83,7 +84,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         LibSheetTab::Display => {
             if let Some(seg) = p.modes {
                 let active = LibraryDisplay::ALL.iter().position(|m| *m == st.settings.library_display).unwrap_or(0);
-                crate::parts::draw_segmented(gl, r, batch, pal, d, &seg.taps[..seg.n], &[st.tr("Compact"), st.tr("Comfort"), st.tr("List")], active);
+                let (mode_place, mode_held) = st.seg_drag_state(manga_core::ui::SegDragKind::LibPanelDisplay);
+                glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, &[st.tr("Compact"), st.tr("Comfort"), st.tr("List")], Some(mode_place.unwrap_or(active as f32)), 1.0, mode_held, None);
             }
             let cols = manga_core::i18n::interpolate(st.tr("{n} per row"), &[("n", &st.settings.library_columns.to_string())]);
             rule(batch, p.rows[1]);

@@ -292,6 +292,23 @@ pub fn lift_mark(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     lift_mark_follow(r, None, moving)
 }
 
+/// `lift_mark` for a sticky control whose screen `(x, y)` stays fixed when the page scrolls
+/// (e.g., SourceBrowse's `Popular | Latest | Filter` bar), so scrolling or resetting `scroll_y`
+/// never resets the lift spring.
+pub fn lift_mark_sticky(r: (f32, f32, f32, f32), moving: bool) -> f32 {
+    if !lens_on() {
+        return 0.0;
+    }
+    let f = FRAME.with(|f| f.get());
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (f.page, 0x6c69_6674u32, r.0.round() as i32, r.1.round() as i32).hash(&mut h);
+        h.finish()
+    };
+    lift_spring_key(key, r, None, moving, preset::MARK_LIFT)
+}
+
 /// Lift state for persistent chrome (bottom floating bar / upright glass rail) that stays fixed
 /// across tab switches and page scrolling: keyed globally rather than per `(page, scroll)`.
 pub fn lift_nav(r: (f32, f32, f32, f32), moving: bool) -> f32 {
@@ -357,10 +374,19 @@ pub fn knob_state(x: f32, y: f32, target: f32) -> (f32, bool) {
 /// `knob_state` plus velocity (tabs/slots per second), for horizontal stretch.
 pub fn knob_motion(x: f32, y: f32, target: f32) -> (f32, f32, bool) {
     let f = FRAME.with(|f| f.get());
-    if f.reduced {
+    knob_motion_key(knob_key(f.page, x, y, f.scroll), target, f.reduced)
+}
+
+/// `knob_motion` for a sticky control whose screen `(x, y)` stays fixed when the page scrolls.
+pub fn knob_motion_sticky(x: f32, y: f32, target: f32) -> (f32, f32, bool) {
+    let f = FRAME.with(|f| f.get());
+    knob_motion_key(knob_key(f.page, x, y, 0.0), target, f.reduced)
+}
+
+fn knob_motion_key(key: u64, target: f32, reduced: bool) -> (f32, f32, bool) {
+    if reduced {
         return (target, 0.0, false);
     }
-    let key = knob_key(f.page, x, y, f.scroll);
     KNOBS.with(|k| {
         let mut k = k.borrow_mut();
         let i = match k.iter().position(|n| n.key == key) {

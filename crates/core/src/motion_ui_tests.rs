@@ -1211,3 +1211,123 @@ fn scrubbing_the_top_media_switch_lifts_tracks_finger_without_page_swipe_and_sel
     assert!(!st.seg_drag_active);
     assert_eq!(st.media_kind(), crate::model::MediaKind::Anime, "releasing on right side selects Anime");
 }
+
+#[test]
+fn scrubbing_source_browse_popular_latest_lifts_switches_feed_and_ignores_filter() {
+    let (db, mut st) = library(Look::Modern);
+    let src = crate::model::SourceInfo {
+        id: 42,
+        name: "TestSite".into(),
+        lang: "en".into(),
+        supports_latest: true,
+        ..Default::default()
+    };
+    st.sources = vec![src.clone()];
+    st.active_source = Some(src);
+    st.screen = Screen::SourceBrowse;
+    st.set_browse_feed(BrowseFeed::Popular, String::new());
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert_eq!(st.browse_feed, BrowseFeed::Popular);
+
+    let (pop, lat, filter) = st.browse_bar_parts();
+    assert!(lat.w > 0.0);
+
+    // Touching Filter must NOT start segmented scrubbing.
+    st.on_touch(0, filter.x + filter.w * 0.5, filter.y + filter.h * 0.5, 0, &db);
+    assert!(!st.seg_drag_active, "Filter is an action button, not a scrubbable feed tab");
+    st.on_touch(3, 0.0, 0.0, 16, &db);
+
+    // Dragging Popular -> Latest lifts, tracks 1:1, does not scroll, and switches on release.
+    st.max_scroll = 600.0;
+    let y = pop.y + pop.h * 0.5;
+    let x0 = pop.x + pop.w * 0.5;
+    let x1 = lat.x + lat.w * 0.5;
+    st.on_touch(0, x0, y, 100, &db);
+    assert!(st.seg_drag_active);
+    assert_eq!(st.seg_drag_kind, Some(SegDragKind::SourceFeed));
+    assert_eq!(st.pressed, None);
+
+    let mut t = 116u64;
+    for step in 1..=8 {
+        let x = x0 + (x1 - x0) * (step as f32 / 8.0);
+        st.on_touch(1, x, y + 4.0, t, &db);
+        t += 16;
+    }
+    assert!(st.seg_drag_scrubbed);
+    assert_eq!(st.scroll_y, 0.0, "scrubbing Popular/Latest must not scroll the grid");
+    let place = st.seg_drag_place.expect("seg_drag_place tracks horizontal drag");
+    assert!(place > 0.8 && place <= 1.08, "dragged to Latest: {place}");
+
+    st.on_touch(2, x1, y, t, &db);
+    assert!(!st.seg_drag_active);
+    assert_eq!(st.browse_feed, BrowseFeed::Latest, "releasing on Latest switches feed");
+}
+
+#[test]
+fn scrubbing_theme_stats_and_library_sheet_pills_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+
+    // 1. Settings -> Appearance -> Theme (Dark | Light | System)
+    st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+    st.settings.theme_mode = ThemeMode::Dark;
+    let tr = st.theme_track_rect().expect("theme track visible");
+    let y = tr.y + tr.h * 0.5;
+    let x0 = tr.x + tr.w * (1.0 / 6.0);
+    let x2 = tr.x + tr.w * (5.0 / 6.0);
+    st.on_touch(0, x0, y, 0, &db);
+    assert_eq!(st.seg_drag_kind, Some(SegDragKind::ThemeMode));
+    assert_eq!(st.pressed, None);
+    for step in 1..=6 {
+        st.on_touch(1, x0 + (x2 - x0) * (step as f32 / 6.0), y, step as u64 * 16, &db);
+    }
+    assert!(st.seg_drag_place.unwrap_or(0.0) > 1.7);
+    st.on_touch(2, x2, y, 120, &db);
+    assert_eq!(st.settings.theme_mode, ThemeMode::System);
+
+    // 2. Statistics -> All | Manga | Anime
+    st.screen = Screen::Statistics;
+    st.scroll_y = 0.0;
+    let sr = st.stats_media_track_rect().expect("stats media track visible");
+    let sy = sr.y + sr.h * 0.5;
+    let sx0 = sr.x + sr.w * (1.0 / 6.0);
+    let sx2 = sr.x + sr.w * (5.0 / 6.0);
+    st.on_touch(0, sx0, sy, 200, &db);
+    assert_eq!(st.seg_drag_kind, Some(SegDragKind::StatsMedia));
+    for step in 1..=6 {
+        st.on_touch(1, sx0 + (sx2 - sx0) * (step as f32 / 6.0), sy, 200 + step as u64 * 16, &db);
+    }
+    st.on_touch(2, sx2, sy, 320, &db);
+    assert_eq!(st.stats_ui.filter.media, crate::stats::StatsMedia::Anime);
+
+    // 3. Library modal sheet -> Filter | Sort | Display and Compact | Comfort | List
+    st.screen = Screen::Main(MainTab::Library);
+    st.lib_sheet_open = true;
+    st.lib_sheet_tab = LibSheetTab::Filter;
+    let panel = st.lib_panel().expect("library panel open");
+    let tabs = panel.tabs.track;
+    let ty = tabs.y + tabs.h * 0.5;
+    let tx0 = tabs.x + tabs.w * (1.0 / 6.0);
+    let tx2 = tabs.x + tabs.w * (5.0 / 6.0);
+    st.on_touch(0, tx0, ty, 400, &db);
+    assert_eq!(st.seg_drag_kind, Some(SegDragKind::LibPanelTab));
+    assert_eq!(st.pressed, None);
+    for step in 1..=6 {
+        st.on_touch(1, tx0 + (tx2 - tx0) * (step as f32 / 6.0), ty, 400 + step as u64 * 16, &db);
+    }
+    st.on_touch(2, tx2, ty, 520, &db);
+    assert!(st.lib_sheet_open, "scrubbing tabs keeps the sheet open");
+    assert_eq!(st.lib_sheet_tab, LibSheetTab::Display);
+
+    let panel = st.lib_panel().expect("display tab panel open");
+    let modes = panel.modes.expect("display modes pill visible").track;
+    let my = modes.y + modes.h * 0.5;
+    let mx0 = modes.x + modes.w * (1.0 / 6.0);
+    let mx2 = modes.x + modes.w * (5.0 / 6.0);
+    st.on_touch(0, mx0, my, 600, &db);
+    assert_eq!(st.seg_drag_kind, Some(SegDragKind::LibPanelDisplay));
+    for step in 1..=6 {
+        st.on_touch(1, mx0 + (mx2 - mx0) * (step as f32 / 6.0), my, 600 + step as u64 * 16, &db);
+    }
+    st.on_touch(2, mx2, my, 720, &db);
+    assert_eq!(st.settings.library_display, crate::model::LibraryDisplay::List);
+}
