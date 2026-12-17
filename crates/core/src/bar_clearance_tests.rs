@@ -63,7 +63,7 @@ fn modern_and_classic_phone_bar_float_at_labeled_height_and_share_mini_bottom_ed
                 let mini = st.nav_bar_rect();
                 assert_eq!(mini, st.mini_bar_rect());
                 assert!((mini.h - MINI_BAR_H_DP * d).abs() < 0.01);
-                assert!(mini.w > mini.h, "labeled mini pill fits icon and label");
+                assert!((mini.w - mini.h).abs() < 0.01, "icon-only compact pill is circular");
                 assert!((mini.x - full.x).abs() < 0.01);
                 assert!((mini.y + mini.h - (full.y + full.h)).abs() < 0.01);
                 assert!((st.bottom_bar_top() - full.y).abs() < 0.01);

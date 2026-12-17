@@ -2572,7 +2572,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let alpha = if is_active { 1.0 } else { parts.others };
         let (icy, wtop) = if st.icon_only_tabs() { (item.y + item.h * 0.5, 0.0) } else { gp::bar_item_content(item, d) };
         let (fx, fy) = (item.x + item.w * 0.5, icy - 8.0 * d);
-        let mini_cx = if st.icon_only_tabs() { bar.w * 0.5 } else { manga_core::ui::mini_icon_cx(d) };
+        let mini_cx = bar.w * 0.5;
         let (tx, ty) = (bar.x + mini_cx, bar.y + bar.h * 0.5 - 8.0 * d);
         let m = mn.clamp(0.0, 1.0);
         let (cx, cy) = if is_active { (manga_core::motion::lerp(fx, tx, m), manga_core::motion::lerp(fy, ty, m)) } else { (fx, fy) };
@@ -2587,12 +2587,6 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
             r.text(gl, batch, label, item.x + item.w * 0.5 - tw * 0.5, label_baseline(wtop, gp::BAR_WORD_H_DP * d, em), em, room, col.with_alpha(parts.labels), pal.weight(Role::NavLabel));
         }
-    }
-    if let Some(label) = st.drawn_tab_label(active).filter(|_| parts.word > 0.003) {
-        // The shrunk bar's own word arrives last.
-        let em = pal.px(crate::library_draw::MINI_ROLE, d);
-        let col = glass::glass_ink(pal, true).with_alpha(parts.word);
-        r.text(gl, batch, label, bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(crate::library_draw::MINI_ROLE));
     }
     if let Some((mark, lift, fade)) = lens_draw {
         glass::draw_tab_lens_overlay(batch, pal, d, mark, lift, fade);

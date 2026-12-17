@@ -31,8 +31,8 @@ impl AppState {
         if self.modal_open() {
             return self.hover_spots_at_probe(Some((x, y))).into_iter().find(|s| s.rect.contains(x, y)).map(|s| s.rect);
         }
-        // The tab bar lifts its own glass: no flat patch on top.
-        if self.on_glass_tab_bar(x, y) {
+        // The tab bar (and compact pill) lift their own glass: no flat patch on top.
+        if self.on_glass_tab_bar(x, y) || (self.bar_is_mini() && self.mini_bar_hit_rect().contains(x, y)) {
             return None;
         }
         if let Some(s) = self.hover_spots_at_probe(Some((x, y))).into_iter().find(|s| s.rect.contains(x, y)) {

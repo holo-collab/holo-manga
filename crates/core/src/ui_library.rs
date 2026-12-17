@@ -783,13 +783,20 @@ impl AppState {
         bar
     }
 
-    /// The shrunk bar on the full bar's bottom edge.
+    /// The shrunk bar on the full bar's bottom edge: a circular icon-only pill showing only the
+    /// active tab's logo.
     pub(crate) fn mini_bar_rect(&self) -> Rect {
         let d = self.density;
         let full = self.full_bar_rect();
         let h = if self.icon_only_tabs() { gp::ICON_BAR_H_DP } else { MINI_BAR_H_DP } * d;
-        let w = if self.icon_only_tabs() { h } else { mini_bar_w(self.mini_words_w(), d) };
-        Rect::new(full.x, full.y + full.h - h, w, h)
+        Rect::new(full.x, full.y + full.h - h, h, h)
+    }
+
+    /// Forgiving thumb touch target around the compact circular pill (+10 dp halo).
+    pub(crate) fn mini_bar_hit_rect(&self) -> Rect {
+        let pad = 10.0 * self.density;
+        let r = self.mini_bar_rect();
+        Rect::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad)
     }
 
     pub fn mini_words_key_now(&self) -> u64 {

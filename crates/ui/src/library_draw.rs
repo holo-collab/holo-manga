@@ -515,7 +515,7 @@ pub(crate) fn draw_mini_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     draw_mini_pill(gl, r, batch, st, active, st.nav_bar_rect());
 }
 
-/// The shrunk bar's pill at `bar`: the icon and the word, the same padding at both ends.
+/// The shrunk bar's circular icon-only pill at `bar`: shows only the active tab's logo, centred.
 pub(crate) fn draw_mini_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, bar: Rect) {
     let pal = palette(st);
     let d = st.density;
@@ -529,13 +529,9 @@ pub(crate) fn draw_mini_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
         batch.rect(inset, glass::chosen_capsule(pal), inset.h * 0.5);
     }
     let col = glass::glass_ink(pal, true);
-    draw_tab_icon_filled(batch, active, bar.x + if st.icon_only_tabs() { bar.w * 0.5 } else { manga_core::ui::mini_icon_cx(d) }, bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
+    draw_tab_icon_filled(batch, active, bar.x + bar.w * 0.5, bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
     if st.icon_only_tabs() && active == MainTab::Updates {
         crate::draw_ui::draw_tab_badge(gl, r, batch, st, bar.x + bar.w * 0.5, bar.y + bar.h * 0.5, 1.0);
-    }
-    let em = pal.px(MINI_ROLE, d);
-    if let Some(label) = st.drawn_tab_label(active) {
-        r.text(gl, batch, label, bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(MINI_ROLE));
     }
 }
 

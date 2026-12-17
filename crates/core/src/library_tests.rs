@@ -396,6 +396,49 @@ fn mobile_tab_bar_compacts_to_current_tab_on_updates_history_browse_and_source_b
     assert!(!st.bar_is_mini(), "More tab keeps full bar");
 }
 
+#[test]
+fn tapping_compact_pill_expands_even_while_flinging_with_thumb_wobble_or_near_edge() {
+    let (db, mut st) = library(Look::Modern, 30);
+    let d = st.density;
+    st.screen = Screen::Main(MainTab::Updates);
+    st.max_scroll = 8000.0;
+    st.scroll_y = 400.0 * d;
+    st.bar_mini = true;
+    st.bar_scroll = st.scroll_y;
+    assert!(st.bar_is_mini());
+    let mini = st.nav_bar_rect();
+    assert!((mini.w - mini.h).abs() < 0.01, "compact pill is circular icon-only");
+
+    // 1. Tap while list is actively flinging (prev_fling_vel > STOP_NOT_TAP): must expand & stay expanded!
+    st.fling_vel = -1200.0 * d;
+    let cx = mini.x + mini.w * 0.5;
+    let cy = mini.y + mini.h * 0.5;
+    st.on_touch(0, cx, cy, 100, &db);
+    assert!(st.mini_bar_press);
+    st.on_touch(2, cx, cy, 140, &db);
+    assert!(!st.bar_is_mini(), "tapping compact pill while flinging must expand immediately");
+    assert_eq!(st.fling_vel, 0.0, "expanding clears fling so next frame cannot re-shrink it");
+    st.step_scroll_by(0.016);
+    assert!(!st.bar_is_mini(), "stays expanded after stepping fling");
+
+    // 2. Tap with a 15 dp thumb wobble (> 10 dp touch slop): must expand without scrolling!
+    st.bar_mini = true;
+    let scroll_before = st.scroll_y;
+    st.on_touch(0, cx, cy, 200, &db);
+    st.on_touch(1, cx + 15.0 * d, cy - 8.0 * d, 220, &db);
+    st.on_touch(2, cx + 15.0 * d, cy - 8.0 * d, 250, &db);
+    assert!(!st.bar_is_mini(), "thumb wobble on compact pill still expands");
+    assert_eq!(st.scroll_y, scroll_before, "touching compact pill never scrolls the list behind it");
+
+    // 3. Tap 7 dp outside the drawn rim (within 10 dp touch halo): must expand!
+    st.bar_mini = true;
+    let edge_x = mini.x + mini.w + 7.0 * d;
+    st.on_touch(0, edge_x, cy, 300, &db);
+    assert!(st.mini_bar_press);
+    st.on_touch(2, edge_x, cy, 340, &db);
+    assert!(!st.bar_is_mini(), "tapping within touch halo around compact pill expands");
+}
+
 // ---- Continue in the flow ----
 
 fn read_a_little(db: &MangaDb, st: &mut AppState) {
@@ -1559,21 +1602,13 @@ fn the_shrunk_bar_has_the_same_padding_at_both_ends_for_any_word() {
 }
 
 #[test]
-fn the_shrunk_phone_bar_fits_its_label_and_keeps_its_bottom_edge() {
-    let (_db, mut st) = library(Look::Modern, 30);
+fn the_shrunk_phone_bar_is_circular_and_keeps_its_bottom_edge() {
+    let (_db, st) = library(Look::Modern, 30);
     let d = st.density;
     let full = st.full_bar_rect();
-    for words in [30.0 * d, 55.0 * d] {
-        st.set_mini_words_w(words);
-        let m = st.mini_bar_rect();
-        assert_eq!(m.w, mini_bar_w(words, d));
-        assert_eq!((m.x, m.y + m.h, m.h), (full.x, full.y + full.h, MINI_BAR_H_DP * d), "on the bar's bottom edge and left");
-    }
-    // Before the word is measured the pill is wider than any of the five words needs.
-    for t in MainTab::ALL {
-        let est = mini_words_estimate(t.label(), d);
-        assert!(est >= t.label().chars().count() as f32 * 6.0 * d, "{t:?}");
-    }
+    let m = st.mini_bar_rect();
+    assert_eq!(m.w, MINI_BAR_H_DP * d);
+    assert_eq!((m.x, m.y + m.h, m.h), (full.x, full.y + full.h, MINI_BAR_H_DP * d), "on the bar's bottom edge and left");
 }
 
 /// The computer's filter panel hangs from its button, its right edge in line with the header capsule's, and

@@ -1858,6 +1858,9 @@ pub struct AppState {
     pub nav_drag_active: bool,
     pub nav_drag_scrubbed: bool,
     pub nav_drag_place: Option<f32>,
+    /// Touch began on the compact icon-only navbar pill: expands cleanly on release even if the
+    /// list behind it is still flinging or the thumb wobbled slightly.
+    pub mini_bar_press: bool,
     /// Touch began on a glass segmented pill (Manga | Anime, Popular | Latest, Theme, Statistics,
     /// or Library sheet tabs/display): lifts into glass on touch-down and scrubs cleanly.
     pub seg_drag_active: bool,
@@ -2339,6 +2342,7 @@ impl AppState {
             nav_drag_active: false,
             nav_drag_scrubbed: false,
             nav_drag_place: None,
+            mini_bar_press: false,
             seg_drag_active: false,
             seg_drag_kind: None,
             seg_drag_scrubbed: false,
@@ -8864,7 +8868,13 @@ impl AppState {
                 self.seg_drag_active = self.seg_drag_kind.is_some();
                 self.seg_drag_scrubbed = false;
                 self.seg_drag_place = None;
-                if self.nav_drag_active || self.seg_drag_active {
+                self.mini_bar_press = !self.nav_drag_active
+                    && !self.seg_drag_active
+                    && self.bar_is_mini()
+                    && !self.modal_open()
+                    && !self.jump_open
+                    && self.mini_bar_hit_rect().contains(x, y);
+                if self.nav_drag_active || self.seg_drag_active || self.mini_bar_press {
                     self.cat_drag_start = None;
                     self.media_swipe_start = false;
                     self.search_row_drag = None;
@@ -8924,6 +8934,15 @@ impl AppState {
                         self.seg_drag_place = self.scrub_seg_place(kind, x);
                     }
                 }
+            }
+            1 if self.mini_bar_press => {
+                if !self.touch.active || self.pinching {
+                    return;
+                }
+                self.touch.last_x = x;
+                self.touch.last_y = y;
+                self.touch.last_ms = now_ms;
+                self.last_frame = Instant::now();
             }
             1 if self.title_menu == Some(TitleMenu::Search) && self.touch.active && (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop => {
                 // Scrolling puts the little list away (the finger's lift after it is no tap).
@@ -9081,6 +9100,7 @@ impl AppState {
                 let seg_kind = self.seg_drag_kind.take();
                 let seg_scrubbed = std::mem::take(&mut self.seg_drag_scrubbed);
                 self.seg_drag_place = None;
+                let mini_was_pressed = std::mem::take(&mut self.mini_bar_press);
                 // A finger that rested before lifting has no speed left: an old reading must
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
@@ -9113,6 +9133,17 @@ impl AppState {
                     return;
                 }
                 if self.pinching {
+                    return;
+                }
+                if mini_was_pressed && self.bar_is_mini() {
+                    let pad = 28.0 * self.density;
+                    let mr = self.mini_bar_rect();
+                    let near = Rect::new(mr.x - pad, mr.y - pad, mr.w + 2.0 * pad, mr.h + 2.0 * pad);
+                    if near.contains(x, y) {
+                        self.bar_mini = false;
+                        self.bar_scroll = self.scroll_y;
+                        self.fling_vel = 0.0;
+                    }
                     return;
                 }
                 if seg_was_active && seg_scrubbed {
@@ -9211,8 +9242,12 @@ impl AppState {
                     }
                     return;
                 }
-                // A finger put down on a gliding list only stops it, as on Android.
-                if self.screen != Screen::Reader && self.touch.prev_fling_vel.abs() > STOP_NOT_TAP * self.density {
+                // A finger put down on a gliding list only stops it, as on Android — except taps
+                // on the floating navbar chrome, which always respond immediately.
+                if self.screen != Screen::Reader
+                    && !self.on_glass_tab_bar(x, y)
+                    && self.touch.prev_fling_vel.abs() > STOP_NOT_TAP * self.density
+                {
                     return;
                 }
                 self.handle_tap(x, y, now_ms, db);
@@ -9592,10 +9627,18 @@ impl AppState {
         }
         if (matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) && !self.use_nav_rail() {
             let bar = self.nav_bar_rect();
-            let hit = if self.floating_bar() { bar.contains(x, y) } else { y >= bar.y };
+            let hit = if self.bar_is_mini() {
+                self.mini_bar_hit_rect().contains(x, y)
+            } else if self.floating_bar() {
+                bar.contains(x, y)
+            } else {
+                y >= bar.y
+            };
             if hit && self.bar_is_mini() {
-                // The shrunk bar: a tap brings the whole bar back.
+                // The shrunk bar: a tap brings the whole bar back and stops residual fling from re-shrinking it.
                 self.bar_mini = false;
+                self.bar_scroll = self.scroll_y;
+                self.fling_vel = 0.0;
                 return;
             }
             if hit {

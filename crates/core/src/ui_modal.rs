@@ -216,6 +216,7 @@ impl AppState {
         self.nav_drag_active = false;
         self.nav_drag_scrubbed = false;
         self.nav_drag_place = None;
+        self.mini_bar_press = false;
         self.seg_drag_active = false;
         self.seg_drag_kind = None;
         self.seg_drag_scrubbed = false;
