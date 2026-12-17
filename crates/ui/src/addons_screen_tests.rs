@@ -169,7 +169,7 @@ fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
             let after = shot(&gl, &mut r, &mut pages, &mut st);
             save(&format!("torrentio-updated-{l}-{t}"), &after);
             assert!(diff(&updating, &after) > 1500, "{l} {t}: the bar is gone once it is updated");
-            assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 8 MB", "{l} {t}: the plain Ready row again");
+            assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready", "{l} {t}: the plain Ready row again");
             assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.len(), 1, "one text button, the rest behind the dots");
             st.addon_ask_delete(Addon::Torrentio);
             save(&format!("torrentio-delete-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
@@ -231,7 +231,7 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                     let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
                     assert!(row.card.y + row.card.h <= st.height, "{tag}: the row is on the page");
                     let words = st.addon_state_line(Addon::Torrentio).0;
-                    assert_eq!(words, match state { "ready" => "Ready · 12 MB", "update" => "Update available · 0.2.0 · 12 MB", _ => "Not downloaded · 12 MB" });
+                    assert_eq!(words, match state { "ready" => "Ready", "update" => "Update available · 0.2.0", _ => "Not downloaded · 12 MB" });
                     // Ink of the words: pixels unlike the card beside them, outside the buttons.
                     let at = |x: usize, y: usize| {
                         let i = (y * size.0 as usize + x) * 4;

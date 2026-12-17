@@ -110,7 +110,7 @@ fn a_row_goes_from_missing_to_downloading_to_ready() {
     st.on_addon_disk(Addon::NvidiaRtx, 440_000_000);
     assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Ready { bytes: 440_000_000 });
     let (line, bad) = st.addon_state_line(Addon::NvidiaRtx);
-    assert_eq!((line.as_str(), bad), ("Ready · takes 440 MB", false));
+    assert_eq!((line.as_str(), bad), ("Ready", false));
 }
 
 #[test]
@@ -286,10 +286,10 @@ fn the_translation_row_follows_the_languages_ticked() {
     assert_eq!(st.addon_state(Addon::TranslationPack), AddonState::Missing);
     st.on_translate_pack(vec![Script::Japanese], false);
     assert!(matches!(st.addon_state(Addon::TranslationPack), AddonState::Ready { .. }));
-    assert_eq!(st.addon_state_line(Addon::TranslationPack).0, "Ready · reads Japanese");
+    assert_eq!(st.addon_state_line(Addon::TranslationPack).0, "Ready");
     st.settings.translate_sources = "ja,ko".into();
     assert_eq!(st.addon_state(Addon::TranslationPack), AddonState::Missing, "Korean is ticked and not here");
-    assert!(st.addon_state_line(Addon::TranslationPack).0.starts_with("Reads Japanese"));
+    assert_eq!(st.addon_state_line(Addon::TranslationPack).0, "Update needed");
     assert!(st.addon_here(Addon::TranslationPack), "translating Japanese still works");
 }
 
@@ -693,10 +693,10 @@ fn the_torrentio_row_says_its_size_before_the_download() {
     st.on_addon_size(Addon::Torrentio, 11_590_280);
     assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Not downloaded · 12 MB");
     assert_eq!(st.addon_download_bytes(Addon::Torrentio), 11_590_280);
-    // Ready still says the size on disk.
+    // Ready shows clean status without disk-size clutter.
     st.on_torrentio_present(true);
     st.on_addon_disk(Addon::Torrentio, 11_590_280);
-    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready");
 }
 
 // ---- an update for the Torrentio add-on ----
@@ -764,9 +764,9 @@ fn a_check_the_host_did_not_make_is_asked_again_on_the_next_visit() {
 fn a_newer_version_makes_the_row_say_so_and_offer_update() {
     let (_, mut st) = tio_phone();
     st.open_addons();
-    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready");
     st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
-    assert_eq!(st.addon_state_line(Addon::Torrentio), ("Update available · 0.2.0 · 12 MB".to_string(), false));
+    assert_eq!(st.addon_state_line(Addon::Torrentio), ("Update available · 0.2.0".to_string(), false));
     let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
     assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Update], "one text button");
     assert!(row.more.is_some(), "the rest is behind the three dots");
@@ -780,7 +780,7 @@ fn nothing_changes_when_there_is_no_update_or_the_list_could_not_be_read() {
         let (_, mut st) = tio_phone();
         st.open_addons();
         st.on_torrentio_update_checked(answer);
-        assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB", "{answer}");
+        assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready", "{answer}");
         assert!(st.active_toast().is_none(), "{answer}: silent");
         let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
         assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Settings], "{answer}: one text button");
@@ -813,7 +813,7 @@ fn update_sends_the_host_off_and_the_row_shows_the_bar_while_the_add_on_stays_he
     assert!(st.torrentio_ready, "its sources stay in Browse while it updates");
     // Done: the row is Ready again, with no offer.
     st.on_torrentio_updated("");
-    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready");
     assert_eq!(st.active_toast(), Some("Torrentio updated"));
 }
 

@@ -311,7 +311,7 @@ fn a_person_can_download_update_and_delete_an_add_on_from_the_add_ons_page() {
         w.tap(addon_button(&w, AddonButton::Update), "Update");
         assert_eq!(w.cmds(|c| matches!(c, AppCmd::UpdateTorrentio { .. })), 1, "{tag}");
         w.st.on_torrentio_updated("");
-        assert_eq!(w.st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB", "{tag}: ready again with no offer");
+        assert_eq!(w.st.addon_state_line(Addon::Torrentio).0, "Ready", "{tag}: ready again with no offer");
         // Delete, through its question.
         w.st.cmds.clear();
         // Delete is behind the card's three dots.

@@ -596,34 +596,21 @@ impl AppState {
             AddonState::Missing => {
                 let bytes = self.addon_download_bytes(a);
                 if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
-                    (format!("Reads {}", self.translate_pack_names()), false)
+                    ("Update needed".to_string(), false)
                 } else {
                     (if bytes > 0 { format!("Not downloaded · {}", size_words(bytes)) } else { "Not downloaded".to_string() }, false)
                 }
             }
             AddonState::Downloading { done, total } => (progress_words(done, total), false),
             AddonState::Failed(why) => (why, true),
-            AddonState::Ready { bytes } => {
-                let mut s = String::from("Ready");
+            AddonState::Ready { .. } => {
                 if let (Addon::Torrentio, Some(v)) = (a, self.addons.tio_update.offer.as_deref()) {
-                    s = format!("Update available · {v}");
+                    (format!("Update available · {v}"), false)
+                } else {
+                    ("Ready".to_string(), false)
                 }
-                if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
-                    s = format!("Ready · reads {}", self.translate_pack_names());
-                }
-                if bytes > 0 {
-                    // The Torrentio row has two buttons, so its words get the least room: the
-                    // bare size says the same in what fits beside them.
-                    let took = if a == Addon::Torrentio { "" } else { "takes " };
-                    s.push_str(&format!(" · {took}{}", size_words(bytes)));
-                }
-                (s, false)
             }
         }
-    }
-
-    fn translate_pack_names(&self) -> String {
-        self.translate_pack.iter().map(|s| ui_translate::script_name(*s)).collect::<Vec<_>>().join(", ")
     }
 
     /// 0 to 1 for a downloading row's bar.
