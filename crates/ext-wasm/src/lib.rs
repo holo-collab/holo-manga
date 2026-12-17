@@ -10,8 +10,10 @@
 //! - `store`: installed modules on disk.
 //! - `engine`: all of it together, as the app uses it.
 
+pub mod anime;
 pub mod challenge;
 pub mod engine;
+pub mod episodes;
 pub mod img;
 pub mod index;
 pub mod jar;
@@ -19,6 +21,7 @@ pub mod js;
 pub mod instance;
 pub mod net;
 pub mod store;
+pub mod stream;
 #[doc(hidden)]
 pub mod testing;
 pub mod vm;

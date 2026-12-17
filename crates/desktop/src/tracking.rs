@@ -13,10 +13,6 @@ pub struct Tracking {
     worker: Lazy,
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 impl Tracking {
     /// Starts nothing: the worker is made on the first tracking command, with the sign-in
     /// listener on the registered port (it opens only while someone signs in).
@@ -28,7 +24,7 @@ impl Tracking {
             on: Platform::Desktop,
             net: Box::new(UreqNet),
             clients: holo_track::client,
-            clock: now_ms,
+            clock: manga_core::time::now_ms,
             loopback_port: holo_track::loopback::LOOPBACK_PORT,
             loopback_wait: holo_track::loopback::LOOPBACK_WAIT,
             gate: gate.clone(),
@@ -37,6 +33,7 @@ impl Tracking {
     }
 
     /// Whether the worker thread is running.
+    #[cfg(test)]
     pub fn running(&self) -> bool {
         self.worker.running()
     }

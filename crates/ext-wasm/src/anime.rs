@@ -1,7 +1,6 @@
-//! Anime on desktop: what sits between the shared player screens and a converted module.
-//! The module lists an episode's servers and videos as JSON (see `holo_ext_wasm::engine`);
-//! the app asks later for a lazy server's videos and for a video's address by its token only,
-//! so the tokens it is given carry the source they came from.
+//! Anime token wrapping between shared player screens and converted extensions.
+//! Extensions list an episode's servers and videos as JSON; later requests (`hoster`, `resolve`)
+//! pass only the token, so tokens carry their `source_id` (`s<source>|<token>`).
 
 use serde_json::{Value, json};
 
@@ -22,7 +21,7 @@ fn wrap_video(source: i64, v: &mut Value) {
     }
 }
 
-/// The servers of an episode with every token wrapped; text that is not the JSON array of servers is left as it is.
+/// The servers of an episode with every token wrapped; text that is not a JSON array is left as-is.
 pub fn wrap_servers(source: i64, text: &str) -> String {
     let Ok(Value::Array(mut servers)) = serde_json::from_str::<Value>(text) else { return text.to_string() };
     for s in servers.iter_mut() {
@@ -66,7 +65,10 @@ mod tests {
     fn servers_videos_and_a_resolved_video_carry_wrapped_tokens() {
         let servers = r#"[{"name":"A","token":"h|0","lazy":false,"videos":[{"token":"v|0","url":"u"}]},{"name":"B","token":"h|1","lazy":true,"videos":[]}]"#;
         let v: Value = serde_json::from_str(&wrap_servers(7, servers)).unwrap();
-        assert_eq!((v[0]["token"].as_str(), v[0]["videos"][0]["token"].as_str(), v[1]["token"].as_str()), (Some("s7|h|0"), Some("s7|v|0"), Some("s7|h|1")));
+        assert_eq!(
+            (v[0]["token"].as_str(), v[0]["videos"][0]["token"].as_str(), v[1]["token"].as_str()),
+            (Some("s7|h|0"), Some("s7|v|0"), Some("s7|h|1"))
+        );
         assert_eq!(v[0]["videos"][0]["url"], "u");
         let l: Value = serde_json::from_str(&wrap_videos(7, r#"[{"token":"v|1","title":"720p"}]"#)).unwrap();
         assert_eq!(l[0]["token"], "s7|v|1");

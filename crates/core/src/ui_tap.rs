@@ -432,7 +432,6 @@ impl AppState {
     fn handle_body_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         let d = self.density;
         let hb = self.header_bottom();
-        let cx = self.content_left();
 
         // The Manga | Anime control is pinned: it is tapped where it is now.
         if self.top_scrolls() && !self.library_flow() && self.media_switch_tappable() && self.tap_media_switch(x, y, db) {

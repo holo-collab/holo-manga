@@ -71,14 +71,7 @@ pub fn live_look_args(upscaler: &str, smooth: u32, shaders: &Path, rtx_frames: b
 /// renderer (gpu-next) to read their settings, and an embedded mpv only uses that from
 /// 2025 on: the Mac's mpv and many Linux systems' don't, and drew the video without them.
 pub fn app_upscaler(upscaler: &str) -> Option<manga_platform::gpu::Upscaler> {
-    use manga_platform::gpu::Upscaler;
-    match upscaler {
-        "fsr" | "gsr" => Some(Upscaler::Fsr),
-        "nis" => Some(Upscaler::Nis),
-        "metalfx" => Some(Upscaler::MetalFx),
-        "apple_ai" => Some(Upscaler::AppleAi),
-        _ => None,
-    }
+    manga_platform::gpu::Upscaler::from_setting(upscaler)
 }
 
 /// The upscaler left for mpv to run: "off" when the app runs it itself.

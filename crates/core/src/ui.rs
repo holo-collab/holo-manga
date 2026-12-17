@@ -42,11 +42,15 @@ mod ui_reader;
 pub use ui_reader::{
     chapter_failure_words, webtoon_by_tags_or_source, ChapterFailure, NextStripChapter, ReaderState,
 };
-pub(crate) use ui_reader::{format_page_key, PAGE_PICTURE_RELOAD_INTERVAL_MS, PAGE_REQUEST_TIMEOUT_MS};
+pub(crate) use ui_reader::PAGE_REQUEST_TIMEOUT_MS;
+#[cfg(test)]
+pub(crate) use ui_reader::{format_page_key, PAGE_PICTURE_RELOAD_INTERVAL_MS};
 #[path = "ui_touch.rs"]
 mod ui_touch;
 pub use ui_touch::{glide_step, TouchTracker, CARRY_MIN_DP, LIFT_TRAVEL_DP, LIFT_WINDOW_MS, MIN_FLING_DP};
-pub(crate) use ui_touch::{fling_after, glide_distance};
+pub(crate) use ui_touch::fling_after;
+#[cfg(test)]
+pub(crate) use ui_touch::glide_distance;
 #[path = "ui_tap.rs"]
 mod ui_tap;
 pub use ui_tap::{MigrateConfirmState, MigrationPreview};
@@ -2000,6 +2004,49 @@ impl AppState {
             );
         }
     }
+
+    /// Handles a reply from the shared background `DbWorker`.
+    pub fn on_db_reply(&mut self, reply: crate::db_worker::DbReply, db: &MangaDb) {
+        match reply {
+            crate::db_worker::DbReply::CheckSaved(s) => self.on_check_saved(s, db),
+            crate::db_worker::DbReply::LibraryRead(r) => self.on_library_read(r),
+        }
+    }
+
+    /// Handles a repo index fetch result uniformly across platforms.
+    pub fn on_repo_result(&mut self, url: &str, result: Result<Vec<RepoExtension>, String>, db: &MangaDb) {
+        match result {
+            Ok(list) => {
+                self.on_repo_list_loaded(url, list, db, Self::repo_now());
+                self.remember_repo_sides(db);
+                self.save_settings_if_changed(db);
+                self.on_setup_repo_loaded(url, None);
+            }
+            Err(err) => {
+                if err == REPO_INCOMPATIBLE_MARKER {
+                    self.on_repo_incompatible(url, Some(db));
+                } else {
+                    self.on_setup_repo_loaded(url, Some(err.clone()));
+                    let message = self.tr("Repo error: {error}").replace("{error}", &err);
+                    self.toast(message);
+                }
+            }
+        }
+    }
+
+    /// Dispatches a translation worker event into `AppState`.
+    #[cfg(feature = "translate")]
+    pub fn on_translate_event(&mut self, ev: holo_translate::worker::Event, db: &MangaDb) {
+        use holo_translate::worker::Event;
+        match ev {
+            Event::Progress { chapter_id, done, total } => self.on_chapter_translate_progress(chapter_id, done, total),
+            Event::Translated { chapter_id, error, translated } => self.on_chapter_translated(chapter_id, error, translated, db),
+            Event::Log { chapter_id, line } => self.on_chapter_translate_log(chapter_id, line, db),
+            Event::Checked { ok, message } => self.on_translate_checked(ok, message, db),
+            Event::Models { models } => self.on_translate_models(models),
+            Event::Pack { installed, key_set } => self.on_translate_pack(installed, key_set),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2491,6 +2538,7 @@ mod other_side_tests;
 #[cfg(test)]
 #[path = "site_error_tests.rs"]
 mod site_error_tests;
+#[cfg(test)]
 #[path = "site_error_fix_tests.rs"]
 mod site_error_fix_tests;
 

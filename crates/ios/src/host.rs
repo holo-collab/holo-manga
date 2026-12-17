@@ -87,35 +87,7 @@ pub enum AddonNews {
     Disk(manga_core::addons::Addon, u64),
 }
 
-type Job = Box<dyn FnOnce() + Send>;
-
-struct Pool {
-    jobs: Sender<Job>,
-}
-
-impl Pool {
-    fn new(threads: usize, name: &'static str) -> Pool {
-        let (jobs, rx) = channel::<Job>();
-        let rx = Arc::new(Mutex::new(rx));
-        for i in 0..threads {
-            let rx = rx.clone();
-            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                loop {
-                    let job = rx.lock().unwrap().recv();
-                    let Ok(job) = job else { break };
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                        log::error!("a {name} job crashed");
-                    }
-                }
-            });
-        }
-        Pool { jobs }
-    }
-
-    fn run(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.jobs.send(Box::new(job));
-    }
-}
+use holo_ext_wasm::stream::{Pool, fetch_with_jar};
 
 /// How long a source's cover request headers are reused before asking the extension again.
 const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
@@ -189,7 +161,7 @@ impl Host {
 
     fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>, pnet: Option<Arc<holo_ext_wasm::jar::RoutedNet>>) -> Host {
         let (send, got) = channel();
-        let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false));
+        let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false));
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
         let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false));
@@ -773,7 +745,7 @@ impl Shared {
 
     fn install(&self, module_url: &str, pkg: &str) {
         let t = Instant::now();
-        let url_path = module_url.split(['?', '#']).next().unwrap_or(module_url);
+        let url_path = module_url.split(['?', '#']).next().unwrap_or(module_url).to_ascii_lowercase();
         let r = if self.engine.entry_for(module_url).is_none()
             && !url_path.ends_with(".js")
             && !url_path.ends_with(".js.gz")
@@ -800,38 +772,19 @@ impl Shared {
         match self.engine.remove(pkg) {
             Ok(()) => {
                 let _ = self.send.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.cover_headers.lock().unwrap().clear();
                 self.send_installed();
             }
             Err(e) => self.say(Msg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
         }
     }
 
-    /// Sends a picture request as the extension made it, following redirects.
+    /// Sends a picture request as the extension made it, following redirects and applying jar cookies per hop.
     fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
         if let Some(net) = &self.pnet {
             return fetch_through(net.as_ref(), req);
         }
-        let host = req.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("the site").to_string();
-        let mut b = ureq::http::Request::builder().method("GET").uri(req.url.as_str());
-        let mut headers = req.headers.clone();
-        self.jar.apply(&req.url, &mut headers, holo_ext_wasm::net::now_ms());
-        for (k, v) in &headers {
-            if !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host") {
-                b = b.header(k.as_str(), v.as_str());
-            }
-        }
-        let r = b.body(()).map_err(|e| e.to_string())?;
-        let mut resp = self.pictures.run(r).map_err(|e| match e {
-            ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
-            other => format!("couldn't reach {host}: {other}"),
-        })?;
-        let status = resp.status().as_u16();
-        let response_headers = resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
-        let body = resp.body_mut().with_config().limit(48 << 20).read_to_vec().map_err(|e| format!("the picture from {host} broke off: {e}"))?;
-        let response = holo_ext_wasm::net::Response { status, headers: response_headers, body, ..Default::default() };
-        if let Some(failure) = holo_ext_wasm::challenge::detect(&req.url, &response) { return Err(failure.wire()); }
-        if status >= 400 { return Err(format!("HTTP {status} from {host}")); }
-        Ok(response.body)
+        fetch_with_jar(&self.pictures, &self.jar, req)
     }
 
     fn save_page_image(&self, source: i64, index: i32, page_url: String, image_url: String, suggested_name: String) {
@@ -1942,62 +1895,9 @@ mod tests {
 }
 
 
-/// A picture request through the extensions' own client, following redirects here (each hop is sent, and given its cookies, on its own).
-pub fn fetch_through(net: &dyn holo_ext_wasm::net::Net, req: &Request) -> Result<Vec<u8>, String> {
-    let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
-    let mut url = req.url.clone();
-    for _ in 0..6 {
-        let r = holo_ext_wasm::net::Request { method: "GET".into(), url: url.clone(), headers: req.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host")).cloned().collect(), body: Vec::new() };
-        let response = net.send(&r)?;
-        if matches!(response.status, 301 | 302 | 303 | 307 | 308)
-            && let Some((_, loc)) = response.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"))
-        {
-            url = resolve_location(&url, loc);
-            continue;
-        }
-        if let Some(failure) = holo_ext_wasm::challenge::detect(&url, &response) {
-            return Err(failure.wire());
-        }
-        if response.status >= 400 {
-            return Err(format!("HTTP {} from {host}", response.status));
-        }
-        return Ok(response.body);
-    }
-    Err(format!("too many redirects from {host}"))
-}
-
-pub(crate) fn resolve_location(base: &str, loc: &str) -> String {
-    if loc.starts_with("http://") || loc.starts_with("https://") {
-        return loc.to_string();
-    }
-    let (scheme, rest) = base.split_once("://").unwrap_or(("https", base));
-    let auth = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    if let Some(p) = loc.strip_prefix("//") {
-        return format!("{scheme}://{p}");
-    }
-    if loc.starts_with('/') {
-        return format!("{scheme}://{auth}{loc}");
-    }
-    let dir = rest[auth.len()..].split(['?', '#']).next().unwrap_or("");
-    let dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
-    let mut parts: Vec<&str> = dir.split('/').filter(|x| !x.is_empty()).collect();
-    let (path, tail) = loc.split_once(['?', '#']).map_or((loc, ""), |(p, _)| (p, &loc[p.len()..]));
-    let mut file = "";
-    for seg in path.split('/') {
-        match seg {
-            ".." => {
-                parts.pop();
-            }
-            "." | "" => {}
-            x => {
-                file = x;
-                parts.push(x);
-            }
-        }
-    }
-    let _ = file;
-    format!("{scheme}://{auth}/{}{tail}", parts.join("/"))
-}
+pub use holo_ext_wasm::stream::fetch_through;
+#[cfg(test)]
+use holo_ext_wasm::stream::resolve_url as resolve_location;
 
 #[cfg(test)]
 mod fetch_through_tests {

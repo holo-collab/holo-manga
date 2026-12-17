@@ -4,9 +4,8 @@
 use crate::host::{AddonNews, Msg, Sender};
 use manga_core::addons::{Addon, PackPart};
 use std::path::Path;
-use std::time::Duration;
 
-pub use holo_packfile::{CANCELLED, EVERY, Stop, Throttle, dir_bytes};
+pub use holo_packfile::{CANCELLED, Stop, Throttle, dir_bytes};
 
 /// Says what each add-on takes on disk (on a thread: a folder of hundreds of MB is walked).
 pub fn report_disk(data: &Path, send: &Sender) {

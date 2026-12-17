@@ -26,13 +26,14 @@ mod upscale {
     pub fn init_paths(_native_lib_dir: String, _npu_lib_dir: String, _cache_dir: String) -> bool { false }
 }
 mod perf;
-mod check_writer;
+
+static DB_WORKER: OnceLock<manga_core::db_worker::DbWorker> = OnceLock::new();
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use jni::objects::{Global, JByteArray, JByteBuffer, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
@@ -313,10 +314,8 @@ enum Msg {
         key_set: bool,
     },
     Toast(String),
-    /// A library-check answer the writing thread saved.
-    CheckSaved(manga_core::ui::CheckSaved),
-    /// The library lists the writing thread read.
-    LibraryRead(manga_core::ui::LibraryRead),
+    /// A reply from the background DB worker (check save / library read).
+    Db(manga_core::db_worker::DbReply),
     /// A report from the optional DIY sync worker.
     Sync(holo_sync_client::Event),
 }
@@ -422,8 +421,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         #[cfg(feature = "translate")]
         Msg::TranslatePack { .. } => "TranslatePack",
         Msg::Toast { .. } => "Toast",
-        Msg::CheckSaved { .. } => "CheckSaved",
-        Msg::LibraryRead { .. } => "LibraryRead",
+        Msg::Db(manga_core::db_worker::DbReply::CheckSaved(_)) => "CheckSaved",
+        Msg::Db(manga_core::db_worker::DbReply::LibraryRead(_)) => "LibraryRead",
     }
 }
 
@@ -471,24 +470,7 @@ fn send(msg: Msg) {
     }
 }
 
-/// The phone's current offset from UTC in ms (includes daylight saving).
-fn local_utc_offset_ms() -> i64 {
-    unsafe {
-        let t: libc::time_t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff as i64 * 1000
-    }
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use manga_core::time::{local_utc_offset_ms, now_ms};
 
 fn jstr(_env: &mut jni::Env<'_>, s: &JString<'_>) -> String {
     s.to_string()
@@ -757,7 +739,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // A library check's answers are saved, and the library read, on a thread of
                     // their own, so lists keep gliding while a check runs. Not when this side
                     // fell back to a database in memory: the thread would write the file instead.
-                    state.check_writes_elsewhere = on_file && check_writer::start(&db_path);
+                    state.check_writes_elsewhere = on_file
+                        && (DB_WORKER.get().is_some()
+                            || manga_core::db_worker::DbWorker::start(&db_path, |r| send(Msg::Db(r)))
+                                .is_some_and(|w| DB_WORKER.set(w).is_ok()));
                     // Who is signed in is read from the account files; no thread, no network.
                     state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
                     tracking::init(&data_dir);
@@ -1526,15 +1511,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.toast(msg);
                     dirty = true;
                 }
-                Msg::CheckSaved(saved) => {
+                Msg::Db(reply) => {
                     if let Some(d) = db.as_ref() {
-                        state.on_check_saved(saved, d);
+                        state.on_db_reply(reply, d);
                         dirty = true;
                     }
-                }
-                Msg::LibraryRead(read) => {
-                    state.on_library_read(read);
-                    dirty = true;
                 }
             }
             perf.msg(kind, msg_t, || std::mem::take(&mut msg_note));
@@ -1622,11 +1603,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     g.set_frame_rate_with(ui_hz, 0);
                 }
                 if state.screen == Screen::Player {
-                    pp.set_video_upscaler(match state.settings.player_upscaler.as_str() {
-                        "fsr" => Some(manga_platform::gpu::Upscaler::Fsr),
-                        "nis" => Some(manga_platform::gpu::Upscaler::Nis),
-                        _ => None,
-                    });
+                    pp.set_video_upscaler(
+                        manga_platform::gpu::Upscaler::from_setting(&state.settings.player_upscaler)
+                            .filter(|u| matches!(u, manga_platform::gpu::Upscaler::Fsr | manga_platform::gpu::Upscaler::Nis)),
+                    );
                     if let Some(hv) = holo_video.as_mut() {
                         let anime4k = state.settings.player_upscaler == "anime4k";
                         let smooth = state.settings.player_smooth > 0;
@@ -1733,7 +1713,12 @@ fn flush_cmds(
     }
     let cmds: Vec<AppCmd> = state.cmds.drain(..).collect();
     for cmd in cmds {
-        let Some(cmd) = check_writer::take(cmd) else { continue };
+        let Some(cmd) = (match DB_WORKER.get() {
+            Some(w) => w.take(cmd),
+            None => Some(cmd),
+        }) else {
+            continue;
+        };
         match &cmd {
             AppCmd::StopPlayer => {
                 *holo_video = None;

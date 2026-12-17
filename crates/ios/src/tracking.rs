@@ -12,10 +12,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 static WORKER: OnceLock<Mutex<Lazy>> = OnceLock::new();
 static REPORTS: Mutex<VecDeque<holo_track::Event>> = Mutex::new(VecDeque::new());
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 /// Makes the worker's holder once the app knows its folder. Starts nothing. `wake` asks the loop for a frame when a report is waiting.
 pub fn init(data_dir: &Path, wake: Arc<dyn Fn() + Send + Sync>) {
     let data: PathBuf = data_dir.to_path_buf();
@@ -26,7 +22,7 @@ pub fn init(data_dir: &Path, wake: Arc<dyn Fn() + Send + Sync>) {
             on: Platform::Phone,
             net: Box::new(UreqNet),
             clients: holo_track::client,
-            clock: now_ms,
+            clock: manga_core::time::now_ms,
             loopback_port: 0,
             loopback_wait: holo_track::loopback::LOOPBACK_WAIT,
             // Self-hosted sites go through an extension; there is no way yet on iPhone.

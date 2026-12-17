@@ -5,7 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addons;
-mod anime;
+pub(crate) use holo_ext_wasm::anime;
 mod app_update;
 mod awake;
 mod browser;
@@ -75,7 +75,7 @@ use std::collections::VecDeque;
 use manga_platform::Gl;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -94,61 +94,9 @@ fn renderer_config(gl: &Gl) -> RendererConfig {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-#[cfg(unix)]
-fn local_utc_offset_ms() -> i64 {
-    unsafe {
-        let t: libc::time_t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff as i64 * 1000
-    }
-}
-
-#[cfg(windows)]
-fn local_utc_offset_ms() -> i64 {
-    #[repr(C)]
-    struct TimeZoneInformation {
-        bias: i32,
-        standard_name: [u16; 32],
-        standard_date: [u16; 8],
-        standard_bias: i32,
-        daylight_name: [u16; 32],
-        daylight_date: [u16; 8],
-        daylight_bias: i32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetTimeZoneInformation(info: *mut TimeZoneInformation) -> u32;
-    }
-    unsafe {
-        let mut info: TimeZoneInformation = std::mem::zeroed();
-        let mode = GetTimeZoneInformation(&mut info);
-        offset_from_windows_bias(info.bias, info.standard_bias, info.daylight_bias, mode)
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-fn local_utc_offset_ms() -> i64 {
-    0
-}
-
-/// Windows counts minutes to add to local time to reach UTC, with a summer change on top
-/// when it answers 2 (daylight time) and a winter one when it answers 1.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn offset_from_windows_bias(bias: i32, standard: i32, daylight: i32, mode: u32) -> i64 {
-    let extra = match mode {
-        1 => standard,
-        2 => daylight,
-        _ => 0,
-    };
-    -((bias + extra) as i64) * 60_000
-}
+use manga_core::time::{local_utc_offset_ms, now_ms_u64 as now_ms};
+#[cfg(test)]
+use manga_core::time::offset_from_windows_bias;
 
 /// The local date and time now: (year, month, day, hour, minute).
 fn local_time() -> (i32, u32, u32, u32, u32) {
@@ -784,20 +732,9 @@ impl Gfx {
         log::info!("drawing with {} on {:?} (the window waited {} ms for it)", info.name, info.backend, window_made.elapsed().as_millis());
         GRAPHICS_NAME.with(|n| *n.borrow_mut() = graphics_system_name(info.backend).to_string());
         let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+        let (config, caps) = manga_platform::gpu::unorm_surface_config(&adapter, &surface, size.width, size.height)
             .ok_or("this graphics chip can't draw into the window")?;
-        // Plain 8-bit colour, not the sRGB kind: the app's colours are already final.
-        let caps = surface.get_capabilities(&adapter);
         let hdr_format = hdr_window::hdr_format(&caps.format_capabilities);
-        let formats = caps.formats;
-        config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
-            .into_iter()
-            .find(|f| formats.contains(f))
-            .unwrap_or(config.format.remove_srgb_suffix());
-        config.present_mode = wgpu::PresentMode::Fifo;
-        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
-        config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
         let gl = Gl::new(device, queue, config.format);
         let renderer = Renderer::new(&gl, renderer_config(&gl));
@@ -1980,22 +1917,7 @@ impl App {
                     None => st.on_cover_result(&key, ok),
                 }
             }
-            Msg::Repo(url, Ok(list)) => {
-                st.on_repo_list_loaded(&url, list, db, AppState::repo_now());
-                st.remember_repo_sides(db);
-                st.save_settings_if_changed(db);
-                st.on_setup_repo_loaded(&url, None);
-            }
-            Msg::Repo(url, Err(e)) => {
-                let err = e.to_string();
-                if err == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
-                    st.on_repo_incompatible(&url, Some(db));
-                } else {
-                    st.on_setup_repo_loaded(&url, Some(err.clone()));
-                    let message = st.tr("Repo error: {error}").replace("{error}", &err);
-                    st.toast(message);
-                }
-            }
+            Msg::Repo(url, res) => st.on_repo_result(&url, res, db),
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
             Msg::Versions(codes, names, checksums) => {
@@ -2067,17 +1989,7 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Msg::Translate(e) => {
-                use holo_translate::worker::Event;
-                match e {
-                    Event::Progress { chapter_id, done, total } => st.on_chapter_translate_progress(chapter_id, done, total),
-                    Event::Translated { chapter_id, error, translated } => st.on_chapter_translated(chapter_id, error, translated, db),
-                    Event::Log { chapter_id, line } => st.on_chapter_translate_log(chapter_id, line, db),
-                    Event::Checked { ok, message } => st.on_translate_checked(ok, message, db),
-                    Event::Models { models } => st.on_translate_models(models),
-                    Event::Pack { installed, key_set } => st.on_translate_pack(installed, key_set),
-                }
-            }
+            Msg::Translate(e) => st.on_translate_event(e, db),
             Msg::AppUpdate(news) => {
                 use host::AppUpdateNews;
                 match news {
@@ -2090,10 +2002,7 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Msg::Db(reply) => match reply {
-                manga_core::db_worker::DbReply::CheckSaved(s) => st.on_check_saved(s, db),
-                manga_core::db_worker::DbReply::LibraryRead(r) => st.on_library_read(r),
-            }
+            Msg::Db(reply) => st.on_db_reply(reply, db),
             Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
             Msg::BackupFolderPicked(path) => st.on_auto_backup_folder(path, db),
@@ -3053,7 +2962,10 @@ impl ApplicationHandler<Msg> for App {
         if self.quit {
             return el.exit();
         }
-        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.active_toast().is_some();
+        let animating = self.state.spinner_drawn
+            || self.state.pending_center_tap.is_some()
+            || self.state.long_press_pending()
+            || self.state.active_toast().is_some();
         if let Some(at) = self.redraw_after {
             // The window was hidden at the last try: wait, then try again.
             if Instant::now() < at {

@@ -105,6 +105,7 @@ pub(crate) fn pin_override(honour: bool, base: Option<&str>, pin: Option<&str>) 
 }
 
 /// The address the files come from: the release's, or (debug builds) the override.
+#[cfg(test)]
 pub(crate) fn base_with(honour: bool, env: Option<String>) -> String {
     let env = if honour { env } else { None };
     env.filter(|b| !b.is_empty()).unwrap_or_else(|| BASE.to_string())
@@ -186,11 +187,6 @@ pub fn fetcher(base: &str, asset: &'static str) -> impl Fn(&str) -> Result<Box<d
         let resp = agent.get(&url).call().map_err(|e| format!("couldn't reach the download: {e}"))?;
         Ok(Box::new(resp.into_body().into_reader()) as Box<dyn Read>)
     }
-}
-
-/// The address the files come from today.
-pub fn base() -> String {
-    base_with(OVERRIDES_ALLOWED, if OVERRIDES_ALLOWED { std::env::var(BASE_ENV).ok() } else { None })
 }
 
 /// A test's address or folder for the files (debug builds only), in place of the source.

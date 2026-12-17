@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// An answer for the window to hand to the app.
@@ -64,7 +64,7 @@ pub enum Msg {
     /// The bot-check browser window finished for `url` (cookies + UA already stored in the jar).
     WebClosed { url: String, err: Option<String> },
     /// A title's page, from its extension or the joined fallback: open it like any site page.
-    OpenPage { url: String, title: String },
+    OpenPage { url: String, #[allow(dead_code)] title: String },
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
     /// Background DB save / library read reply.
@@ -144,34 +144,7 @@ pub enum AddonNews {
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
 
-/// A few threads taking jobs in turn.
-struct Pool {
-    jobs: mpsc::Sender<Box<dyn FnOnce() + Send>>,
-}
-
-impl Pool {
-    fn new(threads: usize, name: &'static str) -> Pool {
-        let (jobs, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        let rx = Arc::new(Mutex::new(rx));
-        for i in 0..threads {
-            let rx = rx.clone();
-            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                loop {
-                    let job = rx.lock().unwrap().recv();
-                    let Ok(job) = job else { break };
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                        log::error!("a {name} job crashed");
-                    }
-                }
-            });
-        }
-        Pool { jobs }
-    }
-
-    fn run(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.jobs.send(Box::new(job));
-    }
-}
+use holo_ext_wasm::stream::{Pool, fetch_with_jar};
 
 /// Idle module instances stop after this long unused, giving their memory back.
 pub const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
@@ -430,45 +403,7 @@ impl Shared {
         if let Some(net) = &self.pnet {
             return fetch_through(net.as_ref(), req);
         }
-        let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
-        let mut url = req.url.clone();
-        for _ in 0..6 {
-            let mut headers = req.headers.clone();
-            self.jar.apply(&url, &mut headers, holo_ext_wasm::net::now_ms());
-            let mut b = ureq::http::Request::builder().method("GET").uri(url.as_str());
-            for (k, v) in &headers {
-                if !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host") {
-                    b = b.header(k.as_str(), v.as_str());
-                }
-            }
-            let r = b.body(()).map_err(|e| e.to_string())?;
-            let mut resp = self.pictures.run(r).map_err(|e| match e {
-                ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
-                other => format!("couldn't reach {host}: {other}"),
-            })?;
-            let status = resp.status().as_u16();
-            let response_headers: Vec<(String, String)> = resp
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-                .collect();
-            if matches!(status, 301 | 302 | 303 | 307 | 308)
-                && let Some((_, loc)) = response_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"))
-            {
-                url = episodes::resolve_url(&url, loc);
-                continue;
-            }
-            let body = resp.body_mut().with_config().limit(48 << 20).read_to_vec().map_err(|e| format!("the picture from {host} broke off: {e}"))?;
-            let response = holo_ext_wasm::net::Response { status, headers: response_headers, body, ..Default::default() };
-            if let Some(failure) = holo_ext_wasm::challenge::detect(&url, &response) {
-                return Err(failure.wire());
-            }
-            if status >= 400 {
-                return Err(format!("HTTP {status} from {host}"));
-            }
-            return Ok(response.body);
-        }
-        Err(format!("too many redirects from {host}"))
+        fetch_with_jar(&self.pictures, &self.jar, req)
     }
 
     fn local_page(&self, key: String, index: i32, uri: &str) {
@@ -2000,31 +1935,4 @@ fn short_save_place(path: &Path) -> String {
     }
 }
 
-/// Sends a picture or text request through the extensions' routed network stack, following up to 6 redirects.
-fn fetch_through(net: &dyn Net, req: &Request) -> Result<Vec<u8>, String> {
-    let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
-    let mut url = req.url.clone();
-    for _ in 0..6 {
-        let r = Request {
-            method: "GET".into(),
-            url: url.clone(),
-            headers: req.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host")).cloned().collect(),
-            body: Vec::new(),
-        };
-        let response = net.send(&r)?;
-        if matches!(response.status, 301 | 302 | 303 | 307 | 308)
-            && let Some((_, loc)) = response.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"))
-        {
-            url = episodes::resolve_url(&url, loc);
-            continue;
-        }
-        if let Some(failure) = holo_ext_wasm::challenge::detect(&url, &response) {
-            return Err(failure.wire());
-        }
-        if response.status >= 400 {
-            return Err(format!("HTTP {} from {host}", response.status));
-        }
-        return Ok(response.body);
-    }
-    Err(format!("too many redirects from {host}"))
-}
+use holo_ext_wasm::stream::fetch_through;

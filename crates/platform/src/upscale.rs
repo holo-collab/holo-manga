@@ -18,6 +18,19 @@ pub enum Upscaler {
     AppleAi,
 }
 
+impl Upscaler {
+    /// Maps a persisted `player_upscaler` setting string to a GPU upscaler mode.
+    pub fn from_setting(key: &str) -> Option<Self> {
+        match key {
+            "fsr" | "gsr" => Some(Self::Fsr),
+            "nis" => Some(Self::Nis),
+            "metalfx" => Some(Self::MetalFx),
+            "apple_ai" => Some(Self::AppleAi),
+            _ => None,
+        }
+    }
+}
+
 /// FSR's sharpening in stops (0 sharpest), the mpv version's default.
 const FSR_SHARPNESS_STOPS: f32 = 0.2;
 /// NIS's sharpness slider, 0 to 1, the mpv version's default.

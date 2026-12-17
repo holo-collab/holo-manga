@@ -20,7 +20,7 @@ use manga_ui::draw_ui;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 fn renderer_config(gl: &Gl) -> RendererConfig {
     let max_tex = manga_platform::gpu::max_texture_size(gl).max(2048);
@@ -31,9 +31,7 @@ fn renderer_config(gl: &Gl) -> RendererConfig {
     }
 }
 
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+pub(crate) use manga_core::time::now_ms_u64 as now_ms;
 
 struct Logger;
 
@@ -148,15 +146,8 @@ impl Gfx {
         let (adapter, device, queue) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
         let info = adapter.get_info();
         log::info!("drawing with {} on {:?}", info.name, info.backend);
-        let mut config = surface.get_default_config(&adapter, w.max(1), h.max(1)).ok_or("this graphics chip can't draw into the view")?;
-        let formats = surface.get_capabilities(&adapter).formats;
-        // Plain 8-bit colour, not the sRGB kind: the app's colours are already final.
-        config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm].into_iter().find(|f| formats.contains(f)).unwrap_or(config.format.remove_srgb_suffix());
-        config.present_mode = wgpu::PresentMode::Fifo;
-        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
-        // FIFO follows ProMotion vsync; the display link paces submissions. Keep the
-        // backend's supported drawable queue rather than disabling display synchronization.
-        config.desired_maximum_frame_latency = 2;
+        let (config, _) = manga_platform::gpu::unorm_surface_config(&adapter, &surface, w, h)
+            .ok_or("this graphics chip can't draw into the view")?;
         surface.configure(&device, &config);
         log::info!("SURFACE present_mode={:?} frame_latency={} pacing=display_link", config.present_mode, config.desired_maximum_frame_latency);
         let gl = Gl::new(device, queue, config.format);
@@ -1080,13 +1071,7 @@ impl App {
             }
         }
         if let Some(g) = self.gfx.as_mut() {
-            g.pages.set_video_upscaler(match self.state.settings.player_upscaler.as_str() {
-                "metalfx" => Some(manga_platform::gpu::Upscaler::MetalFx),
-                "apple_ai" => Some(manga_platform::gpu::Upscaler::AppleAi),
-                "fsr" => Some(manga_platform::gpu::Upscaler::Fsr),
-                "nis" => Some(manga_platform::gpu::Upscaler::Nis),
-                _ => None,
-            });
+            g.pages.set_video_upscaler(manga_platform::gpu::Upscaler::from_setting(&self.state.settings.player_upscaler));
         }
         if let (Some(out), Some(g)) = (v.take_output(), self.gfx.as_mut()) {
             let (fw, fh) = match out {
@@ -1146,22 +1131,13 @@ impl App {
                     Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true),
                     None => self.state.on_cover_result(&key, false),
                 },
-                Msg::Repo(url, Ok(list)) => {
-                    if url == manga_core::ui::OFFICIAL_LIST { log::info!("extensions: published list loaded"); }
-                    self.state.on_repo_list_loaded(&url, list, &self.db, AppState::repo_now());
-                    self.state.remember_repo_sides(&self.db);
-                    self.state.save_settings_if_changed(&self.db);
-                    self.state.on_setup_repo_loaded(&url, None);
-                }
-                Msg::Repo(url, Err(e)) => {
-                    log::info!("repo {url}: {e}");
-                    if e == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
-                        self.state.on_repo_incompatible(&url, Some(&self.db));
-                    } else {
-                        self.state.on_setup_repo_loaded(&url, Some(e.clone()));
-                        let message = self.state.tr("Repo error: {error}").replace("{error}", &e.to_string());
-                        self.state.toast(message);
+                Msg::Repo(url, res) => {
+                    match &res {
+                        Ok(_) if url == manga_core::ui::OFFICIAL_LIST => log::info!("extensions: published list loaded"),
+                        Err(e) => log::info!("repo {url}: {e}"),
+                        _ => {}
                     }
+                    self.state.on_repo_result(&url, res, &self.db);
                 }
                 Msg::RepoMeta(url, text) => self.state.on_repo_meta(&url, &text, &self.db),
                 Msg::Sources(list) => {
@@ -1256,21 +1232,14 @@ impl App {
                     self.dirty = true;
                 }
                 Msg::Translate(e) => {
-                    use holo_translate::worker::Event;
-                    match e {
-                        Event::Progress { chapter_id, done, total } => {
-                            log::info!("translate: page {done} of {total}");
-                            self.state.on_chapter_translate_progress(chapter_id, done, total)
-                        }
-                        Event::Translated { chapter_id, error, translated } => {
+                    match &e {
+                        holo_translate::worker::Event::Progress { done, total, .. } => log::info!("translate: page {done} of {total}"),
+                        holo_translate::worker::Event::Translated { error, translated, .. } => {
                             log::info!("translate: finished, {translated} lettered, {}", if error.is_some() { "with an error" } else { "no error" });
-                            self.state.on_chapter_translated(chapter_id, error, translated, &self.db)
                         }
-                        Event::Log { chapter_id, line } => self.state.on_chapter_translate_log(chapter_id, line, &self.db),
-                        Event::Checked { ok, message } => self.state.on_translate_checked(ok, message, &self.db),
-                        Event::Models { models } => self.state.on_translate_models(models),
-                        Event::Pack { installed, key_set } => self.state.on_translate_pack(installed, key_set),
+                        _ => {}
                     }
+                    self.state.on_translate_event(e, &self.db);
                     self.dirty = true;
                 }
                 Msg::DownloadProgress { chapter_id, done, total } => {
@@ -1289,10 +1258,7 @@ impl App {
                 Msg::AppUpdateChecked { quiet, result } => {
                     self.state.on_app_update_checked(quiet, manga_core::ui::AppState::repo_now(), result, &self.db);
                 }
-                Msg::Db(reply) => match reply {
-                    manga_core::db_worker::DbReply::CheckSaved(s) => self.state.on_check_saved(s, &self.db),
-                    manga_core::db_worker::DbReply::LibraryRead(r) => self.state.on_library_read(r),
-                },
+                Msg::Db(reply) => self.state.on_db_reply(reply, &self.db),
             }
             self.dirty = true;
         }
