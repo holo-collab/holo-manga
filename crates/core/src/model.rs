@@ -1124,6 +1124,86 @@ impl ChapterItem {
     }
 }
 
+fn parse_leading_number(s: &str) -> Option<f32> {
+    let trimmed = s.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let end = trimmed
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(trimmed.len());
+    let tok = trimmed[..end].trim_end_matches('.');
+    if tok.is_empty() {
+        return None;
+    }
+    tok.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+pub(crate) fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
+    if ch.chapter_number >= 0.0 && ch.chapter_number.is_finite() {
+        return Some((ch.chapter_number * 100.0).round() as i64);
+    }
+    let lower = ch.name.to_ascii_lowercase();
+    // Prefer explicit chapter markers so "Vol.12 Ch.106" extracts 106 (never 12!)
+    for marker in ["chapter", "ch.", "ch ", "episode", "ep.", "ep ", "#"] {
+        if let Some(pos) = lower.find(marker) {
+            let after = &lower[pos + marker.len()..];
+            if let Some(v) = parse_leading_number(after) {
+                return Some((v * 100.0).round() as i64);
+            }
+        }
+    }
+    // Fallback: skip any "vol.N" / "volume N" prefix before extracting a bare number
+    let mut scan = lower.as_str();
+    for vmark in ["volume", "vol.", "vol "] {
+        if let Some(pos) = scan.find(vmark) {
+            let after = scan[pos + vmark.len()..].trim_start();
+            let skip = after
+                .find(|c: char| !c.is_ascii_digit() && c != '.')
+                .unwrap_or(after.len());
+            scan = &after[skip..];
+            break;
+        }
+    }
+    parse_leading_number(scan).map(|v| (v * 100.0).round() as i64)
+}
+
+/// Collapses duplicate chapters uploaded by multiple scanlation groups into a single chapter per
+/// chapter number, preserving original chapter order and preferring read/in-progress or newest releases.
+pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
+    let mut out: Vec<ChapterItem> = Vec::with_capacity(chapters.len());
+    let mut seen: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for ch in chapters {
+        let Some(key) = chapter_dedup_key(ch) else {
+            out.push(ch.clone());
+            continue;
+        };
+        if let Some(&idx) = seen.get(&key) {
+            let existing = &mut out[idx];
+            let any_read = existing.read || ch.read;
+            let best_page = existing.last_page_read.max(ch.last_page_read);
+            let cur_prio = (
+                existing.read,
+                existing.last_page_read,
+                !existing.scanlator.trim().is_empty(),
+                existing.date_upload,
+            );
+            let new_prio = (
+                ch.read,
+                ch.last_page_read,
+                !ch.scanlator.trim().is_empty(),
+                ch.date_upload,
+            );
+            if new_prio > cur_prio {
+                *existing = ch.clone();
+            }
+            existing.read = any_read;
+            existing.last_page_read = best_page;
+        } else {
+            seen.insert(key, out.len());
+            out.push(ch.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod html_text_tests {
     const SOURCE: &str = "Second part of **Mahou no Shimai** Lulutto Lilly.\n\nJapanese: 魔法の姉妹\nAired: Oct 04, 2026 to ?\nSeason: Fall 2026\n\n*External Links:*\n[Site](https://example.com)";

@@ -434,7 +434,7 @@ impl AppState {
         if ch.chapter_number >= 0.0 && ch.chapter_number.is_finite() {
             return ch.chapter_number;
         }
-        crate::ui::chapter_dedup_key(ch).map_or(-1.0, |k| k as f32 / 100.0)
+        crate::model::chapter_dedup_key(ch).map_or(-1.0, |k| k as f32 / 100.0)
     }
 
     /// The numbers of the chapters of a title with these ids (all of its chapters for None).
