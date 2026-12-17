@@ -23,6 +23,7 @@ pub mod player;
 pub mod security;
 pub mod sharpen;
 pub mod stats;
+pub mod time;
 pub mod ui;
 
 #[cfg(feature = "translate")]

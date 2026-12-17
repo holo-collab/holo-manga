@@ -55,28 +55,6 @@ impl EmptyLayout {
 }
 
 impl EmptyLayout {
-    /// The touch layout of Modern's empty page, as the kit draws it: the symbol in a 56 dp
-    /// CIRCLE with its words under it, set between the page's `top` and the buttons, and
-    /// the buttons as wide capsules (16 in from the sides, the first 48 high at least) piled at
-    /// the bottom, 12 apart, the first one lowest (it is the main action): `bottom` is where
-    /// the lowest ends. A button of height 0 is not there.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_bottom(left: f32, width: f32, top: f32, bottom: f32, d: f32, lines: usize, first_h_dp: f32, second_h_dp: f32) -> EmptyLayout {
-        let first_h = if first_h_dp > 0.0 { first_h_dp.max(gp::BTN_MAIN_DP) } else { 0.0 };
-        let second_h = if second_h_dp > 0.0 { second_h_dp.max(gp::BTN_MAIN_DP) } else { 0.0 };
-        let (bx, bw) = (left + gp::SIDE_DP * d, width - 2.0 * gp::SIDE_DP * d);
-        let open = Rect::new(bx, bottom - first_h * d, bw, first_h * d);
-        let second = Rect::new(bx, open.y - if first_h > 0.0 && second_h > 0.0 { 12.0 * d } else { 0.0 } - second_h * d, bw, second_h * d);
-        let stack_top = if second_h > 0.0 { second.y } else if first_h > 0.0 { open.y } else { bottom };
-        let icon_s = 56.0 * d;
-        let block = icon_s + (14.0 + 21.0 + if lines > 0 { 6.0 } else { 0.0 } + lines as f32 * 21.0) * d;
-        let free = (stack_top - 16.0 * d) - top - block;
-        let y0 = top + (free * 0.42).max(0.0);
-        let icon = Rect::new(left + (width - icon_s) * 0.5, y0, icon_s, icon_s);
-        let title = Rect::new(left + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 14.0 * d, width - 4.0 * gp::SIDE_DP * d, 21.0 * d);
-        let text = Rect::new(title.x, title.y + title.h + if lines > 0 { 6.0 * d } else { 0.0 }, title.w, lines as f32 * 21.0 * d);
-        EmptyLayout { icon, title, text, lines, open, second }
-    }
 }
 
 impl EmptyLayout {

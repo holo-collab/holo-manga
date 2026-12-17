@@ -300,7 +300,6 @@ impl AppState {
     pub(crate) fn reload_history_pickups(&mut self, db: &MangaDb) {
         self.history_pickup_builds += 1;
         self.history_pickups.clear();
-        let anime = self.kind() == 1;
         let mut seen = HashSet::new();
         for h in &self.history {
             if self.history_pickups.len() >= PICKUPS_MAX {
@@ -310,24 +309,9 @@ impl AppState {
                 continue;
             }
             let Ok(Some(m)) = db.get_manga_by_id(h.manga_id) else { continue };
-            let chs = db.list_chapters(m.id).unwrap_or_default();
-            let Some(i) = chs.iter().position(|c| c.id == h.chapter_id) else { continue };
-            let c = &chs[i];
-            // The list is newest first, so the chapter after this one is at i - 1.
-            let (target, label, progress) = if c.read {
-                match i.checked_sub(1).map(|j| &chs[j]) {
-                    Some(next) => (next.id, format!("Next: {}", next.name), 0.0),
-                    None => continue,
-                }
-            } else if !anime && c.last_page_read > 0 && c.total_pages > 0 {
-                let p = (c.last_page_read as f32 / c.total_pages as f32).clamp(0.0, 1.0);
-                (c.id, format!("{} · {}% read", c.name, (p * 100.0).round() as i32), p)
-            } else {
-                (c.id, c.name.clone(), 0.0)
-            };
-            let title = m.title.clone();
-            let line = format!("{title} · {label}");
-            self.history_pickups.push(ContinueItem { manga: m, title, label, progress, chapter_id: target, line });
+            if let Some(item) = super::ui_continue::continue_item_for(m, h.chapter_id, db, true) {
+                self.history_pickups.push(item);
+            }
         }
     }
 
@@ -665,11 +649,6 @@ impl AppState {
         // An open keyboard takes the foot of the screen (it covers the bottom safe area too).
         let foot = if self.keyboard_h > 0.0 { self.keyboard_h } else { self.bot_ins.max(0.0) };
         (top, (self.height - top - foot).max(1.0))
-    }
-
-    /// An alert's box and its two buttons, Cancel then the action, centred in the free area.
-    pub(crate) fn alert_rects(&self, text: &str, max_lines: usize) -> (Rect, [Rect; 2]) {
-        self.alert_rects_titled("", text, max_lines)
     }
 
     /// The same, sized for a 1- or 2-line `title`.

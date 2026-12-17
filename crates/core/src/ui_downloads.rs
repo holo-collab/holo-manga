@@ -499,20 +499,285 @@ impl AppState {
         }
     }
 
-    /// Sends a download off again (Retry).
-    fn restart_download(&mut self, m: &MangaItem, ch: &ChapterItem) {
+    /// Checks whether downloads are permitted for `source_id`, showing a toast if not.
+    pub(crate) fn can_download_from(&mut self, source_id: i64) -> bool {
+        if source_id == crate::model::LOCAL_SOURCE_ID {
+            self.toast(self.tr("Local chapters are already on device"));
+            return false;
+        }
+        // The add-on streams and keeps no files: nothing of it ever reaches the queue.
+        if !Self::source_keeps_files(source_id) {
+            return false;
+        }
+        if !self.has_installed_source(source_id) {
+            self.toast(self.tr("Extension not installed"));
+            return false;
+        }
+        true
+    }
+
+    /// Enqueues a single chapter or episode download and records its job state.
+    pub(crate) fn enqueue_download_cmd(&mut self, m: &MangaItem, ch: &ChapterItem) {
         self.downloading_chapters.insert(ch.id, (0, 0));
         self.track_download(m, ch);
-        if m.kind == 1 {
-            self.cmds.push(self.episode_download_cmd(m.source_id, m.id, ch));
+        let cmd = if m.kind == 1 {
+            self.episode_download_cmd(m.source_id, m.id, ch)
         } else {
-            self.cmds.push(AppCmd::DownloadChapter {
+            AppCmd::DownloadChapter {
                 source_id: m.source_id,
                 manga_id: m.id,
                 chapter_id: ch.id,
                 chapter_url: ch.url.clone(),
                 chapter_name: ch.name.clone(),
+            }
+        };
+        self.cmds.push(cmd);
+    }
+
+    /// Sends a download off again (Retry).
+    fn restart_download(&mut self, m: &MangaItem, ch: &ChapterItem) {
+        self.enqueue_download_cmd(m, ch);
+    }
+}
+
+impl AppState {
+    pub fn queue_chapter_download(&mut self, ch: &ChapterItem) {
+        if ch.id <= 0 || !ch.downloaded_path.is_empty() || self.downloading_chapters.contains_key(&ch.id) {
+            return;
+        }
+        let Some(m) = self.detail_manga.clone() else { return };
+        if !self.can_download_from(m.source_id) {
+            return;
+        }
+        self.enqueue_download_cmd(&m, ch);
+        self.toast(self.tr("Downloading {name}...").replace("{name}", &ch.name));
+    }
+
+    /// Downloads the next `limit` unread chapters (oldest first) that aren't downloaded yet.
+    pub fn queue_batch_download_unread(&mut self, limit: usize) {
+        let Some(m) = self.detail_manga.clone() else { return };
+        let anime = m.kind == 1;
+        if !self.can_download_from(m.source_id) {
+            return;
+        }
+        let targets: Vec<ChapterItem> = self
+            .deduped_detail_chapters()
+            .into_iter()
+            .rev()
+            .filter(|c| c.id > 0 && !c.read && c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id))
+            .take(limit)
+            .collect();
+        if targets.is_empty() {
+            self.toast(if anime { self.tr("No unwatched episodes left to download") } else { self.tr("No unread chapters left to download") });
+            return;
+        }
+        let n = targets.len();
+        for ch in &targets {
+            self.enqueue_download_cmd(&m, ch);
+        }
+        self.toast(match (anime, n) {
+            (true, 1) => self.tr("Downloading 1 unwatched episode...").to_string(),
+            (true, _) => self.tr("Downloading {n} unwatched episodes...").replace("{n}", &n.to_string()),
+            (false, 1) => self.tr("Downloading 1 unread chapter...").to_string(),
+            (false, _) => self.tr("Downloading {n} unread chapters...").replace("{n}", &n.to_string()),
+        });
+    }
+
+    pub fn delete_chapter_download(&mut self, ch: &ChapterItem, db: &MangaDb) {
+        if ch.downloaded_path.is_empty() {
+            return;
+        }
+        if self.translate_jobs.contains_key(&ch.id) {
+            self.cancel_translate(ch.id, db);
+        }
+        self.translated_marks.borrow_mut().remove(&ch.id);
+        self.cmds.push(AppCmd::DeleteDownloadedChapter {
+            downloaded_path: ch.downloaded_path.clone(),
+        });
+        let _ = db.set_chapter_downloaded(ch.id, "");
+        for dc in &mut self.detail_chapters {
+            if dc.id == ch.id {
+                dc.downloaded_path.clear();
+            }
+        }
+        if let Some(r) = self.reader.as_mut() {
+            for rc in &mut r.chapters {
+                if rc.id == ch.id {
+                    rc.downloaded_path.clear();
+                }
+            }
+        }
+        self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        self.toast(self.tr("Deleted download: {name}").replace("{name}", &ch.name));
+    }
+
+    pub(super) fn episode_download_cmd(&self, source_id: i64, manga_id: i64, ch: &ChapterItem) -> AppCmd {
+        AppCmd::DownloadEpisode {
+            source_id,
+            manga_id,
+            chapter_id: ch.id,
+            episode_url: ch.url.clone(),
+            episode_name: ch.name.clone(),
+            quality: self.settings.player_quality.clone(),
+        }
+    }
+
+    /// An episode row's download progress, reported in KB: (button label, line under the name).
+    /// A negative `total_kb` is a guess (a stream's size is not known up front): it still
+    /// gives the percent, but is not printed, since it drifts while the download runs.
+    pub fn episode_download_text(done_kb: i32, total_kb: i32) -> (String, String) {
+        let mb = |kb: i32| (kb.max(0) as f64 / 1024.0).round() as i64;
+        if total_kb < 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / -(total_kb as f64)).floor().min(100.0) as i64;
+            (format!("{pct}%"), format!("Downloading · {} MB", mb(done_kb)))
+        } else if total_kb > 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / total_kb as f64).floor().min(100.0) as i64;
+            (format!("{pct}%"), format!("Downloading · {} of {} MB", mb(done_kb), mb(total_kb)))
+        } else if done_kb > 0 {
+            ("...".into(), format!("Downloading · {} MB", mb(done_kb)))
+        } else {
+            ("...".into(), "Downloading".into())
+        }
+    }
+
+    pub fn episode_download_text_tr(&self, done_kb: i32, total_kb: i32) -> (String, String) {
+        let mb = |kb: i32| (kb.max(0) as f64 / 1024.0).round() as i64;
+        let done_mb = mb(done_kb).to_string();
+        if total_kb < 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / -(total_kb as f64)).floor().min(100.0) as i64;
+            (format!("{pct}%"), crate::i18n::interpolate(self.tr("Downloading · {mb} MB"), &[("mb", &done_mb)]))
+        } else if total_kb > 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / total_kb as f64).floor().min(100.0) as i64;
+            (
+                format!("{pct}%"),
+                crate::i18n::interpolate(self.tr("Downloading · {done} of {total} MB"), &[("done", &done_mb), ("total", &mb(total_kb).to_string())]),
+            )
+        } else if done_kb > 0 {
+            ("...".into(), crate::i18n::interpolate(self.tr("Downloading · {mb} MB"), &[("mb", &done_mb)]))
+        } else {
+            ("...".into(), self.tr("Downloading").into())
+        }
+    }
+
+    /// The download button at the end of a chapter / episode row: download, delete, or
+    /// for a running download show its progress, and cancel it on a second tap within 4 s.
+    pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
+        if !ch.downloaded_path.is_empty() {
+            let question = if self.detail_unit_plural() == "episodes" { self.tr("Delete this downloaded episode?") } else { self.tr("Delete this downloaded chapter?") };
+            self.ask_wipe(question.into(), ch.name.clone(), self.tr("Delete"), ui_history::Confirm::DeleteDownload(ch.id));
+            return;
+        }
+        let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
+            self.download_cancel_armed = None;
+            self.queue_chapter_download(ch);
+            return;
+        };
+        if let Some((id, t)) = self.download_cancel_armed
+            && id == ch.id
+            && now_ms.saturating_sub(t) <= 4_000
+        {
+            self.cancel_download(ch.id, db);
+            return;
+        }
+        self.download_cancel_armed = Some((ch.id, now_ms));
+        let progress = if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) {
+            format!("{}: {}", ch.name, self.episode_download_text_tr(done, total).1)
+        } else if total > 0 {
+            crate::i18n::interpolate(self.tr("Downloading {name} ({done}/{total})"), &[("name", &ch.name), ("done", &done.to_string()), ("total", &total.to_string())])
+        } else {
+            crate::i18n::interpolate(self.tr("Downloading {name}"), &[("name", &ch.name)])
+        };
+        self.toast(self.tr("{progress} · tap again to cancel").replace("{progress}", &progress));
+    }
+
+    pub fn cancel_download(&mut self, chapter_id: i64, db: &MangaDb) {
+        self.download_cancel_armed = None;
+        self.drop_waiting_translate(chapter_id, "the download was cancelled", db);
+        self.download_ended(chapter_id, None);
+        if self.downloading_chapters.remove(&chapter_id).is_some() {
+            self.cmds.push(AppCmd::CancelDownload { chapter_id });
+            self.toast(self.tr("Download cancelled"));
+        }
+    }
+
+    /// A download's progress. True when what is on screen changes: the percent a row shows
+    /// (or the Downloads page's count), so a report that changes nothing draws nothing.
+    pub fn on_chapter_download_progress(&mut self, chapter_id: i64, done: i32, total: i32) -> bool {
+        // Only rows still downloading: a report can arrive just after a cancel.
+        let Some(p) = self.downloading_chapters.get_mut(&chapter_id) else { return false };
+        let before = *p;
+        *p = (done, total);
+        let (a, b) = (title_pct(before), title_pct(*p));
+        a != b || (self.screen == Screen::Downloads && before != *p)
+    }
+
+    pub fn on_chapter_download_done(&mut self, chapter_id: i64, local_dir: String, error: Option<String>, db: &MangaDb) {
+        let was_running = self.downloading_chapters.remove(&chapter_id).is_some();
+        if let Some(err) = error {
+            self.drop_waiting_translate(chapter_id, &format!("the download failed: {err}"), db);
+            if !was_running {
+                return; // cancelled: the user already saw "Download cancelled"
+            }
+            self.download_ended(chapter_id, Some(Err(err.clone())));
+            self.toast(self.tr("Download failed: {error}. See More > Downloads").replace("{error}", &err));
+            return;
+        }
+        self.download_ended(chapter_id, Some(Ok(())));
+        let _ = db.set_chapter_downloaded(chapter_id, &local_dir);
+        for u in self.updates.iter_mut().filter(|u| u.chapter_id == chapter_id) {
+            u.downloaded = true;
+        }
+        self.updates_generation += 1;
+        self.translated_marks.borrow_mut().remove(&chapter_id);
+        self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        for dc in &mut self.detail_chapters {
+            if dc.id == chapter_id {
+                dc.downloaded_path = local_dir.clone();
+            }
+        }
+        if let Some(m) = self.detail_manga.as_ref() {
+            self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
+        }
+        if let Some(r) = self.reader.as_mut() {
+            for rc in &mut r.chapters {
+                if rc.id == chapter_id {
+                    rc.downloaded_path = local_dir.clone();
+                }
+            }
+        }
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        if self.translate_after.contains(&chapter_id) {
+            // Translate first, then sharpen the original and translated pages together.
+            if let Some(job) = self.translate_jobs.get_mut(&chapter_id) {
+                job.dir = local_dir;
+                job.sharpen_after = !anime && self.settings.download_sharpen;
+            }
+            self.start_translate(chapter_id);
+            self.toast(self.tr("Chapter downloaded. Translating it..."));
+            return;
+        }
+        if !anime && self.settings.download_sharpen {
+            self.sharpening_chapters.insert(chapter_id);
+            self.cmds.push(AppCmd::SharpenChapter {
+                chapter_id,
+                downloaded_path: local_dir,
+                realesrgan: self.settings.npu_model_realesrgan,
             });
+            self.toast(self.tr("Sharpening pages"));
+            return;
+        }
+        self.toast(if anime { self.tr("Episode downloaded for offline viewing") } else { self.tr("Chapter downloaded for offline reading") });
+    }
+
+    /// A downloaded chapter finished sharpening (`pages` changed), or stopped with `error`.
+    pub fn on_chapter_sharpened(&mut self, chapter_id: i64, pages: usize, error: Option<String>) {
+        self.sharpening_chapters.remove(&chapter_id);
+        match error {
+            None => self.toast(self.tr("Sharpened {pages} pages").replace("{pages}", &pages.to_string())),
+            Some(e) => self.toast(self.tr("Sharpening stopped: {error}").replace("{error}", &e)),
+        }
+        if self.translate_after.contains(&chapter_id) {
+            self.start_translate(chapter_id);
         }
     }
 }

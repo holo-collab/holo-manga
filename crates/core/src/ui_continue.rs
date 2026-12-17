@@ -17,6 +17,31 @@ pub struct ContinueItem {
     pub line: String,
 }
 
+/// Builds one Continue/Pickup card for `m` starting at `chapter_id`, advancing to the next
+/// chapter when `chapter_id` is already read (or returning `None` if read to the end).
+pub(crate) fn continue_item_for(m: MangaItem, chapter_id: i64, db: &MangaDb, pct_label: bool) -> Option<ContinueItem> {
+    let chs = db.list_chapters(m.id).unwrap_or_default();
+    let i = chs.iter().position(|c| c.id == chapter_id)?;
+    let c = &chs[i];
+    let anime = m.kind == 1;
+    // The list is newest first, so the chapter after this one is at i - 1.
+    let (target, label, progress) = if c.read {
+        let next = i.checked_sub(1).map(|j| &chs[j])?;
+        (next.id, format!("Next: {}", next.name), 0.0)
+    } else if pct_label && !anime && c.last_page_read > 0 && c.total_pages > 0 {
+        let p = (c.last_page_read as f32 / c.total_pages as f32).clamp(0.0, 1.0);
+        (c.id, format!("{} · {}% read", c.name, (p * 100.0).round() as i32), p)
+    } else if !pct_label && c.last_page_read > 0 {
+        let p = if c.total_pages > 0 { (c.last_page_read as f32 / c.total_pages as f32).clamp(0.0, 1.0) } else { 0.0 };
+        (c.id, format!("{} · page {}", c.name, c.last_page_read + 1), p)
+    } else {
+        (c.id, c.name.clone(), 0.0)
+    };
+    let title = m.title.clone();
+    let line = format!("{title} · {label}");
+    Some(ContinueItem { manga: m, title, label, progress, chapter_id: target, line })
+}
+
 /// The Continue row from reading history: the newest series of `library` that still has
 /// something left, skipping any read to the end. (Built whatever the window size: the window
 /// can widen later.) Reads history and chapter lists, so during a library check it runs on the
@@ -33,24 +58,9 @@ pub(crate) fn continue_items_for(library: &[MangaItem], kind: i32, db: &MangaDb)
             continue;
         }
         let Some(m) = library.iter().find(|m| m.id == h.manga_id).cloned() else { continue };
-        let chs = db.list_chapters(m.id).unwrap_or_default();
-        let Some(i) = chs.iter().position(|c| c.id == h.chapter_id) else { continue };
-        let c = &chs[i];
-        // The list is newest first, so the chapter after this one is at i - 1.
-        let (target, label, progress) = if c.read {
-            match i.checked_sub(1).map(|j| &chs[j]) {
-                Some(next) => (next.id, format!("Next: {}", next.name), 0.0),
-                None => continue,
-            }
-        } else if c.last_page_read > 0 {
-            let p = if c.total_pages > 0 { c.last_page_read as f32 / c.total_pages as f32 } else { 0.0 };
-            (c.id, format!("{} · page {}", c.name, c.last_page_read + 1), p.clamp(0.0, 1.0))
-        } else {
-            (c.id, c.name.clone(), 0.0)
-        };
-        let title = m.title.clone();
-        let line = format!("{title} · {label}");
-        items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target, line });
+        if let Some(item) = continue_item_for(m, h.chapter_id, db, false) {
+            items.push(item);
+        }
     }
     items
 }

@@ -471,14 +471,6 @@ impl AppState {
         if n == 0 { 0.0 } else { self.ext_item_y(n - 1, counts) + self.ext_row_dp() * self.density }
     }
 
-    /// The row under `rel` (from the list's start) in the grouped list.
-    pub fn ext_item_at(&self, rel: f32, n: usize, counts: (usize, usize)) -> Option<usize> {
-        (0..n).find(|i| {
-            let y = self.ext_item_y(*i, counts);
-            rel >= y && rel < y + self.ext_row_dp() * self.density
-        })
-    }
-
     /// The row under the point `x`, `rel` down the list (either look; a column in a wide window).
     pub fn ext_item_at_xy(&self, x: f32, rel: f32, n: usize, counts: (usize, usize)) -> Option<usize> {
         // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.

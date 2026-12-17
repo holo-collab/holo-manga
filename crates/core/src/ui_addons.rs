@@ -530,11 +530,6 @@ impl AppState {
         1 + usize::from(self.addons.tio_update.offer.is_some())
     }
 
-    fn addon_button_count(&self, addon: Addon) -> usize {
-        let state = self.addon_state(addon);
-        state.buttons().len() + self.addon_extra_buttons(addon, &state)
-    }
-
     /// The rows as drawn, in screen positions.
     pub fn addon_rows(&self) -> Vec<AddonRowAt> {
         let d = self.density;

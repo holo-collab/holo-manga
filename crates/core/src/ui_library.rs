@@ -810,14 +810,6 @@ impl AppState {
         self.mini_text.set((self.mini_words_key_now(), w));
     }
 
-    fn mini_words_w(&self) -> f32 {
-        let (key, w) = self.mini_text.get();
-        if key == self.mini_words_key_now() && w > 0.0 {
-            return w;
-        }
-        mini_words_estimate(self.tr(self.mini_tab().label()), self.density)
-    }
-
     /// Called after the page scrolled: moving down once past the header shrinks the bar, a
     /// small move up (or the top) brings it back.
     pub(crate) fn track_bar_scroll(&mut self) {

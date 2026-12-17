@@ -58,12 +58,16 @@ pub struct TrackingState {
     pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,
 }
 
-fn media_of(m: &MangaItem) -> Media {
+pub(crate) fn media_of(m: &MangaItem) -> Media {
     if m.kind == 1 { Media::Anime } else { Media::Manga }
 }
 
-fn tracker_name(id: i32) -> &'static str {
+pub(crate) fn tracker_name(id: i32) -> &'static str {
     holo_track::tracker(id).map_or("the list site", |t| t.name)
+}
+
+pub(crate) fn tracker_name_or_empty(id: i32) -> &'static str {
+    holo_track::tracker(id).map_or("", |t| t.name)
 }
 
 /// What the first box of a password sign-in is called: "Email" (Kitsu) or "Username".
@@ -319,17 +323,13 @@ impl AppState {
     }
 
     /// True when at least one update could go out for this title.
-    #[allow(dead_code)] // the title button (a later task) asks this too
+    #[cfg(test)]
     pub(crate) fn tracking_sends_for(&self, m: &MangaItem, db: &MangaDb) -> bool {
         !self.tracking_links_for(m, db).is_empty()
     }
 
     pub(crate) fn tracking_now(&self) -> i64 {
-        if self.clock_ms > 0 {
-            self.clock_ms as i64
-        } else {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-        }
+        if self.clock_ms > 0 { self.clock_ms as i64 } else { crate::time::now_ms() }
     }
 
     /// A chapter or episode was finished (unread to read, once).

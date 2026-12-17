@@ -23,7 +23,7 @@ pub enum TlLogButton {
 }
 
 pub(crate) fn wall_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    crate::time::now_ms()
 }
 
 /// "14:03:27" in local time.

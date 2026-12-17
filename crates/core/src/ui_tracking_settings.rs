@@ -39,9 +39,7 @@ pub struct TrackAlert {
 
 pub(crate) type TrackRows = Vec<(TrackRowAct, String, String, SetRowKind)>;
 
-fn name_of(id: i32) -> &'static str {
-    trackers::tracker(id).map_or("", |t| t.name)
-}
+use super::ui_tracking::tracker_name_or_empty as name_of;
 
 impl AppState {
     /// The page's rows with what each does. Built again only when something they say changes.

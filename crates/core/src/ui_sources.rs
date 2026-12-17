@@ -584,11 +584,6 @@ impl AppState {
         }
     }
 
-    /// The open source has its own settings screen (a gear in its page header).
-    pub fn source_has_settings(&self) -> bool {
-        self.active_source.as_ref().is_some_and(|s| s.configurable)
-    }
-
     /// The Extensions page: an opened page of Browse.
     pub fn ext_page_open(&self) -> bool {
         self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions

@@ -168,7 +168,7 @@ pub const PASTE_TITLE: &str = "Paste the address";
 pub const PASTE_ROW: &str = "Paste the address your browser ended on";
 
 fn tracker_name(id: i32) -> String {
-    holo_track::tracker(id).map_or_else(String::new, |t| t.name.to_string())
+    super::ui_tracking::tracker_name_or_empty(id).to_string()
 }
 
 fn tracker_title(id: i32) -> String {
@@ -184,7 +184,7 @@ impl AppState {
     /// The trackers of the open title's block, in the order they are listed: signed in, not
     /// run out, and listing this kind of title.
     fn tracking_block_trackers(&self, m: &MangaItem) -> Vec<i32> {
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(m);
         holo_track::known()
             .iter()
             .copied()
@@ -225,7 +225,7 @@ impl AppState {
     /// The trackers of the sheet's summary list, in the Settings page's order: signed in (one
     /// that needs signing in again too, so its state shows), listing this kind of title.
     fn tracking_sheet_trackers(&self, m: &MangaItem) -> Vec<i32> {
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(m);
         holo_track::known()
             .iter()
             .copied()
@@ -258,7 +258,7 @@ impl AppState {
 
     /// Page one: a row for each tracker.
     fn build_summary_panel(&self, db: &MangaDb, m: &MangaItem) -> TrackingPanel {
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(m);
         let links = store::list_links(db.conn(), m.id).unwrap_or_default();
         let queue = store::queue_items(db.conn()).unwrap_or_default();
         let mut rows: Vec<TrackingRow> = Vec::new();
@@ -281,7 +281,7 @@ impl AppState {
 
     /// Page two: one tracker's rows, under a quiet line with the linked entry's title.
     fn build_detail_panel(&self, db: &MangaDb, m: &MangaItem, id: i32, l: &TrackLink, list_ahead: &[(i32, i32)]) -> TrackingPanel {
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(m);
         let info = holo_track::tracker(id);
         let tz = self.tz_offset_ms;
         let mut rows: Vec<TrackingRow> = Vec::new();
@@ -665,7 +665,7 @@ impl AppState {
         // A server's menu holds Remove alone.
         if i == 0 && !holo_track::self_hosted(tracker) {
             let Some(l) = store::get_link(db.conn(), m.id, tracker).ok().flatten() else { return };
-            let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+            let media = super::ui_tracking::media_of(&m);
             let url = if l.tracking_url.is_empty() { holo_track::api::api(tracker).map(|a| a.entry_url(l.remote_id, media)).unwrap_or_default() } else { l.tracking_url };
             if !url.is_empty() {
                 self.cmds.push(AppCmd::OpenInBrowser { url: Secret(url) });
@@ -685,7 +685,7 @@ impl AppState {
     /// A change made by hand: waits in the queue (incognito does not stop it), and the link and
     /// the sheet show the wanted value at once.
     fn tracking_hand(&mut self, m: &MangaItem, mut l: TrackLink, field: Field, value: f64, db: &MangaDb) {
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(m);
         match field {
             Field::Progress => l.last_chapter_read = value as f32,
             Field::Status => l.status = value as i32,
@@ -810,7 +810,7 @@ impl AppState {
     /// The words of the pickers a sheet row opens, and what is picked now.
     pub(crate) fn tracking_choice_options(&self, c: Choice) -> (Vec<String>, usize) {
         let Some(m) = self.detail_manga.as_ref() else { return (Vec::new(), 0) };
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(m);
         let db_link = |t: i32| self.tracking.picker_link.as_ref().filter(|l| l.tracker_id == t);
         match c {
             Choice::TrackingStatus(t) => {
@@ -937,7 +937,7 @@ impl AppState {
     /// Opens the search for `tracker`, filled with the title's name.
     pub(crate) fn open_tracking_search(&mut self, tracker: i32, _db: &MangaDb) {
         let Some(m) = self.detail_manga.clone() else { return };
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(&m);
         self.open_tracking_search_for(tracker, media, m.id, m.title, false);
     }
 
@@ -1039,7 +1039,7 @@ impl AppState {
     /// The site's reply about the picked entry: the link is made from it.
     pub(crate) fn on_tracking_looked(&mut self, manga_id: i64, tracker: i32, found: Found, entry: Option<ListEntry>, db: &MangaDb) {
         let Ok(Some(m)) = db.get_manga_by_id(manga_id) else { return };
-        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let media = super::ui_tracking::media_of(&m);
         let chapters = db.list_chapters(m.id).unwrap_or_default();
         let local = chapters.iter().filter(|c| c.read).map(|c| Self::tracking_number(c)).filter(|n| *n > 0.0).map(|n| n.floor() as i32).max().unwrap_or(0);
         let first_read = db.history_of_manga(m.id).unwrap_or_default().into_iter().map(|(_, t)| t).filter(|t| *t > 0).min().unwrap_or(0);

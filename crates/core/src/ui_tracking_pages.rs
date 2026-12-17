@@ -265,9 +265,7 @@ pub struct LinkLibrary {
     pending: Vec<i64>,
 }
 
-fn name_of(id: i32) -> &'static str {
-    trackers::tracker(id).map_or("", |t| t.name)
-}
+use super::ui_tracking::tracker_name_or_empty as name_of;
 
 fn result_word(r: LogResult) -> &'static str {
     match r {

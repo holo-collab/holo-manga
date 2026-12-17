@@ -186,11 +186,6 @@ impl AppState {
         groups
     }
 
-    /// How many titles failed, whatever the cause.
-    pub fn update_error_count(&self) -> usize {
-        self.update_errors.len()
-    }
-
     fn ue_key(text: &str, em: f32, w: f32) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();

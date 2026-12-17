@@ -967,21 +967,10 @@ impl AppState {
                 } else {
                     28.0 + body_gap(12.0) + 20.0 + 22.0
                 };
-                if head {
+                let (s, top_gap, card_h) = if head {
                     let roomy = fixed_h + gaps_dp * d + foot_pad;
                     let s = if roomy <= avail_h { 1.0 } else { ((avail_h - fixed_h - foot_pad) / (gaps_dp * d)).clamp(0.3, 1.0) };
-                    y += 24.0 * s * d;
-                    l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
-                    y += l.logo.h + 28.0 * s * d;
-                    l.title = Rect::new(x, y, w, title_h);
-                    y += title_h + body_gap(12.0) * s * d;
-                    l.body = Rect::new(x, y, w, body_h);
-                    y += body_h + 20.0 * s * d;
-                    l.app_language = Rect::new(x, y, w, 48.0 * d);
-                    y += 62.0 * d;
-                    let cw = (w - 12.0 * d) * 0.5;
-                    l.looks = [Rect::new(x, y, cw, look_h * d), Rect::new(x + cw + 12.0 * d, y, cw, look_h * d)];
-                    y += look_h * d;
+                    (s, 24.0 * s * d, look_h)
                 } else {
                     let natural_h = fixed_h + gaps_dp * d;
                     let min_top = (avail_h * 0.04).clamp(6.0 * d, 16.0 * d);
@@ -991,26 +980,26 @@ impl AppState {
                     } else {
                         ((avail_h - fixed_h - min_top - 4.0 * d) / (gaps_dp * d)).clamp(0.3, 1.0)
                     };
-                    let top_gap = if s >= 1.0 {
-                        (spare * 0.42).clamp(8.0 * d, 140.0 * d).min(spare)
-                    } else {
-                        min_top
-                    };
+                    let top_gap = if s >= 1.0 { (spare * 0.42).clamp(8.0 * d, 140.0 * d).min(spare) } else { min_top };
                     if s < 1.0 {
                         foot_pad = 4.0 * d;
                     }
-                    y += top_gap;
-                    l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
-                    y += l.logo.h + 28.0 * s * d;
-                    l.title = Rect::new(x, y, w, title_h);
-                    y += title_h + body_gap(12.0) * s * d;
-                    l.body = Rect::new(x, y, w, body_h);
-                    y += body_h + 20.0 * s * d;
-                    l.app_language = Rect::new(x, y, w, 48.0 * d);
-                    y += 62.0 * d;
-                    let cw = (w - 12.0 * d) * 0.5;
-                    l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
-                    y += LOOK_CARD_DP * d + 22.0 * s * d;
+                    (s, top_gap, LOOK_CARD_DP)
+                };
+                y += top_gap;
+                l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
+                y += l.logo.h + 28.0 * s * d;
+                l.title = Rect::new(x, y, w, title_h);
+                y += title_h + body_gap(12.0) * s * d;
+                l.body = Rect::new(x, y, w, body_h);
+                y += body_h + 20.0 * s * d;
+                l.app_language = Rect::new(x, y, w, 48.0 * d);
+                y += 62.0 * d;
+                let cw = (w - 12.0 * d) * 0.5;
+                l.looks = [Rect::new(x, y, cw, card_h * d), Rect::new(x + cw + 12.0 * d, y, cw, card_h * d)];
+                y += card_h * d;
+                if !head {
+                    y += 22.0 * s * d;
                     l.counter = Rect::new(x, y, w, 16.0 * d);
                     l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
                     y = l.dots.y + l.dots.h;

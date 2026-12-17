@@ -1336,7 +1336,7 @@ impl AppState {
         let Some(first) = self.detail_row_rect(0) else { return };
         // Columns: the rows of a line sit side by side, so near the probe is a whole line.
         let cols = self.title_cols().0.max(1);
-        for i in Self::rows_near(probe, first.y, first.h, n.div_ceil(cols)).flat_map(|line| (line * cols..(line * cols + cols).min(n))) {
+        for i in Self::rows_near(probe, first.y, first.h, n.div_ceil(cols)).flat_map(|line| line * cols..(line * cols + cols).min(n)) {
             let Some(row) = self.detail_row_rect(i) else { continue };
             if self.title_flow_on() {
                 if let Some(g) = self.title_row_geom(i) {

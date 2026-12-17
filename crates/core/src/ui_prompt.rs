@@ -307,12 +307,6 @@ impl AppState {
     /// The most lines of message a text box gives room for (the alert's).
     pub const TEXT_BOX_MAX_LINES: usize = 4;
 
-    /// The text box for `message` in a window `height` high: it grows with its message as the alert
-    /// does (the drawing reports how many lines the words really took), so no sentence is cut.
-    pub fn text_box_rects(&self, message: &str, height: f32) -> gp::TextDialog {
-        self.text_box_rects_titled("", message, height)
-    }
-
     /// The same, sized for a 1- or 2-line `title`.
     pub fn text_box_rects_titled(&self, title: &str, message: &str, height: f32) -> gp::TextDialog {
         let d = self.density;

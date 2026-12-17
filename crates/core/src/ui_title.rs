@@ -102,13 +102,6 @@ impl RowStatus {
         }
     }
 
-    /// Only the download states (waiting, downloading, didn't finish) and Sharpening.
-    pub fn write_words_if_download(self, out: &mut String) {
-        if matches!(self, RowStatus::DidntFinish | RowStatus::Downloading(_) | RowStatus::Waiting) {
-            self.write_words(out);
-        }
-    }
-
     pub fn write_words_tr(self, st: &AppState, out: &mut String) {
         match self {
             RowStatus::DidntFinish => out.push_str(st.tr("Didn't finish")),

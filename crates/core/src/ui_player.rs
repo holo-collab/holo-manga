@@ -1014,10 +1014,502 @@ impl AppState {
 }
 
 pub(crate) fn wall_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    crate::time::now_ms()
 }
 
 fn seekbar_target(bar: Rect, x: f32, duration_ms: i64) -> i64 {
     let frac = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
     (frac as f64 * duration_ms as f64).round() as i64
+}
+
+impl AppState {
+    /// Opens the player on an anime episode and asks the extension for its servers. An add-on
+    /// episode started from a page lists its versions over that page first.
+    pub fn open_player(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
+        if episodes.get(idx).is_some_and(|ep| self.pick_on_page(&manga, ep)) {
+            self.open_pre_pick(manga, episodes, idx);
+            return;
+        }
+        self.open_player_with(manga, episodes, idx, None);
+    }
+
+    /// The player opens at once, whatever the title is (the version list, if any, is in it).
+    pub(crate) fn open_player_now(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
+        self.open_player_with(manga, episodes, idx, None);
+    }
+
+    /// Opens the player; with `servers` (the versions the page's pick fetched) nothing is
+    /// fetched again.
+    pub(crate) fn open_player_with(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize, servers: Option<Vec<crate::player::Server>>) {
+        let Some(ep) = episodes.get(idx) else { return };
+        self.close_jump_list();
+        let url = ep.url.clone();
+        let downloaded = ep.downloaded_path.clone();
+        let source_id = manga.source_id;
+        let back = if self.screen == Screen::Player {
+            self.player.as_ref().map(|p| p.return_to.clone()).unwrap_or(Screen::MangaDetail)
+        } else {
+            self.screen.clone()
+        };
+        let was_pip = self.player.as_ref().is_some_and(|p| p.pip);
+        // The next episode in the same session keeps what the rotate button chose.
+        let upright_lock = self.player.as_ref().and_then(|p| p.upright_lock);
+        if self.player.is_some() {
+            self.cmds.push(AppCmd::StopPlayer);
+        } else {
+            self.cmds.push(AppCmd::PlayerScreen { on: true });
+        }
+        let mut player = crate::player::PlayerState::new(manga, episodes, idx, back);
+        // The drawing keeps the last subtitle it parsed under its number: a new player must not
+        // count its numbers from zero again and meet one it still holds.
+        self.player_sessions += 1;
+        player.sub_gen = self.player_sessions << 32;
+        self.player = Some(player);
+        if let Some(p) = self.player.as_mut() {
+            p.pip = was_pip;
+            p.upright_lock = upright_lock;
+        }
+        self.screen = Screen::Player;
+        self.refresh_secure_screen();
+        if let (Some(servers), Some(p)) = (servers, self.player.as_mut()) {
+            p.servers = servers;
+            p.loading = false;
+            return;
+        }
+        let saved = self
+            .video_links
+            .get(&(source_id, url.clone()))
+            .filter(|s| s.saved_at.elapsed() < crate::player::LINK_TTL)
+            .cloned();
+        if downloaded.is_empty()
+            && let Some(saved) = saved
+            && let Some(p) = self.player.as_mut()
+        {
+            p.servers = saved.servers;
+            p.current = Some(saved.current);
+            p.from_saved_links = true;
+            self.start_video(saved.video);
+        } else if downloaded.is_empty() {
+            self.cmds.push(AppCmd::FetchVideos { source_id, episode_url: url });
+        } else {
+            self.cmds.push(AppCmd::LoadDownloadedEpisode { path: downloaded });
+        }
+    }
+
+    /// An upscaler is worth running when the picture is shown at 1.2x its height or more
+    /// (the rule Anime4K's own shaders use).
+    pub fn anime4k_worth_it(video_h: i32, shown_h: f32) -> bool {
+        video_h > 0 && shown_h >= video_h as f32 * 1.2
+    }
+
+    fn is_not_found_error(raw: &str) -> bool {
+        let low = raw.to_ascii_lowercase();
+        if low.contains("not found") {
+            return true;
+        }
+        let bytes = low.as_bytes();
+        let mut i = 0;
+        while let Some(pos) = low[i..].find("404") {
+            let start = i + pos;
+            let end = start + 3;
+            let prev_digit = start > 0 && bytes[start - 1].is_ascii_digit();
+            let next_digit = end < bytes.len() && bytes[end].is_ascii_digit();
+            if !prev_digit && !next_digit {
+                return true;
+            }
+            i = end;
+        }
+        false
+    }
+
+    /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
+    pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
+        if let Some(p) = self.player.as_ref() {
+            let retry = AppCmd::FetchVideos { source_id: p.manga.source_id, episode_url: p.episode().url.clone() };
+            if self.capture_browser_check(err, retry) { return; }
+        }
+        if self.on_pre_pick_answer(json, err) {
+            return;
+        }
+        if !err.is_empty() {
+            let refresh_cmd = self
+                .player
+                .as_mut()
+                .filter(|p| {
+                    !p.refreshed_episodes
+                        && !crate::addons::is_torrentio_source(p.manga.source_id)
+                        && p.episode().downloaded_path.is_empty()
+                        && Self::is_not_found_error(err)
+                })
+                .map(|p| {
+                    p.refreshed_episodes = true;
+                    p.waiting_episodes_refresh = true;
+                    p.refresh_fallback_error = Some(plain_module_error(err));
+                    p.error = None;
+                    p.loading = true;
+                    AppCmd::FetchChapters {
+                        source_id: p.manga.source_id,
+                        manga_url: p.manga.url.clone(),
+                        manga_title: p.manga.title.clone(),
+                        background: false,
+                    }
+                });
+            if let Some(cmd) = refresh_cmd {
+                self.cmds.push(cmd);
+                return;
+            }
+        }
+        let Some(p) = self.player.as_mut() else { return };
+        p.servers = crate::player::parse_servers(json);
+        p.loading = false;
+        if !err.is_empty() {
+            p.error = Some(plain_module_error(err));
+            p.osd_visible = true;
+            return;
+        }
+        self.play_or_look_further();
+    }
+
+    /// Starts the best video on offer. With none: loads an on-demand server not yet
+    /// tried, else asks for the list once more (sites hide their own failures behind an
+    /// empty list), else says so and waits for a tap on the message.
+    pub(crate) fn play_or_look_further(&mut self) {
+        // The Torrentio add-on's episodes list the versions first and wait for a pick.
+        if self.versions_first() && !self.version_rows().is_empty() {
+            if let Some(p) = self.player.as_mut() {
+                p.error = None;
+                p.loading = false;
+            }
+            self.open_versions_list();
+            return;
+        }
+        let quality = self.settings.player_quality.clone();
+        let Some(p) = self.player.as_mut() else { return };
+        if let Some((s, v)) = crate::player::pick_video(&p.servers, &quality) {
+            p.error = None;
+            p.loading = true;
+            p.current = Some((s, v));
+            let video = p.servers[s].videos[v].clone();
+            if video.token.starts_with(crate::player::LOCAL_TOKEN) {
+                self.start_video(video);
+            } else {
+                p.torrent_hash = ui_versions::token_hash(&video.token).map(str::to_string);
+                p.torrent = None;
+                p.torrent_line.clear();
+                p.torrent_poll_at = 0;
+                self.cmds.push(AppCmd::ResolveVideo { token: video.token });
+            }
+            return;
+        }
+        if let Some(token) = p
+            .servers
+            .iter()
+            .find(|s| s.lazy && s.videos.is_empty() && !p.tried_hosters.contains(&s.token))
+            .map(|s| s.token.clone())
+        {
+            p.tried_hosters.push(token.clone());
+            p.loading = true;
+            self.cmds.push(AppCmd::LoadHoster { token });
+            return;
+        }
+        if !p.refetched {
+            p.refetched = true;
+            p.loading = true;
+            p.tried_hosters.clear();
+            p.tried_videos.clear();
+            self.request_episode_videos();
+            return;
+        }
+        p.loading = false;
+        p.error = Some("The site sent no video for this episode. It may be busy.".into());
+        p.osd_visible = true;
+    }
+
+    /// Asks for the open episode's videos: from disk when downloaded, else from the extension.
+    pub(crate) fn request_episode_videos(&mut self) {
+        let Some(p) = self.player.as_ref() else { return };
+        let ep = p.episode();
+        let cmd = if ep.downloaded_path.is_empty() {
+            AppCmd::FetchVideos { source_id: p.manga.source_id, episode_url: ep.url.clone() }
+        } else {
+            AppCmd::LoadDownloadedEpisode { path: ep.downloaded_path.clone() }
+        };
+        self.cmds.push(cmd);
+    }
+
+    /// A saved link (or a server handle saved with it) stopped working: forget it and
+    /// fetch fresh links, carrying on from where playback was.
+    fn replace_saved_links(&mut self) {
+        let Some(p) = self.player.as_mut() else { return };
+        self.video_links.remove(&(p.manga.source_id, p.episode().url.clone()));
+        p.from_saved_links = false;
+        if p.position_ms > 0 {
+            p.resume_ms = p.position_ms;
+        }
+        p.started = false;
+        p.servers.clear();
+        p.current = None;
+        p.error = None;
+        p.loading = true;
+        p.refetched = false;
+        p.tried_hosters.clear();
+        p.tried_videos.clear();
+        self.request_episode_videos();
+    }
+
+    /// Kotlin's answer to `ResolveVideo`: start playing it.
+    pub fn on_video_resolved(&mut self, json: &str, err: &str) {
+        if let Some(token) = self.player.as_ref().and_then(|p| p.current_video()).map(|v| v.token.clone()) {
+            if self.capture_browser_check(err, AppCmd::ResolveVideo { token }) { return; }
+        }
+        if !err.is_empty() && self.player.as_ref().is_some_and(|p| p.from_saved_links) {
+            self.replace_saved_links();
+            return;
+        }
+        let Some(p) = self.player.as_mut() else { return };
+        p.loading = false;
+        if !err.is_empty() {
+            p.error = Some(plain_module_error(err));
+            p.osd_visible = true;
+            p.buffering = false;
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let video = crate::player::parse_video(&v);
+        // An external extension resolved to a magnet: URI (`parse_video` rewrote it to a `tio|`
+        // token with empty URL): hand it to the built-in Torrentio add-on to stream.
+        if Self::is_addon_token(&video.token) && video.url.is_empty() {
+            if let Some((si, vi)) = p.current {
+                p.servers[si].videos[vi].token = video.token.clone();
+            }
+            p.loading = true;
+            p.torrent_hash = ui_versions::token_hash(&video.token).map(str::to_string);
+            p.torrent = None;
+            p.torrent_line.clear();
+            p.torrent_poll_at = 0;
+            self.cmds.push(AppCmd::ResolveVideo { token: video.token });
+            return;
+        }
+        // A version that was picked and then left for another: its answer is not wanted.
+        if Self::is_addon_token(&video.token) && p.current_video().is_some_and(|c| c.token != video.token) {
+            p.loading = true;
+            return;
+        }
+        self.start_video(video);
+    }
+
+    /// Plays a video that has its address: a resolved one, or a downloaded file.
+    pub(crate) fn start_video(&mut self, video: crate::player::VideoOption) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.loading = false;
+        if video.url.is_empty() {
+            p.error = Some("The server gave no video address".into());
+            p.osd_visible = true;
+            return;
+        }
+        let pos = p.servers.iter().enumerate().find_map(|(si, s)| {
+            s.videos.iter().position(|x| x.token == video.token).map(|vi| (si, vi))
+        });
+        // The add-on names the file; the list keeps the row's own words (quality, size, sharers).
+        let mut video = video;
+        if Self::is_addon_token(&video.token)
+            && let Some((si, vi)) = pos
+        {
+            let row = &p.servers[si].videos[vi];
+            (video.title, video.detail, video.bytes, video.sharers) = (row.title.clone(), row.detail.clone(), row.bytes, row.sharers);
+            // The marks of the row (language, sound, subtitles) are the list's, not the file's.
+            (video.languages, video.audio_kind, video.sub_languages) = (row.languages.clone(), row.audio_kind.clone(), row.sub_languages.clone());
+        }
+        if let Some((si, vi)) = pos {
+            p.servers[si].videos[vi] = video.clone();
+            p.current = Some((si, vi));
+        }
+        p.error = None;
+        p.buffering = true;
+        p.started = true;
+        let title = format!("{} · {}", p.manga.title, p.episode().name);
+        // Subtitles: the setting decides whether a track starts on; English first.
+        p.sub_track = if self.settings.player_subs_on { crate::player::default_sub_track(&video.subtitles, false) } else { None };
+        p.sub_text = None;
+        p.sub_gen += 1;
+        // What the last file held is not what this one holds: its player will say.
+        p.file_tracks.clear();
+        (p.file_sub, p.file_audio, p.file_sub_decided, p.file_audio_decided) = (None, None, false, false);
+        if let Some(t) = p.sub_track.and_then(|i| video.subtitles.get(i)) {
+            self.cmds.push(AppCmd::FetchSubtitle { url: t.url.clone(), headers: video.headers.clone() });
+        }
+        // An add-on's address is good for this run of the add-on only: it is never kept.
+        if !video.token.starts_with(crate::player::LOCAL_TOKEN)
+            && !Self::is_addon_token(&video.token)
+            && let Some(current) = p.current
+        {
+            let key = (p.manga.source_id, p.episode().url.clone());
+            // A link reused from before keeps its age, so it is not trusted for ever.
+            let saved_at = self
+                .video_links
+                .get(&key)
+                .filter(|s| s.video.url == video.url)
+                .map(|s| s.saved_at)
+                .unwrap_or_else(std::time::Instant::now);
+            let servers = p.servers.clone();
+            if self.video_links.len() >= 64
+                && let Some(oldest) = self.video_links.iter().min_by_key(|(_, s)| s.saved_at).map(|(k, _)| k.clone())
+            {
+                self.video_links.remove(&oldest);
+            }
+            self.video_links.insert(key, crate::player::SavedLinks { servers, current, video: video.clone(), saved_at });
+        }
+        let Some(p) = self.player.as_ref() else { return };
+        self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title, audio: video.audio });
+    }
+
+    /// Android's player reporting its clock and picture size.
+    pub fn on_playback_state(&mut self, playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32, db: &MangaDb) {
+        let Some(p) = self.player.as_mut() else { return };
+        if !p.started {
+            return;
+        }
+        p.playing = playing;
+        // Numbers from an earlier stall are not today's: the next poll brings fresh ones.
+        if p.buffering && !buffering && p.torrent.is_some() {
+            p.torrent = None;
+            p.torrent_line.clear();
+            p.torrent_poll_at = 0;
+            self.needs_redraw = true;
+        }
+        let Some(p) = self.player.as_mut() else { return };
+        p.buffering = buffering;
+        if pos_ms >= 0 {
+            p.position_ms = pos_ms;
+        }
+        if dur_ms > 0 {
+            p.duration_ms = dur_ms;
+        }
+        if w > 0 && h > 0 {
+            p.video_w = w;
+            p.video_h = h;
+        }
+        let idx = p.episode_idx.min(p.episodes.len().saturating_sub(1));
+        let manga_id = p.manga.id;
+        let ch_id = p.episodes.get(idx).map_or(0, |e| e.id);
+        let is_private = p.manga.is_private;
+        let incognito = self.settings.incognito_mode;
+        self.usage_tracker.note_player_state(
+            ui_player::wall_ms(),
+            self.tz_offset_ms,
+            playing,
+            buffering,
+            manga_id,
+            ch_id,
+            is_private,
+            incognito,
+            db,
+        );
+        self.player_progress(db, false);
+    }
+
+    /// The video engine's own short phrases, in words for the person.
+    pub fn plain_playback_reason(msg: &str) -> String {
+        match msg.trim().to_ascii_lowercase().as_str() {
+            "loading failed" => "The video would not load".to_string(),
+            "unrecognized file format" => "The video is in a format the player can't read".to_string(),
+            _ => msg.to_string(),
+        }
+    }
+
+    pub fn on_playback_error(&mut self, msg: &str) {
+        let plain = Self::plain_playback_reason(msg);
+        let msg = plain.as_str();
+        if self.player.as_ref().is_some_and(|p| p.from_saved_links) {
+            self.replace_saved_links();
+            return;
+        }
+        // Another version of this episode may play: try it before showing a failure.
+        let quality = self.settings.player_quality.clone();
+        let addon = self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token)));
+        if !addon
+            && let Some(p) = self.player.as_mut()
+            && let Some(cur) = p.current_video().map(|v| v.token.clone())
+            && !cur.starts_with(crate::player::LOCAL_TOKEN)
+        {
+            if !p.tried_videos.contains(&cur) {
+                p.tried_videos.push(cur);
+            }
+            if let Some((s, v)) = crate::player::next_video(&p.servers, &p.tried_videos, &quality) {
+                if p.position_ms > 0 {
+                    p.resume_ms = p.position_ms;
+                }
+                p.error = None;
+                p.playing = false;
+                p.buffering = false;
+                p.loading = true;
+                p.current = Some((s, v));
+                let token = p.servers[s].videos[v].token.clone();
+                self.cmds.push(AppCmd::ResolveVideo { token });
+                return;
+            }
+        }
+        let Some(p) = self.player.as_mut() else { return };
+        p.error = Some(plain_module_error(msg));
+        p.playing = false;
+        p.buffering = false;
+        p.loading = false;
+        // The card comes with the way back showing, not behind a tap.
+        p.osd_visible = true;
+    }
+
+    /// Leaves the player, saving where it stopped, and stops playback.
+    /// The window is closing: the page being read and the spot in the episode are kept.
+    pub fn on_closing(&mut self, db: &MangaDb) {
+        let now = ui_player::wall_ms();
+        self.player_progress(db, true);
+        if self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
+            self.save_reader_progress(now, db);
+        }
+        self.on_usage_pause(now, db);
+    }
+
+    /// The chapter list's header buttons, left to right: hide repeats, unread only, sort.
+    /// Their x and width in pixels; drawing and clicking both use this.
+    pub fn detail_chip(&self, i: usize) -> (f32, f32) {
+        let d = self.density;
+        let widths = [DETAIL_CHIP_W[0] * d, DETAIL_CHIP_W[1] * d, DETAIL_CHIP_W[2] * d];
+        let gap = 6.0 * d;
+        let mut x = self.width - 14.0 * d;
+        for j in (i..3).rev() {
+            x -= widths[j];
+            if j > i {
+                x -= gap;
+            }
+        }
+        (x, widths[i])
+    }
+
+    /// The words on those buttons.
+    pub fn detail_chip_label(&self, i: usize) -> &'static str {
+        let episodes = self.detail_unit_plural() == "episodes";
+        match i {
+            0 => "Hide repeats",
+            1 if episodes => "Unwatched",
+            1 => "Unread",
+            _ if self.detail_chapters_asc => "Oldest first",
+            _ => "Newest first",
+        }
+    }
+
+    pub fn close_player(&mut self, db: &MangaDb) {
+        self.close_jump_list();
+        self.torrent_close();
+        self.usage_tracker.pause_player(ui_player::wall_ms(), self.tz_offset_ms, db, true);
+        self.player_progress(db, true);
+        if self.converted_extensions { log::info!("video: progress saved before leaving player"); }
+        if let Some(p) = self.player.take() {
+            self.screen = p.return_to;
+        }
+        self.refresh_secure_screen();
+        self.cmds.push(AppCmd::StopPlayer);
+        self.cmds.push(AppCmd::PlayerScreen { on: false });
+        self.refresh_after_watching(db);
+        self.maybe_auto_sync(db);
+    }
 }

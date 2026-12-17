@@ -582,50 +582,24 @@ impl AppState {
         layout.titles_card = titles_rect;
         yr += titles_h + gap;
 
+        let place = |cy: &mut f32, cx: f32, cw: f32, ch: f32| -> Rect {
+            let r = Rect::new(cx, *cy - scroll, cw, ch);
+            *cy += ch + gap;
+            r
+        };
         if two_col {
-            let lib_rect = Rect::new(col_l_x, yl - scroll, col_l_w, library_h);
-            layout.library_card = lib_rect;
-            yl += library_h + gap;
-
-            let hab_rect = Rect::new(col_l_x, yl - scroll, col_l_w, habits_h);
-            layout.habits_card = hab_rect;
-            yl += habits_h + gap;
-
-            let gen_rect = Rect::new(col_r_x, yr - scroll, col_r_w, genres_h);
-            layout.genres_card = gen_rect;
-            yr += genres_h + gap;
-
-            let src_rect = Rect::new(col_r_x, yr - scroll, col_r_w, sources_h);
-            layout.sources_card = src_rect;
-            yr += sources_h + gap;
-
-            if dev_cnt > 0 {
-                let dev_rect = Rect::new(col_r_x, yr - scroll, col_r_w, devices_h);
-                layout.devices_card = Some(dev_rect);
-                yr += devices_h + gap;
-            }
+            layout.library_card = place(&mut yl, col_l_x, col_l_w, library_h);
+            layout.habits_card = place(&mut yl, col_l_x, col_l_w, habits_h);
         } else {
-            let lib_rect = Rect::new(col_r_x, yr - scroll, col_r_w, library_h);
-            layout.library_card = lib_rect;
-            yr += library_h + gap;
-
-            let gen_rect = Rect::new(col_r_x, yr - scroll, col_r_w, genres_h);
-            layout.genres_card = gen_rect;
-            yr += genres_h + gap;
-
-            let src_rect = Rect::new(col_r_x, yr - scroll, col_r_w, sources_h);
-            layout.sources_card = src_rect;
-            yr += sources_h + gap;
-
-            if dev_cnt > 0 {
-                let dev_rect = Rect::new(col_r_x, yr - scroll, col_r_w, devices_h);
-                layout.devices_card = Some(dev_rect);
-                yr += devices_h + gap;
-            }
-
-            let hab_rect = Rect::new(col_r_x, yr - scroll, col_r_w, habits_h);
-            layout.habits_card = hab_rect;
-            yr += habits_h + gap;
+            layout.library_card = place(&mut yr, col_r_x, col_r_w, library_h);
+        }
+        layout.genres_card = place(&mut yr, col_r_x, col_r_w, genres_h);
+        layout.sources_card = place(&mut yr, col_r_x, col_r_w, sources_h);
+        if dev_cnt > 0 {
+            layout.devices_card = Some(place(&mut yr, col_r_x, col_r_w, devices_h));
+        }
+        if !two_col {
+            layout.habits_card = place(&mut yr, col_r_x, col_r_w, habits_h);
             yl = yr;
         }
 

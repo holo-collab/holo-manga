@@ -361,15 +361,7 @@ impl AppState {
         if self.sync_busy {
             return;
         }
-        self.persist_installed_source_names(db);
-        let pkgs: Vec<String> = self
-            .sources
-            .iter()
-            .filter(|s| !s.pkg_name.is_empty())
-            .map(|s| s.pkg_name.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let pkgs = self.collect_installed_pkgs(db);
         let (config, since, outbox, snapshot) =
             db.prepare_sync_push(self.settings.sync_include_private, pkgs, force_snapshot);
         self.sync_busy = true;
@@ -763,6 +755,17 @@ impl AppState {
         });
     }
 
+    fn collect_installed_pkgs(&self, db: &MangaDb) -> Vec<String> {
+        self.persist_installed_source_names(db);
+        self.sources
+            .iter()
+            .filter(|s| !s.pkg_name.is_empty())
+            .map(|s| s.pkg_name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// Handles a scanned QR string or typed pairing code from the platform scanner or dialog.
     pub fn on_qr_scanned(&mut self, raw: String, db: &MangaDb) {
         let trimmed = raw.trim().to_string();
@@ -777,15 +780,7 @@ impl AppState {
             self.toast(self.tr("Transfer already in progress"));
             return;
         }
-        self.persist_installed_source_names(db);
-        let pkgs: Vec<String> = self
-            .sources
-            .iter()
-            .filter(|s| !s.pkg_name.is_empty())
-            .map(|s| s.pkg_name.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let pkgs = self.collect_installed_pkgs(db);
         let snapshot = match db.export_sync_snapshot(self.lan_include_private, pkgs) {
             Ok(s) => s,
             Err(e) => {

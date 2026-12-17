@@ -596,27 +596,8 @@ impl AppState {
     }
 
     /// Updates cards show no inline Read/Watch or Download-all buttons.
-    pub fn updates_buttons_at(&self, _ry: f32, _rh: f32) -> Vec<(Rect, UpdButton)> {
-        Vec::new()
-    }
-
-    /// Updates cards show no inline Read/Watch or Download-all buttons.
-    pub fn updates_buttons_pair(&self, _ry: f32, _rh: f32) -> Option<[(Rect, UpdButton); 2]> {
-        None
-    }
-
-    /// Updates cards show no inline Read/Watch or Download-all buttons.
     pub fn updates_buttons_pair_in(&self, _x: f32, _ry: f32, _rh: f32) -> Option<[(Rect, UpdButton); 2]> {
         None
-    }
-
-    /// What a card's button says.
-    pub fn updates_button_label(&self, i: usize, b: UpdButton) -> String {
-        match b {
-            UpdButton::Read if self.kind() == 1 => "Watch".into(),
-            UpdButton::Read => "Read".into(),
-            UpdButton::Download => format!("Download all {}", self.updates_group(i).len()),
-        }
     }
 
     /// A tap on the Updates list at screen `(x, y)`.
@@ -689,20 +670,7 @@ impl AppState {
             return;
         }
         for ch in &targets {
-            self.downloading_chapters.insert(ch.id, (0, 0));
-            self.track_download(&m, ch);
-            let cmd = if m.kind == 1 {
-                self.episode_download_cmd(m.source_id, m.id, ch)
-            } else {
-                AppCmd::DownloadChapter {
-                    source_id: m.source_id,
-                    manga_id: m.id,
-                    chapter_id: ch.id,
-                    chapter_url: ch.url.clone(),
-                    chapter_name: ch.name.clone(),
-                }
-            };
-            self.cmds.push(cmd);
+            self.enqueue_download_cmd(&m, ch);
         }
         let n = targets.len();
         self.toast(if n == 1 {
