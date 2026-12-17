@@ -334,9 +334,12 @@ fn cookies(webview: &WebView, url: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A call handler for the helper that opens "page" calls in this window loop and waits
+/// Callback invoked for `"page"` browser-check requests from the desktop app.
+pub type CallHandler = std::sync::Arc<dyn Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync>;
+
+/// A call handler that opens `"page"` calls in this window loop and waits
 /// for the result (at most [LIMIT] and a little).
-pub fn page_handler(proxy: Proxy) -> crate::helper::CallHandler {
+pub fn page_handler(proxy: Proxy) -> CallHandler {
     let proxy = std::sync::Mutex::new(proxy);
     std::sync::Arc::new(move |kind, msg| {
         if kind != "page" {

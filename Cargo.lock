@@ -2736,13 +2736,11 @@ version = "0.0.2-beta"
 dependencies = [
  "flate2",
  "http",
- "rquickjs",
  "serde",
  "serde_json",
  "tao",
  "ureq",
  "wry",
- "zip",
 ]
 
 [[package]]
