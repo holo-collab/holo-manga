@@ -116,7 +116,7 @@ const LOOK_LABEL_Y: f32 = glass_parts::PAGE_TOP_DP;
 const LOOK_CARDS_Y: f32 = LOOK_LABEL_Y + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
 const THEME_LABEL_Y: f32 = LOOK_CARDS_Y + glass_parts::LOOK_CARD_H_DP + glass_parts::LABEL_TOP_DP;
 const THEME_Y: f32 = THEME_LABEL_Y + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
-const FROSTED_Y: f32 = THEME_Y + glass_parts::SEG_H_DP + 12.0;
+const FROSTED_Y: f32 = THEME_Y + glass_parts::SEG_H_DP + 20.0;
 
 /// Where the glass Appearance page's labels and cards are (pixels from the top of the page).
 #[derive(Clone, Copy, Debug, PartialEq)]

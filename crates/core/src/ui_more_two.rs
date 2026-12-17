@@ -18,14 +18,16 @@ pub const MORE_PANE_W_DP: f32 = 344.0;
 pub const MORE_COLUMN_MIN_DP: f32 = 360.0;
 /// The most the section's column is wide: 720 dp of cards (plus the page's own margins).
 pub const MORE_COLUMN_MAX_DP: f32 = 720.0;
-/// A switch or page row of the list (a name and a note), and a section row (a name).
-const ITEM_ROW_DP: f32 = gp::ROW_MIN_TWO_DP;
+/// A switch row (single line), page row (title + subtitle), and section row (title only).
+const SWITCH_ROW_DP: f32 = gp::ROW_MIN_ONE_DP;
+const PAGE_ROW_DP: f32 = gp::ROW_MIN_TWO_DP;
 const SECTION_ROW_DP: f32 = 44.0;
-/// The grey heading over the sections ("Settings").
-const HEADING_DP: f32 = 26.0;
+/// The grey heading over the sections ("Settings") and the breathing room under it.
+const HEADING_DP: f32 = 24.0;
+const HEADING_GAP_DP: f32 = 8.0;
 /// Space between rows, and between the three groups.
 const ROW_GAP_DP: f32 = 4.0;
-const GROUP_GAP_DP: f32 = 20.0;
+const GROUP_GAP_DP: f32 = 18.0;
 /// The list's room: from the strip's left edge, and short of the section's page.
 const LIST_LEFT_DP: f32 = 16.0;
 const LIST_RIGHT_DP: f32 = 8.0;
@@ -225,11 +227,15 @@ impl AppState {
                 y += if group != prev { GROUP_GAP_DP } else { ROW_GAP_DP } * d;
                 if group != prev && group == 2 {
                     heading = y;
-                    y += HEADING_DP * d;
+                    y += (HEADING_DP + HEADING_GAP_DP) * d;
                 }
             }
             prev = group;
-            let h = if matches!(item, MoreItem::Section(_)) { SECTION_ROW_DP } else { ITEM_ROW_DP } * d;
+            let h = match item {
+                MoreItem::Switch(_) => SWITCH_ROW_DP,
+                MoreItem::Page(_) => PAGE_ROW_DP,
+                MoreItem::Section(_) => SECTION_ROW_DP,
+            } * d;
             out.push((item, group, y, h));
             y += h;
         }
@@ -295,7 +301,7 @@ impl AppState {
         if !self.more_two_col() {
             return 0.0;
         }
-        let content = self.more_list_layout().1 + (gp::PAGE_TOP_DP + 16.0) * self.density;
+        let content = self.more_list_layout().1 + (gp::PAGE_TOP_DP + 24.0) * self.density;
         (content - (self.page_bottom() - self.header_bottom())).max(0.0)
     }
 

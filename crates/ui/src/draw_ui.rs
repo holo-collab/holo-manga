@@ -7316,14 +7316,19 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let rad = pal.r_card * d;
             crate::parts::draw_card(batch, pal, d, c);
             // The Appearance card, scaled down: inset far enough from the card's corner curve so
-            // even Classic's square miniature clears it cleanly.
-            let pad = if pal.round { 12.0 * d } else { 8.0 * d };
-            let pv_h = c.h - pad - 2.0 * d;
-            draw_look_preview(batch, p, Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, pv_h), d * 0.62, (rad - pad).max(0.0));
-            r.text(gl, batch, name, c.x + 12.0 * d, c.y + c.h - 10.0 * d, pal.px(Role::RowDesc, d), c.w - 44.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            // even Classic's square miniature clears it cleanly, with a balanced footer for the
+            // label and checkmark.
+            let pad = if pal.round { 14.0 * d } else { 8.0 * d };
+            let footer_h = 34.0 * d;
+            let pv_scale = d * 0.62;
+            let pv_h = c.h - pad - footer_h + 34.0 * pv_scale;
+            draw_look_preview(batch, p, Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, pv_h), pv_scale, (rad - pad).max(0.0));
+            let footer_y = c.y + c.h - footer_h;
+            let em = pal.px(Role::RowDesc, d);
+            r.text(gl, batch, name, c.x + 16.0 * d, label_baseline(footer_y, footer_h, em), em, c.w - 48.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if on {
                 batch.outline(c, accent, rad, 2.0 * d);
-                crate::parts::draw_check_circle(batch, c.x + c.w - 16.0 * d, c.y + c.h - 15.0 * d, d * 0.8, accent);
+                crate::parts::draw_check_circle(batch, c.x + c.w - 22.0 * d, footer_y + footer_h * 0.5, d * 0.85, accent);
             } else {
                 batch.outline(c, Rgba::hex(pal.div), rad, d);
             }

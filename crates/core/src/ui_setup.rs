@@ -536,7 +536,7 @@ const FOOT_GAP_DP: f32 = 12.0;
 const SKIP_BIG_W_DP: f32 = 96.0;
 const SKIP_BIG_H_DP: f32 = 42.0;
 /// A look card on Welcome.
-pub const LOOK_CARD_DP: f32 = 92.0;
+pub const LOOK_CARD_DP: f32 = 112.0;
 
 impl AppState {
     /// The column the pages are laid in: 24 in from each edge on a phone (clearing side safe areas),
@@ -905,7 +905,7 @@ impl AppState {
         l.primary = Rect::new(x, foot, w, bh);
         l.secondary = has_second.then(|| Rect::new(x, foot + bh + FOOT_GAP_DP * d, w, bh2));
         l.tertiary = has_third.then(|| Rect::new(x, foot + bh + bh2 + 2.0 * FOOT_GAP_DP * d, w, bh2));
-        l.view_bottom = foot - 8.0 * d;
+        l.view_bottom = foot - if page == SetupPage::Languages { 16.0 } else { 8.0 } * d;
         let short_desk = self.desktop && (self.height - self.top_ins - self.bot_ins) / d < 620.0;
         if self.big_on() || short_desk {
             // The window is short, so the buttons share a row: the second one at the left, the
@@ -960,11 +960,12 @@ impl AppState {
         match page {
             SetupPage::Welcome => {
                 let lg = if head { 40.0 } else { 88.0 };
-                let fixed_h = (lg + 60.0) * d + title_h + body_h + LOOK_CARD_DP * d + if head { 0.0 } else { 28.0 * d };
+                let look_h = if head { 92.0 } else { LOOK_CARD_DP };
+                let fixed_h = (lg + 62.0) * d + title_h + body_h + look_h * d + if head { 0.0 } else { 28.0 * d };
                 let gaps_dp = if head {
                     24.0 + 28.0 + body_gap(12.0) + 20.0
                 } else {
-                    28.0 + body_gap(12.0) + 20.0 + 20.0
+                    28.0 + body_gap(12.0) + 20.0 + 22.0
                 };
                 if head {
                     let roomy = fixed_h + gaps_dp * d + foot_pad;
@@ -977,10 +978,10 @@ impl AppState {
                     l.body = Rect::new(x, y, w, body_h);
                     y += body_h + 20.0 * s * d;
                     l.app_language = Rect::new(x, y, w, 48.0 * d);
-                    y += 60.0 * d;
+                    y += 62.0 * d;
                     let cw = (w - 12.0 * d) * 0.5;
-                    l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
-                    y += LOOK_CARD_DP * d;
+                    l.looks = [Rect::new(x, y, cw, look_h * d), Rect::new(x + cw + 12.0 * d, y, cw, look_h * d)];
+                    y += look_h * d;
                 } else {
                     let natural_h = fixed_h + gaps_dp * d;
                     let min_top = (avail_h * 0.04).clamp(6.0 * d, 16.0 * d);
@@ -1006,10 +1007,10 @@ impl AppState {
                     l.body = Rect::new(x, y, w, body_h);
                     y += body_h + 20.0 * s * d;
                     l.app_language = Rect::new(x, y, w, 48.0 * d);
-                    y += 60.0 * d;
+                    y += 62.0 * d;
                     let cw = (w - 12.0 * d) * 0.5;
                     l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
-                    y += LOOK_CARD_DP * d + 20.0 * s * d;
+                    y += LOOK_CARD_DP * d + 22.0 * s * d;
                     l.counter = Rect::new(x, y, w, 16.0 * d);
                     l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
                     y = l.dots.y + l.dots.h;
@@ -1120,7 +1121,7 @@ impl AppState {
                 if self.converted_extensions && self.repos.is_empty() {
                     let bh = glass_parts::BTN_MAIN_DP * d;
                     l.official_list = Some(Rect::new(x, y, w, bh));
-                    y += bh + sub_gap(16.0);
+                    y += bh + sub_gap(20.0);
                 }
                 for i in 0..2 {
                     l.labels[i] = Rect::new(x, y, w, 17.0 * d);
@@ -1152,6 +1153,101 @@ impl AppState {
             }
         }
         l.content_bottom = y + foot_pad;
+        // On roomy windows (desktop, or mobile Welcome/Done/Restored), pull the buttons up to a
+        // comfortable gap under the content and vertically center the whole stack instead of
+        // stranding the buttons at the bottom across a tall empty void.
+        let center_stack = self.desktop || !head;
+        if center_stack && !self.big_on() && !short_desk && l.content_bottom <= l.view_bottom {
+            let btn_gap = if self.desktop { 32.0 * d } else { 40.0 * d };
+            let actual_gap = l.primary.y - y;
+            if actual_gap > btn_gap {
+                let btn_shift = (y + btn_gap) - l.primary.y;
+                l.primary.y += btn_shift;
+                if let Some(r) = &mut l.secondary {
+                    r.y += btn_shift;
+                }
+                if let Some(r) = &mut l.tertiary {
+                    r.y += btn_shift;
+                }
+                l.view_bottom = l.primary.y - if page == SetupPage::Languages { 16.0 } else { 8.0 } * d;
+                let comp_top = if head {
+                    top + 12.0 * d
+                } else if page == SetupPage::Welcome {
+                    l.logo.y
+                } else {
+                    l.title.y
+                };
+                let last_btn = l.tertiary.or(l.secondary).unwrap_or(l.primary);
+                let comp_h = last_btn.y + last_btn.h - comp_top;
+                let safe_top = self.top_ins + 16.0 * d;
+                let safe_bottom = self.height - (self.bot_ins + 16.0 * d).max(24.0 * d);
+                let target_top = safe_top + (safe_bottom - safe_top - comp_h).max(0.0) * 0.48;
+                let delta = target_top - comp_top;
+                if delta.abs() > 0.5 {
+                    let shift = |r: &mut Rect| {
+                        if r.h > 0.0 || r.w > 0.0 {
+                            r.y += delta;
+                        }
+                    };
+                    l.view_top += delta;
+                    l.view_bottom += delta;
+                    l.content_bottom += delta;
+                    shift(&mut l.counter);
+                    shift(&mut l.dots);
+                    if let Some(r) = &mut l.skip {
+                        r.y += delta;
+                    }
+                    l.primary.y += delta;
+                    if let Some(r) = &mut l.secondary {
+                        r.y += delta;
+                    }
+                    if let Some(r) = &mut l.tertiary {
+                        r.y += delta;
+                    }
+                    for r in &mut l.looks {
+                        shift(r);
+                    }
+                    shift(&mut l.app_language);
+                    shift(&mut l.logo);
+                    shift(&mut l.title);
+                    shift(&mut l.body);
+                    shift(&mut l.done_card);
+                    for r in &mut l.done_rows {
+                        shift(r);
+                    }
+                    shift(&mut l.done_note);
+                    shift(&mut l.folder_card);
+                    shift(&mut l.folder_row);
+                    shift(&mut l.backup_card);
+                    shift(&mut l.row_auto);
+                    shift(&mut l.toggle);
+                    shift(&mut l.row_often);
+                    for r in &mut l.chips {
+                        shift(r);
+                    }
+                    shift(&mut l.row_keep);
+                    shift(&mut l.keep_less);
+                    shift(&mut l.keep_more);
+                    for r in &mut l.labels {
+                        shift(r);
+                    }
+                    for r in &mut l.fields {
+                        shift(r);
+                    }
+                    if let Some(r) = &mut l.official_list {
+                        r.y += delta;
+                    }
+                    for r in &mut l.notes {
+                        shift(r);
+                    }
+                    shift(&mut l.search);
+                    shift(&mut l.lang_card);
+                    for r in &mut l.lang_rows {
+                        shift(r);
+                    }
+                }
+            }
+        }
         l
     }
 

@@ -8,7 +8,7 @@ use crate::addons::*;
 
 /// A row (a card) is this high, dp: the name, then the state words and the buttons on one line;
 /// rows are 12 apart.
-pub const ADDON_ROW_DP: f32 = 94.0;
+pub const ADDON_ROW_DP: f32 = 88.0;
 const ADDON_GAP_DP: f32 = 12.0;
 const ADDON_SIDE_DP: f32 = 16.0;
 const BUTTON_H_DP: f32 = 36.0;
@@ -16,7 +16,7 @@ const BUTTON_W_DP: f32 = 108.0;
 /// Two buttons on one row stand this far apart.
 const ADDON_BTN_GAP_DP: f32 = 8.0;
 /// A capsule button (18 dp radius) in the card's corner is concentric with the 26 dp curve at 8 dp.
-const CORNER_G_BUTTON_DP: f32 = 8.0;
+const CORNER_G_BUTTON_DP: f32 = 10.0;
 /// The status words stand at least this far from the button beside them.
 const ADDON_STATUS_GAP_DP: f32 = 12.0;
 /// Where the bottom band (status words and buttons) starts inside a row, dp from the card's top.

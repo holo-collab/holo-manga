@@ -259,7 +259,7 @@ fn appearance_stands_where_the_board_has_it() {
     assert_eq!(seg[0].y, hb + (43.0 + 154.0 + 28.0 + 26.0 + 6.0) * d, "label Theme 28 under the cards, then the track");
     assert_eq!(seg[0].h, 36.0 * d);
     let f = st.frosted_row_rect();
-    assert_eq!(f.y, hb + (43.0 + 154.0 + 28.0 + 26.0 + 6.0 + 36.0 + 12.0) * d);
+    assert_eq!(f.y, hb + (43.0 + 154.0 + 28.0 + 26.0 + 6.0 + 36.0 + 20.0) * d);
 }
 
 #[test]

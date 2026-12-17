@@ -39,7 +39,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         crate::parts::draw_card(batch, pal, d, card);
         let a = row.addon;
         // The name; the state and the buttons are on the line below.
-        r.text(gl, batch, a.name(), row.text_x, label_baseline(card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, a.name(), row.text_x, label_baseline(card.y + 13.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         // A download's bar, from the bytes that have arrived.
         if let Some(share) = st.addon_share(a) {
             batch.rect(row.bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), row.bar.h * 0.5);
@@ -79,7 +79,7 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     }
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     crate::parts::draw_card(batch, pal, d, row.card);
-    r.text(gl, batch, manga_core::ui::SOURCE_TITLE, row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    r.text(gl, batch, manga_core::ui::SOURCE_TITLE, row.text_x, label_baseline(row.card.y + 13.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let words = st.addon_source_words();
     let words = middle_cut(r, &words, em_d, row.status.w, pal.weight(Role::RowDesc));
     r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));

@@ -26,7 +26,7 @@ const TILES: [u32; 6] = [0x2F5F6F, 0x7A5A4A, 0x4A5A8A, 0x6A3A3A, 0x3F6A4A, 0x6B5
 /// The corners are drawn whatever look the page itself is in: a tile shows its own look.
 fn draw_look_picture(batch: &mut Batch, fill: Rgba, inner: Rect, round: bool, d: f32) {
     let rect = |batch: &mut Batch, r: Rect, c: Rgba, radius: f32| if round { batch.rect_raw(r, c, radius) } else { batch.rect(r, c, 0.0) };
-    rect(batch, inner, fill, 12.0 * d);
+    rect(batch, inner, fill, gp::INNER_R_DP * d);
     let (pad, gap) = (8.0 * d, 5.0 * d);
     let th = (inner.h - 2.0 * pad - gap) * 0.5;
     let tw = (inner.w - 2.0 * pad - 2.0 * gap) / 3.0;
@@ -63,18 +63,19 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         let on = st.settings.look == look;
         crate::parts::draw_card(batch, pal, d, *c);
         let round = look == Look::Modern;
-        let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
+        let inner = Rect::new(c.x + 16.0 * d, c.y + 16.0 * d, c.w - 32.0 * d, 96.0 * d);
         // Each tile shows its own look: on Classic's flat page the Modern tile still draws its rounded corners.
         // Classic is dark only: its tile previews the dark page whatever the theme is.
         let fill = if round { Rgba::hex(bg(st)) } else { Rgba::hex(crate::palette::CLASSIC.bg) };
         draw_look_picture(batch, fill, inner, round, d);
-        let y0 = c.y + 122.0 * d;
-        let tb = gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
-        r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let footer_y = inner.y + inner.h;
+        let footer_h = (c.y + c.h - footer_y).max(1.0);
+        let em = pal.px(Role::RowTitle, d);
+        r.text(gl, batch, name, c.x + 16.0 * d, label_baseline(footer_y, footer_h, em), em, c.w - 52.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if on {
             batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
-            // The mark stands 12 in from the card's right and foot (clear of its corner curve), below the picture.
-            crate::parts::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, c.y + c.h - 24.0 * d, true);
+            // Centred vertically with the label in the footer, clear of the card's corner curve.
+            crate::parts::draw_tick(batch, pal, d, c.x + c.w - 26.0 * d, footer_y + footer_h * 0.5, true);
         } else {
             batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
         }
