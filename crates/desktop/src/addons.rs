@@ -45,6 +45,8 @@ pub fn pack_parts() -> Vec<PackPart> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use holo_packfile::EVERY;
+    use std::time::Duration;
 
     #[test]
     fn a_download_reports_first_then_now_and_then_and_always_at_the_end() {

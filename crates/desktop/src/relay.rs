@@ -591,6 +591,7 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use holo_ext_wasm::net::Response;
 
     enum Route {

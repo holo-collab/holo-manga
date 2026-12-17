@@ -1442,6 +1442,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
     use holo_ext_wasm::net::Response;
     use std::io::{Read, Write};
     use std::net::TcpListener;
