@@ -577,7 +577,7 @@ impl AppState {
             SettingsSection::About => vec![
                 ("Holo Manga", concat!("Version ", env!("CARGO_PKG_VERSION")).into(), SetRowKind::Info),
                 ("Renderer", self.renderer_words(), SetRowKind::Info),
-                ("Library stats", format!("{} · {}", titles_label(self.library.len()), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Info),
+                ("Library stats", format!("{} · {}", titles_label(self.library.len() + self.other_side_count), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Info),
                 ("Open-source licenses", String::new(), SetRowKind::Action("View")),
                 ("Run setup again", String::new(), SetRowKind::Action("Start")),
                 self.app_update_about_row(),

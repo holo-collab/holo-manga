@@ -223,6 +223,9 @@ pub(crate) fn draw_reader_corner_count(gl: &manga_platform::Gl, r: &mut Renderer
     }
     let (d, pal) = (st.density, media_pal(st));
     let text = &st.reader_texts.1;
+    if text.is_empty() {
+        return;
+    }
     let soft = media_inks(st).1;
     let em = 13.0 * d;
     let lw = r.measure(text, em, st.width, pal.weight(Role::Chip));

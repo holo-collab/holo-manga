@@ -229,7 +229,7 @@ fn draw_setup_storage(
         (st.tr("Choose a folder").to_string(), st.tr("Not chosen yet").to_string(), st.tr("Choose"))
     } else {
         let label = manga_core::ui::backup_folder_label(folder);
-        let last = label.trim_end_matches('/').rsplit('/').next().unwrap_or(&label).to_string();
+        let last = label.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(&label).to_string();
         let place = if folder.starts_with("content://") && manga_core::ui::tree_uri_to_path(folder).is_some() { format!("Internal storage, {label}") } else { label };
         (last, place, st.tr("Change"))
     };

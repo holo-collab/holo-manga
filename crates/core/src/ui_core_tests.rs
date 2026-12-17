@@ -347,3 +347,53 @@ fn private_library_lock_unlock_manual_refresh_and_no_history() {
     assert!(!st.last_secure_screen);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetSecureScreen(false))));
 }
+
+#[test]
+fn two_page_chapter_in_dual_page_spread_marks_read_when_finished() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m = db
+        .upsert_manga(&MangaItem { source_id: 1, url: "/m/dual".into(), title: "Dual".into(), in_library: true, ..Default::default() })
+        .unwrap();
+    db.refresh_chapters(
+        m.id,
+        &[ChapterItem { url: "/c/2p".into(), name: "Chapter 2".into(), chapter_number: 2.0, ..Default::default() }],
+        100,
+    )
+    .unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    let mut st = AppState::new(1.0);
+    st.width = 1280.0;
+    st.height = 800.0;
+    st.settings.auto_dual_page = true;
+    st.settings.reader_hint_seen = true;
+    st.open_reader(m.clone(), chs, 0);
+    st.on_page_list_loaded(
+        1,
+        "/c/2p",
+        vec![
+            PageInfo { index: 0, url: "p0".into(), image_url: "i0".into() },
+            PageInfo { index: 1, url: "p1".into(), image_url: "i1".into() },
+        ],
+        None,
+        100,
+        &db,
+    );
+    assert!(st.is_dual_page_active());
+    assert!(st.reader_step_page(1, 200, &db));
+    assert!(st.reader.as_ref().unwrap().end_card);
+    let after = db.list_chapters(m.id).unwrap();
+    assert!(after[0].read, "2-page chapter in dual spread must be marked read when advancing to Finished");
+    assert_eq!(after[0].last_page_read, 1);
+    st.refresh_reader_texts();
+    assert!(st.reader_texts.1.is_empty(), "Finished screen hides corner page count");
+}
+
+#[test]
+fn about_library_stats_combines_manga_and_anime_counts() {
+    let mut st = AppState::new(1.0);
+    st.library = vec![MangaItem::default(); 2];
+    st.other_side_count = 1;
+    let rows = st.settings_rows(SettingsSection::About);
+    let stats = rows.iter().find(|r| r.0 == "Library stats").expect("Library stats row");
+    assert!(stats.1.starts_with("3 titles"), "expected combined count, got: {}", stats.1);
+}

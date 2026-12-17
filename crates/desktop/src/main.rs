@@ -2378,6 +2378,9 @@ impl App {
         let Some(p) = self.prompt.as_mut() else { return };
         if p.inline.is_some() {
             p.focused = false;
+            if self.state.search_active {
+                self.back();
+            }
             return;
         }
         if p.secret && p.kind != manga_core::ui::PROMPT_TRACK_SIGN_IN {

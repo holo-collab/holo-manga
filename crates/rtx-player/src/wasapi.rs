@@ -1278,9 +1278,9 @@ mod macos_audio {
 mod android_audio {
     use super::{AudioClock, CHANNELS, SAMPLE_RATE};
     use std::ffi::c_void;
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
     const AAUDIO_FORMAT_PCM_FLOAT: i32 = 2;
@@ -1288,7 +1288,8 @@ mod android_audio {
     const AAUDIO_PERFORMANCE_MODE_NONE: i32 = 10;
     const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
     const AAUDIO_CALLBACK_RESULT_CONTINUE: i32 = 0;
-    const AAUDIO_CALLBACK_RESULT_STOP: i32 = 1;
+    const AAUDIO_STREAM_STATE_STOPPED: i32 = 10;
+    const AAUDIO_STREAM_STATE_CLOSED: i32 = 12;
     const AAUDIO_STREAM_STATE_DISCONNECTED: i32 = 13;
 
     type AAudioStreamBuilder = c_void;
@@ -1314,10 +1315,20 @@ mod android_audio {
         request_stop: unsafe extern "C" fn(*mut AAudioStream) -> i32,
         close: unsafe extern "C" fn(*mut AAudioStream) -> i32,
         get_state: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        wait_for_state_change: Option<unsafe extern "C" fn(*mut AAudioStream, i32, *mut i32, i64) -> i32>,
         get_frames_per_burst: unsafe extern "C" fn(*mut AAudioStream) -> i32,
     }
 
+    // Keep `libaaudio.so` mapped for the lifetime of the process: on Android 8.0 (API 26),
+    // `dlclose`ing `libaaudio.so` after closing a stream leaves `libbinder.so`'s deferred
+    // `IPCThreadState::processPendingDerefs()` calling `RefBase::decStrong()` on unmapped code.
+    static AAUDIO_API: OnceLock<Option<AAudioApi>> = OnceLock::new();
+
     impl AAudioApi {
+        fn get() -> Option<&'static Self> {
+            AAUDIO_API.get_or_init(Self::load).as_ref()
+        }
+
         fn load() -> Option<Self> {
             unsafe {
                 let lib = libloading::Library::new("libaaudio.so").ok()?;
@@ -1336,6 +1347,7 @@ mod android_audio {
                 let request_stop = *lib.get(b"AAudioStream_requestStop\0").ok()?;
                 let close = *lib.get(b"AAudioStream_close\0").ok()?;
                 let get_state = *lib.get(b"AAudioStream_getState\0").ok()?;
+                let wait_for_state_change = lib.get(b"AAudioStream_waitForStateChange\0").ok().map(|s| *s);
                 let get_frames_per_burst = *lib.get(b"AAudioStream_getFramesPerBurst\0").ok()?;
                 Some(Self {
                     _lib: lib,
@@ -1354,6 +1366,7 @@ mod android_audio {
                     request_stop,
                     close,
                     get_state,
+                    wait_for_state_change,
                     get_frames_per_burst,
                 })
             }
@@ -1377,11 +1390,14 @@ mod android_audio {
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
         let ctx = unsafe { &*(user_data as *const AaCtx) };
-        if ctx.stop.load(Ordering::Acquire) || ctx.reopen.load(Ordering::Acquire) {
-            return AAUDIO_CALLBACK_RESULT_STOP;
-        }
         let samples = (num_frames as usize) * CHANNELS;
         let slice = unsafe { std::slice::from_raw_parts_mut(audio_data as *mut f32, samples) };
+        if ctx.stop.load(Ordering::Acquire) || ctx.reopen.load(Ordering::Acquire) {
+            // Output silence and let `run_aaudio` drive `request_stop` + `wait_for_state_change`
+            // from a single thread (avoids the Android 8.0 API 26 concurrent-stop race in AAudio).
+            slice.fill(0.0);
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
         let burst = unsafe { (ctx.get_frames_per_burst)(stream) }.max(0) as u32;
         ctx.clock.fill_pcm(slice, burst);
         AAUDIO_CALLBACK_RESULT_CONTINUE
@@ -1433,7 +1449,7 @@ mod android_audio {
         if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
             return;
         }
-        let Some(api) = AAudioApi::load() else {
+        let Some(api) = AAudioApi::get() else {
             log::warn!("libaaudio.so unavailable (Android < 8.0); using silent wall clock");
             return;
         };
@@ -1446,7 +1462,7 @@ mod android_audio {
 
         while !stop.load(Ordering::Acquire) {
             unsafe { (*ctx_ptr).reopen.store(false, Ordering::Release) };
-            let stream = unsafe { open_stream(&api, ctx_ptr, true).or_else(|| open_stream(&api, ctx_ptr, false)) };
+            let stream = unsafe { open_stream(api, ctx_ptr, true).or_else(|| open_stream(api, ctx_ptr, false)) };
             let Some(stream) = stream else {
                 clock.set_wasapi_live(false);
                 std::thread::sleep(Duration::from_millis(200));
@@ -1470,6 +1486,22 @@ mod android_audio {
             clock.set_wasapi_live(false);
             unsafe {
                 let _ = (api.request_stop)(stream);
+                if let Some(wait_state) = api.wait_for_state_change {
+                    let deadline = Instant::now() + Duration::from_millis(300);
+                    let mut st = (api.get_state)(stream);
+                    while st != AAUDIO_STREAM_STATE_STOPPED
+                        && st != AAUDIO_STREAM_STATE_CLOSED
+                        && st != AAUDIO_STREAM_STATE_DISCONNECTED
+                        && Instant::now() < deadline
+                    {
+                        let mut next = st;
+                        let rc = wait_state(stream, st, &mut next, 100_000_000);
+                        if rc != 0 || next == st {
+                            break;
+                        }
+                        st = next;
+                    }
+                }
                 let _ = (api.close)(stream);
             }
             if !stop.load(Ordering::Acquire) {

@@ -646,3 +646,19 @@ fn reopen_cleans_polluted_back_catalog_updates_and_preserves_fresh_db() {
     assert_eq!(manga_updates[0].chapter_name, "Ch 41.5");
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn fresh_db_stays_fresh_after_auto_seeded_device_identity() {
+    let db = MangaDb::open_in_memory().unwrap();
+    assert!(db.is_fresh());
+    // Startup seeds local device identity before the user clicks "Get started".
+    db.set_local_device_name("Test Desktop");
+    let _ = db.sync_device_id();
+    assert!(db.is_fresh(), "auto-seeded sync identity keys must not mark a fresh DB as old");
+    let s = db.load_settings();
+    assert_eq!(s.look, Look::Modern);
+    assert!(!s.setup_done);
+    // Saving a real user setting marks the DB non-fresh.
+    db.set_setting("look", "classic").unwrap();
+    assert!(!db.is_fresh());
+}

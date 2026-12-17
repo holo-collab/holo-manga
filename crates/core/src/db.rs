@@ -1513,10 +1513,14 @@ impl MangaDb {
         Ok(())
     }
 
-    /// No manga, no repos and no settings saved: a first start.
+    /// No manga, no repos and no user settings saved: a first start.
+    /// Auto-seeded device identity keys (`sync_device_id`, `local_device_name`) are written on
+    /// startup before the user interacts with the welcome wizard and must not mark a fresh DB old.
     pub fn is_fresh(&self) -> bool {
         let count = |sql: &str| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(1);
-        count("SELECT COUNT(*) FROM manga") == 0 && count("SELECT COUNT(*) FROM repos") == 0 && count("SELECT COUNT(*) FROM settings") == 0
+        count("SELECT COUNT(*) FROM manga") == 0
+            && count("SELECT COUNT(*) FROM repos") == 0
+            && count("SELECT COUNT(*) FROM settings WHERE key NOT IN ('sync_device_id', 'local_device_name')") == 0
     }
 
 }

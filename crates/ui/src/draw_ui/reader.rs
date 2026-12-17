@@ -392,7 +392,7 @@ pub(super) fn draw_reader_screen(
             draw_reader_classic_hud(gl, r, batch, st, reader, bar, bar_rtl, scrubbing);
         } else if !reader.pages.is_empty() && !reader.hint && modern {
             crate::media_draw::draw_reader_corner_count(gl, r, batch, st);
-        } else if !reader.pages.is_empty() && !reader.hint && !st.reader_sheet_open {
+        } else if !reader.pages.is_empty() && !reader.hint && !st.reader_sheet_open && !st.reader_texts.1.is_empty() {
             let lbl = &st.reader_texts.1;
             let lw = r.measure(lbl, 12.5 * d, w, Weight::Bold);
             let (bw, bh) = (lw + 16.0 * d, 24.0 * d);

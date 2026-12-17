@@ -887,6 +887,7 @@ impl AppState {
         let mut read_ids: Vec<i64> = Vec::new();
         let mut newly_completed: Vec<(i64, i64)> = Vec::new();
         let reader_is_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
+        let dual_active = self.is_dual_page_active();
         if let Some(r) = self.reader.as_mut() {
             for idx in finished_list {
                 if let Some(ch) = r.chapters.get_mut(idx) {
@@ -907,9 +908,19 @@ impl AppState {
             if save_cur {
                 let total = r.pages.len() as i32;
                 let cur = r.current_page as i32;
-                let mark_read = total > 0 && cur >= total - 1;
+                let reached = if total <= 0 {
+                    cur
+                } else if r.end_card {
+                    total - 1
+                } else if dual_active {
+                    (cur + 1).min(total - 1)
+                } else {
+                    cur
+                };
+                let mark_read = total > 0 && reached >= total - 1;
+                let saved_page = if mark_read { (total - 1).max(0) } else { cur };
                 if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
-                    ch.last_page_read = cur;
+                    ch.last_page_read = saved_page;
                     if total > 0 {
                         ch.total_pages = total;
                     }
@@ -924,7 +935,7 @@ impl AppState {
                         ch.read = true;
                         read_ids.push(ch.id);
                     }
-                    let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+                    let _ = db.update_chapter_progress(ch.id, r.manga.id, saved_page, total, mark_read, now_ms, record_history);
                 }
             }
         }
@@ -998,6 +1009,7 @@ impl AppState {
             r.zoom = 1.0;
             r.pan_x = 0.0;
             r.pan_y = 0.0;
+            self.save_reader_progress(now_ms, db);
             return true;
         }
         r.current_page = next as usize;
