@@ -4459,7 +4459,9 @@ fn draw_grouped_search(
                 let (status, col) = if g.loading {
                     (st.tr("Searching...").to_string(), Rgba::hex(pal.sub))
                 } else if let Some(e) = &g.error {
-                    (manga_core::ui::search_failure_words(e), Rgba::hex(pal.error_text))
+                    let is_challenge = manga_core::ui::SiteFailure::parse(e).is_some();
+                    let col = if is_challenge { Rgba::hex(pal.accent) } else { Rgba::hex(pal.error_text) };
+                    (manga_core::ui::search_failure_words(e), col)
                 } else {
                     (st.tr("No results").to_string(), Rgba::hex(pal.sub))
                 };

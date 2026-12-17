@@ -71,9 +71,12 @@ pub(super) fn sort_groups_with_priority(groups: &mut [SearchGroup], priority: &[
 }
 
 /// What a source's failed line says: the fault once, in plain words (a tap shows the site's
-/// own text in full).
+/// own text in full, or opens the site browser check directly when Cloudflare/anti-bot gated).
 pub fn search_failure_words(error: &str) -> String {
     let e = error.trim();
+    if super::ui_browser_check::SiteFailure::parse(e).is_some() {
+        return "Needs browser check · Tap to verify".into();
+    }
     let low = e.to_lowercase();
     if super::ui_site_error::is_unreachable(&low) {
         return "Couldn't reach this site".into();
@@ -84,6 +87,72 @@ pub fn search_failure_words(error: &str) -> String {
     }
     let rest = e.strip_prefix("Failed: ").or_else(|| e.strip_prefix("Failed ")).unwrap_or(e);
     format!("Couldn't search: {rest}")
+}
+
+/// Compact alphanumeric-only form for space-insensitive matching (e.g. `"Dan da dan"` == `"Dandadan"`).
+fn compact_alnum(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Relevance score in `0.0..=1.0` of a search result `title` against `query`.
+/// Handles space/punctuation variations (`"Dan da dan"` vs `"Dandadan"` / `"Dan Da Dan Season 2"`).
+pub fn search_title_relevance(query: &str, title: &str) -> f32 {
+    let cq = compact_alnum(query);
+    let ct = compact_alnum(title);
+    if cq.is_empty() || ct.is_empty() {
+        return 0.0;
+    }
+    if cq == ct {
+        return 1.0;
+    }
+    let dice = super::ui_bulk_migrate::title_match(query, title);
+    if cq.chars().count() >= 3 && ct.contains(&cq) {
+        let sub = if ct.starts_with(&cq) { 0.92 } else { 0.85 };
+        return dice.max(sub);
+    }
+    dice
+}
+
+/// Re-ranks a source's search results by title relevance to `query` so exact/close matches always
+/// appear first even when a site sorts by popularity or OR-matches short words.
+/// When `filter_unrelated` is true (Migration Search) and the source returned at least one strong
+/// match (`>= 0.45`), clearly unrelated noise (`< 0.25`) is dropped; if no strong match exists
+/// (e.g. romaji/Japanese titles for an English query), all items are kept untouched.
+pub fn rank_search_items(query: &str, items: Vec<MangaItem>, filter_unrelated: bool) -> Vec<MangaItem> {
+    if items.len() <= 1 || query.trim().is_empty() {
+        return items;
+    }
+    let mut scored: Vec<(f32, usize, MangaItem)> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| (search_title_relevance(query, &m.title), i, m))
+        .collect();
+    let max_score = scored.iter().map(|(s, _, _)| *s).fold(0.0f32, f32::max);
+    if max_score < 0.45 {
+        // Keep the site's original order when no title closely resembles the query (e.g. romaji).
+        return scored.into_iter().map(|(_, _, m)| m).collect();
+    }
+    if filter_unrelated {
+        // When the source returned an exact/substring match (>= 0.85), tighten the floor to 0.65
+        // so incidental bigram collisions like "Wandance" (0.57) / "Dan Doh!!" (0.50) for "Dan Da Dan"
+        // don't clutter migration choices; otherwise use 0.30 for looser matches.
+        let min_keep = if max_score >= 0.85 { 0.65 } else { 0.30 };
+        scored.retain(|(s, _, _)| *s >= min_keep);
+    }
+    // Sort strong matches first by score, keeping original order for ties/non-matches.
+    scored.sort_by(|a, b| {
+        let tier = |s: f32| if s >= 0.45 { 0u8 } else if s >= 0.25 { 1 } else { 2 };
+        tier(a.0)
+            .cmp(&tier(b.0))
+            .then_with(|| {
+                if tier(a.0) == 2 {
+                    a.1.cmp(&b.1)
+                } else {
+                    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+                }
+            })
+    });
+    scored.into_iter().map(|(_, _, m)| m).collect()
 }
 
 impl AppState {
@@ -265,10 +334,11 @@ impl AppState {
             }
             let groups = if migrate { &mut self.migrate_results } else { &mut self.global_results };
             let mut hit = false;
+            let ranked = rank_search_items(query, items.clone(), migrate);
             for g in groups.iter_mut().filter(|g| g.source_id == source_id && g.loading) {
                 g.loading = false;
-                g.items = items.clone();
-                g.error = if items.is_empty() { error.clone() } else { None };
+                g.items = ranked.clone();
+                g.error = if ranked.is_empty() { error.clone() } else { None };
                 hit = true;
             }
             if hit {
@@ -460,22 +530,29 @@ impl AppState {
                 }
             }
             SearchRow::Line(i) => {
-                if let Some(e) = groups.get(i).and_then(|g| g.error.clone()) {
-                    self.toast(e);
+                if let Some(g) = groups.get(i) {
+                    if let Some(e) = g.error.clone() {
+                        if let Some(super::ui_browser_check::SiteFailure::BrowserChallenge { url }) = super::ui_browser_check::SiteFailure::parse(&e) {
+                            let q = if migrate { self.migrate_query.clone() } else { self.global_query.clone() };
+                            self.open_search_browser_check(&url, g.source_id, q, migrate);
+                        } else {
+                            self.toast(search_failure_words(&e));
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// "4 of 26 sources found something · 3 still searching".
+    /// Compact summary beside the filter chips: e.g. `"2/3 found"` or `"2/3 · 1 left"`.
     pub fn search_summary(&self, migrate: bool) -> String {
         let groups = self.shown_search_groups(migrate);
         let found = groups.iter().filter(|g| !g.items.is_empty()).count();
         let waiting = groups.iter().filter(|g| g.loading).count();
         if waiting > 0 {
-            format!("{found} of {} sources found something · {waiting} searching", groups.len())
+            format!("{found}/{} · {waiting} searching", groups.len())
         } else {
-            format!("{found} of {} sources found something", groups.len())
+            format!("{found}/{} found", groups.len())
         }
     }
 }

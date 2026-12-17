@@ -38,10 +38,45 @@ pub struct BrowserCheck {
 impl AppState {
     pub fn browser_check_layout(&self) -> Option<EmptyLayout> {
         let check = self.browser_check.as_ref()?;
-        if check.screen != self.screen { return None; }
+        if check.screen != self.screen || matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch) {
+            return None;
+        }
         let d = self.density;
         // Always a way out: the reader and the player hide their own bars under the card.
         Some(EmptyLayout::build(self.content_left(), self.content_width(), self.header_bottom() + 64.0 * d, d, 2, glass_parts::BTN_MAIN_DP, glass_parts::BTN_MAIN_DP))
+    }
+
+    /// For an API endpoint challenge (e.g. `https://site/api?m=search...`), open the site root so
+    /// the web view shows a real page with the browser check rather than raw JSON once passed.
+    pub(crate) fn challenge_view_url(url: &str) -> String {
+        if let Some((scheme, rest)) = url.split_once("://") {
+            if let Some((auth, path)) = rest.split_once('/') {
+                let low = path.to_ascii_lowercase();
+                if low == "api" || low.starts_with("api/") || low.starts_with("api?") || low.starts_with("wp-admin/") || low.starts_with("wp-json/") {
+                    return format!("{scheme}://{auth}/");
+                }
+            }
+        }
+        url.to_string()
+    }
+
+    /// Opens the site's visible web view directly from a Global Search or Migration Search row
+    /// that hit a browser challenge, and retries that source automatically once the view closes.
+    pub(crate) fn open_search_browser_check(&mut self, challenge_url: &str, source_id: i64, query: String, migrate: bool) {
+        let view_url = Self::challenge_view_url(challenge_url);
+        let retry = if migrate {
+            AppCmd::FetchMigrateMatch { source_id, query }
+        } else {
+            AppCmd::FetchGlobalSearch { source_id, query }
+        };
+        self.browser_check = Some(BrowserCheck {
+            url: view_url.clone(),
+            screen: self.screen.clone(),
+            requests: vec![retry],
+            opened: true,
+        });
+        self.cmds.push(AppCmd::OpenWebView { url: view_url, title: self.tr("Site browser check").into() });
+        self.needs_redraw = true;
     }
 
     pub(super) fn capture_browser_check(&mut self, raw: &str, retry: AppCmd) -> bool {
@@ -106,6 +141,29 @@ impl AppState {
                 }
             },
             Screen::Player => if let Some(p) = self.player.as_mut() { p.error = None; p.loading = true; },
+            Screen::GlobalSearch | Screen::MigrateSearch => {
+                let migrate = self.screen == Screen::MigrateSearch;
+                let priority = self.migrate_target_ids().to_vec();
+                let groups = if migrate { &mut self.migrate_results } else { &mut self.global_results };
+                let mut changed = false;
+                for req in &check.requests {
+                    let sid = match req {
+                        AppCmd::FetchGlobalSearch { source_id, .. } | AppCmd::FetchMigrateMatch { source_id, .. } => Some(*source_id),
+                        _ => None,
+                    };
+                    if let Some(sid) = sid {
+                        for g in groups.iter_mut().filter(|g| g.source_id == sid) {
+                            g.loading = true;
+                            g.error = None;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let prio = if migrate { priority.as_slice() } else { &[] };
+                    super::ui_search_page::sort_groups_with_priority(groups, prio);
+                }
+            }
             _ => {}
         }
         log::info!("site: web view done; retrying each failed command once");

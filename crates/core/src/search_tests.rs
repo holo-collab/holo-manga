@@ -389,4 +389,98 @@ fn a_failed_source_line_says_the_fault_once_in_plain_words() {
     for e in ["Failed to connect", "Failed: Failed to connect x", "boom"] {
         assert_eq!(search_failure_words(e).to_lowercase().matches("fail").count(), 0, "{e}");
     }
+    assert_eq!(
+        search_failure_words("HOLO_BROWSER_CHALLENGE \"https://animepahe.pw/api?m=search&q=Dan%20Da%20Dan\""),
+        "Needs browser check · Tap to verify"
+    );
+}
+
+#[test]
+fn migration_search_ranks_and_filters_unrelated_popularity_noise_while_keeping_romaji() {
+    use super::ui_search_page::rank_search_items;
+    let mk = |title: &str| MangaItem { source_id: 1, title: title.into(), url: format!("/{title}"), ..Default::default() };
+
+    // AniHQ returning popular anime matching "da" before "Dandadan"
+    let anihq = vec![
+        mk("Dungeon ni Deai wo Motomeru no wa Machigatteiru Darou ka V: Houjou no Megami-hen"),
+        mk("Overflow"),
+        mk("Dungeon ni Deai wo Motomeru no wa Machigatteiru Darou ka IV: Shin Shou Yakusai-hen"),
+        mk("Dandadan"),
+        mk("Meitantei Conan"),
+    ];
+    let mig = rank_search_items("Dan da dan", anihq.clone(), true);
+    assert_eq!(mig.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["Dandadan"]);
+
+    let global = rank_search_items("Dan da dan", anihq, false);
+    assert_eq!(global[0].title, "Dandadan", "Global search promotes exact match to first slot");
+    assert_eq!(global.len(), 5, "Global search keeps full list");
+
+    // Anikoto returning "Dandadan" + "Dan Da Dan Season 2" + incidental "dan" collisions + unrelated "Ellcia" & "Zillion"
+    let anikoto = vec![
+        mk("Dandadan"),
+        mk("Dan Da Dan Season 2"),
+        mk("Wandance"),
+        mk("Dan Doh!!"),
+        mk("Dandelion"),
+        mk("Space Dandy"),
+        mk("Hana Yori Dango"),
+        mk("Ellcia"),
+        mk("Zillion"),
+    ];
+    let mig_ak = rank_search_items("Dan Da Dan", anikoto, true);
+    assert_eq!(mig_ak.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["Dandadan", "Dan Da Dan Season 2"]);
+
+    // Romaji-only source for an English query: never hide all results
+    let romaji = vec![mk("Shingeki no Kyojin"), mk("Shingeki no Kyojin Season 2")];
+    let mig_romaji = rank_search_items("Attack on Titan", romaji, true);
+    assert_eq!(mig_romaji.len(), 2, "romaji results stay visible when no English title closely matches");
+}
+
+#[test]
+fn tapping_browser_challenge_row_in_migrate_search_opens_webview_root_and_retries_on_done() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.converted_extensions = true;
+    st.width = 412.0;
+    st.height = 892.0;
+    st.density = 1.0;
+    st.screen = Screen::MigrateSearch;
+    st.migrate_query = "Dan Da Dan".into();
+    st.migrate_results = vec![SearchGroup {
+        source_id: 99,
+        name: "AnimePahe (EN)".into(),
+        loading: false,
+        items: Vec::new(),
+        error: Some("HOLO_BROWSER_CHALLENGE \"https://animepahe.pw/api?m=search&q=Dan%20Da%20Dan\"".into()),
+    }];
+
+    // Locate the failed SearchRow::Line(0) and tap it
+    let line_y = st
+        .search_page_layout(true)
+        .into_iter()
+        .find_map(|(ry, rh, row)| matches!(row, SearchRow::Line(0)).then_some(st.header_bottom() + ry + rh * 0.5))
+        .expect("challenge line present");
+    st.cmds.clear();
+    st.on_touch(0, 200.0, line_y, 10, &db);
+    st.on_touch(2, 200.0, line_y, 40, &db);
+
+    // Never toasts raw HOLO_BROWSER_CHALLENGE; opens site root WebView instead!
+    assert!(st.active_toast().is_none(), "must not toast raw HOLO_BROWSER_CHALLENGE");
+    assert!(st.browser_check_layout().is_none(), "search results stay visible behind WebView");
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { url, .. } if url == "https://animepahe.pw/")),
+        "expected OpenWebView to site root, got {:?}",
+        st.cmds
+    );
+
+    // Completing WebView check marks AnimePahe loading again and retries only that source
+    st.cmds.clear();
+    assert!(st.on_browser_check_done("https://animepahe.pw/"));
+    assert!(st.migrate_results[0].loading);
+    assert!(st.migrate_results[0].error.is_none());
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMigrateMatch { source_id: 99, query } if query == "Dan Da Dan")),
+        "expected FetchMigrateMatch retry, got {:?}",
+        st.cmds
+    );
 }
