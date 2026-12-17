@@ -12,6 +12,7 @@ pub mod db;
 pub mod db_sync;
 pub mod db_worker;
 pub mod disk_cache;
+pub mod lib_search;
 pub mod local;
 pub mod motion;
 pub mod i18n;

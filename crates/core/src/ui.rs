@@ -1624,6 +1624,8 @@ pub struct AppState {
     /// The last visible Library list and the fingerprint of what it was made from.
     list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
     private_list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
+    list_search_index: std::cell::RefCell<Option<(u64, crate::lib_search::LibrarySearchIndex)>>,
+    private_search_index: std::cell::RefCell<Option<(u64, crate::lib_search::LibrarySearchIndex)>>,
     list_rebuilds: std::cell::Cell<usize>,
     /// Bumped whenever a Library list is reloaded, so the cached view is dropped.
     list_generation: u64,
@@ -2199,6 +2201,8 @@ impl AppState {
             lan_pending_sources: Vec::new(),
             list_cache: Default::default(),
             private_list_cache: Default::default(),
+            list_search_index: Default::default(),
+            private_search_index: Default::default(),
             list_rebuilds: Default::default(),
             list_generation: 0,
             updates_generation: 0,
@@ -2669,6 +2673,8 @@ impl AppState {
         fp.num(self.list_generation);
         fp.num(items.len() as u64);
         fp.num(items.as_ptr() as u64);
+        fp.num(self.sources.len() as u64);
+        fp.num(self.sources.as_ptr() as u64);
         let fp = fp.0;
         let slot = if open_side { &self.list_cache } else { &self.private_list_cache };
         if let Some((key, list)) = &*slot.borrow() {
@@ -2680,7 +2686,7 @@ impl AppState {
             Vec::new()
         } else {
             self.list_rebuilds.set(self.list_rebuilds.get() + 1);
-            self.filter_and_sort_manga(items, category, query)
+            self.filter_and_sort_manga(items, category, query, open_side)
         });
         *slot.borrow_mut() = Some((fp, list.clone()));
         list
@@ -2691,47 +2697,77 @@ impl AppState {
         items: &[MangaItem],
         category: Option<i64>,
         query: &str,
+        open_side: bool,
     ) -> Vec<MangaItem> {
-        let q = query.trim().to_ascii_lowercase();
-        let mut out: Vec<MangaItem> = items
-            .iter()
-            .filter(|m| match category {
-                None => true,
-                Some(cid) => m.category_id == cid,
-            })
-            .filter(|m| {
-                q.is_empty()
-                    || m.title.to_ascii_lowercase().contains(&q)
-                    || m.author.to_ascii_lowercase().contains(&q)
-                    || m.genre.to_ascii_lowercase().contains(&q)
-                    || m.artist.to_ascii_lowercase().contains(&q)
-                    || m.description.to_ascii_lowercase().contains(&q)
-            })
-            .filter(|m| !self.library_filter.unread_only || m.unread_count > 0)
-            .filter(|m| !self.library_filter.started_only || m.has_started)
-            .filter(|m| !self.library_filter.completed_only || m.status == 2 || m.status == 4)
-            .filter(|m| !self.settings.downloaded_only || self.downloaded_manga_ids.contains(&m.id))
-            .cloned()
-            .collect();
+        let parsed = crate::lib_search::parse_query(query);
+        let scored: Vec<(u32, &MangaItem)> = if parsed.is_empty() {
+            items
+                .iter()
+                .filter(|m| match category {
+                    None => true,
+                    Some(cid) => m.category_id == cid,
+                })
+                .filter(|m| !self.library_filter.unread_only || m.unread_count > 0)
+                .filter(|m| !self.library_filter.started_only || m.has_started)
+                .filter(|m| !self.library_filter.completed_only || m.status == 2 || m.status == 4)
+                .filter(|m| !self.settings.downloaded_only || self.downloaded_manga_ids.contains(&m.id))
+                .map(|m| (0u32, m))
+                .collect()
+        } else {
+            let mut idx_fp = Fingerprint::default();
+            idx_fp.num(self.list_generation);
+            idx_fp.num(items.len() as u64);
+            idx_fp.num(items.as_ptr() as u64);
+            idx_fp.num(self.sources.len() as u64);
+            idx_fp.num(self.sources.as_ptr() as u64);
+            let idx_key = idx_fp.0;
+            let idx_slot = if open_side { &self.list_search_index } else { &self.private_search_index };
+            {
+                let mut cache = idx_slot.borrow_mut();
+                if !cache.as_ref().is_some_and(|(k, _)| *k == idx_key) {
+                    let built = crate::lib_search::LibrarySearchIndex::build(items, |sid| self.source_display_name(sid));
+                    *cache = Some((idx_key, built));
+                }
+            }
+            let cache = idx_slot.borrow();
+            let index = &cache.as_ref().unwrap().1;
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| match category {
+                    None => true,
+                    Some(cid) => m.category_id == cid,
+                })
+                .filter(|(_, m)| !self.library_filter.unread_only || m.unread_count > 0)
+                .filter(|(_, m)| !self.library_filter.started_only || m.has_started)
+                .filter(|(_, m)| !self.library_filter.completed_only || m.status == 2 || m.status == 4)
+                .filter(|(_, m)| !self.settings.downloaded_only || self.downloaded_manga_ids.contains(&m.id))
+                .filter_map(|(i, m)| index.score(i, &parsed).map(|score| (score, m)))
+                .collect()
+        };
 
+        let mut pairs: Vec<(u32, MangaItem)> = scored.into_iter().map(|(s, m)| (s, m.clone())).collect();
         let asc = self.settings.library_sort_asc;
-        out.sort_by(|a, b| {
-            let ord = match self.settings.library_sort {
-                LibrarySort::Alphabetical => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-                LibrarySort::LastRead => a.last_read_ms.cmp(&b.last_read_ms),
-                LibrarySort::UnreadCount => a.unread_count.cmp(&b.unread_count),
-                LibrarySort::TotalChapters => a.total_chapters.cmp(&b.total_chapters),
-                LibrarySort::LatestChapter => a.latest_upload_ms.cmp(&b.latest_upload_ms),
-                LibrarySort::DateAdded => a.date_added.cmp(&b.date_added),
+        pairs.sort_by(|(sa, a), (sb, b)| {
+            let rel = if parsed.is_empty() {
+                std::cmp::Ordering::Equal
+            } else {
+                sb.cmp(sa)
             };
-            let directed = if asc { ord } else { ord.reverse() };
-            directed.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            rel.then_with(|| {
+                let ord = match self.settings.library_sort {
+                    LibrarySort::Alphabetical => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                    LibrarySort::LastRead => a.last_read_ms.cmp(&b.last_read_ms),
+                    LibrarySort::UnreadCount => a.unread_count.cmp(&b.unread_count),
+                    LibrarySort::TotalChapters => a.total_chapters.cmp(&b.total_chapters),
+                    LibrarySort::LatestChapter => a.latest_upload_ms.cmp(&b.latest_upload_ms),
+                    LibrarySort::DateAdded => a.date_added.cmp(&b.date_added),
+                };
+                let directed = if asc { ord } else { ord.reverse() };
+                directed.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            })
         });
-        // Keep the chosen order within each group, even for descending sorts.
-        if !q.is_empty() {
-            out.sort_by_cached_key(|m| !m.title.to_ascii_lowercase().contains(&q));
-        }
-        out
+        pairs.into_iter().map(|(_, m)| m).collect()
     }
 
     pub fn should_secure_screen(&self) -> bool {
@@ -3090,6 +3126,7 @@ impl AppState {
         self.private_library.clear();
         // The worked-out list of private titles goes with them.
         *self.private_list_cache.borrow_mut() = None;
+        *self.private_search_index.borrow_mut() = None;
         if self.private_chip {
             // The Private chip was chosen: the Library goes back to its first chip, and what was
             // typed in its search (it may be a private title's name) goes too.
