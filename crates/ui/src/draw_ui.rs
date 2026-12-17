@@ -5618,15 +5618,18 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             } else {
                 crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, row_h - d));
             }
-            let sc = if ms.is_installed { pal.green } else { pal.orange };
-            batch.rect(Rect::new(cx + 14.0 * d + sh, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), pill(pal, 8.0 * d));
-            r.text(gl, batch, &ms.name, cx + 32.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), cw - 110.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            let sub = if ms.is_installed { st.tr("Installed") } else { st.tr("Not installed") };
-            r.text(gl, batch, sub, cx + 32.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), cw - 110.0 * d - 2.0 * sh, Rgba::hex(if ms.is_installed { pal.sub } else { pal.warn_text }), pal.weight(Role::RowDesc));
-
             let cnt = ms.manga_count.to_string();
             let cnt_w = (r.measure(&cnt, pal.px(Role::Chip, d), 64.0 * d, pal.weight(Role::Chip)) + 18.0 * d).max(34.0 * d);
             let cnt_x = cx + cw - cnt_w - 72.0 * d - sh;
+            let text_x = cx + 32.0 * d + sh;
+            let text_w = (cnt_x - 10.0 * d - text_x).max(20.0 * d);
+
+            let sc = if ms.is_installed { pal.green } else { pal.orange };
+            batch.rect(Rect::new(cx + 14.0 * d + sh, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), pill(pal, 8.0 * d));
+            r.text(gl, batch, &ms.name, text_x, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            let sub = if ms.is_installed { st.tr("Installed") } else { st.tr("Not installed") };
+            r.text(gl, batch, sub, text_x, y + 49.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if ms.is_installed { pal.sub } else { pal.warn_text }), pal.weight(Role::RowDesc));
+
             batch.rect(Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, 26.0 * d));
             let tw = r.measure(&cnt, pal.px(Role::Chip, d), cnt_w, pal.weight(Role::Chip));
             r.text(gl, batch, &cnt, cnt_x + (cnt_w - tw) * 0.5, y + 36.0 * d, pal.px(Role::Chip, d), cnt_w, Rgba::hex(pal.accent), pal.weight(Role::Chip));

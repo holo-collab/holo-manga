@@ -2562,6 +2562,13 @@ impl AppState {
         source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
     }
 
+    pub(crate) fn repo_source_entry(&self, source_id: i64) -> Option<(String, String)> {
+        self.repo_extensions.iter().find(|e| e.source_ids.contains(&source_id)).and_then(|e| {
+            let clean = e.name.trim().trim_start_matches("Tachiyomi: ").trim_start_matches("Aniyomi: ").trim();
+            (!clean.is_empty()).then(|| (clean.to_string(), e.lang.clone()))
+        })
+    }
+
     /// An error from a title's site, in words: when the site isn't installed that is the
     /// whole story, whatever the helper said.
     pub fn site_error(&self, source_id: i64, err: String) -> String {
@@ -2572,7 +2579,12 @@ impl AppState {
         if crate::addons::is_torrentio_source(source_id) {
             return "Needs Torrentio. Get it in Add-ons.".into();
         }
-        match self.backup_source_names.get(&source_id) {
+        let known = self
+            .backup_source_names
+            .get(&source_id)
+            .cloned()
+            .or_else(|| self.repo_source_entry(source_id).map(|(n, _)| n));
+        match known {
             Some(name) => format!("{name} isn't installed. Install it in Browse > Extensions to read this"),
             None => "This title's site isn't installed. Install it in Browse > Extensions to read this".into(),
         }
@@ -2590,6 +2602,9 @@ impl AppState {
         }
         if let Some(name) = crate::addons::torrentio_source_name(source_id) {
             return name;
+        }
+        if let Some((name, lang)) = self.repo_source_entry(source_id) {
+            return if lang.is_empty() { name } else { format!("{name} ({})", lang.to_ascii_uppercase()) };
         }
         format!("Source {source_id}")
     }

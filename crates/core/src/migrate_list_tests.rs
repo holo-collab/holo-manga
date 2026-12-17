@@ -61,3 +61,27 @@ fn the_move_bar_sits_at_the_bottom_with_no_tab_bar() {
     assert_eq!(st.migrate_sources_selected.len(), 1);
     assert_eq!(st.migrate_sources_bar_top(), st.height - st.bot_ins - 64.0 * st.density);
 }
+
+#[test]
+fn uninstalled_source_resolves_name_from_repo_extensions() {
+    let (db, mut st) = library();
+    let sid = 3_688_044_905_832_724_625i64;
+    st.repo_extensions.push(RepoExtension {
+        name: "Aniyomi: Torrentio (Torrent / Debrid)".into(),
+        pkg: "eu.kanade.tachiyomi.animeextension.all.torrentio".into(),
+        lang: "all".into(),
+        source_ids: vec![sid],
+        kind: 1,
+        ..Default::default()
+    });
+    assert_eq!(st.source_display_name(sid), "Torrentio (Torrent / Debrid) (ALL)");
+    assert!(st.site_error(sid, "missing".into()).starts_with("Torrentio (Torrent / Debrid) isn't installed"));
+
+    let m = db
+        .upsert_manga(&MangaItem { source_id: sid, url: "/m/1".into(), title: "Movie".into(), kind: 1, in_library: true, ..Default::default() })
+        .unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_error = Some("missing".into());
+    let (_, tip) = st.title_error_words().unwrap();
+    assert!(!tip.contains("The site"), "resolved repo extension name instead of generic fallback: {tip}");
+}
