@@ -1445,12 +1445,353 @@ mod android_audio {
         Some(stream)
     }
 
+    unsafe extern "C" {
+        fn __system_property_get(name: *const std::ffi::c_char, value: *mut std::ffi::c_char) -> i32;
+    }
+
+    fn android_api_level() -> i32 {
+        let mut buf = [0u8; 92];
+        let n = unsafe {
+            __system_property_get(
+                b"ro.build.version.sdk\0".as_ptr().cast(),
+                buf.as_mut_ptr().cast(),
+            )
+        };
+        if n <= 0 {
+            return 0;
+        }
+        std::str::from_utf8(&buf[..(n as usize).min(buf.len())])
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(0)
+    }
+
+    // ---- OpenSL ES backend for Android API <= 26 (avoids AOSP Android 8.0 API 26 AAudio
+    // `AudioStreamTrack` Binder `RefBase::decStrong` SIGSEGV on stream close, matching Google Oboe). ----
+
+    type SLresult = u32;
+    type SLboolean = u32;
+    type SLInterfaceID = *const c_void;
+    type SLObjectItf = *const *const SLObjectItfVtbl;
+    type SLEngineItf = *const *const SLEngineItfVtbl;
+    type SLPlayItf = *const *const SLPlayItfVtbl;
+    type SLAndroidSimpleBufferQueueItf = *const *const SLBqItfVtbl;
+
+    const SL_RESULT_SUCCESS: SLresult = 0;
+    const SL_BOOLEAN_FALSE: SLboolean = 0;
+    const SL_BOOLEAN_TRUE: SLboolean = 1;
+    const SL_DATALOCATOR_OUTPUTMIX: u32 = 0x0000_0004;
+    const SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE: u32 = 0x8000_07BD;
+    const SL_DATAFORMAT_PCM: u32 = 0x0000_0002;
+    const SL_PCMSAMPLEFORMAT_FIXED_16: u32 = 0x0010;
+    const SL_SAMPLINGRATE_48: u32 = 48_000_000;
+    const SL_SPEAKER_FRONT_LEFT: u32 = 0x0000_0001;
+    const SL_SPEAKER_FRONT_RIGHT: u32 = 0x0000_0002;
+    const SL_BYTEORDER_LITTLEENDIAN: u32 = 0x0000_0002;
+    const SL_PLAYSTATE_STOPPED: u32 = 1;
+    const SL_PLAYSTATE_PLAYING: u32 = 3;
+
+    #[repr(C)]
+    struct SLDataLocatorAndroidBq {
+        locator_type: u32,
+        num_buffers: u32,
+    }
+
+    #[repr(C)]
+    struct SLDataLocatorOutputMix {
+        locator_type: u32,
+        output_mix: SLObjectItf,
+    }
+
+    #[repr(C)]
+    struct SLDataFormatPcm {
+        format_type: u32,
+        num_channels: u32,
+        samples_per_sec: u32,
+        bits_per_sample: u32,
+        container_size: u32,
+        channel_mask: u32,
+        endianness: u32,
+    }
+
+    #[repr(C)]
+    struct SLDataSource {
+        p_locator: *mut c_void,
+        p_format: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct SLDataSink {
+        p_locator: *mut c_void,
+        p_format: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct SLObjectItfVtbl {
+        realize: unsafe extern "C" fn(SLObjectItf, SLboolean) -> SLresult,
+        _resume: *const c_void,
+        _get_state: *const c_void,
+        get_interface: unsafe extern "C" fn(SLObjectItf, SLInterfaceID, *mut c_void) -> SLresult,
+        _register_cb: *const c_void,
+        _abort_async: *const c_void,
+        destroy: unsafe extern "C" fn(SLObjectItf),
+    }
+
+    #[repr(C)]
+    struct SLEngineItfVtbl {
+        _create_led: *const c_void,
+        _create_vibra: *const c_void,
+        create_audio_player: unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            *mut SLDataSource,
+            *mut SLDataSink,
+            u32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+        _create_recorder: *const c_void,
+        _create_midi: *const c_void,
+        _create_listener: *const c_void,
+        _create_3d_group: *const c_void,
+        create_output_mix: unsafe extern "C" fn(
+            SLEngineItf,
+            *mut SLObjectItf,
+            u32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+    }
+
+    #[repr(C)]
+    struct SLPlayItfVtbl {
+        set_play_state: unsafe extern "C" fn(SLPlayItf, u32) -> SLresult,
+    }
+
+    type SLBqCallback = unsafe extern "C" fn(SLAndroidSimpleBufferQueueItf, *mut c_void);
+
+    #[repr(C)]
+    struct SLBqItfVtbl {
+        enqueue: unsafe extern "C" fn(SLAndroidSimpleBufferQueueItf, *const c_void, u32) -> SLresult,
+        clear: unsafe extern "C" fn(SLAndroidSimpleBufferQueueItf) -> SLresult,
+        _get_state: *const c_void,
+        register_callback: unsafe extern "C" fn(SLAndroidSimpleBufferQueueItf, SLBqCallback, *mut c_void) -> SLresult,
+    }
+
+    struct OpenSlApi {
+        _lib: libloading::Library,
+        create_engine: unsafe extern "C" fn(
+            *mut SLObjectItf,
+            u32,
+            *const c_void,
+            u32,
+            *const SLInterfaceID,
+            *const SLboolean,
+        ) -> SLresult,
+        iid_engine: SLInterfaceID,
+        iid_play: SLInterfaceID,
+        iid_bq: SLInterfaceID,
+    }
+
+    // SAFETY: OpenSL ES function pointers and immutable IID pointers are thread-safe.
+    unsafe impl Send for OpenSlApi {}
+    unsafe impl Sync for OpenSlApi {}
+
+    static OPENSL_API: OnceLock<Option<OpenSlApi>> = OnceLock::new();
+
+    impl OpenSlApi {
+        fn get() -> Option<&'static Self> {
+            OPENSL_API.get_or_init(Self::load).as_ref()
+        }
+
+        fn load() -> Option<Self> {
+            unsafe {
+                let lib = libloading::Library::new("libOpenSLES.so").ok()?;
+                let create_engine = *lib.get(b"slCreateEngine\0").ok()?;
+                let iid_engine = **lib.get::<*const SLInterfaceID>(b"SL_IID_ENGINE\0").ok()?;
+                let iid_play = **lib.get::<*const SLInterfaceID>(b"SL_IID_PLAY\0").ok()?;
+                let iid_bq = **lib.get::<*const SLInterfaceID>(b"SL_IID_ANDROIDSIMPLEBUFFERQUEUE\0").ok()?;
+                Some(Self { _lib: lib, create_engine, iid_engine, iid_play, iid_bq })
+            }
+        }
+    }
+
+    const SL_FRAMES: usize = 960; // 20 ms at 48 kHz
+    const SL_SAMPLES: usize = SL_FRAMES * CHANNELS;
+
+    struct SlCtx {
+        clock: AudioClock,
+        stop: Arc<AtomicBool>,
+        f32_buf: Vec<f32>,
+        pcm_bufs: [Vec<i16>; 2],
+        next_buf: usize,
+    }
+
+    impl SlCtx {
+        unsafe fn enqueue_next(&mut self, bq: SLAndroidSimpleBufferQueueItf) {
+            if self.stop.load(Ordering::Acquire) {
+                return;
+            }
+            self.clock.fill_pcm(&mut self.f32_buf, SL_FRAMES as u32);
+            let idx = self.next_buf;
+            self.next_buf ^= 1;
+            let dst = &mut self.pcm_bufs[idx];
+            for (d, &s) in dst.iter_mut().zip(self.f32_buf.iter()) {
+                *d = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+            }
+            let bytes = (dst.len() * std::mem::size_of::<i16>()) as u32;
+            unsafe {
+                let _ = ((**bq).enqueue)(bq, dst.as_ptr().cast(), bytes);
+            }
+        }
+    }
+
+    unsafe extern "C" fn sl_bq_cb(bq: SLAndroidSimpleBufferQueueItf, user_data: *mut c_void) {
+        if user_data.is_null() {
+            return;
+        }
+        let ctx = unsafe { &mut *(user_data as *mut SlCtx) };
+        unsafe { ctx.enqueue_next(bq) };
+    }
+
+    fn run_opensles(clock: AudioClock, stop: Arc<AtomicBool>) {
+        let Some(sl) = OpenSlApi::get() else {
+            log::warn!("libOpenSLES.so unavailable; using silent wall clock");
+            return;
+        };
+        let mut engine_obj: SLObjectItf = std::ptr::null();
+        let mut engine_itf: SLEngineItf = std::ptr::null();
+        let mut mix_obj: SLObjectItf = std::ptr::null();
+        let mut player_obj: SLObjectItf = std::ptr::null();
+        let mut play_itf: SLPlayItf = std::ptr::null();
+        let mut bq_itf: SLAndroidSimpleBufferQueueItf = std::ptr::null();
+
+        let ctx_ptr = Box::into_raw(Box::new(SlCtx {
+            clock: clock.clone(),
+            stop: stop.clone(),
+            f32_buf: vec![0.0; SL_SAMPLES],
+            pcm_bufs: [vec![0i16; SL_SAMPLES], vec![0i16; SL_SAMPLES]],
+            next_buf: 0,
+        }));
+
+        let ok = unsafe {
+            let mut ok = (sl.create_engine)(&mut engine_obj, 0, std::ptr::null(), 0, std::ptr::null(), std::ptr::null())
+                == SL_RESULT_SUCCESS
+                && !engine_obj.is_null();
+            if ok {
+                ok = ((**engine_obj).realize)(engine_obj, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS
+                    && ((**engine_obj).get_interface)(engine_obj, sl.iid_engine, (&mut engine_itf as *mut SLEngineItf).cast())
+                        == SL_RESULT_SUCCESS
+                    && !engine_itf.is_null();
+            }
+            if ok {
+                ok = ((**engine_itf).create_output_mix)(engine_itf, &mut mix_obj, 0, std::ptr::null(), std::ptr::null())
+                    == SL_RESULT_SUCCESS
+                    && !mix_obj.is_null()
+                    && ((**mix_obj).realize)(mix_obj, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS;
+            }
+            if ok {
+                let mut loc_bq = SLDataLocatorAndroidBq {
+                    locator_type: SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE,
+                    num_buffers: 2,
+                };
+                let mut fmt_pcm = SLDataFormatPcm {
+                    format_type: SL_DATAFORMAT_PCM,
+                    num_channels: CHANNELS as u32,
+                    samples_per_sec: SL_SAMPLINGRATE_48,
+                    bits_per_sample: SL_PCMSAMPLEFORMAT_FIXED_16,
+                    container_size: SL_PCMSAMPLEFORMAT_FIXED_16,
+                    channel_mask: SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT,
+                    endianness: SL_BYTEORDER_LITTLEENDIAN,
+                };
+                let mut src = SLDataSource {
+                    p_locator: (&mut loc_bq as *mut SLDataLocatorAndroidBq).cast(),
+                    p_format: (&mut fmt_pcm as *mut SLDataFormatPcm).cast(),
+                };
+                let mut loc_mix = SLDataLocatorOutputMix {
+                    locator_type: SL_DATALOCATOR_OUTPUTMIX,
+                    output_mix: mix_obj,
+                };
+                let mut snk = SLDataSink {
+                    p_locator: (&mut loc_mix as *mut SLDataLocatorOutputMix).cast(),
+                    p_format: std::ptr::null_mut(),
+                };
+                let ids = [sl.iid_bq];
+                let req = [SL_BOOLEAN_TRUE];
+                ok = ((**engine_itf).create_audio_player)(
+                    engine_itf,
+                    &mut player_obj,
+                    &mut src,
+                    &mut snk,
+                    1,
+                    ids.as_ptr(),
+                    req.as_ptr(),
+                ) == SL_RESULT_SUCCESS
+                    && !player_obj.is_null()
+                    && ((**player_obj).realize)(player_obj, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS
+                    && ((**player_obj).get_interface)(player_obj, sl.iid_play, (&mut play_itf as *mut SLPlayItf).cast())
+                        == SL_RESULT_SUCCESS
+                    && ((**player_obj).get_interface)(player_obj, sl.iid_bq, (&mut bq_itf as *mut SLAndroidSimpleBufferQueueItf).cast())
+                        == SL_RESULT_SUCCESS
+                    && !play_itf.is_null()
+                    && !bq_itf.is_null();
+            }
+            if ok {
+                ok = ((**bq_itf).register_callback)(bq_itf, sl_bq_cb, ctx_ptr.cast()) == SL_RESULT_SUCCESS;
+            }
+            if ok {
+                // Prime both ping-pong buffers BEFORE starting playback so only the callback
+                // thread ever mutates `SlCtx` once playing.
+                (*ctx_ptr).enqueue_next(bq_itf);
+                (*ctx_ptr).enqueue_next(bq_itf);
+                ok = ((**play_itf).set_play_state)(play_itf, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS;
+            }
+            ok
+        };
+
+        if ok {
+            log::info!("holo-player Android audio: OpenSL ES active (API {})", android_api_level());
+            clock.set_wasapi_live(true);
+            while !stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            clock.set_wasapi_live(false);
+            unsafe {
+                let _ = ((**play_itf).set_play_state)(play_itf, SL_PLAYSTATE_STOPPED);
+                let _ = ((**bq_itf).clear)(bq_itf);
+            }
+        } else {
+            log::warn!("OpenSL ES audio player init failed; using silent wall clock");
+        }
+
+        unsafe {
+            if !player_obj.is_null() {
+                ((**player_obj).destroy)(player_obj);
+            }
+            if !mix_obj.is_null() {
+                ((**mix_obj).destroy)(mix_obj);
+            }
+            if !engine_obj.is_null() {
+                ((**engine_obj).destroy)(engine_obj);
+            }
+            drop(Box::from_raw(ctx_ptr));
+        }
+    }
+
     pub(super) fn run_aaudio(clock: AudioClock, stop: Arc<AtomicBool>) {
         if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
             return;
         }
+        // AOSP Android 8.0 (API 26) `libaaudio.so` has a fatal AudioTrack/Binder RefBase double-destroy
+        // bug in `AAudioStream_close()` (fixed in Android 8.1 / API 27). Follow Google Oboe: use
+        // OpenSL ES on API <= 26 and AAudio on API >= 27.
+        let api_level = android_api_level();
+        if api_level < 27 {
+            run_opensles(clock, stop);
+            return;
+        }
         let Some(api) = AAudioApi::get() else {
-            log::warn!("libaaudio.so unavailable (Android < 8.0); using silent wall clock");
+            run_opensles(clock, stop);
             return;
         };
         let ctx_ptr = Box::into_raw(Box::new(AaCtx {
