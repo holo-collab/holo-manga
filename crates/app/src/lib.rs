@@ -35,7 +35,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use jni::objects::{Global, JByteArray, JByteBuffer, JClass, JFloatArray, JObject, JString, JValue};
+use jni::objects::{Global, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use ndk_sys::ANativeWindow;
@@ -72,25 +72,7 @@ enum Msg {
     SubtitleLoaded { url: String, text: String, error: String },
     /// The subtitle and sound tracks inside the playing file (JSON), from the player.
     FileTracks(String),
-    /// The text of the subtitle cue on screen ("" for none), from the player.
-    CueText(String),
-    /// A picture subtitle cue (PGS/VobSub/DVB) in premultiplied RGBA, or `w == 0` to clear.
-    CueBitmap { w: u32, h: u32, rgba: Vec<u8> },
-    /// Clears any active `libass` track and resets fonts for a new video.
-    AssReset,
-    /// Loads an embedded `.ttf`/`.otf`/`.ttc` font into `libass`.
-    AssFont { name: String, data: Vec<u8> },
-    /// Starts a new embedded `libass` track from Matroska `CodecPrivate`.
-    AssHeader(Vec<u8>),
-    /// Appends one Matroska ASS `ReadOrder,...` chunk to the active `libass` track.
-    AssChunk { start_ms: i64, duration_ms: i64, data: Vec<u8> },
-    /// Flushes queued `libass` events (on seek or track change).
-    AssFlush,
     PipMode(bool),
-    #[cfg(feature = "av1")]
-    Av1Mode(bool),
-    #[cfg(feature = "av1")]
-    Av1FrameReady,
     PipAction(i32),
     ClosePlayer,
     WebViewClosed,
@@ -337,19 +319,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::HosterLoaded { .. } => "HosterLoaded",
         Msg::SubtitleLoaded { .. } => "SubtitleLoaded",
         Msg::FileTracks { .. } => "FileTracks",
-        Msg::CueText { .. } => "CueText",
-        Msg::CueBitmap { .. } => "CueBitmap",
         Msg::HoloPlay { .. } => "HoloPlay",
-        Msg::AssReset => "AssReset",
-        Msg::AssFont { .. } => "AssFont",
-        Msg::AssHeader(_) => "AssHeader",
-        Msg::AssChunk { .. } => "AssChunk",
-        Msg::AssFlush => "AssFlush",
         Msg::PipMode { .. } => "PipMode",
-        #[cfg(feature = "av1")]
-        Msg::Av1Mode { .. } => "Av1Mode",
-        #[cfg(feature = "av1")]
-        Msg::Av1FrameReady { .. } => "Av1FrameReady",
         Msg::PipAction { .. } => "PipAction",
         Msg::ClosePlayer { .. } => "ClosePlayer",
         Msg::WebViewClosed { .. } => "WebViewClosed",
@@ -428,32 +399,6 @@ fn msg_kind(m: &Msg) -> &'static str {
 
 struct Engine {
     queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>,
-}
-
-/// Software AV1 decoding for phones whose chip can't play AV1 (ported from video-rs).
-/// Kotlin's Av1FallbackPlayer feeds packets on its decode thread, picks frames off the
-/// FIFO on its present thread at the right time, and the GL thread uploads the one
-/// handed over in `pending_gl`.
-#[cfg(feature = "av1")]
-struct Av1Bridge {
-    dec: Mutex<Option<holo_av1::Av1Decoder>>,
-    /// Decoded frames waiting their turn (at most 3, to keep memory small).
-    fifo: (Mutex<VecDeque<holo_av1::Av1Frame>>, Condvar),
-    pending_gl: Mutex<Option<holo_av1::Av1Frame>>,
-    abort: std::sync::atomic::AtomicBool,
-}
-
-#[cfg(feature = "av1")]
-static AV1: OnceLock<Av1Bridge> = OnceLock::new();
-
-#[cfg(feature = "av1")]
-fn av1_bridge() -> &'static Av1Bridge {
-    AV1.get_or_init(|| Av1Bridge {
-        dec: Mutex::new(None),
-        fifo: (Mutex::new(VecDeque::with_capacity(4)), Condvar::new()),
-        pending_gl: Mutex::new(None),
-        abort: std::sync::atomic::AtomicBool::new(false),
-    })
 }
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -922,10 +867,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     dirty = true;
                 }
-                #[cfg(feature = "av1")]
-                Msg::Av1Mode(_) | Msg::Av1FrameReady => {
-                    dirty = true;
-                }
                 Msg::PipMode(on) => {
                     state.on_pip_mode(on);
                     dirty = true;
@@ -972,18 +913,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::FileTracks(json) => {
                     state.on_file_tracks_json(&json);
-                    dirty = true;
-                }
-                Msg::CueText(text) => {
-                    state.on_cue_text(Some(text));
-                    dirty = true;
-                }
-                Msg::CueBitmap { .. }
-                | Msg::AssReset
-                | Msg::AssFont { .. }
-                | Msg::AssHeader(_)
-                | Msg::AssChunk { .. }
-                | Msg::AssFlush => {
                     dirty = true;
                 }
                 Msg::HosterLoaded { token, json, error } => {
@@ -2178,22 +2107,11 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::StopPlayer => {
                 env.call_method(obj, jni_str!("onStopPlayer"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::PausePlayer => {
-                env.call_method(obj, jni_str!("onPausePlayer"), jni_sig!("()V"), &[])?;
-            }
-            AppCmd::ResumePlayer => {
-                env.call_method(obj, jni_str!("onResumePlayer"), jni_sig!("()V"), &[])?;
-            }
-            AppCmd::SeekPlayer { ms } => {
-                env.call_method(obj, jni_str!("onSeekPlayer"), jni_sig!("(J)V"), &[JValue::Long(ms)])?;
-            }
-            AppCmd::SetFileTrack { kind, id } => {
-                let k = if kind == manga_core::player::TrackKind::Sub { 0 } else { 1 };
-                env.call_method(obj, jni_str!("onSetFileTrack"), jni_sig!("(IJ)V"), &[JValue::Int(k), JValue::Long(id.unwrap_or(-1))])?;
-            }
-            AppCmd::SetPlayerSpeed { speed } => {
-                env.call_method(obj, jni_str!("onSetPlayerSpeed"), jni_sig!("(F)V"), &[JValue::Float(speed)])?;
-            }
+            AppCmd::PausePlayer
+            | AppCmd::ResumePlayer
+            | AppCmd::SeekPlayer { .. }
+            | AppCmd::SetFileTrack { .. }
+            | AppCmd::SetPlayerSpeed { .. } => {}
             AppCmd::SetBrightness { frac } => {
                 env.call_method(obj, jni_str!("onSetBrightness"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
             }
@@ -3644,7 +3562,7 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'
 ) -> JObject<'local> {
     use manga_core::addon_source::{plan_json, platform, Fetched};
     let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
-        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+        let one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
             let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
             Ok(match code {
                 0 => Fetched::Got(b),
@@ -3680,7 +3598,7 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonCheck<
 ) -> JObject<'local> {
     use manga_core::addon_source::{check_json, platform, Fetched, Installed};
     let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
-        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+        let one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
             let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
             Ok(match code {
                 0 => Fetched::Got(b),
@@ -3729,39 +3647,6 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeNpuUpdated(
             status: jstr(env, &status),
             ready,
         });
-        Ok(())
-    });
-}
-
-/// Hands the player's OES texture to Kotlin, which wraps it in a SurfaceTexture.
-fn notify_video_texture(activity: Option<&Global<JObject<'static>>>, tex_id: i32) {
-    let (Some(vm), Some(act)) = (JVM.get(), activity) else { return };
-    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        env.call_method(act.as_obj(), jni_str!("onVideoTextureReady"), jni_sig!("(I)V"), &[JValue::Int(tex_id)])?;
-        Ok(())
-    });
-}
-
-/// Latches the newest decoded frame into the OES texture (GL thread only).
-fn update_video_texture(
-    activity: Option<&Global<JObject<'static>>>,
-    cached: &mut Option<Global<JFloatArray<'static>>>,
-    mat: &mut [f32; 16],
-) {
-    let (Some(vm), Some(act)) = (JVM.get(), activity) else { return };
-    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        if cached.is_none() {
-            let arr = env.new_float_array(16)?;
-            *cached = Some(env.new_global_ref(arr)?);
-        }
-        if let Some(arr) = cached.as_ref() {
-            let ok = env
-                .call_method(act.as_obj(), jni_str!("updateVideoTexture"), jni_sig!("([F)Z"), &[JValue::Object(arr.as_obj())])?
-                .z()?;
-            if ok {
-                arr.get_region(env, 0, mat)?;
-            }
-        }
         Ok(())
     });
 }
@@ -3846,20 +3731,6 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTorrentStats(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackState(
-    _env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    playing: jboolean,
-    buffering: jboolean,
-    pos_ms: jlong,
-    dur_ms: jlong,
-    w: jint,
-    h: jint,
-) {
-    send(Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h });
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackError(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
@@ -3869,16 +3740,6 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackError
         send(Msg::PlaybackError(jstr(env, &msg)));
         Ok(())
     });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackCompleted(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
-    send(Msg::PlaybackCompleted);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoFrame(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
-    send(Msg::VideoFrame);
 }
 
 #[unsafe(no_mangle)]
@@ -3935,102 +3796,6 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSubtitleLoade
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeFileTracks(mut env: EnvUnowned<'_>, _cls: JClass<'_>, json: JString<'_>) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::FileTracks(jstr(env, &json)));
-        Ok(())
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCueText(mut env: EnvUnowned<'_>, _cls: JClass<'_>, text: JString<'_>) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::CueText(jstr(env, &text)));
-        Ok(())
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCueBitmap(
-    mut env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    w: jint,
-    h: jint,
-    rgba: JByteArray<'_>,
-) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        let bytes = if rgba.is_null() { Vec::new() } else { env.convert_byte_array(&rgba)? };
-        send(Msg::CueBitmap { w: w.max(0) as u32, h: h.max(0) as u32, rgba: bytes });
-        Ok(())
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssReset(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
-    send(Msg::AssReset);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssAddFont(
-    mut env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    name: JString<'_>,
-    data: JByteArray<'_>,
-) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        let bytes = if data.is_null() { Vec::new() } else { env.convert_byte_array(&data)? };
-        send(Msg::AssFont { name: jstr(env, &name), data: bytes });
-        Ok(())
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssHeader(
-    mut env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    header: JByteArray<'_>,
-) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        let bytes = if header.is_null() { Vec::new() } else { env.convert_byte_array(&header)? };
-        send(Msg::AssHeader(bytes));
-        Ok(())
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssChunk(
-    mut env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    start_ms: jlong,
-    duration_ms: jlong,
-    chunk: JByteArray<'_>,
-) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        let bytes = if chunk.is_null() { Vec::new() } else { env.convert_byte_array(&chunk)? };
-        send(Msg::AssChunk {
-            start_ms: start_ms as i64,
-            duration_ms: duration_ms as i64,
-            data: bytes,
-        });
-        Ok(())
-    });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssFlush(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
-    send(Msg::AssFlush);
-}
-
-/// The playing video's own frame rate (f32 bits; 0 when not known).
-static VIDEO_FPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoFrameRate(_env: EnvUnowned<'_>, _cls: JClass<'_>, fps: jfloat) {
-    log::info!("video frame rate: {fps}");
-    VIDEO_FPS.store(fps.to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlayerLevels(
     _env: EnvUnowned<'_>,
     _cls: JClass<'_>,
@@ -4038,210 +3803,6 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlayerLevels(
     brightness: jfloat,
 ) {
     send(Msg::PlayerLevels { volume, brightness });
-}
-
-// ---- Software AV1 (Kotlin object dev.mangareader.app.Av1Native) ----
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_open(_env: EnvUnowned<'_>, _this: JObject<'_>, _width: jint, _height: jint) -> jboolean {
-    false
-}
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_feed(
-    _env: EnvUnowned<'_>,
-    _this: JObject<'_>,
-    _buf: JByteBuffer<'_>,
-    _len: jint,
-    _pts_us: jlong,
-) -> jint {
-    0
-}
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_drain(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jint {
-    0
-}
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_peekPts(_env: EnvUnowned<'_>, _this: JObject<'_>, _timeout_ms: jint) -> jlong {
-    -1
-}
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_present(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jboolean {
-    false
-}
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_flush(_env: EnvUnowned<'_>, _this: JObject<'_>) {}
-
-#[cfg(not(feature = "av1"))]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned<'_>, _this: JObject<'_>) {}
-
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_open(_env: EnvUnowned<'_>, _this: JObject<'_>, width: jint, height: jint) -> jboolean {
-    let b = av1_bridge();
-    b.abort.store(false, std::sync::atomic::Ordering::SeqCst);
-    {
-        let (lock, cv) = &b.fifo;
-        lock.lock().unwrap().clear();
-        cv.notify_all();
-    }
-    *b.pending_gl.lock().unwrap() = None;
-    // Same defaults as video-rs: hybrid GPU film grain on, 7 threads, frame delay 4.
-    match holo_av1::Av1Decoder::open(width.max(0) as u32, height.max(0) as u32, true, 7, 4) {
-        Ok(dec) => {
-            *b.dec.lock().unwrap() = Some(dec);
-            send(Msg::Av1Mode(true));
-            true
-        }
-        Err(e) => {
-            log::error!("AV1 fallback open failed: {e}");
-            false
-        }
-    }
-}
-
-/// One compressed packet from Kotlin's direct ByteBuffer (no copy). Waits while 3
-/// decoded frames are queued so memory stays small and no packet is dropped.
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_feed(
-    mut env: EnvUnowned<'_>,
-    _this: JObject<'_>,
-    buf: JByteBuffer<'_>,
-    len: jint,
-    pts_us: jlong,
-) -> jint {
-    let b = av1_bridge();
-    {
-        let (lock, cv) = &b.fifo;
-        let mut q = lock.lock().unwrap();
-        while q.len() >= 3 && !b.abort.load(std::sync::atomic::Ordering::SeqCst) {
-            let (q2, _) = cv.wait_timeout(q, Duration::from_millis(50)).unwrap();
-            q = q2;
-        }
-        if b.abort.load(std::sync::atomic::Ordering::SeqCst) {
-            return 0;
-        }
-    }
-    let outcome = env.with_env(|env| -> jni::errors::Result<jint> {
-        let sz = len.max(0) as usize;
-        if sz == 0 {
-            return Ok(0);
-        }
-        let ptr = env.get_direct_buffer_address(&buf)?;
-        let cap = env.get_direct_buffer_capacity(&buf)?;
-        if ptr.is_null() || sz > cap {
-            return Ok(0);
-        }
-        let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, sz) };
-        let mut frames = Vec::with_capacity(2);
-        if let Some(dec) = b.dec.lock().unwrap().as_mut() {
-            dec.decode_packet(slice, pts_us, &mut frames);
-        }
-        let n = frames.len() as jint;
-        if !frames.is_empty() {
-            let (lock, cv) = &b.fifo;
-            let mut q = lock.lock().unwrap();
-            q.extend(frames);
-            cv.notify_all();
-        }
-        Ok(n)
-    });
-    outcome.resolve::<jni::errors::LogErrorAndDefault>()
-}
-
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_drain(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jint {
-    let b = av1_bridge();
-    let mut frames = Vec::new();
-    if let Some(dec) = b.dec.lock().unwrap().as_mut() {
-        dec.drain_eof(&mut frames);
-    }
-    let n = frames.len() as jint;
-    if !frames.is_empty() {
-        let (lock, cv) = &b.fifo;
-        lock.lock().unwrap().extend(frames);
-        cv.notify_all();
-    }
-    n
-}
-
-/// The next frame's time in microseconds, waiting up to `timeout_ms`; -1 when none.
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_peekPts(_env: EnvUnowned<'_>, _this: JObject<'_>, timeout_ms: jint) -> jlong {
-    let b = av1_bridge();
-    let (lock, cv) = &b.fifo;
-    let mut q = lock.lock().unwrap();
-    if q.is_empty() && timeout_ms > 0 {
-        let (q2, _) = cv.wait_timeout(q, Duration::from_millis(timeout_ms as u64)).unwrap();
-        q = q2;
-    }
-    q.front().map_or(-1, |f| f.pts_us())
-}
-
-/// Hands the next frame to the GL thread to show.
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_present(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jboolean {
-    let b = av1_bridge();
-    let frame = {
-        let (lock, cv) = &b.fifo;
-        let mut q = lock.lock().unwrap();
-        let f = q.pop_front();
-        cv.notify_all();
-        f
-    };
-    match frame {
-        Some(f) => {
-            *b.pending_gl.lock().unwrap() = Some(f);
-            send(Msg::Av1FrameReady);
-            true
-        }
-        None => false,
-    }
-}
-
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_flush(_env: EnvUnowned<'_>, _this: JObject<'_>) {
-    let b = av1_bridge();
-    if let Some(dec) = b.dec.lock().unwrap().as_mut() {
-        dec.flush();
-    }
-    {
-        let (lock, cv) = &b.fifo;
-        lock.lock().unwrap().clear();
-        cv.notify_all();
-    }
-    *b.pending_gl.lock().unwrap() = None;
-}
-
-#[cfg(feature = "av1")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned<'_>, _this: JObject<'_>) {
-    let b = av1_bridge();
-    b.abort.store(true, std::sync::atomic::Ordering::SeqCst);
-    {
-        let (lock, cv) = &b.fifo;
-        lock.lock().unwrap().clear();
-        cv.notify_all();
-    }
-    *b.pending_gl.lock().unwrap() = None;
-    *b.dec.lock().unwrap() = None;
-    send(Msg::Av1Mode(false));
 }
 
 /// Reads an AVIF page with the app's own decoder, for when the phone's picture reader can't

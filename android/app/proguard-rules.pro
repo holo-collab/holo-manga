@@ -31,7 +31,6 @@
 
 # Full-tier native bridges (LiteRT + Media3 FFmpeg audio decoder).
 -keep class com.google.ai.edge.litert.** { *; }
--keep class androidx.media3.decoder.ffmpeg.** { *; }
 
 # Optional platform / JVM classes referenced conditionally by OkHttp, Okio, and AndroidX.
 -dontwarn okhttp3.**

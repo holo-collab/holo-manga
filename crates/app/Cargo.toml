@@ -8,11 +8,11 @@ holo-logsafe = { path = "../logsafe" }
 libc = "0.2"
 
 [features]
-default = ["translate", "upscale", "video-upscale", "av1"]
+default = ["translate", "upscale", "video-upscale"]
 translate = ["dep:holo-translate", "manga-core/translate", "manga-ui/translate"]
 upscale = []
 video-upscale = []
-av1 = ["dep:holo-av1"]
+av1 = []
 lite = []
 debug-props = ["manga-platform/debug-props"]
 
@@ -35,7 +35,6 @@ raw-window-handle = "0.6"
 ab_glyph = "0.2.32"
 ndk-sys = "0.6"
 holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
-holo-av1 = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1", optional = true }
 jni = "0.22"
 log = "0.4"
 android_logger = "0.15"

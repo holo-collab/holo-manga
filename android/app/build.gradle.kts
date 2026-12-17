@@ -154,27 +154,12 @@ dependencies {
     implementation("org.jsoup:jsoup:1.19.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
-    implementation("androidx.media3:media3-exoplayer:1.9.2")
-    implementation("androidx.media3:media3-exoplayer-hls:1.9.2")
-    // Sound decoder for ac3, eac3, dts and truehd (Media3's own FFmpeg module, LGPL build).
-    // Built by tools/build-ffmpeg-decoder.sh; the AAR is a build product and is not in git.
-    // A missing file stops only the tasks that build the app (see checkFfmpegDecoder below), not
-    // Gradle's own set-up, so clean, tasks and the like work without it.
-    "fullImplementation"(files(file("libs/media3-decoder-ffmpeg-lgpl.aar")))
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("androidx.core:core-ktx:1.15.0")
 }
 
-val checkFfmpegDecoder = tasks.register("checkFfmpegDecoder") {
-    val aar = file("libs/media3-decoder-ffmpeg-lgpl.aar")
-    doLast {
-        if (!aar.exists()) {
-            throw GradleException("Missing android/app/libs/media3-decoder-ffmpeg-lgpl.aar: run tools/build-ffmpeg-decoder.sh")
-        }
-    }
-}
 val checkHoloFfmpeg = tasks.register("checkHoloFfmpeg") {
     val so = file("src/main/jniLibs/arm64-v8a/libholo_ffmpeg.so")
     doLast {
@@ -186,7 +171,6 @@ val checkHoloFfmpeg = tasks.register("checkHoloFfmpeg") {
     }
 }
 tasks.matching { it.name == "preFullDebugBuild" || it.name == "preFullReleaseBuild" }.configureEach {
-    dependsOn(checkFfmpegDecoder)
     dependsOn(checkHoloFfmpeg)
 }
 

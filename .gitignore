@@ -6,10 +6,6 @@
 /android/app/src/*/jniLibs/
 *.iml
 .idea/
-/desktop/ext-helper/build/
-/desktop/ext-helper/.gradle/
-/desktop/ext-helper/.kotlin/
-/desktop/ext-helper/holo-data/
 /survey-*/
 /dist/
 /android/app/libs/

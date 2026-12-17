@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes android/app/src/main/assets/licenses.html, the app's open-source licenses page.
 With --desktop, writes crates/desktop/assets/licenses.html for the Linux, Windows and Mac app
-instead (it also runs the desktop extension helper's Gradle build).
+instead.
 
 It lists everything that ships inside the app: the Rust libraries built into
 libmangareader.so, the Android libraries packed into the APK, code copied in from
@@ -184,7 +184,7 @@ FRIENDLY = {
 }
 
 
-def gradle_coords(project="android", task=":app:dependencies", config="releaseRuntimeClasspath"):
+def gradle_coords(project="android", task=":app:dependencies", config="fullReleaseRuntimeClasspath"):
     out = subprocess.check_output(
         ["sh", "gradlew", task, "--configuration", config, "-q"],
         cwd=os.path.join(ROOT, project), text=True)
@@ -295,29 +295,6 @@ def copied_entries(t):
         entry("Aniyomi", "", "Apache-2.0", "https://github.com/aniyomiorg/aniyomi",
               ["Copyright © 2015 Javier Tomás", "Copyright © 2024 Mihon Open Source Project", "Copyright © 2024 Aniyomi Open Source Project"], [apache],
               "The anime extension interfaces (eu.kanade.tachiyomi.animesource) are adapted from Aniyomi so anime extensions run unchanged."),
-    ]
-
-
-FFMPEG_ANDROID_VERSION = "6.0.1"
-FFMPEG_ANDROID_SHA256 = "9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623"
-
-
-def ffmpeg_android_entries(t):
-    """The phone app's sound decoder: Media3's FFmpeg module over an LGPL FFmpeg, built by tools/build-ffmpeg-decoder.sh."""
-    lgpl21 = open(os.path.join(TEXTS, "extra", "mpv-LGPL-2.1.txt"), encoding="utf-8").read()
-    apache = t.standard("Apache-2.0")
-    return [
-        entry("FFmpeg (sound decoder)", FFMPEG_ANDROID_VERSION, "LGPL-2.1-or-later",
-              f"https://ffmpeg.org/releases/ffmpeg-{FFMPEG_ANDROID_VERSION}.tar.xz",
-              ["Copyright © the FFmpeg developers"], [t.add("FFmpeg — LGPL 2.1", lgpl21)],
-              "Plays ac3, eac3, dts and truehd sound on phones that cannot. Built as an LGPL build "
-              "(without --enable-gpl and without --enable-nonfree, only the ac3, eac3, dca, truehd and mlp decoders) "
-              "by the script tools/build-ffmpeg-decoder.sh from the source release ffmpeg-" + FFMPEG_ANDROID_VERSION +
-              ".tar.xz (sha256 " + FFMPEG_ANDROID_SHA256 + "), from https://ffmpeg.org/releases/ffmpeg-" +
-              FFMPEG_ANDROID_VERSION + ".tar.xz. It is the separate file libffmpegJNI.so inside the app."),
-        entry("Media3 FFmpeg decoder module", "1.9.2", "Apache-2.0", "https://github.com/androidx/media/tree/1.9.2/libraries/decoder_ffmpeg",
-              ["Copyright © 2019 The Android Open Source Project"], [apache],
-              "The glue between the player and FFmpeg, built from source with the script above."),
     ]
 
 
@@ -590,13 +567,6 @@ def shader_entries(t):
     return out
 
 
-def java_entries():
-    return [entry("Eclipse Temurin (Java runtime)", "25", "GPL-2.0 with Classpath Exception", "https://adoptium.net",
-                  ["Copyright © Oracle and/or its affiliates, and the OpenJDK contributors"], [],
-                  "Runs the manga and anime extensions. Packed with the app as its own folder (jre); its license "
-                  "texts are in that folder's legal directory.")]
-
-
 def nvidia_entries():
     return [entry("NVIDIA Video Effects (RTX Video Super Resolution and Frame Generation)", "0.2.0.0",
                   "NVIDIA license (not open source)", "https://pypi.nvidia.com/nvidia-vfx/", [], [],
@@ -607,19 +577,15 @@ def nvidia_entries():
 def desktop_main():
     t = Texts()
     rust = rust_entries(t, "holo-desktop", ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"))
-    helper = gradle_coords("desktop/ext-helper", "dependencies", "runtimeClasspath")
-    java_open, java_not_open = gradle_entries(t, helper)
     sections = [
         ("Built into the app (Rust)", "", rust),
         ("The video engine (Windows)", "", engine_entries(t)),
         ("The video engine (Mac)", "", mac_engine_entries(t)),
-        ("Extension helper (Java)", "", java_open + java_entries()),
         ("Code adapted from other projects", "", copied_entries(t)),
         ("Video upscaler shaders", "", shader_entries(t)),
         ("Bundled models", "", model_entries(t)),
         ("Bundled font", "", font_entries(t)),
         ("Translation models, downloaded only if you choose", "", translate_model_entries(t)),
-        ("Not open source, included in the app", "", java_not_open),
         ("Not open source, downloaded only if you choose", "", nvidia_entries()),
     ]
     write(OUT_DESKTOP, [sec for sec in sections if sec[2]], t)
@@ -701,7 +667,7 @@ def main():
     android_open, not_open = gradle_entries(t)
     sections = [
         ("Built into the app (Rust)", "", rust),
-        ("Android libraries", "", android_open + ffmpeg_android_entries(t)),
+        ("Android libraries", "", android_open),
         ("Code adapted from other projects", "", copied_entries(t)),
         ("Fallback video player (iPhone)", "", ios_fallback_entries(t)),
         ("Bundled models", "", model_entries(t)),

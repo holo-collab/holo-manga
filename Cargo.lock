@@ -2689,7 +2689,6 @@ version = "0.0.2-beta"
 dependencies = [
  "ab_glyph",
  "android_logger",
- "holo-av1",
  "holo-logsafe",
  "holo-media 0.4.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
  "holo-rtx-player",

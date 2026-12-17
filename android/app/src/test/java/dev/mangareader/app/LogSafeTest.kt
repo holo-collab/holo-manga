@@ -44,7 +44,7 @@ class LogSafeTest {
     @Test
     fun no_log_line_names_a_secret_a_link_a_settings_text_or_an_address() {
         val dir = File("src/main/java/dev/mangareader/app")
-        val files = listOf("TorrentioAddon.kt", "TorrentioRoute.kt", "TorrentioClient.kt", "PlayerHost.kt", "MainActivity.kt", "DebugHooks.kt")
+        val files = listOf("TorrentioAddon.kt", "TorrentioRoute.kt", "TorrentioClient.kt", "MainActivity.kt", "DebugHooks.kt")
         for (name in files) {
             File(dir, name).readLines().forEachIndexed { i, line ->
                 if (!Regex("""\bLog\.[a-z]\(""").containsMatchIn(line)) return@forEachIndexed

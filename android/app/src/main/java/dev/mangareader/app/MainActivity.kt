@@ -139,7 +139,6 @@ class MainActivity : Activity() {
     @Volatile private var latestMigrateMatch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
-    private lateinit var playerHost: PlayerHost
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var inlineSearch: EditText
     /** The typing line laid over the field of the app's own question box (password, name, address). */
@@ -163,27 +162,6 @@ class MainActivity : Activity() {
         libraryNotifier = LibraryUpdateNotifier(this)
         translateNotifier = TranslateNotifier(this)
         extHost = ExtensionHost(applicationContext)
-        playerHost = PlayerHost(
-            applicationContext,
-            onState = { playing, buffering, pos, dur, w, h ->
-                nativePlaybackState(playing, buffering, pos, dur, w, h)
-                // The AV1 player reports from its own threads; window changes belong on main.
-                if (Looper.myLooper() == Looper.getMainLooper()) onPlayerStateForPip(playing, w, h)
-                else main.post { onPlayerStateForPip(playing, w, h) }
-            },
-            onError = { nativePlaybackError(it) },
-            onCompleted = { nativePlaybackCompleted() },
-            onFrame = { nativeVideoFrame() },
-            onFrameRate = { nativeVideoFrameRate(it) },
-            onFileTracks = { nativeFileTracks(it) },
-            onCue = { nativeCueText(it) },
-            onCueBitmap = { w, h, rgba -> nativeCueBitmap(w, h, rgba) },
-            onAssReset = { nativeAssReset() },
-            onAssFont = { name, data -> nativeAssAddFont(name, data) },
-            onAssHeader = { nativeAssHeader(it) },
-            onAssChunk = { startMs, durMs, chunk -> nativeAssChunk(startMs, durMs, chunk) },
-            onAssFlush = { nativeAssFlush() },
-        )
         ExtensionHost.current = extHost
         TrackerGate.ext = extHost
         val pipFilter = android.content.IntentFilter(PIP_ACTION)
@@ -532,8 +510,8 @@ class MainActivity : Activity() {
             // The picture-in-picture window was dismissed: leave the player (saves the spot, stops audio).
             pipClosedByUser = false
             nativeClosePlayer()
-        } else if (!isChangingConfigurations && playerHost.isPlaying && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)) {
-            playerHost.pause()
+        } else if (!isChangingConfigurations && playerScreenOn && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)) {
+            nativeHoloFocus(1, 1.0f)
         }
         if (!biometricPromptActive && !pickingDocument && !isChangingConfigurations) {
             nativeLockPrivateLibrary()
@@ -662,17 +640,6 @@ class MainActivity : Activity() {
             ))
         if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(playerScreenOn).setSeamlessResizeEnabled(true)
         return b.build()
-    }
-
-    /** Main thread: keeps the PiP window's play / pause button and shape in step with playback. */
-    private fun onPlayerStateForPip(playing: Boolean, w: Int, h: Int) {
-        if (Build.VERSION.SDK_INT < 26) return
-        var changed = false
-        if (playing != pipPlaying) { pipPlaying = playing; changed = true }
-        if (w > 0 && h > 0 && (w != pipVideoW || h != pipVideoH)) { pipVideoW = w; pipVideoH = h; changed = true }
-        if (changed && playerScreenOn && (Build.VERSION.SDK_INT >= 31 || isInPictureInPictureMode)) {
-            try { setPictureInPictureParams(pipParams()) } catch (_: Exception) {}
-        }
     }
 
     override fun onUserLeaveHint() {
@@ -1367,14 +1334,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // Explicit Unit bodies: Rust calls these with "()V"-style signatures.
-    fun onPausePlayer() { playerHost.pause() }
-    fun onResumePlayer() { playerHost.resume() }
-    fun onSeekPlayer(ms: Long) { playerHost.seekTo(ms) }
-    fun onSetPlayerSpeed(speed: Float) { playerHost.setSpeed(speed) }
-    /** Show (or, with -1, hide) one of the file's subtitle tracks, or play one of its sound tracks (kind 0 = subtitle, 1 = sound). */
-    fun onSetFileTrack(kind: Int, id: Long) { playerHost.setFileTrack(kind, id) }
-
     /** Tells the app whether the phone asks for no animations (its animation scale is off). */
     private fun sendReduceMotion() {
         val off = android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
@@ -1463,7 +1422,6 @@ class MainActivity : Activity() {
 
     fun onStopPlayer() {
         playGen.incrementAndGet()
-        playerHost.stop()
         streamProxy.clear()
         TorrentioAddon.playerClosed()
         main.post {
@@ -1480,31 +1438,14 @@ class MainActivity : Activity() {
     private fun stateKeepsScreenOn(): Boolean = readerKeepsScreenOn
     @Volatile private var readerKeepsScreenOn = false
 
-    /** Called by Rust once the GL thread has the player's OES texture. */
-    fun onVideoTextureReady(texId: Int) = playerHost.onTextureReady(texId)
-
-    /** Called on Rust's GL thread to latch the newest frame. */
-    fun updateVideoTexture(out: FloatArray): Boolean = playerHost.updateTexture(out)
-
     private external fun nativeHoloPlay(url: String, resumeMs: Long, audioJson: String)
     private external fun nativeHoloFocus(paused: Int, volume: Float)
     private external fun nativeVideosLoaded(json: String, error: String)
     private external fun nativeVideoResolved(token: String, json: String, error: String)
     private external fun nativeTorrentStats(hash: String, json: String)
-    private external fun nativePlaybackState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int)
     private external fun nativePlaybackError(msg: String)
-    private external fun nativePlaybackCompleted()
-    private external fun nativeVideoFrame()
     private external fun nativeHosterLoaded(token: String, json: String, error: String)
     private external fun nativeSubtitleLoaded(url: String, text: String, error: String)
-    private external fun nativeFileTracks(json: String)
-    private external fun nativeCueText(text: String)
-    private external fun nativeCueBitmap(w: Int, h: Int, rgba: ByteArray)
-    private external fun nativeAssReset()
-    private external fun nativeAssAddFont(name: String, data: ByteArray)
-    private external fun nativeAssHeader(header: ByteArray)
-    private external fun nativeAssChunk(startMs: Long, durationMs: Long, chunk: ByteArray)
-    private external fun nativeAssFlush()
     private external fun nativePipMode(on: Boolean)
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()
@@ -1512,7 +1453,6 @@ class MainActivity : Activity() {
     private external fun nativePageSaved(place: String, error: String)
     private external fun nativeOpenTranslations()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
-    private external fun nativeVideoFrameRate(fps: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {
         if (TorrentioRoute.ownsSource(sourceId)) return
