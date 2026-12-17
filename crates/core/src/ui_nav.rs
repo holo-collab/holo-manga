@@ -817,6 +817,14 @@ impl AppState {
             self.prompt_cancel();
             return true;
         }
+        if self.offline_qr_restore.is_some() {
+            self.close_offline_qr_restore(db);
+            return true;
+        }
+        if self.offline_qr.is_some() {
+            self.close_offline_qr();
+            return true;
+        }
         if self.lan_qr.is_some() {
             self.close_lan_qr_receive(db);
             return true;

@@ -131,7 +131,10 @@ pub use ui_model_picker::{ModelRow, TL_MODEL_ROW_H};
 mod ui_translate_runs;
 #[path = "ui_sync.rs"]
 mod ui_sync;
-pub use ui_sync::{LanQrPhase, LanQrUiState};
+pub use ui_sync::{
+    LanQrPhase, LanQrUiState, OfflineQrRects, OfflineQrRestorePhase, OfflineQrRestoreUiState,
+    OfflineQrUiState,
+};
 #[path = "ui_stats.rs"]
 mod ui_stats;
 pub use ui_stats::{
@@ -591,6 +594,10 @@ pub struct AppState {
     pub sync_seed_tried: bool,
     /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
     pub lan_qr: Option<LanQrUiState>,
+    /// Offline animated multi-QR fountain backup modal state.
+    pub offline_qr: Option<OfflineQrUiState>,
+    /// Offline QR restore progress / completion dialog state.
+    pub offline_qr_restore: Option<OfflineQrRestoreUiState>,
     /// Include Private Vault entries in LAN QR transfer.
     pub lan_include_private: bool,
     /// Include DIY sync URL, passphrase and access key in LAN QR transfer.
@@ -1177,6 +1184,8 @@ impl AppState {
             sync_startup_done: false,
             sync_seed_tried: false,
             lan_qr: None,
+            offline_qr: None,
+            offline_qr_restore: None,
             lan_include_private: false,
             lan_include_sync: true,
             lan_sending: false,

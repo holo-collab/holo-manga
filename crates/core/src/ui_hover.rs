@@ -295,6 +295,17 @@ impl AppState {
             out.push(HoverSpot { rect: button, tip: "" });
             return true;
         }
+        if let Some((_, btn)) = self.offline_qr_restore_rects() {
+            out.push(HoverSpot { rect: btn, tip: "" });
+            return true;
+        }
+        if let Some(r) = self.offline_qr_rects() {
+            out.push(HoverSpot { rect: r.mode_btn, tip: "" });
+            out.push(HoverSpot { rect: r.speed_btn, tip: "" });
+            out.push(HoverSpot { rect: r.pause_btn, tip: "" });
+            out.push(HoverSpot { rect: r.close_btn, tip: "" });
+            return true;
+        }
         // Big-screen mode lights the notice's one button (the normal interface never did).
         if self.big_on() {
             if let Some((_, ok)) = self.torrentio_notice_rects() {

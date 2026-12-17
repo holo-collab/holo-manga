@@ -28,3 +28,6 @@ zeroize = { version = "1.8", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+rqrr = "0.11"

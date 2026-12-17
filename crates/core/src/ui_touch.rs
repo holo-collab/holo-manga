@@ -160,7 +160,12 @@ impl AppState {
         // version pick easing to its height. A shown indicator alone does not count: it turns by
         // whole steps (`tick_indicator`), and a frame every refresh only for it kept a phone
         // drawing the whole page 120 times a second for as long as a library check ran.
-        if self.spinner_drawn || self.pick_h.is_some() || self.big_moving() {
+        if self.spinner_drawn
+            || self.pick_h.is_some()
+            || self.big_moving()
+            || self.offline_qr.as_ref().is_some_and(|q| !q.paused)
+            || self.offline_qr_restore.as_ref().is_some_and(|s| matches!(s.phase, OfflineQrRestorePhase::Restoring { .. }))
+        {
             return true;
         }
         if let Some(r) = self.reader.as_ref() {
@@ -228,6 +233,7 @@ impl AppState {
     /// last frame; tests pass a fixed one).
     pub fn step_scroll_by(&mut self, dt: f32) {
         self.big_step(dt);
+        self.step_offline_qr(dt);
         // The indicators turn by the display's own steps; Reduce motion slows them to a quarter.
         self.spin_t = (self.spin_t + dt * if self.reduced_motion() { 0.25 } else { 1.0 }) % 600.0;
         self.aim_press();

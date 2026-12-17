@@ -25,8 +25,10 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.content.res.ColorStateList
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -37,15 +39,28 @@ import java.util.concurrent.atomic.AtomicBoolean
 class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
     companion object {
         const val EXTRA_QR_CODE = "qr_code"
+        const val EXTRA_OFFLINE_BACKUP = "offline_backup"
         private const val REQ_CAMERA = 401
-        private const val DECODE_INTERVAL_MS = 150L
+        private const val DECODE_INTERVAL_MS = 120L
+        private const val STREAM_DECODE_INTERVAL_MS = 55L
 
         @JvmStatic
         external fun nativeDecodeQr(yPlane: ByteArray, width: Int, height: Int, rowStride: Int): String?
+
+        @JvmStatic
+        external fun nativeQrStreamReset()
+
+        @JvmStatic
+        external fun nativeQrStreamStatus(): String
+
+        @JvmStatic
+        external fun nativeQrStreamFeed(code: String): String
     }
 
     private lateinit var preview: TextureView
     private lateinit var statusLabel: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var manualBtn: TextView
     private val mainHandler = Handler(Looper.getMainLooper())
     private val finished = AtomicBoolean(false)
 
@@ -58,6 +73,7 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
     private var sensorOrientation = 90
     private var lastDecodeMs = 0L
     private var askedCameraPerm = false
+    private var streamingOffline = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,7 +99,7 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
             setPadding((20 * d).toInt(), (42 * d).toInt(), (20 * d).toInt(), (18 * d).toInt())
         }
         topBox.addView(TextView(this).apply {
-            text = uiText("Export with QR")
+            text = uiText("Scan QR code")
             setTextColor(Color.WHITE)
             textSize = 18f
             gravity = Gravity.CENTER
@@ -96,6 +112,19 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
             setPadding(0, (6 * d).toInt(), 0, 0)
         }
         topBox.addView(statusLabel)
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#33B5E5"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#44FFFFFF"))
+            visibility = View.GONE
+        }
+        topBox.addView(progressBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (10 * d).toInt().coerceAtLeast(6),
+        ).apply {
+            topMargin = (10 * d).toInt()
+        })
         root.addView(topBox, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -120,14 +149,21 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
             setBackgroundColor(Color.argb(190, 0, 0, 0))
             setPadding((16 * d).toInt(), (16 * d).toInt(), (16 * d).toInt(), (28 * d).toInt())
         }
-        val manualBtn = TextView(this).apply {
+        manualBtn = TextView(this).apply {
             text = uiText("Enter code manually")
             setTextColor(Color.parseColor("#33B5E5"))
             textSize = 15f
             gravity = Gravity.CENTER
             setPadding((12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt(), (12 * d).toInt())
             setOnClickListener {
-                if (finished.compareAndSet(false, true)) {
+                if (streamingOffline) {
+                    runCatching { nativeQrStreamReset() }
+                    streamingOffline = false
+                    progressBar.visibility = View.GONE
+                    progressBar.progress = 0
+                    statusLabel.text = uiText("Point camera at the QR code on the other device")
+                    text = uiText("Enter code manually")
+                } else if (finished.compareAndSet(false, true)) {
                     setResult(RESULT_FIRST_USER)
                     finish()
                 }
@@ -155,6 +191,23 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
         ))
 
         setContentView(root)
+
+        // Preserve partial multi-QR scan progress if the scanner was accidentally closed.
+        val existing = runCatching { nativeQrStreamStatus() }.getOrDefault("")
+        if (existing.startsWith("PROGRESS:")) {
+            val parts = existing.split(':')
+            val solved = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val total = parts.getOrNull(2)?.toIntOrNull() ?: 1
+            if (solved > 0 && total > 0) {
+                streamingOffline = true
+                val pct = (solved * 100 / total).coerceIn(0, 100)
+                progressBar.visibility = View.VISIBLE
+                progressBar.max = total
+                progressBar.progress = solved.coerceIn(0, total)
+                statusLabel.text = "Resuming offline backup: $solved / $total ($pct%)"
+                manualBtn.text = uiText("Reset scan")
+            }
+        }
     }
 
     override fun onResume() {
@@ -265,17 +318,48 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
                     try {
                         if (finished.get()) return@setOnImageAvailableListener
                         val now = System.currentTimeMillis()
-                        if (now - lastDecodeMs < DECODE_INTERVAL_MS) return@setOnImageAvailableListener
+                        val interval = if (streamingOffline) STREAM_DECODE_INTERVAL_MS else DECODE_INTERVAL_MS
+                        if (now - lastDecodeMs < interval) return@setOnImageAvailableListener
                         lastDecodeMs = now
                         val plane = img.planes.firstOrNull() ?: return@setOnImageAvailableListener
                         val buf = plane.buffer
                         val yBytes = ByteArray(buf.remaining())
                         buf.get(yBytes)
                         val decoded = nativeDecodeQr(yBytes, img.width, img.height, plane.rowStride)
-                        if (!decoded.isNullOrEmpty() && finished.compareAndSet(false, true)) {
-                            mainHandler.post {
-                                setResult(RESULT_OK, Intent().putExtra(EXTRA_QR_CODE, decoded))
-                                finish()
+                        if (!decoded.isNullOrEmpty()) {
+                            if (decoded.startsWith("HQ1:")) {
+                                streamingOffline = true
+                                val res = runCatching { nativeQrStreamFeed(decoded) }.getOrDefault("")
+                                if (res == "DONE") {
+                                    if (finished.compareAndSet(false, true)) {
+                                        mainHandler.post {
+                                            progressBar.visibility = View.VISIBLE
+                                            progressBar.progress = progressBar.max
+                                            statusLabel.text = uiText("Scan complete! Restoring backup...")
+                                            mainHandler.postDelayed({
+                                                setResult(RESULT_OK, Intent().putExtra(EXTRA_OFFLINE_BACKUP, true))
+                                                finish()
+                                            }, 140L)
+                                        }
+                                    }
+                                } else if (res.startsWith("PROGRESS:")) {
+                                    val parts = res.split(':')
+                                    val solved = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                                    val total = parts.getOrNull(2)?.toIntOrNull() ?: 1
+                                    val pct = if (total > 0) (solved * 100 / total).coerceIn(0, 100) else 0
+                                    mainHandler.post {
+                                        progressBar.visibility = View.VISIBLE
+                                        progressBar.max = total.coerceAtLeast(1)
+                                        progressBar.progress = solved.coerceIn(0, progressBar.max)
+                                        statusLabel.text = "Receiving offline backup: $solved / $total ($pct%)"
+                                        manualBtn.text = uiText("Reset scan")
+                                    }
+                                }
+                            } else if (!streamingOffline && finished.compareAndSet(false, true)) {
+                                mainHandler.post {
+                                    setResult(RESULT_OK, Intent().putExtra(EXTRA_QR_CODE, decoded))
+                                    finish()
+                                }
                             }
                         }
                     } catch (_: Throwable) {

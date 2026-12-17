@@ -78,6 +78,10 @@ enum Msg {
     WebViewClosed,
     /// Built-in QR scanner decoded a payload.
     QrScanned(String),
+    /// Built-in QR scanner completed an offline multi-QR fountain backup stream.
+    OfflineQrBackup(Vec<u8>),
+    /// Executes the queued offline QR backup restore after the progress modal has painted.
+    RunOfflineQrRestore,
     /// User chose "Enter code manually" inside the QR scanner.
     OpenLanCodePrompt,
     /// A translation notification was tapped.
@@ -325,6 +329,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::ClosePlayer { .. } => "ClosePlayer",
         Msg::WebViewClosed { .. } => "WebViewClosed",
         Msg::QrScanned { .. } => "QrScanned",
+        Msg::OfflineQrBackup(_) => "OfflineQrBackup",
+        Msg::RunOfflineQrRestore => "RunOfflineQrRestore",
         Msg::OpenLanCodePrompt => "OpenLanCodePrompt",
         Msg::OpenTranslations { .. } => "OpenTranslations",
         Msg::PlayerLevels { .. } => "PlayerLevels",
@@ -882,6 +888,22 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::QrScanned(code) => {
                     if let Some(d) = db.as_ref() {
                         state.on_qr_scanned(code, d);
+                        dirty = true;
+                    }
+                }
+                Msg::OfflineQrBackup(bytes) => {
+                    state.begin_offline_qr_restore(bytes);
+                    dirty = true;
+                    // Let the GPU paint the "Restoring offline backup..." progress dialog first,
+                    // then run the SQLite restore so the user always sees immediate progress feedback.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(90));
+                        send(Msg::RunOfflineQrRestore);
+                    });
+                }
+                Msg::RunOfflineQrRestore => {
+                    if let Some(d) = db.as_mut() {
+                        state.run_offline_qr_restore(d);
                         dirty = true;
                     }
                 }
@@ -3862,6 +3884,101 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeOpenLanCodePr
     send(Msg::OpenLanCodePrompt);
 }
 
+struct QrStreamSession {
+    decoder: holo_sync_client::qr_fountain::QrFountainDecoder,
+    completed: Option<Vec<u8>>,
+}
+
+static QR_STREAM: std::sync::OnceLock<Mutex<QrStreamSession>> = std::sync::OnceLock::new();
+
+fn qr_stream() -> &'static Mutex<QrStreamSession> {
+    QR_STREAM.get_or_init(|| {
+        Mutex::new(QrStreamSession {
+            decoder: holo_sync_client::qr_fountain::QrFountainDecoder::new(),
+            completed: None,
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeFinishOfflineQrBackup(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    if let Ok(mut slot) = qr_stream().lock() {
+        if let Some(bytes) = slot.completed.take() {
+            send(Msg::OfflineQrBackup(bytes));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeQrStreamReset(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    if let Ok(mut slot) = qr_stream().lock() {
+        slot.decoder.reset();
+        slot.completed = None;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeQrStreamStatus(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) -> jni::sys::jstring {
+    let mut out: jni::sys::jstring = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let reply = if let Ok(slot) = qr_stream().lock() {
+            if let Some((solved, total, total_bytes)) = slot.decoder.progress() {
+                format!("PROGRESS:{solved}:{total}:{total_bytes}")
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        out = env.new_string(reply)?.into_raw();
+        Ok(())
+    });
+    out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeQrStreamFeed(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    code: JString<'_>,
+) -> jni::sys::jstring {
+    use holo_sync_client::qr_fountain::{QrDecodeStatus, QrFountainDecoder};
+    let mut out: jni::sys::jstring = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let raw = jstr(env, &code);
+        let trimmed = raw.trim();
+        let reply = if !QrFountainDecoder::is_fountain_frame(trimmed) {
+            "SINGLE".to_string()
+        } else if let Ok(mut slot) = qr_stream().lock() {
+            match slot.decoder.feed(trimmed) {
+                Ok(QrDecodeStatus::Progress { solved, total, total_bytes, .. }) => {
+                    format!("PROGRESS:{solved}:{total}:{total_bytes}")
+                }
+                Ok(QrDecodeStatus::Complete { bytes, .. }) => {
+                    slot.completed = Some(bytes);
+                    slot.decoder.reset();
+                    "DONE".to_string()
+                }
+                Err(e) => format!("ERR:{e}"),
+            }
+        } else {
+            "ERR:lock".to_string()
+        };
+        out = env.new_string(reply)?.into_raw();
+        Ok(())
+    });
+    out
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeDecodeQr(
     mut env: EnvUnowned<'_>,
@@ -3894,7 +4011,9 @@ pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeDecodeQr
         for grid in grids {
             if let Ok((_meta, content)) = grid.decode() {
                 let s = content.trim();
-                if s.starts_with("hololan1://") {
+                if s.starts_with("hololan1://")
+                    || holo_sync_client::qr_fountain::QrFountainDecoder::is_fountain_frame(s)
+                {
                     out = env.new_string(s)?.into_raw();
                     return Ok(());
                 }

@@ -547,6 +547,19 @@ impl App {
                 self.state.on_qr_scanned(code, &self.db);
                 self.dirty = true;
             }
+            Ev::OfflineQrBackup(bytes) => {
+                self.state.begin_offline_qr_restore(bytes);
+                self.dirty = true;
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(90));
+                    crate::uikit::post(crate::uikit::Ev::RunOfflineQrRestore);
+                    crate::uikit::wake();
+                });
+            }
+            Ev::RunOfflineQrRestore => {
+                self.state.run_offline_qr_restore(&mut self.db);
+                self.dirty = true;
+            }
             Ev::QrManual => {
                 self.state.open_lan_code_prompt();
                 self.dirty = true;
@@ -775,7 +788,7 @@ impl App {
                 }
                 AppCmd::ScanQrCode => {
                     let opened = crate::qr::open(
-                        self.state.tr("Export with QR"),
+                        self.state.tr("Scan QR code"),
                         self.state.tr("Cancel"),
                         self.state.tr("Enter code manually"),
                         self.state.tr("No camera found. Use manual code below."),

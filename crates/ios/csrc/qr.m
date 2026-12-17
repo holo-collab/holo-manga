@@ -3,6 +3,8 @@
 #import <AVFoundation/AVFoundation.h>
 
 typedef void (*hqr_done_cb)(const char *code, int manual_requested);
+// Called per scanned QR code: 0 = single QR (finish), 1 = multi-QR frame (keep scanning), 2 = multi-QR complete.
+typedef int (*hqr_frame_cb)(const char *code, char *status_buf, int status_cap, float *progress_out);
 
 @interface HoloQrScanner : UIViewController <AVCaptureMetadataOutputObjectsDelegate>
 @property(copy) NSString *titleText;
@@ -11,9 +13,11 @@ typedef void (*hqr_done_cb)(const char *code, int manual_requested);
 @property(copy) NSString *noCamText;
 @property(copy) NSString *deniedText;
 @property(assign) hqr_done_cb done;
+@property(assign) hqr_frame_cb onFrame;
 @property(strong) AVCaptureSession *session;
 @property(strong) AVCaptureVideoPreviewLayer *preview;
 @property(strong) UILabel *statusLabel;
+@property(strong) UIProgressView *progressView;
 @property(assign) BOOL finished;
 @end
 
@@ -43,8 +47,16 @@ static HoloQrScanner *qr_current = nil;
     subLbl.numberOfLines = 0;
     subLbl.translatesAutoresizingMaskIntoConstraints = NO;
     self.statusLabel = subLbl;
+    UIProgressView *prog = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    prog.progressTintColor = [UIColor colorWithRed:0x33/255.0 green:0xB5/255.0 blue:0xE5/255.0 alpha:1];
+    prog.trackTintColor = [UIColor colorWithWhite:1 alpha:0.25];
+    prog.progress = 0.0;
+    prog.hidden = YES;
+    prog.translatesAutoresizingMaskIntoConstraints = NO;
+    self.progressView = prog;
     [topBar addSubview:titleLbl];
     [topBar addSubview:subLbl];
+    [topBar addSubview:prog];
     [self.view addSubview:topBar];
 
     // Cyan reticle
@@ -89,7 +101,10 @@ static HoloQrScanner *qr_current = nil;
         [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:6],
         [subLbl.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor constant:20],
         [subLbl.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-20],
-        [subLbl.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor constant:-14],
+        [prog.topAnchor constraintEqualToAnchor:subLbl.bottomAnchor constant:10],
+        [prog.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor constant:24],
+        [prog.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-24],
+        [prog.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor constant:-14],
 
         [reticle.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [reticle.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
@@ -190,6 +205,26 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
         AVMetadataMachineReadableCodeObject *codeObj = (AVMetadataMachineReadableCodeObject *)obj;
         NSString *val = codeObj.stringValue;
         if (val.length > 0) {
+            if (self.onFrame) {
+                char status_buf[256] = {0};
+                float progress = 0.0f;
+                int res = self.onFrame(val.UTF8String, status_buf, (int)sizeof(status_buf), &progress);
+                if (res == 1) {
+                    self.progressView.hidden = NO;
+                    self.progressView.progress = progress;
+                    if (status_buf[0] != '\0') {
+                        self.statusLabel.text = [NSString stringWithUTF8String:status_buf];
+                    }
+                    return;
+                }
+                if (res == 2) {
+                    self.progressView.hidden = NO;
+                    self.progressView.progress = 1.0f;
+                    self.statusLabel.text = @"Scan complete! Restoring backup...";
+                    [self finishWithCode:@"__HOLO_OFFLINE_BACKUP__" manual:NO];
+                    return;
+                }
+            }
             [self finishWithCode:val manual:NO];
             return;
         }
@@ -244,7 +279,8 @@ int hqr_open(
     const char *manual,
     const char *no_cam,
     const char *denied,
-    hqr_done_cb done
+    hqr_done_cb done,
+    hqr_frame_cb on_frame
 ) {
     if (qr_current) return 0;
     UIViewController *top = qr_top_controller();
@@ -256,6 +292,7 @@ int hqr_open(
     if (no_cam) vc.noCamText = [NSString stringWithUTF8String:no_cam];
     if (denied) vc.deniedText = [NSString stringWithUTF8String:denied];
     vc.done = done;
+    vc.onFrame = on_frame;
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
     qr_current = vc;
     [top presentViewController:vc animated:YES completion:nil];

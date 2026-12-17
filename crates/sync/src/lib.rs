@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod http;
 pub mod lan;
 pub mod proto;
+pub mod qr_fountain;
 pub mod store;
 pub mod worker;
 
@@ -28,5 +29,9 @@ pub use store::{
     get_dirty_ops, get_head_seq, get_needs_snapshot, get_private_synced, get_snapshot_uploaded,
     load_outbox, pending_outbox_count, reset_sync_cursor, set_dirty_ops, set_head_seq,
     set_needs_snapshot, set_private_synced, set_snapshot_uploaded,
+};
+pub use qr_fountain::{
+    DEFAULT_BLOCK_SIZE, MAX_QR_PAYLOAD_BYTES, QR_PREFIX, QrDecodeStatus, QrFountainDecoder,
+    QrFountainEncoder, base45_decode, base45_encode, is_qr_fountain_frame,
 };
 pub use worker::{Lazy, WorkerStateRef, handle_job};

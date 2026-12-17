@@ -726,8 +726,12 @@ class MainActivity : Activity() {
         if (requestCode == REQ_SCAN_QR) {
             when (resultCode) {
                 RESULT_OK -> {
-                    val code = data?.getStringExtra(QrScannerActivity.EXTRA_QR_CODE).orEmpty().trim()
-                    if (code.isNotEmpty()) nativeQrScanned(code)
+                    if (data?.getBooleanExtra(QrScannerActivity.EXTRA_OFFLINE_BACKUP, false) == true) {
+                        nativeFinishOfflineQrBackup()
+                    } else {
+                        val code = data?.getStringExtra(QrScannerActivity.EXTRA_QR_CODE).orEmpty().trim()
+                        if (code.isNotEmpty()) nativeQrScanned(code)
+                    }
                 }
                 RESULT_FIRST_USER -> nativeOpenLanCodePrompt()
             }
@@ -2591,6 +2595,7 @@ class MainActivity : Activity() {
     private external fun nativeLocalDirPicked(path: String)
     private external fun nativeAutoBackupFolderPicked(folder: String)
     private external fun nativeQrScanned(code: String)
+    private external fun nativeFinishOfflineQrBackup()
     private external fun nativeOpenLanCodePrompt()
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)

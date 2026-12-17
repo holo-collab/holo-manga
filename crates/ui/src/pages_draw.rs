@@ -545,6 +545,221 @@ pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch
     }
 }
 
+/// Modal displaying the looping animated QR fountain backup stream with Compact/Full, FPS, and Pause controls.
+pub(crate) fn draw_offline_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::ui_parts::ButtonKind;
+    let Some(geo) = st.offline_qr_rects() else { return };
+    let Some(q) = st.offline_qr.as_ref() else { return };
+    let b = geo.panel;
+    let pal = palette(st);
+    let d = st.density;
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
+    if pal.round {
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+    } else {
+        batch.rect(b, Rgba::hex(pal.menu), 0.0);
+        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
+
+    let pad = gp::DIALOG_PAD_DP * d;
+    let room = (b.w - 2.0 * pad).max(40.0);
+    let tem = pal.px(Role::Heading, d);
+    let title = st.tr("Offline QR backup");
+    let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
+    r.text(
+        gl,
+        batch,
+        title,
+        b.x + (b.w - tw) * 0.5,
+        label_baseline(b.y + gp::DIALOG_TOP_DP * d, 24.0 * d, tem),
+        tem,
+        room,
+        Rgba::hex(pal.text),
+        pal.weight(Role::Heading),
+    );
+
+    if q.qr_size > 0 && q.qr_modules.len() >= q.qr_size * q.qr_size {
+        crate::big_parts_draw::draw_qr_matrix(batch, geo.qr_box, q.qr_size, &q.qr_modules);
+    } else {
+        batch.rect(geo.qr_box, Rgba::hex(0x222222), 0.0);
+        batch.outline(geo.qr_box, Rgba::hex(pal.accent).with_alpha(0.5), 0.0, d);
+    }
+
+    let info_top = geo.qr_box.y + geo.qr_box.h + 10.0 * d;
+    let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
+    let total_bytes = q.encoder.total_bytes();
+    let size_txt = if total_bytes >= 1024 {
+        format!("{:.1} KB", total_bytes as f32 / 1024.0)
+    } else {
+        format!("{total_bytes} B")
+    };
+    let mode_txt = if q.compact { st.tr("Titles") } else { st.tr("Full") };
+    let blocks = q.encoder.num_blocks().max(1);
+    let line1 = if q.paused {
+        format!("{mode_txt} · {size_txt} · {blocks} blocks · Paused")
+    } else {
+        format!("{mode_txt} · {size_txt} · {blocks} blocks · {} fps", q.fps)
+    };
+    let line2 = if q.compact {
+        format!("Frame #{} · Titles, trackers & repos", q.seq + 1)
+    } else {
+        format!("Frame #{} · Full backup (with chapters)", q.seq + 1)
+    };
+    let bem = pal.px(Role::Body, d);
+    for (i, (line, ink)) in [(line1.as_str(), Rgba::hex(pal.accent)), (line2.as_str(), sub_ink)].into_iter().enumerate() {
+        let lw = r.measure(line, bem, room, pal.weight(Role::Body)).min(room);
+        let ly = info_top + i as f32 * 18.0 * d;
+        if ly + 16.0 * d <= geo.mode_btn.y - 4.0 * d {
+            r.text(
+                gl,
+                batch,
+                line,
+                b.x + (b.w - lw) * 0.5,
+                label_baseline(ly, 18.0 * d, bem),
+                bem,
+                room,
+                ink,
+                pal.weight(Role::Body),
+            );
+        }
+    }
+
+    let speed_lbl = format!("{} fps", q.fps);
+    let pause_lbl = if q.paused { st.tr("Resume") } else { st.tr("Pause") };
+    for (rect, label) in [
+        (geo.mode_btn, mode_txt),
+        (geo.speed_btn, speed_lbl.as_str()),
+        (geo.pause_btn, pause_lbl),
+        (geo.close_btn, st.tr("Close")),
+    ] {
+        if pal.round {
+            crate::parts::draw_secondary_button(gl, r, batch, pal, d, rect, label);
+        } else {
+            crate::parts::draw_button(gl, r, batch, pal, d, rect, label, ButtonKind::Quiet, false);
+        }
+    }
+}
+
+/// Progress & completion modal shown right after an offline QR scan finishes while the backup restores.
+pub(crate) fn draw_offline_qr_restore_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::OfflineQrRestorePhase;
+    use manga_core::ui::ui_parts::ButtonKind;
+    let Some((b, btn)) = st.offline_qr_restore_rects() else { return };
+    let Some(s) = st.offline_qr_restore.as_ref() else { return };
+    let pal = palette(st);
+    let d = st.density;
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
+    if pal.round {
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+    } else {
+        batch.rect(b, Rgba::hex(pal.menu), 0.0);
+        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
+
+    let pad = gp::DIALOG_PAD_DP * d;
+    let room = (b.w - 2.0 * pad).max(40.0);
+    let tem = pal.px(Role::Heading, d);
+    let title = match &s.phase {
+        OfflineQrRestorePhase::Restoring { .. } => st.tr("Restoring offline backup..."),
+        OfflineQrRestorePhase::Done { .. } => st.tr("Offline backup restored"),
+        OfflineQrRestorePhase::Error(_) => st.tr("Restore failed"),
+    };
+    let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
+    r.text(
+        gl,
+        batch,
+        title,
+        b.x + (b.w - tw) * 0.5,
+        label_baseline(b.y + gp::DIALOG_TOP_DP * d, 24.0 * d, tem),
+        tem,
+        room,
+        Rgba::hex(pal.text),
+        pal.weight(Role::Heading),
+    );
+
+    // Progress bar track + animated or completed fill
+    let bar_h = 8.0 * d;
+    let bar_y = b.y + gp::DIALOG_TOP_DP * d + 38.0 * d;
+    let bar_rect = Rect::new(b.x + pad, bar_y, room, bar_h);
+    let bar_rad = if pal.round { bar_h * 0.5 } else { 0.0 };
+    batch.rect(bar_rect, Rgba::hex(pal.sub).with_alpha(0.24), bar_rad);
+    match &s.phase {
+        OfflineQrRestorePhase::Restoring { .. } => {
+            // Smooth oscillating indeterminate indicator driven by `st.spin_t`.
+            let seg_w = (room * 0.36).max(32.0 * d);
+            let t = (st.spin_t * 1.35).sin() * 0.5 + 0.5;
+            let fill_x = bar_rect.x + t * (room - seg_w);
+            batch.rect(Rect::new(fill_x, bar_y, seg_w, bar_h), Rgba::hex(pal.accent), bar_rad);
+        }
+        OfflineQrRestorePhase::Done { .. } => {
+            batch.rect(bar_rect, Rgba::hex(pal.accent), bar_rad);
+        }
+        OfflineQrRestorePhase::Error(_) => {
+            batch.rect(bar_rect, Rgba::hex(0xE05252), bar_rad);
+        }
+    }
+
+    let info_top = bar_y + bar_h + 16.0 * d;
+    let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
+    let (line1, line2): (String, String) = match &s.phase {
+        OfflineQrRestorePhase::Restoring { total_bytes } => {
+            let sz = if *total_bytes >= 1024 {
+                format!("{:.1} KB", *total_bytes as f32 / 1024.0)
+            } else {
+                format!("{total_bytes} B")
+            };
+            (
+                format!("Importing {sz} backup into your library..."),
+                st.tr("Please wait, do not close the app").into(),
+            )
+        }
+        OfflineQrRestorePhase::Done { manga, anime, repos, categories, .. } => {
+            let titles = match (*manga, *anime) {
+                (m, 0) => format!("{m} manga"),
+                (0, a) => format!("{a} anime"),
+                (m, a) => format!("{m} manga · {a} anime"),
+            };
+            let extras = format!("{categories} categories · {repos} repos");
+            (titles, extras)
+        }
+        OfflineQrRestorePhase::Error(err) => (err.clone(), String::new()),
+    };
+    let bem = pal.px(Role::Body, d);
+    for (i, (line, ink)) in [(line1.as_str(), Rgba::hex(pal.text)), (line2.as_str(), sub_ink)].into_iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let lw = r.measure(line, bem, room, pal.weight(Role::Body)).min(room);
+        let ly = info_top + i as f32 * 20.0 * d;
+        if ly + 16.0 * d <= btn.y - 6.0 * d {
+            r.text(
+                gl,
+                batch,
+                line,
+                b.x + (b.w - lw) * 0.5,
+                label_baseline(ly, 18.0 * d, bem),
+                bem,
+                room,
+                ink,
+                pal.weight(Role::Body),
+            );
+        }
+    }
+
+    let btn_label = match &s.phase {
+        OfflineQrRestorePhase::Restoring { .. } => st.tr("Restoring..."),
+        OfflineQrRestorePhase::Done { .. } => st.tr("Open Library"),
+        OfflineQrRestorePhase::Error(_) => st.tr("Close"),
+    };
+    if pal.round {
+        crate::parts::draw_secondary_button(gl, r, batch, pal, d, btn, btn_label);
+    } else {
+        crate::parts::draw_button(gl, r, batch, pal, d, btn, btn_label, ButtonKind::Quiet, false);
+    }
+}
+
 // ---- the message pill ----
 
 /// Every message in Modern with Frosted glass on, and the Message board's Undo: one glass pill,

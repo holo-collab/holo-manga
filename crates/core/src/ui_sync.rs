@@ -1,6 +1,10 @@
 //! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
 
-use holo_sync_client::{Event, Job, LanTarget, SyncConfig, SyncSecret, crypto::MIN_PASSPHRASE_LEN};
+use holo_sync_client::{
+    Event, Job, LanTarget, SyncConfig, SyncSecret,
+    crypto::MIN_PASSPHRASE_LEN,
+    qr_fountain::QrFountainEncoder,
+};
 
 use crate::addons::is_torrentio_source;
 use crate::db::MangaDb;
@@ -28,7 +32,9 @@ pub const LAN_EXPORT_CODE_ROW: usize = 1;
 pub const LAN_IMPORT_ROW: usize = 2;
 pub const LAN_PRIVATE_ROW: usize = 3;
 pub const LAN_SYNC_SETTINGS_ROW: usize = 4;
-pub const LAN_TRANSFER_ROW_COUNT: usize = 5;
+pub const LAN_OFFLINE_QR_SEND_ROW: usize = 5;
+pub const LAN_OFFLINE_QR_SCAN_ROW: usize = 6;
+pub const LAN_TRANSFER_ROW_COUNT: usize = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LanQrPhase {
@@ -52,6 +58,49 @@ pub struct LanQrUiState {
     pub port: u16,
     pub qr_size: usize,
     pub qr_modules: Vec<bool>,
+}
+
+/// Looping animated QR fountain backup modal state (no Wi-Fi / LAN required).
+#[derive(Clone, Debug)]
+pub struct OfflineQrUiState {
+    pub encoder: QrFountainEncoder,
+    pub compact: bool,
+    pub paused: bool,
+    pub fps: u8,
+    pub accum_s: f32,
+    pub seq: u32,
+    pub qr_size: usize,
+    pub qr_modules: Vec<bool>,
+    pub title_count: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OfflineQrRects {
+    pub panel: Rect,
+    pub qr_box: Rect,
+    pub mode_btn: Rect,
+    pub speed_btn: Rect,
+    pub pause_btn: Rect,
+    pub close_btn: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfflineQrRestorePhase {
+    Restoring { total_bytes: usize },
+    Done {
+        manga: usize,
+        anime: usize,
+        repos: usize,
+        categories: usize,
+        chapters: usize,
+    },
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct OfflineQrRestoreUiState {
+    pub phase: OfflineQrRestorePhase,
+    pub pending_bytes: Option<Vec<u8>>,
 }
 
 impl AppState {
@@ -173,7 +222,7 @@ impl AppState {
         if self.lan_sending {
             self.tr("Sending...").into()
         } else {
-            self.tr("Export or import over Wi-Fi").into()
+            self.tr("Export or import over Wi-Fi or offline QR").into()
         }
     }
 
@@ -214,12 +263,22 @@ impl AppState {
                 self.tr("Copy DIY sync URL, passphrase and access key").into(),
                 RowEnd::Toggle(self.lan_include_sync),
             ),
+            (
+                self.tr("Offline QR backup (Send)").into(),
+                self.tr("Show animated QR stream (no Wi-Fi needed)").into(),
+                RowEnd::Action("Show"),
+            ),
+            (
+                self.tr("Offline QR backup (Scan)").into(),
+                self.tr("Scan animated QR stream from another device").into(),
+                RowEnd::Action("Scan"),
+            ),
         ];
         debug_assert_eq!(rows.len(), LAN_TRANSFER_ROW_COUNT);
         rows
     }
 
-    pub fn on_lan_transfer_row(&mut self, idx: usize, _db: &MangaDb) {
+    pub fn on_lan_transfer_row(&mut self, idx: usize, db: &MangaDb) {
         match idx {
             LAN_EXPORT_QR_ROW => {
                 if self.lan_sending {
@@ -235,6 +294,16 @@ impl AppState {
             }
             LAN_SYNC_SETTINGS_ROW => {
                 self.lan_include_sync = !self.lan_include_sync;
+            }
+            LAN_OFFLINE_QR_SEND_ROW => {
+                self.open_offline_qr_send(db, true);
+            }
+            LAN_OFFLINE_QR_SCAN_ROW => {
+                if self.desktop {
+                    self.toast(self.tr("Open Offline QR backup (Scan) on your phone to scan this screen"));
+                } else {
+                    self.cmds.push(AppCmd::ScanQrCode);
+                }
             }
             _ => {}
         }
@@ -917,6 +986,254 @@ impl AppState {
             return;
         }
         self.close_lan_qr_receive(db);
+    }
+
+    /// Opens the animated offline QR backup modal (fountain-coded `.tachibk` stream).
+    pub fn open_offline_qr_send(&mut self, db: &MangaDb, compact: bool) {
+        let prev_fps = self.offline_qr.as_ref().map(|q| q.fps).unwrap_or(6);
+        let prev_paused = self.offline_qr.as_ref().is_some_and(|q| q.paused);
+        let (raw, stats) = match crate::backup::create_tachibk_bytes_with(db, false, &[], compact) {
+            Ok(res) => res,
+            Err(e) => {
+                self.toast(format!("Failed to prepare offline QR backup: {e}"));
+                return;
+            }
+        };
+        let mut encoder = match QrFountainEncoder::new(&raw) {
+            Ok(enc) => enc,
+            Err(e) => {
+                self.toast(format!("Failed to encode offline QR backup: {e}"));
+                return;
+            }
+        };
+        let (seq, qr_size, qr_modules) = match encoder.next_qr_matrix() {
+            Ok(frame) => frame,
+            Err(e) => {
+                self.toast(format!("Failed to build QR frame: {e}"));
+                return;
+            }
+        };
+        self.offline_qr = Some(OfflineQrUiState {
+            encoder,
+            compact,
+            paused: prev_paused,
+            fps: prev_fps,
+            accum_s: 0.0,
+            seq,
+            qr_size,
+            qr_modules,
+            title_count: stats.manga_count + stats.anime_count,
+        });
+        self.needs_redraw = true;
+    }
+
+    /// Advances the animated offline QR fountain stream at the active FPS.
+    pub fn step_offline_qr(&mut self, dt: f32) {
+        let Some(q) = self.offline_qr.as_mut() else { return };
+        if q.paused {
+            return;
+        }
+        let interval = 1.0 / (q.fps.max(1) as f32);
+        q.accum_s += dt.max(0.0);
+        if q.accum_s >= interval {
+            q.accum_s %= interval;
+            if let Ok((seq, size, dark)) = q.encoder.next_qr_matrix() {
+                q.seq = seq;
+                q.qr_size = size;
+                q.qr_modules = dark;
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    pub fn close_offline_qr(&mut self) {
+        if self.offline_qr.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Begins an offline QR restore by showing an immediate progress modal before running SQLite work.
+    pub fn begin_offline_qr_restore(&mut self, raw: Vec<u8>) {
+        self.offline_qr = None;
+        let total_bytes = raw.len();
+        self.offline_qr_restore = Some(OfflineQrRestoreUiState {
+            phase: OfflineQrRestorePhase::Restoring { total_bytes },
+            pending_bytes: Some(raw),
+        });
+        self.needs_redraw = true;
+    }
+
+    /// Executes the queued offline QR backup restore and transitions the modal to Done or Error.
+    pub fn run_offline_qr_restore(&mut self, db: &mut MangaDb) {
+        let raw = match self.offline_qr_restore.as_mut().and_then(|s| s.pending_bytes.take()) {
+            Some(b) => b,
+            None => return,
+        };
+        let to_private = crate::backup::backup_bytes_is_private(&raw);
+        match self.restore_backup_bytes(db, &raw, to_private) {
+            Ok(stats) => {
+                if let Some(s) = self.offline_qr_restore.as_mut() {
+                    s.phase = OfflineQrRestorePhase::Done {
+                        manga: stats.manga_count,
+                        anime: stats.anime_count,
+                        repos: stats.repo_count,
+                        categories: stats.category_count,
+                        chapters: stats.chapter_count,
+                    };
+                }
+            }
+            Err(err) => {
+                if let Some(s) = self.offline_qr_restore.as_mut() {
+                    s.phase = OfflineQrRestorePhase::Error(err);
+                }
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Restores a complete `.tachibk` payload reassembled by the camera multi-QR scanner immediately.
+    pub fn on_offline_qr_received(&mut self, raw: &[u8], db: &mut MangaDb) {
+        self.begin_offline_qr_restore(raw.to_vec());
+        self.run_offline_qr_restore(db);
+    }
+
+    /// Geometry of the offline QR restore progress / completion dialog: `(panel, button)`.
+    pub fn offline_qr_restore_rects(&self) -> Option<(Rect, Rect)> {
+        self.offline_qr_restore.as_ref()?;
+        let d = self.density;
+        let (x0, ww) = self.question_window();
+        let (top_safe, area_h) = self.question_area();
+        let side = gp::DIALOG_SIDE_DP * d;
+        let btn_pad = self.box_btn_pad_dp();
+        let w = (ww - 2.0 * side).min(380.0 * d).max(260.0 * d);
+        let btn_h = 40.0 * d;
+        let h = (210.0 * d).min(area_h - 16.0 * d);
+        let px = x0 + (ww - w) * 0.5;
+        let py = top_safe + ((area_h - h) * 0.5).max(0.0);
+        let panel = Rect::new(px, py, w, h);
+        let button = Rect::new(
+            px + btn_pad * d,
+            py + h - btn_pad * d - btn_h,
+            w - 2.0 * btn_pad * d,
+            btn_h,
+        );
+        Some((panel, button))
+    }
+
+    pub fn close_offline_qr_restore(&mut self, db: &MangaDb) {
+        let Some(prev) = self.offline_qr_restore.as_ref() else { return };
+        if matches!(prev.phase, OfflineQrRestorePhase::Restoring { .. }) {
+            return;
+        }
+        let open_library = matches!(prev.phase, OfflineQrRestorePhase::Done { .. });
+        self.offline_qr_restore = None;
+        if open_library {
+            self.back_stack.clear();
+            self.screen = Screen::Main(MainTab::Library);
+            self.scroll_y = 0.0;
+            self.reload_library_after_marks(db);
+        }
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn offline_qr_restore_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some((panel, button)) = self.offline_qr_restore_rects() else { return };
+        if matches!(
+            self.offline_qr_restore.as_ref().map(|s| &s.phase),
+            Some(OfflineQrRestorePhase::Restoring { .. })
+        ) {
+            return;
+        }
+        if button.contains(x, y) || !panel.contains(x, y) {
+            self.close_offline_qr_restore(db);
+        }
+    }
+
+    /// Geometry of the animated offline QR backup modal in page coords.
+    pub fn offline_qr_rects(&self) -> Option<OfflineQrRects> {
+        self.offline_qr.as_ref()?;
+        let d = self.density;
+        let (x0, ww) = self.question_window();
+        let (top_safe, area_h) = self.question_area();
+        let side = gp::DIALOG_SIDE_DP * d;
+        let pad = gp::DIALOG_PAD_DP * d;
+        let btn_pad = self.box_btn_pad_dp();
+        let w = (ww - 2.0 * side).min(420.0 * d).max(260.0 * d);
+        let qr_max = (w - 2.0 * pad).min(300.0 * d).max(140.0 * d);
+        let title_h = 26.0 * d;
+        let info_h = 38.0 * d;
+        let ctrl_h = 34.0 * d;
+        let btn_h = 40.0 * d;
+        let overhead = gp::DIALOG_TOP_DP * d
+            + title_h
+            + 8.0 * d
+            + 10.0 * d
+            + info_h
+            + 10.0 * d
+            + ctrl_h
+            + 10.0 * d
+            + btn_h
+            + btn_pad * d;
+        let qr_side = qr_max.min((area_h - 16.0 * d - overhead).max(120.0 * d));
+        let h = (overhead + qr_side).min(area_h - 8.0 * d);
+        let px = x0 + (ww - w) * 0.5;
+        let py = top_safe + ((area_h - h) * 0.5).max(0.0);
+        let panel = Rect::new(px, py, w, h);
+        let qr_y = py + gp::DIALOG_TOP_DP * d + title_h + 8.0 * d;
+        let qr_box = Rect::new(px + (w - qr_side) * 0.5, qr_y, qr_side, qr_side);
+        let close_btn = Rect::new(
+            px + btn_pad * d,
+            py + h - btn_pad * d - btn_h,
+            w - 2.0 * btn_pad * d,
+            btn_h,
+        );
+        let ctrl_y = close_btn.y - 10.0 * d - ctrl_h;
+        let gap = 8.0 * d;
+        let ctrl_total_w = close_btn.w;
+        let ctrl_w = ((ctrl_total_w - 2.0 * gap) / 3.0).max(40.0 * d);
+        let mode_btn = Rect::new(close_btn.x, ctrl_y, ctrl_w, ctrl_h);
+        let speed_btn = Rect::new(mode_btn.x + ctrl_w + gap, ctrl_y, ctrl_w, ctrl_h);
+        let pause_btn = Rect::new(speed_btn.x + ctrl_w + gap, ctrl_y, ctrl_w, ctrl_h);
+        Some(OfflineQrRects {
+            panel,
+            qr_box,
+            mode_btn,
+            speed_btn,
+            pause_btn,
+            close_btn,
+        })
+    }
+
+    pub(crate) fn offline_qr_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some(r) = self.offline_qr_rects() else { return };
+        if r.mode_btn.contains(x, y) {
+            let next_compact = self.offline_qr.as_ref().is_none_or(|q| !q.compact);
+            self.open_offline_qr_send(db, next_compact);
+            return;
+        }
+        if r.speed_btn.contains(x, y) {
+            if let Some(q) = self.offline_qr.as_mut() {
+                q.fps = match q.fps {
+                    6 => 10,
+                    10 => 3,
+                    _ => 6,
+                };
+                q.accum_s = 0.0;
+                self.needs_redraw = true;
+            }
+            return;
+        }
+        if r.pause_btn.contains(x, y) {
+            if let Some(q) = self.offline_qr.as_mut() {
+                q.paused = !q.paused;
+                q.accum_s = 0.0;
+                self.needs_redraw = true;
+            }
+            return;
+        }
+        if r.close_btn.contains(x, y) {
+            self.close_offline_qr();
+        }
     }
 
     fn persist_installed_source_names(&self, db: &MangaDb) {

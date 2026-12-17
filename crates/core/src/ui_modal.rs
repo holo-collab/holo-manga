@@ -113,6 +113,12 @@ impl AppState {
         if let Some((b, _, _)) = self.lan_qr_rects() {
             return Some((ModalKind::LanQr, b));
         }
+        if let Some(r) = self.offline_qr_rects() {
+            return Some((ModalKind::LanQr, r.panel));
+        }
+        if let Some((b, _)) = self.offline_qr_restore_rects() {
+            return Some((ModalKind::LanQr, b));
+        }
         if let Some((b, _)) = self.tracking_alert_rects() {
             return Some((ModalKind::TrackQuestion, b));
         }

@@ -40,9 +40,6 @@ impl AppState {
 
     /// Restores a backup into the library (or the private one).
     pub fn restore_backup(&mut self, db: &mut MangaDb, path: &Path, to_private: bool) {
-        // A first start has saved nothing yet: its look (Modern) and its guide state exist only in
-        // memory. Once titles are in the database it reads as an old library and loads as Classic,
-        // so they are written first. A backup carries no look, so the look stays as it was.
         if !self.settings.setup_done {
             let _ = db.save_settings(&self.settings);
         }
@@ -51,47 +48,69 @@ impl AppState {
                 if !to_private {
                     stats.sign_ins = self.take_backup_sign_ins(db, path);
                 }
-                if stats.manga_count + stats.anime_count > 0 && self.settings.downloaded_only {
-                    self.settings.downloaded_only = false;
-                    let _ = db.save_settings(&self.settings);
-                }
-                // Show the side that got the titles: a manga backup restored from the Anime
-                // side would otherwise leave "No anime in your Library" on screen.
-                if stats.anime_count == 0 && stats.manga_count > 0 && self.kind() != 0 {
-                    self.set_media_kind(MediaKind::Manga, db);
-                } else if stats.manga_count == 0 && stats.anime_count > 0 && self.kind() != 1 {
-                    self.set_media_kind(MediaKind::Anime, db);
-                }
-                self.load_from_db(db);
-                self.setup_after_restore(&stats, db);
-                self.requested_covers.clear();
-                self.repo_extensions.clear();
-                for repo in self.repos.clone() {
-                    self.request_repo_list(repo.url);
-                }
-                let titles = match (stats.manga_count, stats.anime_count) {
-                    (m, 0) => crate::i18n::interpolate(self.tr("{m} manga"), &[("m", &m.to_string())]),
-                    (0, a) => crate::i18n::interpolate(self.tr("{a} anime"), &[("a", &a.to_string())]),
-                    (m, a) => crate::i18n::interpolate(self.tr("{m} manga and {a} anime"), &[("m", &m.to_string()), ("a", &a.to_string())]),
-                };
-                if to_private {
-                    // The titles show under the Library's Private chip (or on its empty page).
-                    if self.screen == Screen::Main(MainTab::Library) {
-                        self.scroll_y = 0.0;
-                    }
-                    self.toast(crate::i18n::interpolate(self.tr("Restored {titles} into the private library"), &[("titles", &titles)]));
-                } else {
-                    let msg = if stats.sign_ins > 0 {
-                        crate::i18n::interpolate(self.tr("Restored {titles} and your list sign-ins"), &[("titles", &titles)])
-                    } else {
-                        crate::i18n::interpolate(self.tr("Restored {titles}. Install their sites in Browse > Extensions"), &[("titles", &titles)])
-                    };
-                    self.toast(msg);
-                }
+                self.finish_backup_restore(db, stats, to_private);
             }
             Err(e) => {
                 self.toast(crate::i18n::interpolate(self.tr("Restore failed: {error}"), &[("error", &e.to_string())]));
             }
+        }
+    }
+
+    /// Restores in-memory `.tachibk` backup bytes (used by offline animated QR transfer).
+    pub fn restore_backup_bytes(&mut self, db: &mut MangaDb, raw: &[u8], to_private: bool) -> Result<crate::model::BackupStats, String> {
+        if !self.settings.setup_done {
+            let _ = db.save_settings(&self.settings);
+        }
+        match backup::restore_tachibk_bytes_to(db, raw, to_private) {
+            Ok(stats) => {
+                self.finish_backup_restore(db, stats.clone(), to_private);
+                Ok(stats)
+            }
+            Err(e) => {
+                let err = e.to_string();
+                self.toast(crate::i18n::interpolate(self.tr("Restore failed: {error}"), &[("error", &err)]));
+                Err(err)
+            }
+        }
+    }
+
+    fn finish_backup_restore(&mut self, db: &MangaDb, stats: crate::model::BackupStats, to_private: bool) {
+        if stats.manga_count + stats.anime_count > 0 && self.settings.downloaded_only {
+            self.settings.downloaded_only = false;
+            let _ = db.save_settings(&self.settings);
+        }
+        // Show the side that got the titles: a manga backup restored from the Anime
+        // side would otherwise leave "No anime in your Library" on screen.
+        if stats.anime_count == 0 && stats.manga_count > 0 && self.kind() != 0 {
+            self.set_media_kind(MediaKind::Manga, db);
+        } else if stats.manga_count == 0 && stats.anime_count > 0 && self.kind() != 1 {
+            self.set_media_kind(MediaKind::Anime, db);
+        }
+        self.load_from_db(db);
+        self.setup_after_restore(&stats, db);
+        self.requested_covers.clear();
+        self.repo_extensions.clear();
+        for repo in self.repos.clone() {
+            self.request_repo_list(repo.url);
+        }
+        let titles = match (stats.manga_count, stats.anime_count) {
+            (m, 0) => crate::i18n::interpolate(self.tr("{m} manga"), &[("m", &m.to_string())]),
+            (0, a) => crate::i18n::interpolate(self.tr("{a} anime"), &[("a", &a.to_string())]),
+            (m, a) => crate::i18n::interpolate(self.tr("{m} manga and {a} anime"), &[("m", &m.to_string()), ("a", &a.to_string())]),
+        };
+        if to_private {
+            // The titles show under the Library's Private chip (or on its empty page).
+            if self.screen == Screen::Main(MainTab::Library) {
+                self.scroll_y = 0.0;
+            }
+            self.toast(crate::i18n::interpolate(self.tr("Restored {titles} into the private library"), &[("titles", &titles)]));
+        } else {
+            let msg = if stats.sign_ins > 0 {
+                crate::i18n::interpolate(self.tr("Restored {titles} and your list sign-ins"), &[("titles", &titles)])
+            } else {
+                crate::i18n::interpolate(self.tr("Restored {titles}. Install their sites in Browse > Extensions"), &[("titles", &titles)])
+            };
+            self.toast(msg);
         }
     }
 

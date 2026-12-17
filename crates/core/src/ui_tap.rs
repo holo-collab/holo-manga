@@ -74,6 +74,14 @@ impl AppState {
             self.handle_reader_tap(x, y, now_ms, db);
             return true;
         }
+        if self.offline_qr_restore.is_some() {
+            self.offline_qr_restore_tap(x, y, db);
+            return true;
+        }
+        if self.offline_qr.is_some() {
+            self.offline_qr_tap(x, y, db);
+            return true;
+        }
         if self.lan_qr.is_some() {
             self.lan_qr_tap(x, y, db);
             return true;

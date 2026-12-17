@@ -2155,6 +2155,7 @@ dependencies = [
  "libc",
  "log",
  "qrcode",
+ "rqrr",
  "rusqlite",
  "serde",
  "serde_json",

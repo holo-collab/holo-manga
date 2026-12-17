@@ -667,8 +667,8 @@ fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
     st.load_from_db(&db);
     assert_eq!(ui_sync::SYNC_ROW_COUNT, 8);
     assert_eq!(st.sync_rows().len(), 8);
-    assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 5);
-    assert_eq!(st.lan_transfer_rows().len(), 5);
+    assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 7);
+    assert_eq!(st.lan_transfer_rows().len(), 7);
     st.take_cmds();
 
     st.on_lan_transfer_row(ui_sync::LAN_IMPORT_ROW, &db);
@@ -1152,4 +1152,164 @@ fn close_lan_qr_if_listening_closes_waiting_modal_and_keeps_done_modal() {
     st.take_cmds();
     assert!(!st.close_lan_qr_if_listening(&db));
     assert!(st.lan_qr.is_some());
+}
+
+#[test]
+fn offline_qr_fountain_backup_roundtrips_compact_and_animates() {
+    use holo_sync_client::qr_fountain::{QrDecodeStatus, QrFountainDecoder};
+
+    let db_tx = MangaDb::open_in_memory().unwrap();
+    let mut m = sample_manga(777, "/m/frieren", "Sousou no Frieren", 0);
+    m.description = "Long description text ".repeat(40);
+    m.genre = "Adventure, Drama, Fantasy".into();
+    let mid = db_tx.upsert_manga(&m).unwrap().id;
+    db_tx.set_in_library(mid, true, 0).unwrap();
+    let ch1 = sample_chapter("/c/1", "Chapter 1", 1.0);
+    let ch2 = sample_chapter("/c/2", "Chapter 2", 2.0);
+    db_tx.sync_chapters(mid, &[ch1, ch2], 1000).unwrap();
+    let chs_tx = db_tx.list_chapters(mid).unwrap();
+    let ch1_id = chs_tx.iter().find(|c| c.url == "/c/1").unwrap().id;
+    db_tx.set_chapter_read(ch1_id, true).unwrap();
+
+    let mut st_tx = AppState::new(1.0);
+    st_tx.width = 400.0;
+    st_tx.height = 800.0;
+    st_tx.load_from_db(&db_tx);
+
+    // Compact mode should be smaller than Full mode when there are descriptions + unread chapters.
+    st_tx.on_lan_transfer_row(ui_sync::LAN_OFFLINE_QR_SEND_ROW, &db_tx);
+    let compact_bytes = st_tx.offline_qr.as_ref().expect("offline_qr open").encoder.total_bytes();
+    assert!(st_tx.needs_scroll_frame(), "animated QR must request scroll frames while unpaused");
+
+    let first_seq = st_tx.offline_qr.as_ref().unwrap().seq;
+    st_tx.step_scroll_by(0.25); // 6 fps => 0.167s per frame
+    let second_seq = st_tx.offline_qr.as_ref().unwrap().seq;
+    assert_ne!(first_seq, second_seq, "step_scroll_by must advance the QR fountain frame");
+
+    // Toggle to Full via tap on mode button and confirm payload grows.
+    let rects = st_tx.offline_qr_rects().unwrap();
+    st_tx.offline_qr_tap(rects.mode_btn.x + 2.0, rects.mode_btn.y + 2.0, &db_tx);
+    let full_bytes = st_tx.offline_qr.as_ref().unwrap().encoder.total_bytes();
+    assert!(!st_tx.offline_qr.as_ref().unwrap().compact);
+    assert!(full_bytes > compact_bytes, "full ({full_bytes}) should exceed compact ({compact_bytes})");
+
+    // Simulate scanning fountain frames (dropping every 3rd frame) and restoring on a fresh device.
+    let enc = st_tx.offline_qr.as_ref().unwrap().encoder.clone();
+    let mut dec = QrFountainDecoder::new();
+    let mut assembled = None;
+    for i in 0u32..64 {
+        let frame = enc.frame_text(i);
+        if i % 3 == 1 {
+            continue;
+        }
+        if let Ok(QrDecodeStatus::Complete { bytes, .. }) = dec.feed(&frame) {
+            assembled = Some(bytes);
+            break;
+        }
+    }
+    let raw = assembled.expect("decoder should reassemble full backup despite 33% drops");
+
+    let mut db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.load_from_db(&db_rx);
+    st_rx.on_offline_qr_received(&raw, &mut db_rx);
+
+    let restored = db_rx.list_library(None, "", 0).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].title, "Sousou no Frieren");
+    let chs = db_rx.list_chapters(restored[0].id).unwrap();
+    assert_eq!(chs.len(), 2);
+    assert!(chs.iter().any(|c| c.name == "Chapter 1" && c.read));
+}
+
+#[test]
+fn offline_qr_titles_mode_keeps_titles_trackers_repos_categories_and_slashes_shards() {
+    use holo_sync_client::qr_fountain::{QrDecodeStatus, QrFountainDecoder, QrFountainEncoder};
+
+    let db_tx = MangaDb::open_in_memory().unwrap();
+    let cat_id = db_tx.add_category("Action").unwrap();
+    db_tx.add_repo("https://example.com/repo/index.min.json", "Main Repo").unwrap();
+    db_tx.upsert_source_name(777, "MangaDex").unwrap();
+
+    // Seed 150 library titles with 40 chapters each (= 6,000 chapters), tracker links, and history.
+    for i in 0..150 {
+        let mut m = sample_manga(777, &format!("/m/title-{i}"), &format!("Manga Title Number {i}"), 0);
+        m.description = "Long synopsis text for benchmark ".repeat(10);
+        let mid = db_tx.upsert_manga(&m).unwrap().id;
+        db_tx.set_in_library(mid, true, cat_id).unwrap();
+        let chs: Vec<ChapterItem> = (1..=40)
+            .map(|c| sample_chapter(&format!("/m/{i}/c/{c}"), &format!("Chapter {c}"), c as f32))
+            .collect();
+        db_tx.sync_chapters(mid, &chs, 1000).unwrap();
+        let inserted = db_tx.list_chapters(mid).unwrap();
+        db_tx.set_chapter_read(inserted[0].id, true).unwrap();
+        if i < 50 {
+            db_tx.set_tracks(mid, &[TrackLink {
+                tracker_id: 1,
+                remote_id: 10000 + i as i64,
+                library_id: 0,
+                title: m.title.clone(),
+                last_chapter_read: 12.0,
+                total_chapters: 40,
+                score: 8.5,
+                status: 1,
+                tracking_url: format!("https://anilist.co/manga/{}", 10000 + i),
+                episode_offset: 0,
+                ..Default::default()
+            }]).unwrap();
+        }
+    }
+
+    let (titles_raw, _) = crate::backup::create_tachibk_bytes_with(&db_tx, false, &[], true).unwrap();
+    let (full_raw, _) = crate::backup::create_tachibk_bytes_with(&db_tx, false, &[], false).unwrap();
+    let titles_blocks = QrFountainEncoder::new(&titles_raw).unwrap().num_blocks();
+    let full_blocks = QrFountainEncoder::new(&full_raw).unwrap().num_blocks();
+    eprintln!(
+        "150-title library (6000 chapters, 50 trackers, 1 repo): Titles={} B ({} shards) vs Full={} B ({} shards)",
+        titles_raw.len(), titles_blocks, full_raw.len(), full_blocks
+    );
+    assert!(
+        titles_blocks <= 15,
+        "150 titles + 50 trackers + repos should fit in <= 15 shards, got {titles_blocks} ({} B)",
+        titles_raw.len()
+    );
+    assert!(full_blocks > titles_blocks * 5, "titles mode should be >5x smaller than full");
+
+    // Verify Titles mode restores all 150 titles, categories, repos, and 50 trackers (with 0 chapters).
+    let enc = QrFountainEncoder::new(&titles_raw).unwrap();
+    let mut dec = QrFountainDecoder::new();
+    let mut out = None;
+    for seq in 0..enc.num_blocks() as u32 {
+        if let QrDecodeStatus::Complete { bytes, .. } = dec.feed(&enc.frame_text(seq)).unwrap() {
+            out = Some(bytes);
+            break;
+        }
+    }
+    let mut db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.width = 400.0;
+    st_rx.height = 800.0;
+    st_rx.load_from_db(&db_rx);
+    st_rx.begin_offline_qr_restore(out.unwrap());
+    assert!(matches!(
+        st_rx.offline_qr_restore.as_ref().map(|s| &s.phase),
+        Some(ui_sync::OfflineQrRestorePhase::Restoring { .. })
+    ));
+    assert!(st_rx.needs_scroll_frame());
+    st_rx.run_offline_qr_restore(&mut db_rx);
+    assert!(matches!(
+        st_rx.offline_qr_restore.as_ref().map(|s| &s.phase),
+        Some(ui_sync::OfflineQrRestorePhase::Done { manga: 150, repos: 1, .. })
+    ));
+    st_rx.close_offline_qr_restore(&db_rx);
+    assert!(st_rx.offline_qr_restore.is_none());
+    assert_eq!(st_rx.screen, Screen::Main(MainTab::Library));
+
+    let restored = db_rx.list_library(None, "", 0).unwrap();
+    assert_eq!(restored.len(), 150);
+    assert_eq!(db_rx.list_repos().unwrap().len(), 1);
+    assert!(db_rx.list_categories().unwrap().iter().any(|c| c.name == "Action"));
+    let tracked = restored.iter().filter(|m| !db_rx.list_tracks(m.id).unwrap_or_default().is_empty()).count();
+    assert_eq!(tracked, 50);
+    assert_eq!(db_rx.list_chapters(restored[0].id).unwrap().len(), 0);
 }

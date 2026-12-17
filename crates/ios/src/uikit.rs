@@ -53,6 +53,10 @@ pub enum Ev {
     WebClosed(String),
     /// Camera QR scanner decoded a code.
     QrScanned(String),
+    /// Camera QR scanner completed an offline multi-QR fountain backup stream.
+    OfflineQrBackup(Vec<u8>),
+    /// Executes the queued offline QR backup restore after the progress modal has painted.
+    RunOfflineQrRestore,
     /// User chose manual pairing code entry inside the QR scanner.
     QrManual,
     /// Something that asks for a frame (a look change, an answer from the web).
