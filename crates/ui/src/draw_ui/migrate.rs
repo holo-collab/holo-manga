@@ -1,0 +1,421 @@
+//! Migration screens: source list, per-source title picker, bulk migration progress,
+//! target sources priority picker, and migration confirm panel.
+
+use manga_core::i18n::interpolate;
+use manga_core::ui::glass_parts as gp;
+use manga_core::ui::ui_parts::{label_baseline, ButtonKind, SEP};
+use manga_core::ui::{AppState, BulkState, MigrateTargetRow, MigrateTargetsNext, BULK_ROW_H};
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::render::Renderer;
+
+use crate::palette::{palette, Role};
+
+use super::widgets::{
+    counted_tr, draw_bottom_action_bar, draw_chevron_v, draw_cover_thumb_or_request,
+    draw_pill_badge, draw_wait_mark, pill, thumb_r, wrap_lines, CARD_INSET, INSET_SHIFT,
+};
+use super::{bg, control_glass};
+
+/// The Migrate question as the glass panel that grows out of the result that was tapped.
+pub(super) fn draw_migrate_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Migrate) else { return };
+    let from = batch.len();
+    if st.migrate_confirm.is_some() {
+        crate::grow::flat_lenses(|| draw_migrate_confirm_sheet(gl, r, batch, st));
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
+}
+
+fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let pal = palette(st);
+    let Some(mc) = st.migrate_confirm.as_ref() else { return };
+    let d = st.density;
+    let panel = st.migrate_panel();
+    let words = st.migrate_words();
+    let (px, pw) = (panel.x, panel.w);
+    let top = panel.y;
+
+    let (_hy, body_top, row_h, _btn_y, _btn_h) = st.migrate_confirm_layout();
+    let bar = gp::sheet_bar(panel, d);
+    crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, words.title, control_glass(st), bg(st));
+    let (_, go) = st.migrate_confirm_buttons();
+    let (label, kind) = if mc.preview.is_none() {
+        (st.tr("Checking…"), ButtonKind::Quiet)
+    } else if mc.delete_old {
+        (st.tr("Move"), ButtonKind::Primary)
+    } else {
+        (st.tr("Copy"), ButtonKind::Primary)
+    };
+    crate::parts::draw_button(gl, r, batch, pal, d, go, label, kind, false);
+    let sy = top + (gp::SHEET_BAR_DP + 2.0) * d;
+    let em = pal.px(Role::RowDesc, d);
+    for (i, line) in st.migration_comparison().iter().enumerate() {
+        let color = if i == 2 { pal.text } else { pal.sub };
+        let y = label_baseline(sy + i as f32 * 20.0 * d, 20.0 * d, em);
+        r.text(gl, batch, line, px + 20.0 * d, y, em, pw - 40.0 * d, Rgba::hex(color), pal.weight(Role::RowDesc));
+    }
+
+    let opts = [
+        (words.progress, mc.migrate_chapters),
+        (words.categories, mc.migrate_categories),
+        (words.remove, mc.delete_old),
+    ];
+    for (i, (lbl, on)) in opts.iter().enumerate() {
+        let y = body_top + i as f32 * row_h;
+        let row = Rect::new(px, y, pw, row_h);
+        if i > 0 {
+            crate::parts::draw_card_divider(batch, pal, d, row, y);
+        }
+        let sw = Rect::new(px + pw - 16.0 * d - gp::SWITCH_W_DP * d, y + (row_h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+        let (em, weight, tw) = (pal.px(Role::RowTitle, d), pal.weight(Role::RowTitle), sw.x - px - 32.0 * d);
+        let lines = wrap_lines(r, lbl, em, tw, 2, weight);
+        if lines.len() <= 1 {
+            r.text(gl, batch, lbl, px + 20.0 * d, label_baseline(row.y, row.h, em), em, tw, Rgba::hex(pal.text), weight);
+        } else {
+            let pitch = 18.0 * d;
+            let top = row.y + (row.h - lines.len() as f32 * pitch) * 0.5;
+            for (j, line) in lines.iter().enumerate() {
+                r.text(gl, batch, line, px + 20.0 * d, label_baseline(top + j as f32 * pitch, pitch, em), em, tw, Rgba::hex(pal.text), weight);
+            }
+        }
+        crate::parts::draw_switch(batch, pal, d, sw, *on);
+    }
+}
+
+/// More > "Switch sources": each source the library uses, with tick boxes
+/// to move all of a source's titles at once.
+pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let top = st.header_bottom();
+    let (cx, cw) = (st.content_left(), st.content_width());
+    let bottom = st.height - st.bot_ins;
+    let view_h = (bottom - top).max(1.0);
+    let list = st.migrate_sources();
+    let sec_h = 34.0 * d;
+    let row_h = 64.0 * d;
+    st.max_scroll = (sec_h + list.len() as f32 * row_h - view_h).max(0.0);
+    if list.is_empty() {
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(cx, top, cw, view_h), st.tr("Nothing in your library to move"), st.tr("Add titles or restore a backup first"));
+        return;
+    }
+    let sec_y = top - st.scroll_y;
+    r.text(
+        gl, batch,
+        &interpolate(st.tr("Sources ({n}) · open to choose titles"), &[("n", &list.len().to_string())]),
+        cx + 16.0 * d, sec_y + 23.0 * d,
+        pal.px(Role::SectionLabel, d), cw - 32.0 * d,
+        Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }), pal.weight(Role::SectionLabel),
+    );
+    let modern = pal.round;
+    if modern {
+        crate::parts::draw_list_card_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET);
+    }
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    for (i, ms) in list.iter().enumerate() {
+        let y = top + sec_h + i as f32 * row_h - st.scroll_y;
+        if y + row_h < top || y > bottom {
+            continue;
+        }
+        crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, row_h, i > 0, 26.0, CARD_INSET);
+        let cnt = ms.manga_count.to_string();
+        let cnt_w = (r.measure(&cnt, pal.px(Role::Chip, d), 64.0 * d, pal.weight(Role::Chip)) + 18.0 * d).max(34.0 * d);
+        let cnt_x = cx + cw - cnt_w - 72.0 * d - sh;
+        let text_x = cx + 32.0 * d + sh;
+        let text_w = (cnt_x - 10.0 * d - text_x).max(20.0 * d);
+
+        let sc = if ms.is_installed { pal.green } else { pal.orange };
+        batch.rect(Rect::new(cx + 14.0 * d + sh, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), pill(pal, 8.0 * d));
+        r.text(gl, batch, &ms.name, text_x, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let sub = if ms.is_installed { st.tr("Installed") } else { st.tr("Not installed") };
+        r.text(gl, batch, sub, text_x, y + 49.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if ms.is_installed { pal.sub } else { pal.warn_text }), pal.weight(Role::RowDesc));
+
+        let badge = Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d);
+        draw_pill_badge(gl, r, batch, badge, pill(pal, badge.h), Some(Rgba::hex(pal.accent).with_alpha(0.18)), None, &cnt, y + 36.0 * d, pal.px(Role::Chip, d), cnt_w, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+        let ticked = st.migrate_sources_selected.contains(&ms.source_id);
+        crate::parts::draw_tri_tick(batch, pal, cx + cw - 47.0 * d - sh, y + 31.0 * d, d, ticked as i32);
+    }
+    let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
+    if !picked.is_empty() {
+        let manga: usize = picked.iter().map(|m| m.manga_count).sum();
+        let bar_top = st.migrate_sources_bar_top();
+        let n = picked.len();
+        let titles = st.titles_label_tr(manga);
+        let lbl = if n == 1 {
+            interpolate(st.tr("Review 1 source · {titles}"), &[("titles", &titles)])
+        } else {
+            interpolate(st.tr("Review {n} sources · {titles}"), &[("n", &n.to_string()), ("titles", &titles)])
+        };
+        draw_bottom_action_bar(gl, r, batch, st, pal, cx, cw, bar_top, bottom, false, (&lbl, ButtonKind::Primary), None);
+    }
+}
+
+pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let items = st.migrate_source_mangas();
+    let picked = st.migrate_selected.len();
+    let bar_top = if picked > 0 { st.bulk_bar_top() } else { st.height - st.bot_ins };
+    let view_h = (bar_top - hb).max(1.0);
+    let row_h = 68.0 * d;
+    let all_h = manga_core::ui::MIGRATE_ALL_ROW_H * d;
+    st.max_scroll = (all_h + items.len() as f32 * row_h - view_h).max(0.0);
+
+    let y = hb - st.scroll_y;
+    if y + all_h >= hb {
+        let all = !items.is_empty() && items.iter().all(|m| st.migrate_selected.contains(&m.id));
+        crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d, y + all_h * 0.5, d, all as i32);
+        let lbl = if picked > 0 {
+            st.tr("{picked} of {total} ticked").replace("{picked}", &picked.to_string()).replace("{total}", &items.len().to_string())
+        } else {
+            st.tr("Select all ({total})").replace("{total}", &items.len().to_string())
+        };
+        r.text(gl, batch, &lbl, 16.0 * d, y + all_h * 0.5 + 5.0 * d, pal.px(Role::SectionLabel, d), st.width - 120.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+        r.text(gl, batch, st.tr("Tick manga to migrate many at once"), 16.0 * d, y + all_h - 6.0 * d, pal.px(Role::RowDesc, d), st.width - 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    }
+    let modern = pal.round;
+    if modern {
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb + all_h - st.scroll_y, items.len(), row_h, CARD_INSET);
+    }
+    for (i, item) in items.iter().enumerate() {
+        let y = hb + all_h + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > bar_top {
+            continue;
+        }
+        crate::parts::draw_list_row_chrome(batch, pal, d, 0.0, st.width, y, row_h, i > 0, 56.0, CARD_INSET);
+        let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+        let thumb = Rect::new(14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
+        let key = item.cover_key();
+        draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), item.source_id, &key, &item.thumbnail_url);
+        r.text(gl, batch, &item.title, 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let sub = if item.kind == 1 {
+            let eps = counted_tr(st, item.total_chapters as i64, true);
+            let left = interpolate(st.tr("{n} unwatched"), &[("n", &item.unread_count.to_string())]);
+            format!("{eps}{SEP}{left}")
+        } else {
+            let chs = counted_tr(st, item.total_chapters as i64, false);
+            let left = interpolate(st.tr("{n} unread"), &[("n", &item.unread_count.to_string())]);
+            format!("{chs}{SEP}{left}")
+        };
+        r.text(gl, batch, &sub, 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        let ticked = st.migrate_selected.contains(&item.id);
+        crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d - sh, y + row_h * 0.5, d, ticked as i32);
+    }
+    if picked > 0 {
+        let lbl = interpolate(st.tr("Migrate {titles}"), &[("titles", &st.titles_label_tr(picked))]);
+        draw_bottom_action_bar(gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, false, (&lbl, ButtonKind::Primary), None);
+    }
+}
+
+pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let bar_top = st.bulk_bar_top();
+    let view_h = (bar_top - hb).max(1.0);
+    let Some(bulk) = st.bulk.clone() else { return };
+    let row_h = BULK_ROW_H * d;
+    st.max_scroll = (bulk.items.len() as f32 * row_h - view_h).max(0.0);
+    let modern = pal.round;
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    let half = (st.width - 72.0 * d - 2.0 * sh) * 0.5;
+    if modern {
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, bulk.items.len(), row_h, CARD_INSET);
+    }
+    for (i, it) in bulk.items.iter().enumerate() {
+        let y = hb + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > bar_top {
+            continue;
+        }
+        crate::parts::draw_list_row_chrome(batch, pal, d, 0.0, st.width, y, row_h, i > 0, 46.0, CARD_INSET);
+        let cy = y + row_h * 0.5;
+        let can_tick = matches!(it.state, BulkState::Found { .. } | BulkState::Searching | BulkState::Waiting);
+        if can_tick {
+            crate::parts::draw_tri_tick(batch, pal, 18.0 * d + sh, cy, d, it.include as i32);
+        }
+        let lx = 50.0 * d + sh;
+        r.text(gl, batch, &it.old.title, lx, cy - 4.0 * d, pal.px(Role::RowTitle, d), half - 8.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let from = st.source_display_name(it.old.source_id);
+        r.text(gl, batch, &from, lx, cy + 16.0 * d, pal.px(Role::Meta, d), half - 8.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        crate::parts::draw_chevron_right(batch, lx + half + 4.0 * d, cy, d, Rgba::hex(pal.sub));
+        let rx = lx + half + 20.0 * d;
+        let rw = st.width - rx - 12.0 * d - sh;
+        let (top, bottom, col) = match &it.state {
+            BulkState::Waiting => (st.tr("Waiting").to_string(), String::new(), pal.sub),
+            BulkState::Searching => (st.tr("Searching...").to_string(), String::new(), pal.sub),
+            BulkState::Found { new, source } => (new.title.clone(), source.clone(), pal.text),
+            BulkState::NotFound => (st.tr("No match").to_string(), String::new(), pal.error_text),
+            BulkState::NoSources(lang) => (
+                interpolate(st.tr("No {lang} source installed"), &[("lang", &manga_core::ui::language_name(lang))]),
+                String::new(),
+                pal.error_text,
+            ),
+            BulkState::Queued => (st.tr("Queued").to_string(), String::new(), pal.sub),
+            BulkState::Migrating => (st.tr("Moving...").to_string(), String::new(), pal.accent),
+            BulkState::Done => (st.tr("Moved").to_string(), it.target.as_ref().map(|t| t.title.clone()).unwrap_or_default(), pal.green),
+            BulkState::Failed(e) => (st.tr("Failed").to_string(), e.clone(), pal.error_text),
+        };
+        let mut tx = rx;
+        if matches!(it.state, BulkState::Searching | BulkState::Migrating) {
+            let ph = st.spin_phase();
+            tx += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, rx, cy - 9.0 * d);
+        }
+        r.text(gl, batch, &top, tx, cy - 4.0 * d, pal.px(Role::RowTitle, d), (rw - (tx - rx)).max(20.0 * d), Rgba::hex(col), pal.weight(Role::RowTitle));
+        if !bottom.is_empty() {
+            r.text(gl, batch, &bottom, rx, cy + 16.0 * d, pal.px(Role::Meta, d), rw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        }
+    }
+
+    draw_bottom_action_bar(
+        gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, true,
+        (st.tr("Migrate"), ButtonKind::Primary),
+        Some((st.tr("Copy"), ButtonKind::Tinted)),
+    );
+}
+
+pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let bar_top = st.bulk_bar_top();
+    let view_h = (bar_top - hb).max(1.0);
+    let (cx, cw) = (st.content_left(), st.content_width());
+    let layout = st.migrate_targets_layout();
+    let total_h = layout.last().map(|(ry, rh, _)| ry + rh).unwrap_or(0.0);
+    st.max_scroll = (total_h + 12.0 * d - view_h).max(0.0);
+    let top = hb - st.scroll_y;
+    let modern = pal.round;
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    let sel_count = st.migrate_targets.as_ref().map(|t| t.selected.len()).unwrap_or(0);
+
+    if modern {
+        let mut i = 0usize;
+        while i < layout.len() {
+            let is_sel = matches!(layout[i].2, MigrateTargetRow::Selected { .. });
+            let is_unsel = matches!(layout[i].2, MigrateTargetRow::Unselected { .. });
+            if is_sel || is_unsel {
+                let start_y = top + layout[i].0;
+                let row_h = layout[i].1;
+                let mut count = 1usize;
+                while i + count < layout.len()
+                    && ((is_sel && matches!(layout[i + count].2, MigrateTargetRow::Selected { .. }))
+                        || (is_unsel && matches!(layout[i + count].2, MigrateTargetRow::Unselected { .. })))
+                {
+                    count += 1;
+                }
+                crate::parts::draw_list_card_at(batch, pal, d, cx, cw, start_y, count, row_h, CARD_INSET);
+                i += count;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    let mut prev_group_row = false;
+    for (ry, rh, row) in &layout {
+        let y = top + *ry;
+        let visible = y + *rh >= hb && y <= bar_top;
+        match row {
+            MigrateTargetRow::QuickBar => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                let chips = st.migrate_targets_quick_chips();
+                let labels = [st.tr("Pinned"), st.tr("Select all"), st.tr("Use all")];
+                let chosen = [false, false, sel_count == 0];
+                for (idx, chip) in chips.into_iter().enumerate() {
+                    crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, labels[idx], chosen[idx], st.settings.frosted_glass);
+                }
+            }
+            MigrateTargetRow::Section(label) => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                r.text(
+                    gl, batch, label, cx + 16.0 * d, y + 23.0 * d,
+                    pal.px(Role::SectionLabel, d), cw - 32.0 * d,
+                    Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }), pal.weight(Role::SectionLabel),
+                );
+            }
+            MigrateTargetRow::Selected { rank, source_id } => {
+                let draw_div = prev_group_row;
+                prev_group_row = true;
+                if !visible {
+                    continue;
+                }
+                crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, *rh, draw_div, 52.0, CARD_INSET);
+                let cy = y + *rh * 0.5;
+                let num = (*rank + 1).to_string();
+                let badge = Rect::new(cx + 14.0 * d + sh, cy - 13.0 * d, 26.0 * d, 26.0 * d);
+                draw_pill_badge(gl, r, batch, badge, pill(pal, badge.h), Some(Rgba::hex(pal.accent).with_alpha(0.18)), None, &num, cy + 5.0 * d, pal.px(Role::Chip, d), badge.w, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+
+                let name = st.source_by_id(*source_id).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
+                let sub = st.source_second_line(*source_id);
+                let tx = badge.x + badge.w + 12.0 * d;
+                let right = cx + cw;
+                let text_w = (right - 142.0 * d - sh - tx).max(40.0 * d);
+                r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+
+                let up_col = if *rank > 0 { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
+                let dn_col = if *rank + 1 < sel_count { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
+                let up_cx = right - 115.0 * d - sh * 0.4;
+                let dn_cx = right - 77.0 * d - sh * 0.4;
+                let btn_bg = Rgba::hex(pal.div).with_alpha(if pal.round { 0.45 } else { 0.3 });
+                batch.rect(Rect::new(up_cx - 15.0 * d, cy - 15.0 * d, 30.0 * d, 30.0 * d), btn_bg, pill(pal, 30.0 * d));
+                batch.rect(Rect::new(dn_cx - 15.0 * d, cy - 15.0 * d, 30.0 * d, 30.0 * d), btn_bg, pill(pal, 30.0 * d));
+                draw_chevron_v(batch, up_cx, cy, 4.8 * d, 2.6 * d, 1.8 * d, true, up_col);
+                draw_chevron_v(batch, dn_cx, cy, 4.8 * d, 2.6 * d, 1.8 * d, false, dn_col);
+
+                crate::parts::draw_tri_tick(batch, pal, right - 36.0 * d - sh, cy, d, 1);
+            }
+            MigrateTargetRow::Unselected { source_id } => {
+                let draw_div = prev_group_row;
+                prev_group_row = true;
+                if !visible {
+                    continue;
+                }
+                crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, *rh, draw_div, 16.0, CARD_INSET);
+                let cy = y + *rh * 0.5;
+                let name = st.source_by_id(*source_id).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
+                let sub = st.source_second_line(*source_id);
+                let tx = cx + 16.0 * d + sh;
+                let right = cx + cw;
+                let text_w = (right - 68.0 * d - sh - tx).max(40.0 * d);
+                r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                crate::parts::draw_tri_tick(batch, pal, right - 36.0 * d - sh, cy, d, 0);
+            }
+        }
+    }
+
+    let btn_lbl = match st.migrate_targets.as_ref().map(|t| &t.next) {
+        Some(MigrateTargetsNext::Bulk(olds)) => {
+            let titles = st.titles_label_tr(olds.len());
+            if sel_count == 0 {
+                interpolate(st.tr("Migrate {titles} · all sources"), &[("titles", &titles)])
+            } else {
+                interpolate(st.tr("Migrate {titles} · {n} sources"), &[("titles", &titles), ("n", &sel_count.to_string())])
+            }
+        }
+        Some(MigrateTargetsNext::Research) => {
+            if sel_count == 0 {
+                st.tr("Search all sources").to_string()
+            } else {
+                interpolate(st.tr("Search {n} sources"), &[("n", &sel_count.to_string())])
+            }
+        }
+        _ => {
+            if sel_count == 0 {
+                st.tr("Use all sources").to_string()
+            } else {
+                interpolate(st.tr("Save {n} target sources"), &[("n", &sel_count.to_string())])
+            }
+        }
+    };
+    draw_bottom_action_bar(gl, r, batch, st, pal, cx, cw, bar_top, st.height, true, (&btn_lbl, ButtonKind::Primary), None);
+}

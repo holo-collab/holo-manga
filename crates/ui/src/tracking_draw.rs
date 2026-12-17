@@ -116,7 +116,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
         let c = if row.error { err } else if row.dim { soft } else { ink };
         r.text(gl, batch, &row.name, g.x + if pal.round { gp::ROW_PAD_X_DP } else { 18.0 } * d, y + g.state_h * 0.5 + 0.36 * tem, tem, g.w - 2.0 * gp::ROW_PAD_X_DP * d, c, tw);
     }
-    let mut draw_card = |gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rows: &[manga_core::ui::PageRow], y0: f32, h: f32| {
+    let draw_card = |gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rows: &[manga_core::ui::PageRow], y0: f32, h: f32| {
         if rows.is_empty() {
             return;
         }

@@ -107,6 +107,7 @@ mod glass_screen_tests;
 mod message_pill_screen_tests;
 #[cfg(test)]
 mod motion_draw_tests;
+#[cfg(test)]
 mod glass_lens_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod settings_screen_tests;
@@ -178,7 +179,6 @@ mod tracking_stage5_boards_tests;
 mod tracking_hidden_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod tracking_pages_screen_tests;
-#[cfg(all(test, feature = "wgpu"))]
 #[cfg(all(test, feature = "wgpu"))]
 mod screen_shape_tests;
 #[cfg(all(test, feature = "wgpu"))]

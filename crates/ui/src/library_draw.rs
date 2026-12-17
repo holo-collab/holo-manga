@@ -9,7 +9,7 @@ use std::fmt::Write;
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_core::ui::{
-    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP, PRIVATE_EMPTY_TITLE,
+    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, TrayAct, EMPTY_TITLE, NAME_GAP_DP, NAME_LINE_DP, PRIVATE_EMPTY_TITLE,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -509,8 +509,6 @@ pub(crate) fn draw_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
 
 /// The tab bar shrunk to the current tab: its icon and its word in a pill 52 high.
 pub(crate) fn draw_mini_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
-    let pal = palette(st);
-    let d = st.density;
     measure_words(r, st);
     draw_mini_pill(gl, r, batch, st, active, st.nav_bar_rect());
 }

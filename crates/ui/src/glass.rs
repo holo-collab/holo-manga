@@ -108,6 +108,7 @@ pub(crate) fn draw_rail_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rec
 
 /// A segmented control on a plain track: the chosen part has a raised thumb. Words are 15
 /// medium; the chosen one is the ink colour, the others the grey.
+#[cfg(all(test, feature = "wgpu"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: usize) {
     draw_segmented_faded(gl, r, batch, pal, d, seg, labels, active, 1.0);
@@ -115,6 +116,7 @@ pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 
 /// The same control drawn at `fade` strength (1 is solid, 0 is nothing): the track, the thumb
 /// with its shadow and the words all fade together, so no ghost is left on the page.
+#[cfg(all(test, feature = "wgpu"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: usize, fade: f32) {
     draw_segmented_optional(gl, r, batch, pal, d, seg, labels, Some(active), fade);
@@ -244,7 +246,7 @@ thread_local! {
 }
 
 /// Pictures only: show the other way of marking the chosen chip.
-#[cfg(test)]
+#[cfg(all(test, feature = "wgpu"))]
 pub(crate) fn set_chip_mark_for_tests(m: Option<ChipMark>) {
     MARK_OVERRIDE.with(|c| c.set(m));
 }

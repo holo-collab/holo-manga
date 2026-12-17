@@ -325,17 +325,7 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
     let looks = [(st.tr("Classic"), &CLASSIC, Look::Classic), (st.tr("Modern"), modern_pal, Look::Modern)];
     for (c, (name, p, look)) in cards.iter().zip(looks) {
-        let on = st.settings.look == look;
-        batch.rect(*c, Rgba::hex(pal.bg), 0.0);
-        let inner = Rect::new(c.x + 8.0 * d, c.y + 8.0 * d, c.w - 16.0 * d, c.h - 16.0 * d);
-        crate::draw_ui::draw_look_preview(batch, p, inner, d, 0.0);
-        r.text(gl, batch, name, c.x + 14.0 * d, c.y + c.h - 14.0 * d, pal.px(Role::RowTitle, d), c.w - 56.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        if on {
-            batch.outline(*c, Rgba::hex(pal.accent), 0.0, 2.0 * d);
-            crate::draw_ui::draw_check_circle_icon(batch, c.x + c.w - 22.0 * d, c.y + c.h - 21.0 * d, d, Rgba::hex(pal.accent));
-        } else {
-            batch.outline(*c, Rgba::hex(pal.div), 0.0, 1.0 * d);
-        }
+        crate::draw_ui::draw_look_card(gl, r, batch, pal, p, d, *c, name, st.settings.look == look, false, Some(pal.bg));
     }
 }
 
@@ -524,7 +514,7 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
 
 /// The tone of the computer's side panel: the page's own colour mixed a little toward the text
 /// colour (Apple's sidebar: a few shades lighter than a dark page, soft grey beside a pale one).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, feature = "wgpu"))]
 pub(crate) fn side_tone(pal: &crate::palette::Palette, page: u32) -> u32 {
     let k = if glass::is_dark(pal) { SIDE_TONE_DARK } else { SIDE_TONE_LIGHT };
     mix_rgb(page, pal.text, k)
@@ -542,9 +532,9 @@ pub(crate) fn side_hairline(pal: &crate::palette::Palette, base: u32) -> u32 {
     mix_rgb(base, pal.text, 0.14)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, feature = "wgpu"))]
 const SIDE_TONE_DARK: f32 = 0.045;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, feature = "wgpu"))]
 const SIDE_TONE_LIGHT: f32 = 0.08;
 
 /// The two-column More page's list, left of the section's column (at negative page positions,

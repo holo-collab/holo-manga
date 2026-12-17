@@ -1,8 +1,8 @@
 //! Activity indicators, pull-to-refresh ring, and progress bars (delegated to `holo-glass`).
 
-pub(crate) use holo_glass::bars::{
-    draw_activity, draw_bar, draw_pull_ring, head_step, ink, spoke_alpha, SPOKES,
-};
+pub(crate) use holo_glass::bars::{draw_activity, draw_bar, draw_pull_ring};
+#[cfg(test)]
+pub(crate) use holo_glass::bars::{head_step, ink, spoke_alpha, SPOKES};
 
 pub(crate) const SMALL_DP: f32 = 14.0;
 pub(crate) const REGULAR_DP: f32 = 20.0;

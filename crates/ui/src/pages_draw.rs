@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::label_baseline;
-use manga_core::ui::{AppState, HistoryRow, ToastAction, UpdButton, UpdRowParts, UpdatesRow};
+use manga_core::ui::{AppState, HistoryRow, UpdRowParts, UpdatesRow};
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
@@ -206,7 +206,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let missing = !draw_cover_thumb(r, batch, pal, parts.thumb, gp::INNER_R_DP * d, &key);
                 draw_two_lines_in(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed, false, st.updates_text_block_dp(grouped));
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
-                let (cx, cy) = end_centre(parts.end);
+                let (_, cy) = end_centre(parts.end);
                 if parts.end.w > 0.0 && st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
                     glass::draw_end_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, parts.end.x + parts.end.w - gp::END_BOX_OVER_DP * d, cy, 20.0 * d, Rgba::hex(pal.sub));
                 }

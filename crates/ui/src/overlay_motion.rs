@@ -5,10 +5,10 @@
 
 use crate::palette::palette;
 use holo_glass::overlays::overlay_motion::{
-    at_form, at_form_with, bounds, has_glass_body, style_of, Style,
+    at_form_with, bounds, has_glass_body, style_of, Style,
 };
 #[cfg(test)]
-use holo_glass::overlays::overlay_motion::FORM_FROM;
+use holo_glass::overlays::overlay_motion::{at_form, FORM_FROM};
 pub(crate) use holo_glass::overlays::overlay_motion::{fade, fade_range};
 use manga_core::ui::AppState;
 use manga_draw::batch::{Batch, Instance};

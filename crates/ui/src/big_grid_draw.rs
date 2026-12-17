@@ -2,7 +2,7 @@
 //! when it reaches the content area; the empty library shows one block with a button.
 
 use manga_core::ui::big_parts::*;
-use manga_core::ui::{AppState, BigTab};
+use manga_core::ui::AppState;
 use manga_draw::batch::{Batch, KIND_GLYPH, KIND_IMAGE, KIND_SHAPE};
 use manga_draw::{Rect, Rgba};
 use manga_platform::fonts::Weight;

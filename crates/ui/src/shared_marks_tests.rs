@@ -4,8 +4,18 @@
 
 use manga_core::ui::glass_parts as gp;
 
-const DRAWING_SOURCES: [(&str, &str); 8] = [
-    ("draw_ui.rs", include_str!("draw_ui.rs")),
+const DRAWING_SOURCES: [(&str, &str); 18] = [
+    ("draw_ui/mod.rs", include_str!("draw_ui/mod.rs")),
+    ("draw_ui/widgets.rs", include_str!("draw_ui/widgets.rs")),
+    ("draw_ui/chrome.rs", include_str!("draw_ui/chrome.rs")),
+    ("draw_ui/tabs.rs", include_str!("draw_ui/tabs.rs")),
+    ("draw_ui/browse.rs", include_str!("draw_ui/browse.rs")),
+    ("draw_ui/migrate.rs", include_str!("draw_ui/migrate.rs")),
+    ("draw_ui/title_classic.rs", include_str!("draw_ui/title_classic.rs")),
+    ("draw_ui/settings.rs", include_str!("draw_ui/settings.rs")),
+    ("draw_ui/reader.rs", include_str!("draw_ui/reader.rs")),
+    ("draw_ui/player.rs", include_str!("draw_ui/player.rs")),
+    ("draw_ui/setup.rs", include_str!("draw_ui/setup.rs")),
     ("pages_draw.rs", include_str!("pages_draw.rs")),
     ("library_draw.rs", include_str!("library_draw.rs")),
     ("parts.rs", include_str!("parts.rs")),
@@ -39,17 +49,17 @@ fn a_chevron_is_the_shared_one() {
 fn a_chosen_row_in_modern_is_marked_by_the_shared_tick() {
     // The Languages rows, Appearance and the reader sheet all draw the same white check on the
     // main colour; a page that strokes its own check in the bar's ink gets a black tick on blue.
-    let src = include_str!("draw_ui.rs");
+    let src = include_str!("draw_ui/browse.rs");
     let from = src.find("fn draw_languages").expect("draw_languages");
-    let body = &src[from..from + 6000];
+    let body = &src[from..(from + 6000).min(src.len())];
     assert!(body.contains("parts::draw_tick("), "Languages marks its chosen rows with parts::draw_tick in Modern");
 }
 
 #[test]
 fn the_player_error_word_takes_the_looks_accent_not_classics_cyan() {
-    let src = include_str!("draw_ui.rs");
+    let src = include_str!("draw_ui/player.rs");
     let at = src.find("let label = st.player_error_words().1;").expect("player error label");
-    let next = &src[at..at + 700];
+    let next = &src[at..(at + 700).min(src.len())];
     assert!(next.contains("media_pal(st).accent") && !next.contains("0x33B5E5"), "the error card's action word uses the palette's accent");
 }
 
@@ -57,7 +67,7 @@ fn the_player_error_word_takes_the_looks_accent_not_classics_cyan() {
 fn every_main_tab_sets_its_title_at_the_one_shared_size() {
     // Library, Updates and History size the title by the switch beside them; More has no switch and
     // must not fall back to the palette's 34: the title would jump when the tab changes.
-    let src = include_str!("draw_ui.rs");
+    let src = include_str!("draw_ui/chrome.rs");
     assert!(src.contains("(gp::MAIN_TITLE_DP, h.title_room)"), "a main tab without a switch uses gp::MAIN_TITLE_DP");
     assert_eq!(gp::MAIN_TITLE_DP, 26.0);
 }

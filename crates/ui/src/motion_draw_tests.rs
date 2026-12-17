@@ -2,8 +2,11 @@
 //! control's thumb slide between their places (and jump with reduced motion). These read the
 //! drawing list, so they need no graphics card.
 
-use crate::glass::{draw_segmented, draw_switch};
+#[cfg(feature = "wgpu")]
+use crate::glass::draw_segmented;
+use crate::glass::draw_switch;
 use crate::palette::MODERN_LIGHT;
+#[cfg(feature = "wgpu")]
 use manga_core::ui::glass_parts as gp;
 use manga_core::motion::{knobs_moving, set_frame, step_knobs};
 use manga_draw::batch::Batch;

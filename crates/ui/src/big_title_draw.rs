@@ -242,6 +242,7 @@ pub(crate) fn draw_versions(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "wgpu")]
     use manga_core::ui::big_samples::{big_sample, big_setup, BigKind};
 
     /// Ten units a letter, five for a space.

@@ -77,6 +77,30 @@ pub(crate) fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f
     draw_card_divider_from(batch, pal, d, card, y - d, card.x + div_x * d);
 }
 
+/// Standard row backdrop/divider chrome: in Modern draws a hairline divider above rows after the
+/// first (inside a caller-drawn card); in Classic draws an edge-to-edge card box for each row.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_list_row_chrome(
+    batch: &mut Batch,
+    pal: &Palette,
+    d: f32,
+    x: f32,
+    w: f32,
+    y: f32,
+    row_h: f32,
+    show_divider: bool,
+    div_x_dp: f32,
+    inset_dp: f32,
+) {
+    if pal.round {
+        if show_divider {
+            draw_row_divider_at(batch, pal, d, x, w, div_x_dp, y, inset_dp);
+        }
+    } else {
+        draw_card(batch, pal, d, Rect::new(x, y, w, row_h - d));
+    }
+}
+
 /// Draws the leading icon and trailing switch/chevron of a grid row.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_grid_ends(
