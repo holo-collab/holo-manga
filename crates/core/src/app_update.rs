@@ -13,6 +13,8 @@ pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateTarget {
     AndroidArm64,
+    AndroidLiteArm64,
+    AndroidLiteArmv7,
     WindowsX64,
     WindowsSetup,
     MacosArm64,
@@ -268,7 +270,37 @@ fn score_asset(lower: &str, target: UpdateTarget) -> Option<i32> {
         return None;
     }
     match target {
-        UpdateTarget::AndroidArm64 => lower.ends_with(".apk").then(|| if lower.contains("arm64") { 20 } else { 10 }),
+        UpdateTarget::AndroidArm64 => {
+            if !lower.ends_with(".apk") || lower.contains("lite") || lower.contains("armv7") || lower.contains("armeabi") {
+                None
+            } else if lower.contains("arm64") {
+                Some(20)
+            } else {
+                Some(10)
+            }
+        }
+        UpdateTarget::AndroidLiteArm64 => {
+            if !lower.ends_with(".apk") || lower.contains("armv7") || lower.contains("armeabi") {
+                None
+            } else if lower.contains("lite") && lower.contains("arm64") {
+                Some(30)
+            } else if lower.contains("lite") {
+                Some(20)
+            } else {
+                None
+            }
+        }
+        UpdateTarget::AndroidLiteArmv7 => {
+            if !lower.ends_with(".apk") || lower.contains("arm64") {
+                None
+            } else if lower.contains("lite") && (lower.contains("armv7") || lower.contains("armeabi")) {
+                Some(30)
+            } else if lower.contains("armv7") || lower.contains("armeabi") {
+                Some(20)
+            } else {
+                None
+            }
+        }
         UpdateTarget::WindowsX64 => (lower.ends_with(".exe") && !lower.contains("setup") && !lower.contains("installer"))
             .then(|| if lower.contains("windows") || lower.contains("x64") { 20 } else { 10 }),
         UpdateTarget::WindowsSetup => (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
@@ -307,6 +339,8 @@ fn pick_checksums(assets: &[Value], asset_name: Option<&str>, allow_loopback: bo
             30
         } else if matches!(lower.as_str(), "sha256sums.txt" | "sha256sums" | "checksums.txt" | "checksums-sha256.txt") {
             20
+        } else if lower.ends_with("-sums.txt") || lower.ends_with("_sums.txt") {
+            15
         } else {
             continue;
         };
@@ -371,7 +405,9 @@ pub fn short_notes(notes: &str) -> String {
 pub fn progress_words(done: u64, total: u64) -> String {
     let mb = |b: u64| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0));
     if total > 0 {
-        format!("Downloading {} / {}", mb(done.min(total)), mb(total))
+        let clamped = done.min(total);
+        let pct = ((clamped as u128 * 100) / total as u128).min(100);
+        format!("Downloading {} / {} ({pct}%)", mb(clamped), mb(total))
     } else {
         format!("Downloading {}", mb(done))
     }
@@ -536,5 +572,60 @@ mod tests {
         assert_eq!(st.history_dialog.as_ref().map(|d| d.go.as_str()), Some("Open"));
         st.run_confirmed(crate::ui::Confirm::OpenAppRelease, &db);
         assert!(matches!(st.take_cmds().as_slice(), [crate::ui::AppCmd::OpenInBrowser { .. }]));
+    }
+
+    #[test]
+    fn android_flavor_and_abi_matching_never_crosses_full_lite_or_abis() {
+        let json = r###"{
+            "tag_name": "v1.0.0",
+            "prerelease": false,
+            "draft": false,
+            "html_url": "https://github.com/holo-collab/holo-manga/releases/tag/v1.0.0",
+            "assets": [
+                {"name": "holo-manga-1.0.0.apk", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v1.0.0/holo-manga-1.0.0.apk", "size": 18000000},
+                {"name": "holo-manga-1.0.0-lite-arm64.apk", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v1.0.0/holo-manga-1.0.0-lite-arm64.apk", "size": 14000000},
+                {"name": "holo-manga-1.0.0-lite-armv7.apk", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v1.0.0/holo-manga-1.0.0-lite-armv7.apk", "size": 13000000},
+                {"name": "preview-62-sums.txt", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v1.0.0/preview-62-sums.txt", "size": 900}
+            ]
+        }"###;
+        let full = parse_release_json_for(json, false, UpdateTarget::AndroidArm64, "0.6.0", false).unwrap().unwrap();
+        assert_eq!(full.asset.unwrap().name, "holo-manga-1.0.0.apk");
+        assert!(full.checksums_url.ends_with("preview-62-sums.txt"));
+
+        let lite64 = parse_release_json_for(json, false, UpdateTarget::AndroidLiteArm64, "0.6.0", false).unwrap().unwrap();
+        assert_eq!(lite64.asset.unwrap().name, "holo-manga-1.0.0-lite-arm64.apk");
+
+        let lite32 = parse_release_json_for(json, false, UpdateTarget::AndroidLiteArmv7, "0.6.0", false).unwrap().unwrap();
+        assert_eq!(lite32.asset.unwrap().name, "holo-manga-1.0.0-lite-armv7.apk");
+    }
+
+    #[test]
+    fn ready_with_restart_triggers_one_click_auto_relaunch() {
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let mut st = crate::ui::AppState::new(1.0);
+        let rel = ReleaseInfo {
+            version: "0.8.0".into(),
+            tag: "v0.8.0".into(),
+            name: "0.8.0".into(),
+            notes: String::new(),
+            html_url: "https://github.com/holo-collab/holo-manga/releases/tag/v0.8.0".into(),
+            prerelease: false,
+            asset: Some(ReleaseAsset {
+                name: "holo-manga-linux-x64".into(),
+                url: "https://github.com/holo-collab/holo-manga/releases/download/v0.8.0/holo-manga-linux-x64".into(),
+                size: 10 << 20,
+                sha256: String::new(),
+            }),
+            checksums_url: String::new(),
+        };
+        st.on_app_update_checked(false, 100, Ok(Some(rel)), &db);
+        st.run_confirmed(crate::ui::Confirm::InstallAppUpdate, &db);
+        let _ = st.take_cmds();
+        st.on_app_update_progress(5 << 20, 10 << 20);
+        assert_eq!(progress_words(5 << 20, 10 << 20), "Downloading 5.0 MB / 10.0 MB (50%)");
+        st.on_app_update_installing();
+        st.on_app_update_ready(true, "Restarting Holo Manga...".into());
+        assert!(matches!(st.app_update, AppUpdateState::ReadyToRestart(_)));
+        assert!(matches!(st.take_cmds().as_slice(), [crate::ui::AppCmd::RestartForAppUpdate]));
     }
 }

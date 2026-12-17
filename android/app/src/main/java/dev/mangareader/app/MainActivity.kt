@@ -86,6 +86,25 @@ class MainActivity : Activity() {
 
         /** The window is up, so its engine and extensions can take an automatic update. */
         @Volatile var live = false
+        @Volatile private var activeRef: java.lang.ref.WeakReference<MainActivity>? = null
+
+        fun deliverAppUpdateInstallDone(note: String) {
+            activeRef?.get()?.let { act ->
+                act.main.post { act.nativeAppUpdateNews(3, false, 0L, 0L, uiText(note)) }
+            }
+        }
+
+        fun deliverAppUpdateInstallCancelled() {
+            activeRef?.get()?.let { act ->
+                act.main.post { act.nativeAppUpdateNews(4, false, 0L, 0L, "") }
+            }
+        }
+
+        fun deliverAppUpdateInstallError(message: String) {
+            activeRef?.get()?.let { act ->
+                act.main.post { act.nativeAppUpdateNews(5, false, 0L, 0L, message) }
+            }
+        }
         init {
             System.loadLibrary("mangareader")
         }
@@ -113,6 +132,8 @@ class MainActivity : Activity() {
     private val appUpdateCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
     private var pendingInstallApk: java.io.File? = null
+    @Volatile
+    private var debugUpdateUrl: String? = null
     private val pagePool = ExtensionCalls.pageExecutor()
     private val updatePool = Executors.newFixedThreadPool(6)
     /**
@@ -159,6 +180,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         live = true
+        activeRef = java.lang.ref.WeakReference(this)
+        captureDebugUpdateUrl(intent)
         libraryNotifier = LibraryUpdateNotifier(this)
         translateNotifier = TranslateNotifier(this)
         extHost = ExtensionHost(applicationContext)
@@ -396,9 +419,21 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
+        captureDebugUpdateUrl(intent)
         if (intent != null) handleBackupIntent(intent)
         intent?.dataString?.let { TrackerReturn.receive(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
+    }
+
+    private fun isDebuggableBuild(): Boolean =
+        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private fun captureDebugUpdateUrl(intent: Intent?) {
+        if (!isDebuggableBuild()) return
+        val raw = intent?.getStringExtra("update_url")?.trim() ?: return
+        if (raw.startsWith("http://") && AppUpdater.isAllowedUrl(raw, allowLoopback = true)) {
+            debugUpdateUrl = raw
+        }
     }
 
     /** Test aid (see [DebugHooks]): post a sample finished-update notification. */
@@ -433,13 +468,14 @@ class MainActivity : Activity() {
         if (pendingApk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
             pendingInstallApk = null
             if (pendingApk.isFile) {
-                when (val res = AppUpdater.installApk(this, pendingApk)) {
-                    AppUpdater.InstallResult.Launched ->
-                        nativeAppUpdateNews(3, false, 0L, 0L, uiText("Opened Android installer — confirm to finish updating"))
-                    AppUpdater.InstallResult.NeedsPermission ->
-                        pendingInstallApk = pendingApk
-                    is AppUpdater.InstallResult.Error ->
-                        nativeAppUpdateNews(5, false, 0L, 0L, res.message)
+                nativeAppUpdateNews(2, false, 0L, 0L, "")
+                addonPool.execute {
+                    when (val res = AppUpdater.installApk(this, pendingApk)) {
+                        AppUpdater.InstallResult.SessionCommitted -> {}
+                        AppUpdater.InstallResult.NeedsPermission -> pendingInstallApk = pendingApk
+                        is AppUpdater.InstallResult.Error ->
+                            nativeAppUpdateNews(5, false, 0L, 0L, res.message)
+                    }
                 }
             }
         }
@@ -664,6 +700,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         live = false
+        if (activeRef?.get() === this) activeRef = null
         nativeSurfaceDestroyed()
         ioPool.shutdownNow()
         pagePool.shutdownNow()
@@ -2101,8 +2138,19 @@ class MainActivity : Activity() {
     fun onCheckAppUpdate(url: String, quiet: Boolean) {
         addonPool.execute {
             AppUpdater.cleanupParts(cacheDir)
-            when (val res = AppUpdater.fetchReleaseJson(AppUpdater.client(), url, appUserAgent())) {
-                is AppUpdater.FetchResult.Body -> nativeAppUpdateNews(0, quiet, 0L, 0L, res.json)
+            val override = if (isDebuggableBuild()) debugUpdateUrl else null
+            val targetUrl = override ?: url
+            val allowLoopback = override != null
+            val client = if (allowLoopback) {
+                okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+            } else {
+                AppUpdater.client()
+            }
+            when (val res = AppUpdater.fetchReleaseJson(client, targetUrl, appUserAgent(), allowLoopback)) {
+                is AppUpdater.FetchResult.Body -> nativeAppUpdateNews(0, quiet, 0L, if (allowLoopback) 1L else 0L, res.json)
                 AppUpdater.FetchResult.NotFound -> nativeAppUpdateNews(0, quiet, 1L, 0L, "")
                 is AppUpdater.FetchResult.Error -> nativeAppUpdateNews(0, quiet, 2L, 0L, res.message)
             }
@@ -2113,9 +2161,18 @@ class MainActivity : Activity() {
         appUpdateCancel.set(false)
         pendingInstallApk = null
         addonPool.execute {
+            val allowLoopback = isDebuggableBuild() && debugUpdateUrl != null
+            val client = if (allowLoopback) {
+                okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+            } else {
+                AppUpdater.client()
+            }
             val stageDir = java.io.File(cacheDir, "app-update")
             when (val res = AppUpdater.downloadAndVerify(
-                AppUpdater.client(),
+                client,
                 stageDir,
                 url,
                 assetName,
@@ -2124,20 +2181,21 @@ class MainActivity : Activity() {
                 checksumsUrl,
                 appUserAgent(),
                 appUpdateCancel,
+                allowLoopback,
             ) { done, total -> nativeAppUpdateNews(1, false, done, total, "") }) {
                 is AppUpdater.DownloadResult.Saved -> {
                     nativeAppUpdateNews(2, false, 0L, 0L, "")
-                    main.post {
-                        when (val installRes = AppUpdater.installApk(this, res.file)) {
-                            AppUpdater.InstallResult.Launched ->
-                                nativeAppUpdateNews(3, false, 0L, 0L, uiText("Opened Android installer — confirm to finish updating"))
-                            AppUpdater.InstallResult.NeedsPermission -> {
-                                pendingInstallApk = res.file
-                                nativeAppUpdateNews(3, false, 0L, 0L, uiText("Allow installs from Holo Manga to finish updating"))
-                            }
-                            is AppUpdater.InstallResult.Error ->
-                                nativeAppUpdateNews(5, false, 0L, 0L, installRes.message)
+                    when (val installRes = AppUpdater.installApk(this, res.file)) {
+                        AppUpdater.InstallResult.SessionCommitted -> {
+                            // PackageInstaller session committed; AppUpdateInstallReceiver will
+                            // launch the OS confirm sheet (if required) and deliver final status.
                         }
+                        AppUpdater.InstallResult.NeedsPermission -> {
+                            pendingInstallApk = res.file
+                            nativeAppUpdateNews(3, false, 0L, 0L, uiText("Allow installs from Holo Manga to finish updating"))
+                        }
+                        is AppUpdater.InstallResult.Error ->
+                            nativeAppUpdateNews(5, false, 0L, 0L, installRes.message)
                     }
                 }
                 AppUpdater.DownloadResult.Cancelled -> nativeAppUpdateNews(4, false, 0L, 0L, "")

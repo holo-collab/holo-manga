@@ -812,6 +812,8 @@ struct App {
     /// The person's own size setting on top of the screen's.
     scale: f32,
     quit: bool,
+    /// Saved pre-swap binary/bundle path for 1-click self-update relaunch.
+    update_relaunch_path: Option<PathBuf>,
     /// A test script's steps still to run, and when the next may run.
     script: VecDeque<Step>,
     next_step_ms: u64,
@@ -1710,7 +1712,7 @@ impl App {
                     }
                 }
                 AppCmd::ExitApp => self.quit = true,
-                AppCmd::RestartForAppUpdate => match app_update::relaunch_self() {
+                AppCmd::RestartForAppUpdate => match app_update::relaunch_at(self.update_relaunch_path.as_deref()) {
                     Ok(()) => self.quit = true,
                     Err(e) => self.state.on_app_update_failed(e),
                 },
@@ -1994,7 +1996,14 @@ impl App {
                     AppUpdateNews::Checked { quiet, result } => st.on_app_update_checked(quiet, AppState::repo_now(), result, db),
                     AppUpdateNews::Progress { done, total } => st.on_app_update_progress(done, total),
                     AppUpdateNews::Installing => st.on_app_update_installing(),
-                    AppUpdateNews::Ready { restart_needed, note } => st.on_app_update_ready(restart_needed, note),
+                    AppUpdateNews::Ready(applied) => {
+                        self.update_relaunch_path = applied.relaunch_path;
+                        let exit_now = applied.exit_immediately;
+                        st.on_app_update_ready(applied.restart_needed, applied.note);
+                        if exit_now {
+                            self.quit = true;
+                        }
+                    }
                     AppUpdateNews::Cancelled => st.on_app_update_cancelled(),
                     AppUpdateNews::Failed(err) => st.on_app_update_failed(err),
                 }
@@ -3105,6 +3114,7 @@ fn main() {
         }
         return;
     }
+    app_update::wait_for_relaunch_parent();
     // Two memory pools, not one per busy thread: the picture threads otherwise each keep
     // what they freed, and the app holds far more memory than it uses.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -3258,6 +3268,7 @@ fn main() {
         prompt: None,
         scale,
         quit: false,
+        update_relaunch_path: None,
         script,
         next_step_ms: 0,
         script_skew_ms: 0,

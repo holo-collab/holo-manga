@@ -138,10 +138,7 @@ pub enum AppUpdateNews {
         total: u64,
     },
     Installing,
-    Ready {
-        restart_needed: bool,
-        note: String,
-    },
+    Ready(crate::app_update::AppliedUpdate),
     Cancelled,
     Failed(String),
 }
@@ -794,7 +791,8 @@ impl Host {
                         Ok(path) => {
                             s.send(Msg::AppUpdate(AppUpdateNews::Installing));
                             match crate::app_update::apply_update(&path, crate::app_update::detect_target()) {
-                                Ok((restart_needed, note)) => s.send(Msg::AppUpdate(AppUpdateNews::Ready { restart_needed, note })),
+                                Ok(applied) => s.send(Msg::AppUpdate(AppUpdateNews::Ready(applied))),
+                                Err(e) if e == crate::addons::CANCELLED => s.send(Msg::AppUpdate(AppUpdateNews::Cancelled)),
                                 Err(e) => s.send(Msg::AppUpdate(AppUpdateNews::Failed(e))),
                             }
                         }

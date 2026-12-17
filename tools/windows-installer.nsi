@@ -64,14 +64,22 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0"
 !insertmacro MUI_LANGUAGE "English"
 
 ; Checks whether an existing executable is locked by a running instance.
+; In silent mode (/S), retries for up to 15 seconds while an updating app finishes exiting.
 !macro CheckAppNotRunning EXE_PATH TAG
   ${If} ${FileExists} "${EXE_PATH}"
+    StrCpy $1 0
     check_running_loop_${TAG}:
     ClearErrors
     FileOpen $0 "${EXE_PATH}" a
     ${If} ${Errors}
-      IfSilent 0 +2
+      IfSilent 0 check_running_prompt_${TAG}
+      IntOp $1 $1 + 1
+      ${If} $1 > 60
         Abort
+      ${EndIf}
+      Sleep 250
+      Goto check_running_loop_${TAG}
+      check_running_prompt_${TAG}:
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
         "${APP_NAME} appears to be running.$\r$\n$\r$\nPlease close ${APP_NAME} and click Retry to continue." \
         IDRETRY check_running_loop_${TAG}
@@ -86,6 +94,15 @@ Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "${APP_NAME} requires 64-bit Windows (x64)."
     Abort
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/RELAUNCH" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\${APP_EXE}"'
   ${EndIf}
 FunctionEnd
 

@@ -56,7 +56,7 @@ class AppUpdaterTest {
 
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val t = thread {
-            repeat(6) {
+            repeat(5) {
                 server.accept().use { sock ->
                     val reader = sock.getInputStream().bufferedReader()
                     val reqLine = reader.readLine().orEmpty()
@@ -109,5 +109,70 @@ class AppUpdaterTest {
 
         t.join(5000)
         server.close()
+    }
+
+    @Test
+    fun download_resumes_with_range_206_and_verifies_full_sha256() {
+        val payload = "0123456789abcdef-rest-of-android-apk-payload-bytes".toByteArray()
+        val split = 16
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val sawRange = AtomicBoolean(false)
+        val t = thread {
+            // Request 1: advertise full size, close after first chunk.
+            server.accept().use { sock ->
+                val reader = sock.getInputStream().bufferedReader()
+                while (true) {
+                    val l = reader.readLine() ?: break
+                    if (l.isEmpty()) break
+                }
+                val out = sock.getOutputStream()
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(payload, 0, split)
+                out.flush()
+            }
+            // Request 2: resume with Range header.
+            server.accept().use { sock ->
+                val reader = sock.getInputStream().bufferedReader()
+                while (true) {
+                    val l = reader.readLine() ?: break
+                    if (l.isEmpty()) break
+                    if (l.lowercase().startsWith("range: bytes=$split-")) {
+                        sawRange.set(true)
+                    }
+                }
+                val remLen = payload.size - split
+                val out = sock.getOutputStream()
+                out.write(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: $remLen\r\nContent-Range: bytes $split-${payload.size - 1}/${payload.size}\r\nConnection: close\r\n\r\n"
+                        .toByteArray()
+                )
+                out.write(payload, split, remLen)
+                out.flush()
+            }
+        }
+
+        val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+        val stageDir = File(tmp.root, "resume-update")
+        val cancel = AtomicBoolean(false)
+        val res = AppUpdater.downloadAndVerify(
+            client,
+            stageDir,
+            "http://127.0.0.1:${server.localPort}/apk",
+            "holo.apk",
+            payload.size.toLong(),
+            digest,
+            "",
+            "Holo Manga/1.0",
+            cancel,
+            allowLoopback = true,
+        ) { _, _ -> }
+        t.join(5000)
+        server.close()
+
+        assertTrue("expected Range resume header", sawRange.get())
+        assertTrue("expected Saved, got $res", res is AppUpdater.DownloadResult.Saved)
+        assertEquals(payload.toList(), File(stageDir, "holo.apk").readBytes().toList())
     }
 }

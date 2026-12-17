@@ -592,7 +592,8 @@ impl AppState {
         if restart_needed {
             if let Some(info) = info {
                 self.app_update = AppUpdateState::ReadyToRestart(info);
-                self.toast_with(note, ToastAction::AppUpdate);
+                self.toast(if note.is_empty() { self.tr("Restarting Holo Manga...").to_string() } else { note });
+                self.cmds.push(AppCmd::RestartForAppUpdate);
                 self.needs_redraw = true;
                 return;
             }

@@ -1326,10 +1326,18 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 let res = if a == 1 {
                                     Ok(None)
                                 } else if a == 0 {
-                                    manga_core::app_update::parse_release_json(
+                                    #[cfg(all(feature = "lite", target_arch = "arm"))]
+                                    let target = manga_core::app_update::UpdateTarget::AndroidLiteArmv7;
+                                    #[cfg(all(feature = "lite", not(target_arch = "arm")))]
+                                    let target = manga_core::app_update::UpdateTarget::AndroidLiteArm64;
+                                    #[cfg(not(feature = "lite"))]
+                                    let target = manga_core::app_update::UpdateTarget::AndroidArm64;
+                                    manga_core::app_update::parse_release_json_for(
                                         &text,
                                         state.settings.app_update_prerelease,
-                                        manga_core::app_update::UpdateTarget::AndroidArm64,
+                                        target,
+                                        manga_core::app_update::CURRENT_VERSION,
+                                        b == 1,
                                     )
                                 } else {
                                     Err(text)
