@@ -683,6 +683,7 @@ impl AppState {
         let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
         if !ok {
             let verb = if was_installed { "update" } else { "install" };
+            self.on_setup_restored_extension_done(pkg, &name, false);
             // The reason only when it tells a person what to do; never a path or a code.
             self.toast(match Self::ext_short_reason(why) {
                 Some(r) => format!("Couldn't {verb} {name}: {r}. Nothing changed."),
@@ -698,6 +699,7 @@ impl AppState {
             e.installed_code = now;
         }
         let version = self.repo_extensions.iter().find(|e| e.pkg == pkg).map(|e| e.version.clone()).unwrap_or_default();
+        self.on_setup_restored_extension_done(pkg, &name, true);
         self.toast(match (stale, was_installed) {
             (true, _) => format!("{name} is still the older version. Nothing changed."),
             (false, true) => format!("{name} updated to v{version}"),

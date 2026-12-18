@@ -607,3 +607,52 @@ fn welcome_changes_app_language_without_changing_source_languages() {
         assert_eq!(st.screen, Screen::Setup(SetupPage::Welcome));
     }
 }
+
+#[test]
+fn restored_install_all_shows_live_progress_auto_starts_after_repo_load_and_finishes_to_continue() {
+    let (mut st, db) = restored_page(&[5, 7]);
+    st.converted_extensions = true;
+    st.repo_extensions.clear();
+    st.repo_refresh.insert(OFFICIAL_LIST.into(), (0, true));
+    st.cmds.clear();
+
+    // Tapping Install all while repo lists are still downloading queues a pending install.
+    tap_hit(&mut st, &db, SetupHit::InstallRestored);
+    assert!(st.setup_restored.as_ref().unwrap().pending_install);
+    assert!(st.setup_restored.as_ref().unwrap().show_progress_card());
+    assert_eq!(st.setup_primary_label(SetupPage::Restored), "Loading lists...");
+    let l = st.setup_layout();
+    assert!(l.restored_card.h > 0.0);
+    assert!(l.restored_card.y >= l.body.y + l.body.h, "progress card must sit cleanly below title/body");
+    assert!(l.restored_card.y + l.restored_card.h <= l.primary.y, "progress card must clear primary button");
+
+    // Repo list arrives (with an incompatible .apk + two compatible .js extensions): auto-starts JS installs only.
+    let mut apk_bad = ext("bad", 0, &[5]);
+    apk_bad.apk = "bad.apk".into();
+    let mut js_a = ext("alpha", 0, &[5]);
+    js_a.apk = "alpha.js".into();
+    let mut js_b = ext("beta", 0, &[7]);
+    js_b.apk = "beta.js".into();
+    st.repo_extensions = vec![apk_bad, js_a, js_b];
+    st.on_setup_repo_loaded(OFFICIAL_LIST, None);
+
+    assert_eq!(installs(&st), ["p.alpha", "p.beta"]);
+    assert_eq!(st.setup_primary_label(SetupPage::Restored), "Installing 0/2...");
+    assert!(st.setup_restored.as_ref().unwrap().is_installing());
+
+    // First extension finishes -> live counter advances to 1/2.
+    st.on_extension_installed("p.alpha", true, "3");
+    assert_eq!(st.setup_primary_label(SetupPage::Restored), "Installing 1/2...");
+    assert_eq!(st.setup_restored.as_ref().unwrap().install_done, 1);
+
+    // Second extension finishes -> switches to Continue and hides duplicate secondary Continue.
+    st.on_extension_installed("p.beta", true, "3");
+    assert!(st.setup_restored.as_ref().unwrap().install_finished());
+    assert_eq!(st.setup_primary_label(SetupPage::Restored), "Continue");
+    assert_eq!(st.setup_secondary_label(SetupPage::Restored), None);
+
+    // Tapping primary Continue moves on to Languages.
+    let p = st.setup_layout().primary;
+    st.setup_tap(p.x + p.w * 0.5, p.y + p.h * 0.5, &db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Languages));
+}

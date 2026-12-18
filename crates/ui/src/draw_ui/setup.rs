@@ -67,9 +67,19 @@ pub(super) fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     let body_lines = match body_text.split_once(" · ").filter(|_| page == SetupPage::Restored) {
         Some((came_back, needs)) => {
             let mut v = wrap_lines(r, came_back, pal.px(Role::Body, d), w, 3, pal.weight(Role::Body));
-            v.extend(wrap_lines(r, needs, pal.px(Role::Body, d), w, 2, pal.weight(Role::Body)));
-            if let Some(done) = st.setup_restored_status() {
-                v.extend(wrap_lines(r, &done, pal.px(Role::Body, d), w, 3, pal.weight(Role::Body)));
+            let has_card = st.setup_restored.as_ref().is_some_and(|i| i.show_progress_card());
+            if !has_card {
+                v.extend(wrap_lines(r, needs, pal.px(Role::Body, d), w, 2, pal.weight(Role::Body)));
+                if let Some(done) = st.setup_restored_status() {
+                    v.extend(wrap_lines(r, &done, pal.px(Role::Body, d), w, 3, pal.weight(Role::Body)));
+                }
+            } else if let Some(info) = st.setup_restored.as_ref().filter(|i| i.install_finished() && i.missing_sites > 0) {
+                let note = if info.missing_sites == 1 {
+                    "1 site isn't in your lists.".to_string()
+                } else {
+                    format!("{} sites aren't in your lists.", info.missing_sites)
+                };
+                v.extend(wrap_lines(r, &note, pal.px(Role::Body, d), w, 2, pal.weight(Role::Body)));
             }
             v
         }
@@ -111,7 +121,8 @@ pub(super) fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     }
 
     match page {
-        SetupPage::Welcome | SetupPage::Restored => {}
+        SetupPage::Welcome => {}
+        SetupPage::Restored => draw_setup_restored(gl, r, batch, st, pal, &l, dy, text_c, sub_c, accent, ok_c),
         SetupPage::Done => draw_setup_done(gl, r, batch, st, pal, &l, dy, &note1, text_c, sub_c),
         SetupPage::Storage => draw_setup_storage(gl, r, batch, st, pal, &l, dy, w, text_c, sub_c, accent),
         SetupPage::Lists => draw_setup_lists(gl, r, batch, st, pal, &l, dy, w, &notes, text_c, sub_c, ok_c),
@@ -119,6 +130,108 @@ pub(super) fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     }
 
     draw_setup_chrome(gl, r, batch, st, pal, page, &l, dy, band, sub_c, accent);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_setup_restored(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &mut AppState,
+    pal: &Palette,
+    l: &SetupLayout,
+    dy: f32,
+    text_c: Rgba,
+    sub_c: Rgba,
+    accent: Rgba,
+    ok_c: Rgba,
+) {
+    let Some(info) = st.setup_restored.clone().filter(|i| i.show_progress_card()) else { return };
+    if l.restored_card.h <= 1.0 {
+        return;
+    }
+    let d = st.density;
+    let card = shifted(l.restored_card, dy);
+    crate::parts::draw_card(batch, pal, d, card);
+
+    let pad = 16.0 * d;
+    let row_y = card.y + 14.0 * d;
+    let row_h = 24.0 * d;
+    let icon_cx = card.x + pad + 9.0 * d;
+    let icon_cy = row_y + row_h * 0.5;
+    let finished = info.install_done + info.install_failed;
+    let total = info.install_total;
+
+    let (heading, count_text, fill_col) = if info.pending_install {
+        (st.tr("Loading extension lists...").to_string(), String::new(), accent)
+    } else if info.is_installing() {
+        (st.tr("Installing extensions...").to_string(), format!("{finished} / {total}"), accent)
+    } else if info.install_failed == 0 {
+        (st.tr("Extensions installed").to_string(), format!("{finished} / {total}"), ok_c)
+    } else {
+        (st.tr("Install finished").to_string(), format!("{finished} / {total}"), accent)
+    };
+
+    if info.is_installing() {
+        let ph = st.spin_phase();
+        crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, icon_cx, icon_cy, crate::loading::SMALL_DP * d);
+    } else if info.install_failed == 0 {
+        batch.outline(Rect::new(icon_cx - 9.0 * d, icon_cy - 9.0 * d, 18.0 * d, 18.0 * d), ok_c, 9.0 * d, 1.8 * d);
+        glass::draw_check(batch, icon_cx, icon_cy, 11.0 * d, 1.8 * d, ok_c);
+    } else {
+        batch.circle(icon_cx, icon_cy, 5.0 * d, accent);
+    }
+
+    let count_em = pal.px(Role::RowTitle, d);
+    let count_w = if count_text.is_empty() {
+        0.0
+    } else {
+        r.measure(&count_text, count_em, 96.0 * d, pal.weight(Role::RowTitle)) + 8.0 * d
+    };
+    let head_x = card.x + pad + 26.0 * d;
+    let head_w = (card.w - pad * 2.0 - 26.0 * d - count_w).max(40.0 * d);
+    setup_line(gl, r, batch, &heading, head_x, row_y, row_h, pal.px(Role::RowTitle, d), head_w, text_c, pal.weight(Role::RowTitle));
+    if !count_text.is_empty() {
+        let cw = r.measure(&count_text, count_em, 96.0 * d, pal.weight(Role::RowTitle));
+        setup_line(gl, r, batch, &count_text, card.x + card.w - pad - cw, row_y, row_h, count_em, cw + 4.0 * d, fill_col, pal.weight(Role::RowTitle));
+    }
+
+    // Horizontal progress bar.
+    let bar_x = card.x + pad;
+    let bar_y = card.y + 48.0 * d;
+    let bar_w = (card.w - pad * 2.0).max(20.0 * d);
+    let bar_h = 6.0 * d;
+    let rad = if pal.round { bar_h * 0.5 } else { 0.0 };
+    batch.rect(Rect::new(bar_x, bar_y, bar_w, bar_h), sub_c.with_alpha(0.22), rad);
+    if info.pending_install || (info.is_installing() && finished == 0) {
+        let seg_w = (bar_w * 0.32).max(24.0 * d);
+        let phase = st.spin_phase();
+        let travel = (bar_w - seg_w).max(0.0);
+        let offset = (phase * 2.0).fract();
+        let tri = if offset <= 0.5 { offset * 2.0 } else { (1.0 - offset) * 2.0 };
+        batch.rect(Rect::new(bar_x + travel * tri, bar_y, seg_w, bar_h), fill_col, rad);
+    } else if total > 0 {
+        let frac = (finished as f32 / total as f32).clamp(0.06, 1.0);
+        batch.rect(Rect::new(bar_x, bar_y, bar_w * frac, bar_h), fill_col, rad);
+    }
+
+    // Bottom detail line: latest extension name or failure count.
+    let sub = if info.pending_install {
+        st.tr("Starting install as soon as lists finish loading").to_string()
+    } else if info.is_installing() {
+        if info.install_current.is_empty() {
+            st.tr("Downloading extensions...").to_string()
+        } else if finished == 0 {
+            format!("Starting {}...", info.install_current)
+        } else {
+            format!("Installed {} · {} remaining", info.install_current, total.saturating_sub(finished))
+        }
+    } else if info.install_failed > 0 {
+        format!("{} installed · {} failed", info.install_done, info.install_failed)
+    } else {
+        st.tr("Ready to continue").to_string()
+    };
+    setup_line(gl, r, batch, &sub, bar_x, card.y + 62.0 * d, 22.0 * d, pal.px(Role::RowDesc, d), bar_w, sub_c, pal.weight(Role::RowDesc));
 }
 
 #[allow(clippy::too_many_arguments)]

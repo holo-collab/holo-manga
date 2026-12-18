@@ -92,6 +92,29 @@ pub struct SetupRestored {
     pub needed: Vec<i64>,
     /// What the install button did, said on the page.
     pub status: Option<String>,
+    /// Live extension install progress triggered by "Install all" on the Restored page.
+    pub install_total: usize,
+    pub install_done: usize,
+    pub install_failed: usize,
+    pub install_pkgs: Vec<String>,
+    pub install_current: String,
+    pub pending_install: bool,
+    pub missing_sites: usize,
+    pub already_sites: usize,
+}
+
+impl SetupRestored {
+    pub fn is_installing(&self) -> bool {
+        self.pending_install || (self.install_total > 0 && self.install_done + self.install_failed < self.install_total)
+    }
+
+    pub fn install_finished(&self) -> bool {
+        !self.pending_install && self.install_total > 0 && self.install_done + self.install_failed >= self.install_total
+    }
+
+    pub fn show_progress_card(&self) -> bool {
+        self.pending_install || self.install_total > 0
+    }
 }
 
 /// How many extension lists are added, still loading, or failed.
@@ -184,6 +207,8 @@ pub struct SetupLayout {
     pub logo: Rect,
     pub title: Rect,
     pub body: Rect,
+    /// Live extension install progress card on `SetupPage::Restored` (zero-height when idle).
+    pub restored_card: Rect,
     /// The last page's card of three rows, each row, and the note under it.
     pub done_card: Rect,
     pub done_rows: [Rect; 3],
@@ -426,7 +451,7 @@ impl AppState {
                 categories: stats.category_count,
                 sites: needed.len(),
                 needed,
-                status: None,
+                ..Default::default()
             });
             self.setup_go(SetupPage::Restored, db);
         }
@@ -446,59 +471,149 @@ impl AppState {
         needed.into_iter().collect()
     }
 
-    /// "Install both" on the restore result: asks for the sites the titles need, once the
-    /// restored lists have said what they hold.
+    /// "Install both" / "Install all" on the restore result: asks for the compatible extensions
+    /// the restored titles need, tracking live install progress per package.
     fn setup_install_restored(&mut self) {
         let Some(r) = self.setup_restored.clone() else { return };
-        let status = if self.repo_extensions.is_empty() {
-            "The lists are still loading. Try again in a moment.".to_string()
-        } else {
-            // Every extension, manga or anime, that provides one of the needed sites.
-            let mut covered: Vec<i64> = Vec::new();
-            let mut started = 0usize;
-            let exts: Vec<RepoExtension> = self.repo_extensions.iter().filter(|e| e.installed_code == 0 && e.source_ids.iter().any(|id| r.needed.contains(id))).cloned().collect();
-            for ext in exts {
-                for id in ext.source_ids.iter().filter(|id| r.needed.contains(id)) {
-                    if !covered.contains(id) {
-                        covered.push(*id);
+        if r.install_total > 0 && r.install_done + r.install_failed < r.install_total {
+            return;
+        }
+        if self.repo_extensions.is_empty() {
+            if let Some(st) = self.setup_restored.as_mut() {
+                st.pending_install = true;
+                st.status = Some("The lists are still loading. Try again in a moment.".to_string());
+            }
+            self.needs_redraw = true;
+            return;
+        }
+        // Every compatible uninstalled extension (manga or anime) providing one of the needed sites,
+        // deduplicated by package name (preferring JS on hybrid platforms).
+        let mut by_pkg: std::collections::HashMap<String, RepoExtension> = std::collections::HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for ext in self
+            .repo_extensions
+            .iter()
+            .filter(|e| self.is_compatible_ext(e) && e.installed_code == 0 && e.source_ids.iter().any(|id| r.needed.contains(id)))
+        {
+            match by_pkg.get(&ext.pkg) {
+                None => {
+                    order.push(ext.pkg.clone());
+                    by_pkg.insert(ext.pkg.clone(), ext.clone());
+                }
+                Some(old) => {
+                    if self.hybrid_extensions && Self::is_js_ext(ext) && !Self::is_js_ext(old) {
+                        by_pkg.insert(ext.pkg.clone(), ext.clone());
                     }
                 }
-                started += 1;
-                if self.begin_install(&ext) {
-                    let apk_url = Self::extension_apk_url(&ext);
-                    self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
-                }
             }
-            // A needed site whose extension is installed already is not "missing from the lists":
-            // only a site that no added list provides is.
-            let provided = |id: &i64| self.repo_extensions.iter().any(|e| e.source_ids.contains(id));
-            let already = r.needed.iter().filter(|id| !covered.contains(id) && self.repo_extensions.iter().any(|e| e.installed_code != 0 && e.source_ids.contains(id))).count();
-            let missing = r.needed.iter().filter(|id| !provided(id)).count();
-            let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") };
-            let mut line = String::new();
-            if started > 0 {
-                line = format!("Installing {} for {}.", plural(started, "extension", "extensions"), plural(covered.len(), "site", "sites"));
-            }
-            if already > 0 {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(&if already == 1 { "1 site already has its extension installed.".to_string() } else { format!("{already} sites already have their extension installed.") });
-            }
-            if missing > 0 {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(&if missing == 1 { "1 site isn't in your lists.".to_string() } else { format!("{missing} sites aren't in your lists.") });
-            }
-            if line.is_empty() {
-                line = "Those sites are already installed.".into();
-            }
-            line
-        };
-        if let Some(r) = self.setup_restored.as_mut() {
-            r.status = Some(status);
         }
+        let exts: Vec<RepoExtension> = order.into_iter().filter_map(|p| by_pkg.remove(&p)).collect();
+        let mut covered: Vec<i64> = Vec::new();
+        let mut queued_pkgs: Vec<String> = Vec::new();
+        let mut first_name = String::new();
+        let mut started = 0usize;
+        for ext in exts {
+            for id in ext.source_ids.iter().filter(|id| r.needed.contains(id)) {
+                if !covered.contains(id) {
+                    covered.push(*id);
+                }
+            }
+            started += 1;
+            if first_name.is_empty() {
+                first_name = ext.name.clone();
+            }
+            if self.begin_install(&ext) {
+                queued_pkgs.push(ext.pkg.clone());
+                let apk_url = Self::extension_apk_url(&ext);
+                self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+            } else if self.ext_installing.contains(&ext.pkg) {
+                queued_pkgs.push(ext.pkg.clone());
+            }
+        }
+        // A needed site whose extension is installed already is not "missing from the lists":
+        // only a site that no added compatible list provides is.
+        let provided = |id: &i64| self.repo_extensions.iter().any(|e| self.is_compatible_ext(e) && e.source_ids.contains(id));
+        let already = r
+            .needed
+            .iter()
+            .filter(|id| !covered.contains(id) && self.repo_extensions.iter().any(|e| self.is_compatible_ext(e) && e.installed_code != 0 && e.source_ids.contains(id)))
+            .count();
+        let missing = r.needed.iter().filter(|id| !provided(id)).count();
+        let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") };
+        let mut line = String::new();
+        if started > 0 {
+            line = format!("Installing {} for {}.", plural(started, "extension", "extensions"), plural(covered.len(), "site", "sites"));
+        }
+        if already > 0 {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&if already == 1 {
+                "1 site already has its extension installed.".to_string()
+            } else {
+                format!("{already} sites already have their extension installed.")
+            });
+        }
+        if missing > 0 {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&if missing == 1 {
+                "1 site isn't in your lists.".to_string()
+            } else {
+                format!("{missing} sites aren't in your lists.")
+            });
+        }
+        if line.is_empty() {
+            line = "Those sites are already installed.".into();
+        }
+        if let Some(st) = self.setup_restored.as_mut() {
+            st.pending_install = false;
+            st.install_total = queued_pkgs.len();
+            st.install_done = 0;
+            st.install_failed = 0;
+            st.install_pkgs = queued_pkgs;
+            st.install_current = first_name;
+            st.missing_sites = missing;
+            st.already_sites = already;
+            st.status = Some(line);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Updates onboarding "Install all" live progress whenever an extension finishes installing.
+    pub(crate) fn on_setup_restored_extension_done(&mut self, pkg: &str, name: &str, ok: bool) {
+        let Some(r) = self.setup_restored.as_mut() else { return };
+        let Some(pos) = r.install_pkgs.iter().position(|p| p == pkg) else { return };
+        r.install_pkgs.remove(pos);
+        if ok {
+            r.install_done += 1;
+        } else {
+            r.install_failed += 1;
+        }
+        r.install_current = name.to_string();
+        let finished = r.install_done + r.install_failed;
+        let total = r.install_total;
+        let mut line = if finished < total {
+            format!("Installed {} of {} extensions…", r.install_done, total)
+        } else if r.install_failed == 0 {
+            if r.install_done == 1 {
+                "Installed 1 extension.".to_string()
+            } else {
+                format!("Installed all {} extensions.", r.install_done)
+            }
+        } else {
+            format!("Installed {} of {} extensions ({} failed).", r.install_done, total, r.install_failed)
+        };
+        if finished >= total && r.missing_sites > 0 {
+            line.push(' ');
+            line.push_str(&if r.missing_sites == 1 {
+                "1 site isn't in your lists.".to_string()
+            } else {
+                format!("{} sites aren't in your lists.", r.missing_sites)
+            });
+        }
+        r.status = Some(line);
         self.needs_redraw = true;
     }
 
@@ -582,12 +697,25 @@ impl AppState {
             SetupPage::Welcome => self.tr("Get started").into(),
             SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => self.tr("Next").into(),
             SetupPage::Done => if self.setup_no_source() { self.tr("Add a list") } else { self.tr("Open Browse") }.into(),
-            SetupPage::Restored => match self.setup_restored.as_ref().map_or(0, |r| r.sites) {
-                0 => self.tr("Continue").into(),
-                1 => self.tr("Install it").into(),
-                2 => self.tr("Install both").into(),
-                _ => self.tr("Install all").into(),
-            },
+            SetupPage::Restored => {
+                if let Some(r) = self.setup_restored.as_ref() {
+                    if r.pending_install {
+                        return self.tr("Loading lists...").into();
+                    }
+                    if r.is_installing() {
+                        return format!("Installing {}/{}...", r.install_done + r.install_failed, r.install_total);
+                    }
+                    if r.install_finished() {
+                        return self.tr("Continue").into();
+                    }
+                }
+                match self.setup_restored.as_ref().map_or(0, |r| r.sites) {
+                    0 => self.tr("Continue").into(),
+                    1 => self.tr("Install it").into(),
+                    2 => self.tr("Install both").into(),
+                    _ => self.tr("Install all").into(),
+                }
+            }
         }
     }
 
@@ -597,7 +725,11 @@ impl AppState {
             SetupPage::Welcome => Some(self.tr("I have a backup").into()),
             SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => Some(self.tr("Back").into()),
             SetupPage::Done => Some(self.tr("Go to Library").into()),
-            SetupPage::Restored => (self.setup_restored.as_ref().map_or(0, |r| r.sites) > 0).then(|| self.tr("Continue").into()),
+            SetupPage::Restored => self
+                .setup_restored
+                .as_ref()
+                .is_some_and(|r| r.sites > 0 && !r.install_finished())
+                .then(|| self.tr("Continue").into()),
         }
     }
 
@@ -809,6 +941,17 @@ impl AppState {
         }
         if failed {
             self.maybe_report_pending_sources_done();
+        }
+        if self.setup_restored.as_ref().is_some_and(|r| r.pending_install)
+            && !self.repo_refresh.values().any(|(_, busy)| *busy)
+        {
+            if !self.repo_extensions.is_empty() {
+                self.setup_install_restored();
+            } else if let Some(r) = self.setup_restored.as_mut() {
+                r.pending_install = false;
+                r.status = Some("Couldn't load the extension lists. Check your connection and try again.".into());
+                self.needs_redraw = true;
+            }
         }
     }
 
@@ -1048,7 +1191,10 @@ impl AppState {
                 }
             }
             SetupPage::Restored => {
-                let fixed_h = title_h + body_h;
+                let show_card = self.setup_restored.as_ref().is_some_and(|r| r.show_progress_card());
+                let card_h = if show_card { 96.0 * d } else { 0.0 };
+                let card_gap = if show_card { 20.0 * d } else { 0.0 };
+                let fixed_h = title_h + body_h + card_gap + card_h;
                 let natural_h = fixed_h + 8.0 * d;
                 let spare = (avail_h - natural_h).max(0.0);
                 let top_gap = if natural_h + 24.0 * d <= avail_h {
@@ -1061,6 +1207,11 @@ impl AppState {
                 y += title_h + 8.0 * d;
                 l.body = Rect::new(x, y, w, body_h);
                 y += body_h;
+                if show_card {
+                    y += card_gap;
+                    l.restored_card = Rect::new(x, y, w, card_h);
+                    y += card_h;
+                }
             }
             _ => {
                 let top_gap = if avail_h >= 460.0 * d { 24.0 * d } else { (12.0 + 12.0 * ((avail_h / d - 340.0) / 120.0).clamp(0.0, 1.0)) * d };
@@ -1200,6 +1351,7 @@ impl AppState {
                     shift(&mut l.logo);
                     shift(&mut l.title);
                     shift(&mut l.body);
+                    shift(&mut l.restored_card);
                     shift(&mut l.done_card);
                     for r in &mut l.done_rows {
                         shift(r);
@@ -1249,7 +1401,7 @@ impl AppState {
         if let Some(r) = l.skip {
             out.push((r, SetupHit::Skip));
         }
-        let installs = page == SetupPage::Restored && self.setup_restored.as_ref().is_some_and(|r| r.sites > 0);
+        let installs = page == SetupPage::Restored && self.setup_restored.as_ref().is_some_and(|r| r.sites > 0 && !r.install_finished());
         out.push((l.primary, if installs { SetupHit::InstallRestored } else { SetupHit::Next }));
         if let Some(r) = l.secondary {
             let hit = match page {

@@ -463,7 +463,7 @@ fn setup_pages_and_modals_fit_every_shape() {
                 st.settings.setup_done = false;
                 st.screen = Screen::Setup(page);
                 if page == SetupPage::Restored {
-                    st.setup_restored = Some(SetupRestored { manga: 42, anime: 12, categories: 5, sites: 3, needed: vec![1, 2, 3], status: None });
+                    st.setup_restored = Some(SetupRestored { manga: 42, anime: 12, categories: 5, sites: 3, needed: vec![1, 2, 3], ..Default::default() });
                 }
                 st.fit_frame();
                 let l = st.setup_layout();
