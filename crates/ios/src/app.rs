@@ -640,6 +640,12 @@ impl App {
     /// The requests the app made of the phone.
     fn run_cmds(&mut self, ui: &Ui) {
         let s = self.scale();
+        // A password answered in the in-app prompt box goes to the private library vault.
+        if let Some((kind, p1, p2)) = self.state.private_submit.take() {
+            self.state.on_private_password_submit(kind, p1, p2, &self.db);
+            self.run_pending_private_backup();
+            self.dirty = true;
+        }
         // The phone asks its questions itself: this turns them into the typing line below.
         self.state.sync_prompt();
         // The bars' and typing lines' colours for the drawn look, sent when they change (as
@@ -652,7 +658,7 @@ impl App {
         let cmds = self.state.take_cmds();
         for cmd in cmds {
             self.note_cmd(&cmd);
-            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) {
+            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) || crate::ble::handle(&cmd) {
                 continue;
             }
             if self.host.translate(&cmd, &self.state) {
@@ -804,6 +810,24 @@ impl App {
                 }
             }
             self.dirty = true;
+        }
+    }
+
+    /// A private backup create/restore that waited for the private library to unlock.
+    fn run_pending_private_backup(&mut self) {
+        if !self.state.private_unlocked {
+            return;
+        }
+        match self.state.pending_private_action.clone() {
+            Some(manga_core::ui::PendingPrivateAction::RestoreBackup(path)) => {
+                self.state.pending_private_action = None;
+                self.state.restore_backup(&mut self.db, std::path::Path::new(&path), true);
+            }
+            Some(manga_core::ui::PendingPrivateAction::CreateBackup(path)) => {
+                self.state.pending_private_action = None;
+                self.state.create_backup(&self.db, std::path::Path::new(&path), true);
+            }
+            _ => {}
         }
     }
 
@@ -1115,6 +1139,21 @@ impl App {
             self.state.on_sync_event(ev, &self.db);
             self.dirty = true;
         }
+        for ev in crate::ble::reports() {
+            use holo_sync_client::ble_apple::BleAppleEvent;
+            match ev {
+                BleAppleEvent::PeerFound { id, name, rssi } => self.state.on_ble_peer_found(id, name, rssi),
+                BleAppleEvent::Connected { mtu } => self.state.on_ble_connected(mtu),
+                BleAppleEvent::Rx(data) => self.state.on_ble_rx(&data, now_ms(), &self.db),
+                BleAppleEvent::Error(msg) => self.state.on_ble_error(msg),
+                BleAppleEvent::Disconnected => self.state.on_ble_disconnected(),
+            }
+            self.dirty = true;
+        }
+        if self.state.ble_nearby.is_some() {
+            self.state.on_ble_tick(now_ms(), &self.db);
+            self.dirty |= self.state.needs_redraw;
+        }
         for (kind, key, err) in crate::privacy::take() {
             // Test aid (`--bio-selftest`): keep a test key behind the face, then ask for it back.
             if self.bio_test > 0 {
@@ -1135,6 +1174,7 @@ impl App {
                 continue;
             }
             self.state.on_private_bio_result(kind, key, err, &self.db);
+            self.run_pending_private_backup();
             self.dirty = true;
         }
         for m in self.host.poll() {
@@ -1675,6 +1715,7 @@ fn ensure_app(why: i32) {
         st.cmds.clear();
         crate::tracking::init(&paths.data, Arc::new(uikit::wake));
         crate::sync::init(&paths.data, Arc::new(uikit::wake));
+    crate::ble::init(Arc::new(uikit::wake));
         let mut app = App::new(st, db, &paths, &[]);
         if open_failed.is_none() {
             app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
@@ -1824,7 +1865,7 @@ impl App {
         }
         for cmd in self.state.take_cmds() {
             self.note_cmd(&cmd);
-            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) || self.host.translate(&cmd, &self.state) {
+            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) || crate::ble::handle(&cmd) || self.host.translate(&cmd, &self.state) {
                 continue;
             }
             if let Some(cmd) = self.host.handle(cmd) {
@@ -2060,6 +2101,7 @@ pub fn start() {
 
     crate::tracking::init(&paths.data, Arc::new(uikit::wake));
     crate::sync::init(&paths.data, Arc::new(uikit::wake));
+    crate::ble::init(Arc::new(uikit::wake));
     let mut app = App::new(state, db, &paths, &args);
     let _ = app.db.set_local_device_name(&crate::probe::device_name());
     app.state.sync_startup_probe(&app.db);

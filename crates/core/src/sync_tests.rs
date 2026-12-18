@@ -430,9 +430,11 @@ fn settings_navigation_opens_diy_sync_and_lan_transfer_subpages() {
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanTransfer));
     let lan_rows = st.settings_rows(SettingsSection::LanTransfer);
     assert_eq!(lan_rows.len(), ui_sync::LAN_TRANSFER_ROW_COUNT);
-    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_QR_ROW].0, "Export with QR");
-    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_CODE_ROW].0, "Export with Code");
-    assert_eq!(lan_rows[ui_sync::LAN_IMPORT_ROW].0, "Import (show QR and code)");
+    assert_eq!(lan_rows[ui_sync::LAN_BLE_SEND_ROW].0, "Nearby transfer (Send)");
+    assert_eq!(lan_rows[ui_sync::LAN_BLE_RECV_ROW].0, "Nearby transfer (Receive)");
+    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_QR_ROW].0, "Wi-Fi QR (Scan to send)");
+    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_CODE_ROW].0, "Wi-Fi Code (Type to send)");
+    assert_eq!(lan_rows[ui_sync::LAN_IMPORT_ROW].0, "Wi-Fi QR (Show to receive)");
 }
 
 #[test]
@@ -667,8 +669,8 @@ fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
     st.load_from_db(&db);
     assert_eq!(ui_sync::SYNC_ROW_COUNT, 8);
     assert_eq!(st.sync_rows().len(), 8);
-    assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 7);
-    assert_eq!(st.lan_transfer_rows().len(), 7);
+    assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 9);
+    assert_eq!(st.lan_transfer_rows().len(), 9);
     st.take_cmds();
 
     st.on_lan_transfer_row(ui_sync::LAN_IMPORT_ROW, &db);
@@ -1312,4 +1314,220 @@ fn offline_qr_titles_mode_keeps_titles_trackers_repos_categories_and_slashes_sha
     let tracked = restored.iter().filter(|m| !db_rx.list_tracks(m.id).unwrap_or_default().is_empty()).count();
     assert_eq!(tracked, 50);
     assert_eq!(db_rx.list_chapters(restored[0].id).unwrap().len(), 0);
+}
+
+#[test]
+fn ble_nearby_full_appstate_send_verify_accept_and_merge() {
+    let db_tx = MangaDb::open_in_memory().unwrap();
+    let m = sample_manga(42, "/manga/ble-title", "Bluetooth Transfer Manga", 0);
+    let mid = db_tx.upsert_manga(&m).unwrap().id;
+    db_tx.set_in_library(mid, true, 0).unwrap();
+    let ch = sample_chapter("/ch/1", "Chapter 1", 1.0);
+    db_tx.sync_chapters(mid, &[ch], 1000).unwrap();
+    let ch_id = db_tx.list_chapters(mid).unwrap()[0].id;
+    db_tx.set_chapter_read(ch_id, true).unwrap();
+    db_tx.add_repo("https://repo.example/index.min.json", "Example Repo").unwrap();
+
+    let mut st_tx = AppState::new(1.0);
+    st_tx.width = 400.0;
+    st_tx.height = 800.0;
+    st_tx.load_from_db(&db_tx);
+    st_tx.take_cmds();
+
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.width = 400.0;
+    st_rx.height = 800.0;
+    st_rx.load_from_db(&db_rx);
+    st_rx.take_cmds();
+
+    // 1. Receiver opens Nearby Bluetooth (Receive)
+    st_rx.on_lan_transfer_row(ui_sync::LAN_BLE_RECV_ROW, &db_rx);
+    assert!(st_rx.take_cmds().iter().any(|c| matches!(c, AppCmd::BleStartReceive { .. })));
+
+    // 2. Sender opens Nearby Bluetooth (Send) and discovers Receiver
+    st_tx.on_lan_transfer_row(ui_sync::LAN_BLE_SEND_ROW, &db_tx);
+    assert!(st_tx.take_cmds().iter().any(|c| matches!(c, AppCmd::BleStartScan)));
+    st_tx.on_ble_peer_found("peer-1".into(), "iPhone 13 Pro".into(), -52);
+
+    // 3. Sender taps the discovered peer row
+    let rects = st_tx.ble_nearby_rects().unwrap();
+    assert_eq!(rects.peer_rows.len(), 1);
+    let pr = rects.peer_rows[0];
+    st_tx.ble_nearby_tap(pr.x + 10.0, pr.y + 10.0, &db_tx);
+    assert!(st_tx.take_cmds().iter().any(|c| matches!(c, AppCmd::BleConnectPeer { peer_id } if peer_id == "peer-1")));
+
+    // 4. Platform connects both sides at iOS MTU 185
+    st_rx.on_ble_connected(185);
+    st_tx.on_ble_connected(185);
+
+    // Helper to pump queued BleSendPackets between Sender and Receiver
+    let pump = |a: &mut AppState, db_a: &MangaDb, b: &mut AppState, db_b: &MangaDb, now_ms: &mut u64| {
+        for _ in 0..64 {
+            let mut moved = false;
+            for cmd in a.take_cmds() {
+                if let AppCmd::BleSendPackets { packets } = cmd {
+                    for p in packets {
+                        *now_ms += 5;
+                        b.on_ble_rx(&p, *now_ms, db_b);
+                        moved = true;
+                    }
+                }
+            }
+            for cmd in b.take_cmds() {
+                if let AppCmd::BleSendPackets { packets } = cmd {
+                    for p in packets {
+                        *now_ms += 5;
+                        a.on_ble_rx(&p, *now_ms, db_a);
+                        moved = true;
+                    }
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    };
+
+    let mut now = 1000u64;
+    pump(&mut st_tx, &db_tx, &mut st_rx, &db_rx, &mut now);
+
+    // 5. Both sides must be in Verify with identical 6-digit SAS code and 0 titles imported yet
+    let sas_tx = match st_tx.ble_nearby.as_ref().map(|b| &b.phase) {
+        Some(BleNearbyPhase::Verify { sas, title_count: 1, .. }) => sas.clone(),
+        other => panic!("expected sender Verify, got {other:?}"),
+    };
+    let sas_rx = match st_rx.ble_nearby.as_ref().map(|b| &b.phase) {
+        Some(BleNearbyPhase::Verify { sas, title_count: 1, .. }) => sas.clone(),
+        other => panic!("expected receiver Verify, got {other:?}"),
+    };
+    assert_eq!(sas_tx, sas_rx);
+    assert_eq!(db_rx.list_library(None, "", 0).unwrap().len(), 0);
+
+    // 6. Receiver taps Accept button (starts Wi-Fi upgrade listener + sends encrypted ACCEPT over BLE)
+    let rx_rects = st_rx.ble_nearby_rects().unwrap();
+    let accept_btn = rx_rects.primary_btn.expect("receiver Accept button");
+    st_rx.ble_nearby_tap(accept_btn.x + 10.0, accept_btn.y + 10.0, &db_rx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        pump(&mut st_tx, &db_tx, &mut st_rx, &db_rx, &mut now);
+        now += 15;
+        st_tx.on_ble_tick(now, &db_tx);
+        st_rx.on_ble_tick(now, &db_rx);
+        let tx_done = matches!(st_tx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneSend { .. }));
+        let rx_done = matches!(st_rx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneReceive { .. }));
+        if tx_done && rx_done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert!(matches!(
+        st_tx.ble_nearby.as_ref().map(|b| &b.phase),
+        Some(BleNearbyPhase::DoneSend { titles: 1, .. })
+    ));
+    assert!(matches!(
+        st_rx.ble_nearby.as_ref().map(|b| &b.phase),
+        Some(BleNearbyPhase::DoneReceive { titles: 1, .. })
+    ));
+
+    // 7. Receiver taps Open Library -> closes modal and shows received title
+    let done_rects = st_rx.ble_nearby_rects().unwrap();
+    let open_btn = done_rects.primary_btn.expect("Open Library button");
+    st_rx.ble_nearby_tap(open_btn.x + 10.0, open_btn.y + 10.0, &db_rx);
+    assert!(st_rx.ble_nearby.is_none());
+    assert_eq!(st_rx.screen, Screen::Main(MainTab::Library));
+    let imported = db_rx.list_library(None, "", 0).unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].title, "Bluetooth Transfer Manga");
+    assert_eq!(db_rx.list_repos().unwrap().len(), 1);
+}
+
+#[test]
+fn desktop_without_bluetooth_transfers_via_lan_nearby_discovery() {
+    let db_tx = MangaDb::open_in_memory().unwrap();
+    let m = sample_manga(77, "/manga/lan-desktop", "Desktop LAN Nearby Manga", 0);
+    let mid = db_tx.upsert_manga(&m).unwrap().id;
+    db_tx.set_in_library(mid, true, 0).unwrap();
+
+    let mut st_tx = AppState::new(1.0);
+    st_tx.width = 900.0;
+    st_tx.height = 700.0;
+    st_tx.desktop = true;
+    st_tx.load_from_db(&db_tx);
+
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.width = 900.0;
+    st_rx.height = 700.0;
+    st_rx.desktop = true;
+    st_rx.load_from_db(&db_rx);
+
+    // 1. Both open Nearby Transfer; simulate "No Bluetooth adapter found" on both PCs!
+    st_rx.open_ble_nearby_receive(&db_rx);
+    st_rx.on_ble_error("No Bluetooth adapter found".into());
+    assert!(matches!(st_rx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::Advertising)));
+
+    st_tx.open_ble_nearby_send(&db_tx);
+    st_tx.on_ble_error("No Bluetooth adapter found".into());
+    assert!(matches!(st_tx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::Scanning)));
+
+    // 2. Wait for automatic UDP LAN discovery to find the receiver (zero Bluetooth!)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut now = 1000u64;
+    while std::time::Instant::now() < deadline {
+        now += 20;
+        st_tx.on_ble_tick(now, &db_tx);
+        st_rx.on_ble_tick(now, &db_rx);
+        if st_tx.ble_nearby.as_ref().is_some_and(|b| b.peers.iter().any(|p| p.id.starts_with("lan:"))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let rects = st_tx.ble_nearby_rects().unwrap();
+    assert!(!rects.peer_rows.is_empty(), "LAN scanner must discover receiver even without Bluetooth");
+
+    // 3. Sender taps the discovered Wi-Fi peer -> connects over TCP & runs Ed25519 DH + SAS
+    let pr = rects.peer_rows[0];
+    st_tx.ble_nearby_tap(pr.x + 10.0, pr.y + 10.0, &db_tx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while std::time::Instant::now() < deadline {
+        now += 20;
+        st_tx.on_ble_tick(now, &db_tx);
+        st_rx.on_ble_tick(now, &db_rx);
+        let tx_v = matches!(st_tx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::Verify { .. }));
+        let rx_v = matches!(st_rx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::Verify { .. }));
+        if tx_v && rx_v {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let sas_tx = match st_tx.ble_nearby.as_ref().map(|b| &b.phase) {
+        Some(BleNearbyPhase::Verify { sas, .. }) => sas.clone(),
+        other => panic!("expected sender Verify, got {other:?}"),
+    };
+    let sas_rx = match st_rx.ble_nearby.as_ref().map(|b| &b.phase) {
+        Some(BleNearbyPhase::Verify { sas, .. }) => sas.clone(),
+        other => panic!("expected receiver Verify, got {other:?}"),
+    };
+    assert_eq!(sas_tx, sas_rx);
+
+    // 4. Receiver taps Accept -> fast encrypted Wi-Fi transfer completes!
+    let accept_btn = st_rx.ble_nearby_rects().unwrap().primary_btn.unwrap();
+    st_rx.ble_nearby_tap(accept_btn.x + 10.0, accept_btn.y + 10.0, &db_rx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        now += 20;
+        st_tx.on_ble_tick(now, &db_tx);
+        st_rx.on_ble_tick(now, &db_rx);
+        let tx_done = matches!(st_tx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneSend { transport: BleTransport::Wifi, .. }));
+        let rx_done = matches!(st_rx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneReceive { transport: BleTransport::Wifi, .. }));
+        if tx_done && rx_done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(matches!(st_tx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneSend { titles: 1, transport: BleTransport::Wifi, .. })));
+    assert!(matches!(st_rx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneReceive { titles: 1, transport: BleTransport::Wifi, .. })));
+    assert_eq!(db_rx.list_library(None, "", 0).unwrap()[0].title, "Desktop LAN Nearby Manga");
 }

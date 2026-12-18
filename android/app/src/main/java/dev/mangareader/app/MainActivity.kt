@@ -115,6 +115,7 @@ class MainActivity : Activity() {
         private const val REQ_CREATE_BACKUP = 303
         private const val REQ_AUTO_BACKUP_FOLDER = 304
         private const val REQ_SCAN_QR = 305
+        private const val REQ_BLE_PERMS = 306
         private const val VAULT_BIO_ALIAS = "holo_manga_private_bio_key_v1"
         private const val VAULT_BIO_FILE = "private_bio.bin"
     }
@@ -149,6 +150,8 @@ class MainActivity : Activity() {
     )
     private lateinit var libraryNotifier: LibraryUpdateNotifier
     private lateinit var translateNotifier: TranslateNotifier
+    private var bleManager: BleNearbyManager? = null
+    private var pendingBleAction: (() -> Unit)? = null
     private val searchPool = Executors.newFixedThreadPool(6)
     // Search all sources: six at a time, each given 20 s, and searches the
     // person has since replaced are dropped before they start.
@@ -716,8 +719,23 @@ class MainActivity : Activity() {
         downloadPool.shutdownNow()
         // Nothing of the add-on keeps running once the app is closed (a library update that is
         // still going on may be using it: that one stops it itself when it finishes).
+        bleManager?.shutdown()
+        bleManager = null
         if (isFinishing && !keepUpdate) TorrentioAddon.stopInBackground()
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_BLE_PERMS) {
+            val action = pendingBleAction
+            pendingBleAction = null
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                action?.invoke()
+            } else {
+                nativeBleError("Bluetooth permission denied")
+            }
+        }
     }
 
     @Deprecated("Handled for SAF pickers")
@@ -2016,6 +2034,89 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun ensureBleManager(): BleNearbyManager {
+        bleManager?.let { return it }
+        val mgr = BleNearbyManager(
+            context = applicationContext,
+            onPeerFound = { id, name, rssi -> nativeBlePeerFound(id, name, rssi) },
+            onConnected = { mtu -> nativeBleConnected(mtu) },
+            onMtuChanged = { mtu -> nativeBleMtuChanged(mtu) },
+            onRx = { data -> nativeBleRx(data) },
+            onError = { msg -> nativeBleError(msg) },
+            onDisconnected = { nativeBleDisconnected() },
+        )
+        bleManager = mgr
+        return mgr
+    }
+
+    private fun withBlePermissions(action: () -> Unit) {
+        val needed = if (Build.VERSION.SDK_INT >= 31) {
+            arrayOf(
+                android.Manifest.permission.BLUETOOTH_SCAN,
+                android.Manifest.permission.BLUETOOTH_ADVERTISE,
+                android.Manifest.permission.BLUETOOTH_CONNECT,
+            )
+        } else {
+            arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            action()
+        } else {
+            pendingBleAction = action
+            requestPermissions(missing.toTypedArray(), REQ_BLE_PERMS)
+        }
+    }
+
+    @Suppress("unused")
+    fun onBleStartReceive(deviceName: String) {
+        main.post {
+            withBlePermissions {
+                ensureBleManager().startReceive(deviceName)
+            }
+        }
+    }
+
+    @Suppress("unused")
+    fun onBleStartScan() {
+        main.post {
+            withBlePermissions {
+                ensureBleManager().startScan()
+            }
+        }
+    }
+
+    @Suppress("unused")
+    fun onBleConnectPeer(peerId: String) {
+        main.post {
+            ensureBleManager().connectPeer(peerId)
+        }
+    }
+
+    @Suppress("unused")
+    fun onBleSendPackets(packed: ByteArray) {
+        val pkts = ArrayList<ByteArray>()
+        var off = 0
+        while (off + 2 <= packed.size) {
+            val len = ((packed[off].toInt() and 0xFF) shl 8) or (packed[off + 1].toInt() and 0xFF)
+            off += 2
+            if (len <= 0 || off + len > packed.size) break
+            pkts.add(packed.copyOfRange(off, off + len))
+            off += len
+        }
+        if (pkts.isNotEmpty()) {
+            bleManager?.sendPackets(pkts)
+        }
+    }
+
+    @Suppress("unused")
+    fun onBleStop() {
+        main.post {
+            pendingBleAction = null
+            bleManager?.stop()
+        }
+    }
+
     fun onPickBackupToRestore(presetPrivate: Boolean) {
         presetRestorePrivate = presetPrivate
         main.post {
@@ -2719,6 +2820,12 @@ class MainActivity : Activity() {
     private external fun nativeQrScanned(code: String)
     private external fun nativeFinishOfflineQrBackup()
     private external fun nativeOpenLanCodePrompt()
+    private external fun nativeBlePeerFound(id: String, name: String, rssi: Int)
+    private external fun nativeBleConnected(mtu: Int)
+    private external fun nativeBleMtuChanged(mtu: Int)
+    private external fun nativeBleRx(data: ByteArray)
+    private external fun nativeBleError(msg: String)
+    private external fun nativeBleDisconnected()
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)
     private external fun nativeToast(msg: String)

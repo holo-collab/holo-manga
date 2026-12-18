@@ -188,7 +188,7 @@ impl SettingsSection {
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::Extension => "Extension settings",
             SettingsSection::DiySync => "DIY cloud sync",
-            SettingsSection::LanTransfer => "Wi-Fi transfer",
+            SettingsSection::LanTransfer => "Nearby & Wi-Fi transfer",
             SettingsSection::About => "About",
         }
     }
@@ -727,6 +727,16 @@ pub enum AppCmd {
     Sync(holo_sync_client::Job),
     /// Mobile: launch camera QR scanner (`on_qr_scanned` / `open_lan_code_prompt`). Desktop: opens code prompt.
     ScanQrCode,
+    /// Secure BLE Nearby Transfer: advertise GATT service and accept one incoming sender.
+    BleStartReceive { device_name: String },
+    /// Secure BLE Nearby Transfer: scan for nearby Holo Manga BLE receivers.
+    BleStartScan,
+    /// Secure BLE Nearby Transfer: connect to a discovered peer (`BlePeer.id`), negotiate MTU, enable TX notify.
+    BleConnectPeer { peer_id: String },
+    /// Secure BLE Nearby Transfer: send framed GATT packets (Central->RX write or Peripheral->TX notify).
+    BleSendPackets { packets: Vec<Vec<u8>> },
+    /// Secure BLE Nearby Transfer: stop scanning, advertising, and disconnect any active BLE session.
+    BleStop,
     ExitApp,
 }
 

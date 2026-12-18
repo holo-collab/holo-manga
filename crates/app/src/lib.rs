@@ -84,6 +84,13 @@ enum Msg {
     RunOfflineQrRestore,
     /// User chose "Enter code manually" inside the QR scanner.
     OpenLanCodePrompt,
+    /// Secure BLE Nearby Transfer events from `BleNearbyManager.kt`.
+    BlePeerFound { id: String, name: String, rssi: i32 },
+    BleConnected(usize),
+    BleMtuChanged(usize),
+    BleRx(Vec<u8>),
+    BleError(String),
+    BleDisconnected,
     /// A translation notification was tapped.
     OpenTranslations,
     PlayerLevels { volume: f32, brightness: f32 },
@@ -336,6 +343,12 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::OfflineQrBackup(_) => "OfflineQrBackup",
         Msg::RunOfflineQrRestore => "RunOfflineQrRestore",
         Msg::OpenLanCodePrompt => "OpenLanCodePrompt",
+        Msg::BlePeerFound { .. } => "BlePeerFound",
+        Msg::BleConnected(_) => "BleConnected",
+        Msg::BleMtuChanged(_) => "BleMtuChanged",
+        Msg::BleRx(_) => "BleRx",
+        Msg::BleError(_) => "BleError",
+        Msg::BleDisconnected => "BleDisconnected",
         Msg::OpenTranslations { .. } => "OpenTranslations",
         Msg::PlayerLevels { .. } => "PlayerLevels",
         Msg::Init { .. } => "Init",
@@ -604,7 +617,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             let mut q = lock.lock().unwrap();
             perf.lock_taken(asked);
             // A finger resting on a chapter row is checked again soon: it may become a hold.
-            let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick() || state.long_press_pending();
+            let animating = state.spinner_drawn
+                || state.pending_center_tap.is_some()
+                || state.player_wants_tick()
+                || state.long_press_pending()
+                || state.ble_nearby.is_some();
             // Glides and springs are stepped once per screen refresh, by the display's own frame
             // time (Choreographer, asked for here); without one the loop runs free as before.
             let moving = state.needs_scroll_frame();
@@ -915,6 +932,31 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::OpenLanCodePrompt => {
                     state.open_lan_code_prompt();
+                    dirty = true;
+                }
+                Msg::BlePeerFound { id, name, rssi } => {
+                    state.on_ble_peer_found(id, name, rssi);
+                    dirty = true;
+                }
+                Msg::BleConnected(mtu) => {
+                    state.on_ble_connected(mtu);
+                    dirty = true;
+                }
+                Msg::BleMtuChanged(mtu) => {
+                    state.on_ble_mtu_changed(mtu);
+                }
+                Msg::BleRx(data) => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_ble_rx(&data, now_ms().max(0) as u64, d);
+                        dirty = true;
+                    }
+                }
+                Msg::BleError(msg) => {
+                    state.on_ble_error(msg);
+                    dirty = true;
+                }
+                Msg::BleDisconnected => {
+                    state.on_ble_disconnected();
                     dirty = true;
                 }
                 Msg::OpenTranslations => {
@@ -1512,6 +1554,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             if send_ui_messages(act, state.ui_language()) {
                 sent_language = state.ui_language().to_owned();
             }
+        }
+        if state.ble_nearby.is_some()
+            && let Some(d) = db.as_ref()
+        {
+            state.on_ble_tick(now_ms().max(0) as u64, d);
+            dirty |= state.needs_redraw;
         }
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
         flush_cmds(&mut state, activity.as_ref(), &mut holo_video, &mut pending_holo_play, gfx.as_ref(), page_pass.as_mut());
@@ -2767,6 +2815,46 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::ExportVideoClip { .. } => {}
             AppCmd::ScanQrCode => {
                 env.call_method(obj, jni_str!("onScanQrCode"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::BleStartReceive { device_name } => {
+                let dn = env.new_string(&device_name)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onBleStartReceive"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(&dn)],
+                )?;
+            }
+            AppCmd::BleStartScan => {
+                env.call_method(obj, jni_str!("onBleStartScan"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::BleConnectPeer { peer_id } => {
+                let pid = env.new_string(&peer_id)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onBleConnectPeer"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(&pid)],
+                )?;
+            }
+            AppCmd::BleSendPackets { packets } => {
+                let mut packed = Vec::new();
+                for p in &packets {
+                    if p.len() <= u16::MAX as usize {
+                        packed.extend_from_slice(&(p.len() as u16).to_be_bytes());
+                        packed.extend_from_slice(p);
+                    }
+                }
+                let arr = env.byte_array_from_slice(&packed)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onBleSendPackets"),
+                    jni_sig!("([B)V"),
+                    &[JValue::Object(&arr)],
+                )?;
+            }
+            AppCmd::BleStop => {
+                env.call_method(obj, jni_str!("onBleStop"), jni_sig!("()V"), &[])?;
             }
         }
         Ok(())
@@ -4026,6 +4114,76 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeOpenLanCodePr
     _cls: JClass<'_>,
 ) {
     send(Msg::OpenLanCodePrompt);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBlePeerFound(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    id: JString<'_>,
+    name: JString<'_>,
+    rssi: jint,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::BlePeerFound {
+            id: jstr(env, &id),
+            name: jstr(env, &name),
+            rssi,
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBleConnected(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    mtu: jint,
+) {
+    send(Msg::BleConnected(mtu.max(23) as usize));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBleMtuChanged(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    mtu: jint,
+) {
+    send(Msg::BleMtuChanged(mtu.max(23) as usize));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBleRx(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    data: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        if let Ok(bytes) = env.convert_byte_array(&data) {
+            send(Msg::BleRx(bytes));
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBleError(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::BleError(jstr(env, &msg)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBleDisconnected(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::BleDisconnected);
 }
 
 struct QrStreamSession {

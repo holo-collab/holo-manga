@@ -1945,6 +1945,7 @@ dependencies = [
  "sys-locale",
  "ureq",
  "wgpu",
+ "windows",
  "winit",
  "zeroize",
  "zip",
@@ -2148,6 +2149,7 @@ version = "0.0.2-beta"
 dependencies = [
  "argon2",
  "base64 0.22.1",
+ "cc",
  "chacha20poly1305",
  "flate2",
  "getrandom 0.2.17",

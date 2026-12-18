@@ -58,6 +58,11 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | OpenInBrowser { .. }
             | OpenWebView { .. }
             | ScanQrCode
+            | BleStartReceive { .. }
+            | BleStartScan
+            | BleConnectPeer { .. }
+            | BleSendPackets { .. }
+            | BleStop
             | PickLocalFolder
             | PickBackupToCreate { .. }
             | PickBackupToRestore { .. }

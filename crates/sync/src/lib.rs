@@ -1,6 +1,10 @@
 //! Optional zero-knowledge E2EE sync client (`holo-sync-client`) for Holo Manga.
 //! Supports both the Cloudflare Worker + D1 backend and the self-hosted Rust/Docker backend.
 
+pub mod ble;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+pub mod ble_apple;
+pub mod nearby_lan;
 pub mod crypto;
 pub mod http;
 pub mod lan;
@@ -8,6 +12,13 @@ pub mod proto;
 pub mod qr_fountain;
 pub mod store;
 pub mod worker;
+
+pub use ble::{
+    BLE_RX_CHAR_UUID, BLE_SERVICE_UUID, BLE_TX_CHAR_UUID, BlePeer, BleReceiverSession,
+    BleSenderSession, BleSignal, BleStep, BleTransport, BleWifiEvent, BleWifiHandle, MAX_BLE_BODY,
+    compact_payload_for_ble,
+};
+pub use nearby_lan::{NEARBY_LAN_UDP_PORT, NearbyLanEvent, NearbyLanHandle};
 
 pub use crypto::{
     VaultKeys, access_key_path, derive_vault_keys, open_delta_json, open_snapshot_json,

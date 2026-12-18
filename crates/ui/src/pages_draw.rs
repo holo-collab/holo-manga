@@ -760,6 +760,361 @@ pub(crate) fn draw_offline_qr_restore_modal(gl: &manga_platform::Gl, r: &mut Ren
     }
 }
 
+/// Modal dialog for unified AirDrop-style Nearby Transfer (BLE discovery + Wi-Fi fast-path / BLE fallback).
+pub(crate) fn draw_ble_nearby_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::ui::{BleModalMode, BleNearbyPhase, BleTransport};
+    use manga_core::ui::ui_parts::ButtonKind;
+    let Some(geo) = st.ble_nearby_rects() else { return };
+    let (mode, phase, device_name, peers) = {
+        let Some(b) = st.ble_nearby.as_ref() else { return };
+        (b.mode, b.phase.clone(), b.device_name.clone(), b.peers.clone())
+    };
+    let pal = palette(st);
+    let d = st.density;
+    let b = geo.panel;
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
+    if pal.round {
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+    } else {
+        batch.rect(b, Rgba::hex(pal.menu), 0.0);
+        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
+
+    let pad = gp::DIALOG_PAD_DP * d;
+    let room = (b.w - 2.0 * pad).max(40.0);
+    let tem = pal.px(Role::Heading, d);
+    let bem = pal.px(Role::Body, d);
+    let cem = pal.px(Role::Meta, d);
+    let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
+
+    let title = match &phase {
+        BleNearbyPhase::Scanning => st.tr("Nearby transfer"),
+        BleNearbyPhase::Advertising => st.tr("Waiting for device"),
+        BleNearbyPhase::Connecting { .. } => st.tr("Connecting..."),
+        BleNearbyPhase::Verify { .. } => st.tr("Verify security code"),
+        BleNearbyPhase::Transferring { transport, .. } => match (mode, transport) {
+            (BleModalMode::Send, BleTransport::Wifi) => st.tr("Sending over Wi-Fi"),
+            (BleModalMode::Send, BleTransport::Bluetooth) => st.tr("Sending over Bluetooth"),
+            (BleModalMode::Receive, BleTransport::Wifi) => st.tr("Receiving over Wi-Fi"),
+            (BleModalMode::Receive, BleTransport::Bluetooth) => st.tr("Receiving over Bluetooth"),
+        },
+        BleNearbyPhase::DoneSend { .. } => st.tr("Transfer sent"),
+        BleNearbyPhase::DoneReceive { .. } => st.tr("Library received"),
+        BleNearbyPhase::Error(_) => st.tr("Nearby transfer failed"),
+    };
+    let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
+    r.text(
+        gl,
+        batch,
+        title,
+        b.x + (b.w - tw) * 0.5,
+        label_baseline(b.y + gp::DIALOG_TOP_DP * d, 24.0 * d, tem),
+        tem,
+        room,
+        Rgba::hex(pal.text),
+        pal.weight(Role::Heading),
+    );
+
+    let content_top = b.y + gp::DIALOG_TOP_DP * d + 34.0 * d;
+    let bar_h = 8.0 * d;
+    let bar_rad = if pal.round { bar_h * 0.5 } else { 0.0 };
+
+    let draw_centered_line = |r: &mut Renderer, batch: &mut Batch, text: &str, y: f32, em: f32, ink: Rgba, weight| {
+        if text.is_empty() {
+            return;
+        }
+        let lw = r.measure(text, em, room, weight).min(room);
+        r.text(
+            gl,
+            batch,
+            text,
+            b.x + (b.w - lw) * 0.5,
+            label_baseline(y, em * 1.25, em),
+            em,
+            room,
+            ink,
+            weight,
+        );
+    };
+
+    match &phase {
+        BleNearbyPhase::Scanning => {
+            st.indicator_drawn = true;
+            draw_centered_line(
+                r,
+                batch,
+                st.tr("Open Receive on the other device"),
+                content_top,
+                cem,
+                sub_ink,
+                pal.weight(Role::Meta),
+            );
+            if peers.is_empty() {
+                let bar_y = content_top + 34.0 * d;
+                let bar_rect = Rect::new(b.x + pad, bar_y, room, bar_h);
+                batch.rect(bar_rect, Rgba::hex(pal.sub).with_alpha(0.24), bar_rad);
+                let seg_w = (room * 0.34).max(32.0 * d);
+                let t = (st.spin_t * 1.35).sin() * 0.5 + 0.5;
+                batch.rect(
+                    Rect::new(bar_rect.x + t * (room - seg_w), bar_y, seg_w, bar_h),
+                    Rgba::hex(pal.accent),
+                    bar_rad,
+                );
+                draw_centered_line(
+                    r,
+                    batch,
+                    st.tr("Searching for nearby devices..."),
+                    bar_y + 20.0 * d,
+                    bem,
+                    Rgba::hex(pal.text),
+                    pal.weight(Role::Body),
+                );
+            } else {
+                let row_rad = if pal.round { 12.0 * d } else { 0.0 };
+                for (peer, rect) in peers.iter().zip(geo.peer_rows.iter()) {
+                    batch.rect(*rect, Rgba::hex(pal.sub).with_alpha(0.14), row_rad);
+                    batch.outline(*rect, Rgba::hex(pal.accent).with_alpha(0.35), row_rad, d);
+                    let sig = if peer.id.starts_with("lan:") {
+                        "Wi-Fi"
+                    } else if peer.rssi >= -60 {
+                        "BT · Near"
+                    } else if peer.rssi >= -78 {
+                        "BT · Good"
+                    } else {
+                        "BT · Far"
+                    };
+                    let sig_w = r.measure(sig, cem, 70.0 * d, pal.weight(Role::Meta));
+                    let name_room = (rect.w - sig_w - 30.0 * d).max(40.0 * d);
+                    r.text(
+                        gl,
+                        batch,
+                        &peer.name,
+                        rect.x + 12.0 * d,
+                        label_baseline(rect.y, rect.h, bem),
+                        bem,
+                        name_room,
+                        Rgba::hex(pal.text),
+                        pal.weight(Role::Heading),
+                    );
+                    r.text(
+                        gl,
+                        batch,
+                        sig,
+                        rect.x + rect.w - sig_w - 12.0 * d,
+                        label_baseline(rect.y, rect.h, cem),
+                        cem,
+                        sig_w + 2.0 * d,
+                        Rgba::hex(pal.accent),
+                        pal.weight(Role::Meta),
+                    );
+                }
+            }
+        }
+        BleNearbyPhase::Advertising => {
+            st.indicator_drawn = true;
+            let bar_y = content_top + 6.0 * d;
+            let bar_rect = Rect::new(b.x + pad, bar_y, room, bar_h);
+            batch.rect(bar_rect, Rgba::hex(pal.sub).with_alpha(0.24), bar_rad);
+            let seg_w = (room * 0.34).max(32.0 * d);
+            let t = (st.spin_t * 1.35).sin() * 0.5 + 0.5;
+            batch.rect(
+                Rect::new(bar_rect.x + t * (room - seg_w), bar_y, seg_w, bar_h),
+                Rgba::hex(pal.accent),
+                bar_rad,
+            );
+            let vis = format!("Visible as {device_name}");
+            draw_centered_line(r, batch, &vis, bar_y + 22.0 * d, bem, Rgba::hex(pal.text), pal.weight(Role::Heading));
+            draw_centered_line(
+                r,
+                batch,
+                st.tr("Open Send on the other device"),
+                bar_y + 46.0 * d,
+                cem,
+                sub_ink,
+                pal.weight(Role::Meta),
+            );
+        }
+        BleNearbyPhase::Connecting { peer_name } => {
+            st.indicator_drawn = true;
+            let bar_y = content_top + 6.0 * d;
+            let bar_rect = Rect::new(b.x + pad, bar_y, room, bar_h);
+            batch.rect(bar_rect, Rgba::hex(pal.sub).with_alpha(0.24), bar_rad);
+            let seg_w = (room * 0.34).max(32.0 * d);
+            let t = (st.spin_t * 1.65).sin() * 0.5 + 0.5;
+            batch.rect(
+                Rect::new(bar_rect.x + t * (room - seg_w), bar_y, seg_w, bar_h),
+                Rgba::hex(pal.accent),
+                bar_rad,
+            );
+            let msg = format!("Connecting to {peer_name}...");
+            draw_centered_line(r, batch, &msg, bar_y + 24.0 * d, bem, Rgba::hex(pal.text), pal.weight(Role::Body));
+            draw_centered_line(
+                r,
+                batch,
+                st.tr("Establishing end-to-end encrypted session"),
+                bar_y + 48.0 * d,
+                cem,
+                sub_ink,
+                pal.weight(Role::Meta),
+            );
+        }
+        BleNearbyPhase::Verify { sas, peer_name, title_count } => {
+            let code_box = Rect::new(b.x + pad, content_top + 4.0 * d, room, 68.0 * d);
+            let code_rad = if pal.round { 14.0 * d } else { 0.0 };
+            batch.rect(code_box, Rgba::hex(pal.accent).with_alpha(0.14), code_rad);
+            batch.outline(code_box, Rgba::hex(pal.accent).with_alpha(0.65), code_rad, 1.5 * d);
+            let code_em = 30.0 * d;
+            let cw = r.measure(sas, code_em, room - 16.0 * d, pal.weight(Role::Heading)).min(room - 16.0 * d);
+            r.text(
+                gl,
+                batch,
+                sas,
+                code_box.x + (code_box.w - cw) * 0.5,
+                label_baseline(code_box.y, code_box.h, code_em),
+                code_em,
+                room - 16.0 * d,
+                Rgba::hex(pal.text),
+                pal.weight(Role::Heading),
+            );
+            let line1 = format!("Check this code matches {peer_name}");
+            draw_centered_line(r, batch, &line1, code_box.y + code_box.h + 14.0 * d, bem, Rgba::hex(pal.text), pal.weight(Role::Body));
+            let line2 = match mode {
+                BleModalMode::Receive => format!("{title_count} titles · tap Accept to receive"),
+                BleModalMode::Send => format!("Tap Accept on {peer_name} ({title_count} titles)"),
+            };
+            draw_centered_line(r, batch, &line2, code_box.y + code_box.h + 38.0 * d, cem, sub_ink, pal.weight(Role::Meta));
+        }
+        BleNearbyPhase::Transferring { peer_name, done_bytes, total_bytes, kbps, transport } => {
+            st.indicator_drawn = true;
+            let bar_y = content_top + 6.0 * d;
+            let bar_rect = Rect::new(b.x + pad, bar_y, room, bar_h);
+            batch.rect(bar_rect, Rgba::hex(pal.sub).with_alpha(0.24), bar_rad);
+            let frac = if *total_bytes > 0 {
+                (*done_bytes as f32 / *total_bytes as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if *total_bytes > 0 && *done_bytes > 0 {
+                batch.rect(Rect::new(bar_rect.x, bar_y, (room * frac).max(bar_h), bar_h), Rgba::hex(pal.accent), bar_rad);
+            } else {
+                let seg_w = (room * 0.34).max(32.0 * d);
+                let t = (st.spin_t * 1.35).sin() * 0.5 + 0.5;
+                batch.rect(Rect::new(bar_rect.x + t * (room - seg_w), bar_y, seg_w, bar_h), Rgba::hex(pal.accent), bar_rad);
+            }
+            let pct = (frac * 100.0).round() as u32;
+            let speed_txt = if *kbps >= 1024 {
+                format!("{:.1} MB/s", *kbps as f32 / 1024.0)
+            } else if *kbps > 0 {
+                format!("{kbps} KB/s")
+            } else {
+                String::new()
+            };
+            let status = if *total_bytes > 0 && *done_bytes > 0 {
+                if !speed_txt.is_empty() {
+                    format!(
+                        "{:.1} / {:.1} KB ({pct}%) · {speed_txt}",
+                        *done_bytes as f32 / 1024.0,
+                        *total_bytes as f32 / 1024.0
+                    )
+                } else {
+                    format!(
+                        "{:.1} / {:.1} KB ({pct}%) · {peer_name}",
+                        *done_bytes as f32 / 1024.0,
+                        *total_bytes as f32 / 1024.0
+                    )
+                }
+            } else if *transport == BleTransport::Wifi {
+                format!("Connecting over Wi-Fi to {peer_name}...")
+            } else {
+                format!("Starting encrypted transfer with {peer_name}...")
+            };
+            draw_centered_line(r, batch, &status, bar_y + 24.0 * d, bem, Rgba::hex(pal.text), pal.weight(Role::Body));
+            let via_hint = if *transport == BleTransport::Wifi {
+                st.tr("Encrypted over local Wi-Fi")
+            } else {
+                st.tr("Encrypted over Bluetooth · keep devices nearby")
+            };
+            draw_centered_line(
+                r,
+                batch,
+                via_hint,
+                bar_y + 48.0 * d,
+                cem,
+                sub_ink,
+                pal.weight(Role::Meta),
+            );
+        }
+        BleNearbyPhase::DoneSend { titles, peer_name, transport } => {
+            let bar_y = content_top + 6.0 * d;
+            batch.rect(Rect::new(b.x + pad, bar_y, room, bar_h), Rgba::hex(pal.accent), bar_rad);
+            let via = if *transport == BleTransport::Wifi { "Wi-Fi" } else { "Bluetooth" };
+            let line1 = format!("Sent {titles} titles to {peer_name}");
+            let line2 = format!("Verified and complete over {via}");
+            draw_centered_line(r, batch, &line1, bar_y + 24.0 * d, bem, Rgba::hex(pal.text), pal.weight(Role::Heading));
+            draw_centered_line(
+                r,
+                batch,
+                &line2,
+                bar_y + 48.0 * d,
+                cem,
+                sub_ink,
+                pal.weight(Role::Meta),
+            );
+        }
+        BleNearbyPhase::DoneReceive { titles, history, installing, transport } => {
+            let bar_y = content_top + 6.0 * d;
+            batch.rect(Rect::new(b.x + pad, bar_y, room, bar_h), Rgba::hex(pal.accent), bar_rad);
+            let via = if *transport == BleTransport::Wifi { "Wi-Fi" } else { "Bluetooth" };
+            let line1 = format!("Received {titles} titles · {history} history");
+            let line2 = if *installing > 0 {
+                format!("Installing {installing} extensions...")
+            } else {
+                format!("Merged into your library ({via})")
+            };
+            draw_centered_line(r, batch, &line1, bar_y + 24.0 * d, bem, Rgba::hex(pal.text), pal.weight(Role::Heading));
+            draw_centered_line(r, batch, &line2, bar_y + 48.0 * d, cem, sub_ink, pal.weight(Role::Meta));
+        }
+        BleNearbyPhase::Error(err) => {
+            let bar_y = content_top + 6.0 * d;
+            batch.rect(Rect::new(b.x + pad, bar_y, room, bar_h), Rgba::hex(0xE05252), bar_rad);
+            let lines = crate::draw_ui::wrap_lines(r, err, bem, room, 2, pal.weight(Role::Body));
+            for (i, line) in lines.iter().enumerate() {
+                draw_centered_line(
+                    r,
+                    batch,
+                    line,
+                    bar_y + 20.0 * d + i as f32 * 20.0 * d,
+                    bem,
+                    Rgba::hex(pal.text),
+                    pal.weight(Role::Body),
+                );
+            }
+        }
+    }
+
+    if geo.secondary_btn.w > 0.0 {
+        let sec_label = match &phase {
+            BleNearbyPhase::Verify { .. } if mode == BleModalMode::Receive => st.tr("Decline"),
+            BleNearbyPhase::Error(_) => st.tr("Close"),
+            _ => st.tr("Cancel"),
+        };
+        if pal.round {
+            crate::parts::draw_secondary_button(gl, r, batch, pal, d, geo.secondary_btn, sec_label);
+        } else {
+            crate::parts::draw_button(gl, r, batch, pal, d, geo.secondary_btn, sec_label, ButtonKind::Quiet, false);
+        }
+    }
+    if let Some(prim) = geo.primary_btn {
+        let prim_label = match &phase {
+            BleNearbyPhase::Verify { .. } => st.tr("Accept"),
+            BleNearbyPhase::DoneReceive { .. } => st.tr("Open Library"),
+            _ => st.tr("Done"),
+        };
+        crate::parts::draw_button(gl, r, batch, pal, d, prim, prim_label, ButtonKind::Primary, false);
+    }
+}
+
 // ---- the message pill ----
 
 /// Every message in Modern with Frosted glass on, and the Message board's Undo: one glass pill,

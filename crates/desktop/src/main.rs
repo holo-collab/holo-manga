@@ -38,6 +38,7 @@ mod player;
 mod video;
 mod prompt;
 mod reduce_motion;
+mod ble;
 mod script;
 mod settings_panel;
 use holo_sharpen as sharpen;
@@ -784,6 +785,7 @@ struct App {
     /// The list-site worker; made on the first tracking command, never before.
     tracking: tracking::Tracking,
     sync: sync::SyncWorker,
+    ble: ble::BleWorker,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
     /// The player's volume, kept from one episode to the next.
@@ -1665,7 +1667,7 @@ impl App {
                 self.dirty = true;
                 continue;
             }
-            if self.tracking.handle(&cmd) || self.sync.handle(&cmd) {
+            if self.tracking.handle(&cmd) || self.sync.handle(&cmd) || self.ble.handle(&cmd) {
                 continue;
             }
             match cmd {
@@ -1871,6 +1873,14 @@ impl App {
             }
             Msg::Tracking(ev) => st.on_tracking_event(ev, db),
             Msg::Sync(ev) => st.on_sync_event(ev, db),
+            Msg::Ble(ev) => match ev {
+                ble::BleEvent::PeerFound { id, name, rssi } => st.on_ble_peer_found(id, name, rssi),
+                ble::BleEvent::Connected { mtu } => st.on_ble_connected(mtu),
+                ble::BleEvent::MtuChanged { mtu } => st.on_ble_mtu_changed(mtu),
+                ble::BleEvent::Rx(data) => st.on_ble_rx(&data, now, db),
+                ble::BleEvent::Error(msg) => st.on_ble_error(msg),
+                ble::BleEvent::Disconnected => st.on_ble_disconnected(),
+            },
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
                 st.save_settings_if_changed(db);
@@ -2894,6 +2904,10 @@ impl ApplicationHandler<Msg> for App {
         let now = now_ms();
         self.state.clock_ms = now;
         self.state.tz_offset_ms = local_utc_offset_ms();
+        if self.state.ble_nearby.is_some() {
+            self.state.on_ble_tick(now, &self.db);
+            self.dirty |= self.state.needs_redraw;
+        }
         for t in self.wheel.tick(now) {
             self.touch(t);
         }
@@ -3258,6 +3272,7 @@ fn main() {
         translator,
         tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
         sync: sync::SyncWorker::new(&data, window_send.clone()),
+        ble: ble::BleWorker::new(window_send.clone()),
         sharpen,
         awake: awake::Awake::new(),
         video_volume: 1.0,

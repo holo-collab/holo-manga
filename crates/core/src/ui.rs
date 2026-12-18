@@ -135,6 +135,9 @@ pub use ui_sync::{
     LanQrPhase, LanQrUiState, OfflineQrRects, OfflineQrRestorePhase, OfflineQrRestoreUiState,
     OfflineQrUiState,
 };
+#[path = "ui_ble.rs"]
+mod ui_ble;
+pub use ui_ble::{BleModalMode, BleNearbyPhase, BleNearbyRects, BleNearbyUiState, BleTransport};
 #[path = "ui_stats.rs"]
 mod ui_stats;
 pub use ui_stats::{
@@ -600,6 +603,8 @@ pub struct AppState {
     pub offline_qr: Option<OfflineQrUiState>,
     /// Offline QR restore progress / completion dialog state.
     pub offline_qr_restore: Option<OfflineQrRestoreUiState>,
+    /// Secure Bluetooth Low Energy (BLE) Nearby Transfer modal state.
+    pub ble_nearby: Option<BleNearbyUiState>,
     /// Include Private Vault entries in LAN QR transfer.
     pub lan_include_private: bool,
     /// Include DIY sync URL, passphrase and access key in LAN QR transfer.
@@ -1189,6 +1194,7 @@ impl AppState {
             reader_crop: None,
             offline_qr: None,
             offline_qr_restore: None,
+            ble_nearby: None,
             lan_include_private: false,
             lan_include_sync: true,
             lan_sending: false,

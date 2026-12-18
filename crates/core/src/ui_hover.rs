@@ -302,6 +302,18 @@ impl AppState {
             out.push(HoverSpot { rect: bar.save, tip: "" });
             return true;
         }
+        if let Some(r) = self.ble_nearby_rects() {
+            for row in r.peer_rows {
+                out.push(HoverSpot { rect: row, tip: "" });
+            }
+            if r.secondary_btn.w > 0.0 {
+                out.push(HoverSpot { rect: r.secondary_btn, tip: "" });
+            }
+            if let Some(prim) = r.primary_btn {
+                out.push(HoverSpot { rect: prim, tip: "" });
+            }
+            return true;
+        }
         if let Some((_, btn)) = self.offline_qr_restore_rects() {
             out.push(HoverSpot { rect: btn, tip: "" });
             return true;

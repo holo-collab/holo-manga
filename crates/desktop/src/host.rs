@@ -25,6 +25,7 @@ pub enum Msg {
     Tracking(holo_track::Event),
     /// A report from the optional DIY sync worker.
     Sync(holo_sync_client::Event),
+    Ble(crate::ble::BleEvent),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.

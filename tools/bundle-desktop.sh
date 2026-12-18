@@ -164,6 +164,7 @@ if [ "$os" = macos ]; then
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Discover and transfer your library securely to a nearby Holo Manga device over Bluetooth.</string>
 </dict>
 </plist>
 EOF

@@ -821,6 +821,10 @@ impl AppState {
             self.close_reader_crop();
             return true;
         }
+        if self.ble_nearby.is_some() {
+            self.close_ble_nearby(db);
+            return true;
+        }
         if self.offline_qr_restore.is_some() {
             self.close_offline_qr_restore(db);
             return true;

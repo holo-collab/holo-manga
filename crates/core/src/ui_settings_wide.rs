@@ -568,7 +568,7 @@ impl AppState {
                         SetRowKind::Action("Clear"),
                     ),
                     DataRow::DiySync => ("DIY cloud sync", self.diy_sync_summary(), SetRowKind::Action("")),
-                    DataRow::LanTransfer => ("Wi-Fi transfer", self.lan_transfer_summary(), SetRowKind::Action("")),
+                    DataRow::LanTransfer => ("Nearby & Wi-Fi transfer", self.lan_transfer_summary(), SetRowKind::Action("")),
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),

@@ -1,7 +1,7 @@
 //! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
 
 use holo_sync_client::{
-    Event, Job, LanTarget, SyncConfig, SyncSecret,
+    Event, Job, LanSyncSettings, LanTarget, LanTransferPayload, SyncConfig, SyncSecret,
     crypto::MIN_PASSPHRASE_LEN,
     qr_fountain::QrFountainEncoder,
 };
@@ -27,14 +27,16 @@ pub const SYNC_NOW_ROW: usize = 6;
 pub const SYNC_RESTORE_ROW: usize = 7;
 pub const SYNC_ROW_COUNT: usize = 8;
 
-pub const LAN_EXPORT_QR_ROW: usize = 0;
-pub const LAN_EXPORT_CODE_ROW: usize = 1;
-pub const LAN_IMPORT_ROW: usize = 2;
-pub const LAN_PRIVATE_ROW: usize = 3;
-pub const LAN_SYNC_SETTINGS_ROW: usize = 4;
-pub const LAN_OFFLINE_QR_SEND_ROW: usize = 5;
-pub const LAN_OFFLINE_QR_SCAN_ROW: usize = 6;
-pub const LAN_TRANSFER_ROW_COUNT: usize = 7;
+pub const LAN_BLE_SEND_ROW: usize = 0;
+pub const LAN_BLE_RECV_ROW: usize = 1;
+pub const LAN_PRIVATE_ROW: usize = 2;
+pub const LAN_SYNC_SETTINGS_ROW: usize = 3;
+pub const LAN_EXPORT_QR_ROW: usize = 4;
+pub const LAN_EXPORT_CODE_ROW: usize = 5;
+pub const LAN_IMPORT_ROW: usize = 6;
+pub const LAN_OFFLINE_QR_SEND_ROW: usize = 7;
+pub const LAN_OFFLINE_QR_SCAN_ROW: usize = 8;
+pub const LAN_TRANSFER_ROW_COUNT: usize = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LanQrPhase {
@@ -222,7 +224,7 @@ impl AppState {
         if self.lan_sending {
             self.tr("Sending...").into()
         } else {
-            self.tr("Export or import over Wi-Fi or offline QR").into()
+            self.tr("Transfer over Wi-Fi, Bluetooth, or offline QR").into()
         }
     }
 
@@ -239,19 +241,14 @@ impl AppState {
         };
         let rows = vec![
             (
-                self.tr("Export with QR").into(),
-                send_qr_note,
-                RowEnd::Action("Scan"),
+                self.tr("Nearby transfer (Send)").into(),
+                self.tr("Finds nearby devices · uses fast Wi-Fi or Bluetooth").into(),
+                RowEnd::Action("Send"),
             ),
             (
-                self.tr("Export with Code").into(),
-                send_code_note,
-                RowEnd::Action("Export"),
-            ),
-            (
-                self.tr("Import (show QR and code)").into(),
-                self.tr("Receive library over local Wi-Fi").into(),
-                RowEnd::Action("Import"),
+                self.tr("Nearby transfer (Receive)").into(),
+                self.tr("Wait for a nearby device over Wi-Fi or Bluetooth").into(),
+                RowEnd::Action("Receive"),
             ),
             (
                 self.tr("Include Private Vault").into(),
@@ -262,6 +259,21 @@ impl AppState {
                 self.tr("Include Sync settings").into(),
                 self.tr("Copy DIY sync URL, passphrase and access key").into(),
                 RowEnd::Toggle(self.lan_include_sync),
+            ),
+            (
+                self.tr("Wi-Fi QR (Scan to send)").into(),
+                send_qr_note,
+                RowEnd::Action("Scan"),
+            ),
+            (
+                self.tr("Wi-Fi Code (Type to send)").into(),
+                send_code_note,
+                RowEnd::Action("Export"),
+            ),
+            (
+                self.tr("Wi-Fi QR (Show to receive)").into(),
+                self.tr("Receive over local Wi-Fi using QR or code").into(),
+                RowEnd::Action("Import"),
             ),
             (
                 self.tr("Offline QR backup (Send)").into(),
@@ -304,6 +316,12 @@ impl AppState {
                 } else {
                     self.cmds.push(AppCmd::ScanQrCode);
                 }
+            }
+            LAN_BLE_SEND_ROW => {
+                self.open_ble_nearby_send(db);
+            }
+            LAN_BLE_RECV_ROW => {
+                self.open_ble_nearby_receive(db);
             }
             _ => {}
         }
@@ -677,79 +695,20 @@ impl AppState {
                 }
             }
             Event::LanReceived { payload } => {
-                let apply = db.apply_sync_result(
-                    Some(&payload.snapshot),
-                    &[],
-                    payload.include_private,
-                    &[],
-                    0,
-                    false,
-                );
-                match apply {
-                    Ok(report) => {
-                        let mut applied_sync = false;
-                        if let Some(sc) = payload.sync_settings
-                            && !sc.sync_url.trim().is_empty()
-                        {
-                            self.settings.sync_url = sc.sync_url.trim().trim_end_matches('/').to_string();
-                            self.settings.sync_auto = sc.auto_sync;
-                            self.settings.sync_include_private = sc.include_private;
-                            self.settings.sync_last_err.clear();
-                            self.settings.sync_last_ok_ms = 0;
-                            db.reset_sync_cursor();
-                            let _ = db.save_settings(&self.settings);
-                            applied_sync = true;
-                            if let Some(pass) = sc.passphrase.as_ref().filter(|s| !s.is_empty()) {
-                                self.sync_passphrase_set = true;
-                                self.cmds.push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(pass.clone()))));
-                            }
-                            if let Some(key) = sc.access_key.as_ref().filter(|s| !s.is_empty()) {
-                                self.sync_access_key_set = true;
-                                self.cmds.push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(key.clone()))));
-                            }
-                        }
-
-                        self.refresh_after_sync(db);
-
-                        let (installing, guided_toast) = self.reconcile_synced_sources(
-                            db,
-                            &payload.needed_source_ids,
-                            payload.include_private,
-                            true,
-                            report.repos_added > 0 || self.converted_extensions,
-                        );
-                        if matches!(self.screen, Screen::Setup(_)) {
-                            self.settings.setup_done = true;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        if applied_sync {
-                            self.maybe_auto_sync(db);
-                        }
+                let repos_before = self.repos.len();
+                match self.apply_incoming_transfer_payload(payload, db) {
+                    Ok((titles, history, installing)) => {
+                        let repos = self.repos.len().saturating_sub(repos_before);
                         if let Some(q) = self.lan_qr.as_mut() {
                             q.phase = LanQrPhase::Done {
-                                titles: report.titles_touched,
-                                history: report.history_touched,
-                                repos: report.repos_added,
+                                titles,
+                                history,
+                                repos,
                                 installing,
                             };
                         }
-                        if !guided_toast {
-                            let msg = if installing > 0 {
-                                format!(
-                                    "Received {} titles, installing {} extensions",
-                                    report.titles_touched, installing
-                                )
-                            } else {
-                                format!(
-                                    "Received {} titles and {} history entries",
-                                    report.titles_touched, report.history_touched
-                                )
-                            };
-                            self.toast(msg);
-                        }
                     }
-                    Err(e) => {
-                        let msg = format!("Failed to import LAN transfer: {e}");
+                    Err(msg) => {
                         if let Some(q) = self.lan_qr.as_mut() {
                             q.phase = LanQrPhase::Error(msg.clone());
                         }
@@ -833,6 +792,123 @@ impl AppState {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
+    }
+
+    /// Builds a full `LanTransferPayload` from the local library (shared by Wi-Fi & BLE transfers).
+    pub(crate) fn build_local_transfer_payload(&mut self, db: &MangaDb) -> Option<LanTransferPayload> {
+        let pkgs = self.collect_installed_pkgs(db);
+        let snapshot = match db.export_sync_snapshot(self.lan_include_private, pkgs) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("Failed to prepare transfer: {e}"));
+                return None;
+            }
+        };
+        let mut needed_source_ids = Vec::new();
+        let mut seen_src = std::collections::HashSet::new();
+        for m in &snapshot.manga {
+            if m.source_id != 0 && seen_src.insert(m.source_id) {
+                needed_source_ids.push(m.source_id);
+            }
+        }
+        let device_name = self.local_ble_device_name(db);
+        let sync_url = self.settings.sync_url.trim().trim_end_matches('/').to_string();
+        let sync_settings = if self.lan_include_sync && !sync_url.is_empty() {
+            Some(LanSyncSettings {
+                sync_url,
+                auto_sync: self.settings.sync_auto,
+                include_private: self.settings.sync_include_private,
+                passphrase: None,
+                access_key: None,
+            })
+        } else {
+            None
+        };
+        let created_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Some(LanTransferPayload {
+            version: 1,
+            created_ms,
+            device_name,
+            include_private: self.lan_include_private,
+            snapshot,
+            needed_source_ids,
+            sync_settings,
+        })
+    }
+
+    /// Applies an incoming `LanTransferPayload` (shared by Wi-Fi LAN and Bluetooth Nearby).
+    pub(crate) fn apply_incoming_transfer_payload(
+        &mut self,
+        payload: LanTransferPayload,
+        db: &MangaDb,
+    ) -> Result<(usize, usize, usize), String> {
+        let report = db
+            .apply_sync_result(
+                Some(&payload.snapshot),
+                &[],
+                payload.include_private,
+                &[],
+                0,
+                false,
+            )
+            .map_err(|e| format!("Failed to import transfer: {e}"))?;
+
+        let mut applied_sync = false;
+        if let Some(sc) = payload.sync_settings
+            && !sc.sync_url.trim().is_empty()
+        {
+            self.settings.sync_url = sc.sync_url.trim().trim_end_matches('/').to_string();
+            self.settings.sync_auto = sc.auto_sync;
+            self.settings.sync_include_private = sc.include_private;
+            self.settings.sync_last_err.clear();
+            self.settings.sync_last_ok_ms = 0;
+            db.reset_sync_cursor();
+            let _ = db.save_settings(&self.settings);
+            applied_sync = true;
+            if let Some(pass) = sc.passphrase.as_ref().filter(|s| !s.is_empty()) {
+                self.sync_passphrase_set = true;
+                self.cmds.push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(pass.clone()))));
+            }
+            if let Some(key) = sc.access_key.as_ref().filter(|s| !s.is_empty()) {
+                self.sync_access_key_set = true;
+                self.cmds.push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(key.clone()))));
+            }
+        }
+
+        self.refresh_after_sync(db);
+
+        let (installing, guided_toast) = self.reconcile_synced_sources(
+            db,
+            &payload.needed_source_ids,
+            payload.include_private,
+            true,
+            report.repos_added > 0 || self.converted_extensions,
+        );
+        if matches!(self.screen, Screen::Setup(_)) {
+            self.settings.setup_done = true;
+            let _ = db.save_settings(&self.settings);
+        }
+        if applied_sync {
+            self.maybe_auto_sync(db);
+        }
+        if !guided_toast {
+            let msg = if installing > 0 {
+                format!(
+                    "Received {} titles, installing {} extensions",
+                    report.titles_touched, installing
+                )
+            } else {
+                format!(
+                    "Received {} titles and {} history entries",
+                    report.titles_touched, report.history_touched
+                )
+            };
+            self.toast(msg);
+        }
+        Ok((report.titles_touched, report.history_touched, installing))
     }
 
     /// Handles a scanned QR string or typed pairing code from the platform scanner or dialog.
