@@ -750,3 +750,15 @@ fn player_settings_have_no_grown_panel_in_classic_and_the_same_one_in_modern_wit
         assert!(st.pop_view().is_none(), "{look:?} frosted {frosted}");
     }
 }
+
+#[test]
+fn reader_slider_is_symmetric_with_no_blank_count_gap_while_loading() {
+    let (_db, mut st) = reader(Look::Modern, ReaderMode::Rtl);
+    st.reader.as_mut().unwrap().pages.clear();
+    let left = st.reader_chapter_button(true);
+    let right = st.reader_chapter_button(false);
+    let slider = st.reader_bar();
+    let left_gap = slider.x - (left.x + left.w);
+    let right_gap = right.x - (slider.x + slider.w);
+    assert!((left_gap - right_gap).abs() < 1.0, "loading slider must be symmetric between chapter buttons: left_gap={left_gap}, right_gap={right_gap}");
+}

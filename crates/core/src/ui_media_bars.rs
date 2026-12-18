@@ -246,20 +246,27 @@ impl AppState {
     }
 
     /// How wide the page count ("3 / 22") is kept, for the slider to stop before it. The
-    /// count is left aligned at [Self::reader_count_x].
+    /// count is left aligned at [Self::reader_count_x]. Returns 0 while no pages are loaded yet so
+    /// the loading track stays centered symmetrically between the two chapter buttons.
     fn reader_count_w(&self) -> f32 {
-        let dp = self.reader_page_numbers().map_or(6.0 * MEDIA_DIGIT_DP, |(a, partner, n)| {
-            let digits = digits(a) + partner.map_or(0, digits) + digits(n);
-            // "3 / 22", or "3-4 / 22": a dash joins a pair.
-            digits as f32 * MEDIA_DIGIT_DP + 2.0 * MEDIA_SPACE_DP + MEDIA_SLASH_DP + partner.map_or(0.0, |_| MEDIA_SPACE_DP)
-        });
+        let Some((a, partner, n)) = self.reader_page_numbers() else {
+            return 0.0;
+        };
+        let digits = digits(a) + partner.map_or(0, digits) + digits(n);
+        // "3 / 22", or "3-4 / 22": a dash joins a pair.
+        let dp = digits as f32 * MEDIA_DIGIT_DP + 2.0 * MEDIA_SPACE_DP + MEDIA_SLASH_DP + partner.map_or(0.0, |_| MEDIA_SPACE_DP);
         dp * self.density
     }
 
     /// Where the page count starts in the Modern bottom bar: just before the right chapter button.
     pub fn reader_count_x(&self) -> f32 {
         let right = self.reader_chapter_button(false);
-        right.x - MEDIA_GAP_DP * self.density - self.reader_count_w()
+        let cw = self.reader_count_w();
+        if cw <= 0.0 {
+            right.x
+        } else {
+            right.x - MEDIA_GAP_DP * self.density - cw
+        }
     }
 
     /// The Modern slider's touch strip: between the left chapter button and the count.

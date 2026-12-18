@@ -193,25 +193,36 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     icon(batch, LineIcon::SkipNext, right, d, if right_ok { soft } else { soft.with_alpha(0.4) });
 
     let s = st.reader_bar();
-    let total = reader.pages.len().max(1);
-    let frac = if total > 1 { reader.current_page as f32 / (total - 1) as f32 } else { 1.0 };
-    slider_for(batch, st, s, frac, rtl, st.scrubbing);
-    bar_words(gl, r, batch, pal, soft, d, bb, st.reader_count_x(), right.x - st.reader_count_x(), &st.reader_texts.1);
+    if reader.pages.is_empty() {
+        // Chapter is still loading (or failed with 0 pages): draw a clean neutral track without
+        // a bogus 100% blue fill or active handle on the wrong side.
+        let cy = s.y + s.h * 0.5;
+        if st.classic_flat() {
+            batch.rect(Rect::new(s.x, cy - 3.0 * d, s.w, 6.0 * d), Rgba::hex(0x303030), 0.0);
+        } else {
+            batch.rect(Rect::new(s.x, cy - 2.0 * d, s.w, 4.0 * d), Rgba::hex(0xFFFFFF).with_alpha(READER_TRACK_ALPHA * 0.7), 2.0 * d);
+        }
+    } else {
+        let total = reader.pages.len();
+        let frac = if total > 1 { reader.current_page as f32 / (total - 1) as f32 } else { 0.0 };
+        slider_for(batch, st, s, frac, rtl, st.scrubbing);
+        bar_words(gl, r, batch, pal, soft, d, bb, st.reader_count_x(), right.x - st.reader_count_x(), &st.reader_texts.1);
 
-    if st.scrubbing {
-        // The page number over the handle while the finger is on the slider.
-        let lbl = reader.current_page + 1;
-        let mut buf = [0u8; 8];
-        let text = small_num(&mut buf, lbl as i64);
-        let em = pal.px(Role::Button, d);
-        let lw = r.measure(text, em, st.width, pal.weight(Role::Button));
-        let (bw, bh) = ((lw + 24.0 * d).max(44.0 * d), 36.0 * d);
-        let knob_x = if rtl { s.x + s.w * (1.0 - frac) } else { s.x + s.w * frac };
-        let min_x = st.left_ins + 4.0 * d;
-        let max_x = (st.width - st.right_ins - bw - 4.0 * d).max(min_x);
-        let bubble = Rect::new((knob_x - bw * 0.5).clamp(min_x, max_x), bb.y - 12.0 * d - bh, bw, bh);
-        glass::draw_capsule(batch, pal, d, bubble, fill, 0);
-        r.text(gl, batch, text, bubble.x + (bw - lw) * 0.5, label_baseline(bubble.y, bh, em), em, bw, ink, pal.weight(Role::Button));
+        if st.scrubbing {
+            // The page number over the handle while the finger is on the slider.
+            let lbl = reader.current_page + 1;
+            let mut buf = [0u8; 8];
+            let text = small_num(&mut buf, lbl as i64);
+            let em = pal.px(Role::Button, d);
+            let lw = r.measure(text, em, st.width, pal.weight(Role::Button));
+            let (bw, bh) = ((lw + 24.0 * d).max(44.0 * d), 36.0 * d);
+            let knob_x = if rtl { s.x + s.w * (1.0 - frac) } else { s.x + s.w * frac };
+            let min_x = st.left_ins + 4.0 * d;
+            let max_x = (st.width - st.right_ins - bw - 4.0 * d).max(min_x);
+            let bubble = Rect::new((knob_x - bw * 0.5).clamp(min_x, max_x), bb.y - 12.0 * d - bh, bw, bh);
+            glass::draw_capsule(batch, pal, d, bubble, fill, 0);
+            r.text(gl, batch, text, bubble.x + (bw - lw) * 0.5, label_baseline(bubble.y, bh, em), em, bw, ink, pal.weight(Role::Button));
+        }
     }
 }
 

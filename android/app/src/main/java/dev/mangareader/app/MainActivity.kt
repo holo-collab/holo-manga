@@ -21,6 +21,7 @@ import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -53,6 +54,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import java.io.File
 import java.security.KeyStore
@@ -962,6 +964,9 @@ class MainActivity : Activity() {
         cropH: Float,
     ) {
         ioPool.execute {
+            val jsTempPath = imageUrl.removePrefix("file://").takeIf {
+                imageUrl.startsWith("file://") && it.contains("/js-pages/save_")
+            }
             try {
                 val (rawBytes, err) = extHost.fetchPageImageBytes(sourceId, pageIndex, pageUrl, imageUrl)
                 if (rawBytes == null || rawBytes.isEmpty()) {
@@ -1045,6 +1050,8 @@ class MainActivity : Activity() {
                 }
             } catch (e: Throwable) {
                 nativePageSaved("", e.message ?: uiText("Couldn't save page"))
+            } finally {
+                if (jsTempPath != null) runCatching { File(jsTempPath).delete() }
             }
         }
     }
@@ -1187,6 +1194,7 @@ class MainActivity : Activity() {
     /** A sign-in page or an entry on a list site, in the real browser (never the in-app one, never logged). */
     fun onOpenInBrowser(url: String) {
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
             } catch (_: Throwable) {
@@ -1209,6 +1217,7 @@ class MainActivity : Activity() {
 
     fun onPickAutoBackupFolder() {
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 pickingDocument = true
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -1650,10 +1659,13 @@ class MainActivity : Activity() {
 
     /** A title's page: the extension says where it is (getMangaUrl); [fallback] when it cannot. */
     fun onOpenTitleWebsite(sourceId: Long, url: String, title: String, fallback: String) {
-        ioPool.execute {
-            val page = ExtensionCalls.titleWebUrl(extHost.sourceObject(sourceId), url, title, fallback)
-            onOpenWebView(page, title)
-        }
+        // Dedicated thread so Open in browser never queues behind ioPool during large update checks.
+        Thread({
+            val page = runCatching {
+                ExtensionCalls.titleWebUrl(extHost.sourceObject(sourceId), url, title, fallback)
+            }.getOrDefault(fallback)
+            onOpenWebView(page.ifBlank { fallback }, title)
+        }, "open-title-web").apply { isDaemon = true }.start()
     }
 
     fun onOpenWebView(url: String, title: String) {
@@ -1675,20 +1687,37 @@ class MainActivity : Activity() {
                 setTextColor(Color.parseColor("#33B5E5"))
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            val extBtn = TextView(this).apply {
+                text = uiText("Browser").uppercase(Locale.ROOT)
+                setTextColor(Color.parseColor("#33B5E5"))
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding((10 * d).toInt(), (6 * d).toInt(), (10 * d).toInt(), (6 * d).toInt())
             }
             val done = TextView(this).apply {
                 text = uiText("Done").uppercase(Locale.ROOT)
                 setTextColor(Color.parseColor("#F5F5F5"))
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding((14 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+                setPadding((10 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
             }
             bar.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            bar.addView(extBtn)
             bar.addView(done)
             if (eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.hasFailedCheck(url)) {
                 extHost.clearCloudflareClearance(url)
             }
-            val div = View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) }
+            val prog = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 10
+                isIndeterminate = false
+                progressDrawable?.setColorFilter(Color.parseColor("#33B5E5"), android.graphics.PorterDuff.Mode.SRC_IN)
+                visibility = View.VISIBLE
+            }
+            val div = View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) }
             var destroyed = false
             var lastUrl = url
             var webUa = ""
@@ -1701,16 +1730,55 @@ class MainActivity : Activity() {
                 settings.setSupportZoom(true)
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false
+                settings.setSupportMultipleWindows(true)
                 webUa = settings.userAgentString.orEmpty()
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        prog.progress = newProgress.coerceIn(5, 100)
+                        prog.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
+                    }
+
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: Message?,
+                    ): Boolean {
+                        val hit = view?.hitTestResult?.extra
+                        if (!hit.isNullOrBlank() && (hit.startsWith("http://") || hit.startsWith("https://"))) {
+                            view.loadUrl(hit)
+                            return false
+                        }
+                        val temp = WebView(this@MainActivity)
+                        temp.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(v: WebView?, u: String?): Boolean {
+                                if (!u.isNullOrBlank()) view?.loadUrl(u)
+                                temp.destroy()
+                                return true
+                            }
+                        }
+                        (resultMsg?.obj as? WebView.WebViewTransport)?.webView = temp
+                        resultMsg?.sendToTarget()
+                        return true
+                    }
+                }
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, pageUrl: String?) {
                         if (!pageUrl.isNullOrBlank()) lastUrl = pageUrl
+                        prog.visibility = View.GONE
                     }
                 }
                 loadUrl(url)
+            }
+            extBtn.setOnClickListener {
+                val target = runCatching { wv.url }.getOrNull()?.takeIf { it.isNotBlank() } ?: lastUrl.ifEmpty { url }
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                }.onFailure {
+                    nativeToast(uiText("No browser app available"))
+                }
             }
             done.setOnClickListener {
                 CookieManager.getInstance().flush()
@@ -1722,7 +1790,8 @@ class MainActivity : Activity() {
                 dlg.dismiss()
             }
             box.addView(bar)
-            box.addView(div, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (2 * d).toInt()))
+            box.addView(prog, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (3 * d).toInt().coerceAtLeast(2)))
+            box.addView(div, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (1 * d).toInt().coerceAtLeast(1)))
             box.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             dlg.setContentView(box)
             dlg.setOnDismissListener {
@@ -1797,6 +1866,7 @@ class MainActivity : Activity() {
 
     fun onCopyToClipboard(label: String, text: String) {
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -2032,6 +2102,7 @@ class MainActivity : Activity() {
 
     fun onPickLocalFolder() {
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 pickingDocument = true
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -2047,6 +2118,7 @@ class MainActivity : Activity() {
     @Suppress("unused")
     fun onScanQrCode() {
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(this, QrScannerActivity::class.java), REQ_SCAN_QR)
@@ -2142,6 +2214,7 @@ class MainActivity : Activity() {
     fun onPickBackupToRestore(presetPrivate: Boolean) {
         presetRestorePrivate = presetPrivate
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 pickingDocument = true
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -2160,6 +2233,7 @@ class MainActivity : Activity() {
     fun onPickBackupToCreate(isPrivate: Boolean) {
         pendingBackupPrivate = isPrivate
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 pickingDocument = true
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
@@ -2542,6 +2616,7 @@ class MainActivity : Activity() {
         }
         val keyCopy = masterKey32.copyOf(32)
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 val sk = getOrCreateBioKey(true)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -2604,6 +2679,7 @@ class MainActivity : Activity() {
             return
         }
         main.post {
+            if (biometricPromptActive) return@post
             try {
                 val f = File(filesDir, VAULT_BIO_FILE)
                 val all = f.readBytes()
@@ -2648,6 +2724,7 @@ class MainActivity : Activity() {
                                 raw = c.doFinal(ct)
                                 nativePrivateBioResult(2, raw, "")
                             } catch (_: Exception) {
+                                onClearPrivateBiometric()
                                 nativePrivateBioResult(3, null, uiText("Unlock with password"))
                             } finally {
                                 if (raw != null) Arrays.fill(raw, 0.toByte())

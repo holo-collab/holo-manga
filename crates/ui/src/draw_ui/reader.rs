@@ -629,22 +629,26 @@ fn draw_reader_classic_hud(
 
     let (bar_x, bar_w, bar_y) = (bar.x, bar.w, bot_top + 24.0 * d);
     batch.rect(Rect::new(bar_x, bar_y, bar_w, 6.0 * d), Rgba::hex(0x303030), 0.0);
-    let total = reader.pages.len().max(1);
-    let frac = if total > 1 { reader.current_page as f32 / (total - 1) as f32 } else { 1.0 };
-    let fill = (bar_w * frac).max(8.0 * d);
-    let fill_x = if bar_rtl { bar_x + bar_w - fill } else { bar_x };
-    batch.rect(Rect::new(fill_x, bar_y, fill, 6.0 * d), Rgba::hex(0x33B5E5), 0.0);
-    let knob_x = if bar_rtl { bar_x + bar_w * (1.0 - frac) } else { bar_x + bar_w * frac };
-    let knob_r = if scrubbing { 11.0 * d } else { 8.0 * d };
-    batch.circle(knob_x, bar_y + 3.0 * d, knob_r, Rgba::hex(0x33B5E5));
-    if scrubbing {
-        let lbl = format!("{}", reader.current_page + 1);
-        let lw = r.measure(&lbl, 16.0 * d, w, Weight::Bold);
-        let bw = (lw + 24.0 * d).max(44.0 * d);
-        let bx = (knob_x - bw * 0.5).clamp(4.0 * d, w - bw - 4.0 * d);
-        let by = bar_y - 52.0 * d;
-        batch.rect(Rect::new(bx, by, bw, 36.0 * d), Rgba::hex(0x33B5E5), 0.0);
-        r.text(gl, batch, &lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, 16.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
+    if !reader.pages.is_empty() {
+        let total = reader.pages.len();
+        let frac = if total > 1 { reader.current_page as f32 / (total - 1) as f32 } else { 0.0 };
+        let fill = if frac > 0.0 { (bar_w * frac).max(8.0 * d) } else { 0.0 };
+        if fill > 0.0 {
+            let fill_x = if bar_rtl { bar_x + bar_w - fill } else { bar_x };
+            batch.rect(Rect::new(fill_x, bar_y, fill, 6.0 * d), Rgba::hex(0x33B5E5), 0.0);
+        }
+        let knob_x = if bar_rtl { bar_x + bar_w * (1.0 - frac) } else { bar_x + bar_w * frac };
+        let knob_r = if scrubbing { 11.0 * d } else { 8.0 * d };
+        batch.circle(knob_x, bar_y + 3.0 * d, knob_r, Rgba::hex(0x33B5E5));
+        if scrubbing {
+            let lbl = format!("{}", reader.current_page + 1);
+            let lw = r.measure(&lbl, 16.0 * d, w, Weight::Bold);
+            let bw = (lw + 24.0 * d).max(44.0 * d);
+            let bx = (knob_x - bw * 0.5).clamp(4.0 * d, w - bw - 4.0 * d);
+            let by = bar_y - 52.0 * d;
+            batch.rect(Rect::new(bx, by, bw, 36.0 * d), Rgba::hex(0x33B5E5), 0.0);
+            r.text(gl, batch, &lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, 16.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
+        }
     }
 
     draw_centered_text(gl, r, batch, &st.reader_texts.0, 0.0, w, bot_top + 56.0 * d, 13.0 * d, w, Rgba::hex(0xF5F5F5), Weight::Bold);
