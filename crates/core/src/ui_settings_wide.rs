@@ -595,6 +595,51 @@ impl AppState {
         }).collect()
     }
 
+    /// True while the action triggered by visible row `visible_idx` of `sec` is actively loading,
+    /// so its button / trailing indicator renders an inline spinning animation.
+    pub fn settings_row_loading(&self, sec: SettingsSection, visible_idx: usize) -> bool {
+        use crate::app_update::AppUpdateState;
+        use crate::ui::ui_ble::BleModalMode;
+        use crate::ui::ui_sync::{
+            LAN_BLE_RECV_ROW, LAN_BLE_SEND_ROW, LAN_EXPORT_CODE_ROW, LAN_EXPORT_QR_ROW,
+            SYNC_CHECK_ROW, SYNC_NOW_ROW, SYNC_RESTORE_ROW,
+        };
+        let hidden = self.hidden_settings_rows(sec);
+        let raw_idx = (0..32usize).filter(|i| !hidden.contains(i)).nth(visible_idx);
+        let Some(raw) = raw_idx else { return false };
+        match sec {
+            SettingsSection::About => {
+                raw == 5
+                    && matches!(
+                        self.app_update,
+                        AppUpdateState::Checking { .. }
+                            | AppUpdateState::Downloading { .. }
+                            | AppUpdateState::Installing(_)
+                    )
+            }
+            SettingsSection::Browse => raw == 3 && self.any_repo_loading(),
+            SettingsSection::DataStorage => match DataRow::ALL.get(raw) {
+                Some(DataRow::DiySync) => self.sync_busy || self.sync_checking,
+                Some(DataRow::LanTransfer) => self.lan_sending || self.ble_nearby.is_some(),
+                _ => false,
+            },
+            SettingsSection::DiySync => match raw {
+                SYNC_CHECK_ROW => self.sync_checking,
+                SYNC_NOW_ROW | SYNC_RESTORE_ROW => self.sync_busy,
+                _ => false,
+            },
+            SettingsSection::LanTransfer => match raw {
+                LAN_BLE_SEND_ROW => self.ble_nearby.as_ref().is_some_and(|b| b.mode == BleModalMode::Send),
+                LAN_BLE_RECV_ROW => self.ble_nearby.as_ref().is_some_and(|b| b.mode == BleModalMode::Receive),
+                LAN_EXPORT_QR_ROW | LAN_EXPORT_CODE_ROW => self.lan_sending,
+                _ => false,
+            },
+            SettingsSection::Translation => raw == 0 && self.translate_pack_busy,
+            SettingsSection::AiService => raw == 5 && self.translate_checking,
+            _ => false,
+        }
+    }
+
     /// True when Settings is one page of every section: a computer's window wide enough for the
     /// side panel. (The window under 900 dp keeps the list of sections that open.)
     /// What About says is drawing the page: OpenGL ES on a phone, the computer's own graphics system.

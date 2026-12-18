@@ -404,7 +404,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 continue;
             }
             let frame_inset = gp::SIDE_DP * d;
-            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, false);
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, false, false);
             if k + 1 == toggles.len() {
                 crate::parts::draw_card_divider(batch, pal, d, f, f.y + f.h);
             }
@@ -418,7 +418,10 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             if rr.y + rr.h < hb || rr.y > bottom {
                 continue;
             }
-            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, st.listed_row_blocked(b.sec, k).is_some(), st.listed_choice_at(b.sec, k).is_some());
+            let blocked = st.listed_row_blocked(b.sec, k).is_some();
+            let pick = st.listed_choice_at(b.sec, k).is_some();
+            let loading = st.settings_row_loading(b.sec, k);
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, blocked, pick, loading);
         }
     }
 }

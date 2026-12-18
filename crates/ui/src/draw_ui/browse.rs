@@ -45,7 +45,7 @@ pub(super) fn draw_source_browse(gl: &manga_platform::Gl, r: &mut Renderer, batc
             crate::library_draw::draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Alert, &head, &why, [None, None]);
             for (b, k) in st.browse_error_buttons() {
                 match k {
-                    ErrButton::TryAgain => crate::parts::draw_button(gl, r, batch, pal, d, b, st.tr("Try again"), ButtonKind::Quiet, false),
+                    ErrButton::TryAgain => crate::parts::draw_button_loading(gl, r, batch, pal, st, b, st.tr("Try again"), ButtonKind::Quiet, false, st.browse_loading),
                     ErrButton::SwitchSource => crate::parts::draw_button(gl, r, batch, pal, d, b, st.tr("Switch source"), ButtonKind::Quiet, false),
                     ErrButton::AllSources => crate::parts::draw_button(gl, r, batch, pal, d, b, st.tr("All sources"), ButtonKind::Quiet, false),
                     ErrButton::More => {
@@ -457,7 +457,8 @@ pub(super) fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
         let again = says(st, st.tr("Tap again"));
         crate::parts::draw_nested_button(gl, r, batch, pal, d, ed, st.tr("Edit"), ButtonKind::Quiet, false);
         if !incompatible {
-            crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, st.tr("Refresh"), ButtonKind::Quiet, false);
+            let busy = st.repo_url_busy(&repo.url);
+            crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, rf, st.tr("Refresh"), ButtonKind::Quiet, false, busy);
         }
         crate::parts::draw_nested_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { st.tr("Remove") }, ButtonKind::Quiet, true);
         if pending {
@@ -606,7 +607,9 @@ pub(super) fn draw_extensions_body(
                     }
                 }
                 if !label.is_empty() {
-                    crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
+                    let lbl_owned = label.to_string();
+                    let busy = !st.ext_installing.is_empty() && !matches!(row, ExtRow::Summary) && lbl_owned != st.tr("Add repo");
+                    crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, b, &lbl_owned, ButtonKind::Tinted, false, busy);
                 }
             }
             ExtRow::Summary => {
@@ -638,7 +641,8 @@ pub(super) fn draw_extensions_body(
                 r.text(gl, batch, &interpolate(st.tr("Updates ready ({n})"), &[("n", &n.to_string())]), bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, st.tr("Update all"), ButtonKind::Primary, false);
+                let busy = !st.ext_installing.is_empty();
+                crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, b, st.tr("Update all"), ButtonKind::Primary, false, busy);
             }
             ExtRow::Missing => {
                 let bx = cx + 14.0 * d;
@@ -656,7 +660,9 @@ pub(super) fn draw_extensions_body(
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(miss_ink), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, btn_label, ButtonKind::Primary, false);
+                let btn_owned = btn_label.to_string();
+                let busy = !st.ext_installing.is_empty() && btn_owned != st.tr("Add repo");
+                crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, b, &btn_owned, ButtonKind::Primary, false, busy);
             }
             ExtRow::Header => hdr_y = y,
         }
@@ -734,7 +740,7 @@ fn draw_ext_row_body(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     pal: &Palette,
     d: f32,
     (cx, cw, y, row_h): (f32, f32, f32, f32),
@@ -769,6 +775,7 @@ fn draw_ext_row_body(
     }
 
     let installed = ext.installed_code > 0;
+    let ext_busy = st.ext_removing.contains(&ext.pkg) || st.ext_installing.contains(&ext.pkg);
     let lbl = if st.ext_removing.contains(&ext.pkg) {
         st.tr("Removing")
     } else if st.ext_installing.contains(&ext.pkg) {
@@ -807,7 +814,7 @@ fn draw_ext_row_body(
     r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, sub_px, sub_room, sub_col, sub_w);
 
     let (main_b, more_b) = st.ext_row_buttons_for_w(cx, cw, y, installed, min_w_dp);
-    crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+    crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, main_b, lbl, ButtonKind::Quiet, false, ext_busy);
     if let Some(mb) = more_b {
         draw_ext_more(batch, pal, d, mb);
     }

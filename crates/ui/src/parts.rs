@@ -199,6 +199,152 @@ pub(crate) fn draw_button_body(batch: &mut Batch, pal: &Palette, d: f32, rect: R
     crate::glass::draw_button_body(batch, pal, d, rect, fill);
 }
 
+/// Draws a compact 8-spoke spinner in any ink colour (white on Primary accent buttons, accent on
+/// Tinted buttons, normal text/sub ink on Quiet buttons). Modern gets smooth rounded spokes;
+/// Classic gets flat square blocks.
+pub(crate) fn draw_tinted_spinner(batch: &mut Batch, pal: &Palette, phase: f32, cx: f32, cy: f32, diameter: f32, col: Rgba) {
+    const SPOKES: usize = 8;
+    let head = ((phase.rem_euclid(1.0) * SPOKES as f32).floor() as usize) % SPOKES;
+    let r_out = diameter * 0.5;
+    if pal.round && !pal.square {
+        let dot_r = (diameter * 0.105).max(1.2);
+        let r_in = r_out * 0.44;
+        let r_end = (r_out - dot_r).max(r_in);
+        for i in 0..SPOKES {
+            let age = (head + SPOKES - i) % SPOKES;
+            let a = (1.0 - (age as f32 / SPOKES as f32) * 0.78).clamp(0.22, 1.0);
+            let ang = (i as f32 / SPOKES as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let (ca, sa) = (ang.cos(), ang.sin());
+            let c = col.with_alpha(col.0[3] * a);
+            for step in 0..3 {
+                let t = step as f32 / 2.0;
+                let rr = r_in + (r_end - r_in) * t;
+                batch.circle(cx + ca * rr, cy + sa * rr, dot_r, c);
+            }
+        }
+    } else {
+        let sq = (diameter * 0.22).max(2.0);
+        let ring = (r_out - sq * 0.5).max(sq);
+        for i in 0..SPOKES {
+            let age = (head + SPOKES - i) % SPOKES;
+            let a = (1.0 - (age as f32 / SPOKES as f32) * 0.78).clamp(0.22, 1.0);
+            let ang = (i as f32 / SPOKES as f32) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let c = col.with_alpha(col.0[3] * a);
+            batch.rect(Rect::new(cx + ang.cos() * ring - sq * 0.5, cy + ang.sin() * ring - sq * 0.5, sq, sq), c, 0.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_button_spinner_content(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    pal: &Palette,
+    d: f32,
+    phase: f32,
+    indicator_drawn: &mut bool,
+    rect: Rect,
+    label: &str,
+    role: Role,
+    col: Rgba,
+) {
+    *indicator_drawn = true;
+    let dia = (rect.h * 0.42).clamp(12.0 * d, 16.0 * d);
+    let cy = rect.y + rect.h * 0.5;
+    let pad = 8.0 * d;
+    let gap = 7.0 * d;
+    let em = pal.px(role, d);
+    let weight = pal.weight(role);
+    let avail = (rect.w - 2.0 * pad).max(0.0);
+    let lw = if label.is_empty() { 0.0 } else { r.measure(label, em, avail, weight) };
+    if !label.is_empty() && dia + gap + lw <= avail {
+        let total = dia + gap + lw;
+        let x0 = rect.x + (rect.w - total) * 0.5;
+        draw_tinted_spinner(batch, pal, phase, x0 + dia * 0.5, cy, dia, col);
+        r.text(gl, batch, label, x0 + dia + gap, label_baseline(rect.y, rect.h, em), em, lw + 2.0 * d, col, weight);
+    } else {
+        draw_tinted_spinner(batch, pal, phase, rect.x + rect.w * 0.5, cy, dia, col);
+    }
+}
+
+/// Like [`draw_button`], but renders a colour-matched spinning indicator inside the button while
+/// `loading` is true (white on Primary accent buttons, accent/ink on Tinted/Quiet buttons).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_button_loading(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    pal: &Palette,
+    st: &mut manga_core::ui::AppState,
+    rect: Rect,
+    label: &str,
+    kind: ButtonKind,
+    danger: bool,
+    loading: bool,
+) {
+    let d = st.density;
+    if !loading {
+        draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
+        return;
+    }
+    let phase = st.spin_phase();
+    let role = if kind == ButtonKind::Primary || rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
+    let text = if pal.round {
+        let look = crate::glass::button_look(pal, kind, danger);
+        crate::glass::draw_button_body(batch, pal, d, rect, look.fill);
+        Rgba::hex(look.words)
+    } else {
+        let (fill, text) = match kind {
+            ButtonKind::Primary => (Rgba::hex(pal.accent), Rgba::hex(pal.on_accent)),
+            ButtonKind::Tinted => (Rgba::hex(pal.accent).with_alpha(0.18), Rgba::hex(pal.accent)),
+            ButtonKind::Quiet => (Rgba::hex(pal.raised), Rgba::hex(if danger { pal.error_text } else { pal.sub })),
+        };
+        batch.rect(rect, fill, pill_r(pal, rect.h));
+        text
+    };
+    draw_button_spinner_content(gl, r, batch, pal, d, phase, &mut st.indicator_drawn, rect, label, role, text);
+}
+
+/// Like [`draw_nested_button`], but renders a colour-matched spinning indicator inside the row/card
+/// action pill while `loading` is true.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_nested_button_loading(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    pal: &Palette,
+    st: &mut manga_core::ui::AppState,
+    rect: Rect,
+    label: &str,
+    kind: ButtonKind,
+    danger: bool,
+    loading: bool,
+) {
+    let d = st.density;
+    if !loading {
+        draw_nested_button(gl, r, batch, pal, d, rect, label, kind, danger);
+        return;
+    }
+    let phase = st.spin_phase();
+    let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
+    let text = if pal.round {
+        let look = crate::glass::button_look(pal, kind, danger);
+        crate::glass::draw_nested_body(batch, pal, d, rect, look.fill);
+        let words = if look.fill.is_none() && danger { pal.error_text } else { look.words };
+        Rgba::hex(words)
+    } else {
+        let (fill, text) = match kind {
+            ButtonKind::Primary => (Rgba::hex(pal.accent), Rgba::hex(pal.on_accent)),
+            ButtonKind::Tinted => (Rgba::hex(pal.accent).with_alpha(0.18), Rgba::hex(pal.accent)),
+            ButtonKind::Quiet => (Rgba::hex(pal.raised), Rgba::hex(if danger { pal.error_text } else { pal.sub })),
+        };
+        batch.rect(rect, fill, pill_r(pal, rect.h));
+        text
+    };
+    draw_button_spinner_content(gl, r, batch, pal, d, phase, &mut st.indicator_drawn, rect, label, role, text);
+}
+
 /// A button that sits inside a list row or a card. Modern's is flat (a quiet neutral fill, no
 /// shadow, no glass, no rim: [crate::glass::draw_nested_button]); Classic's is the same box as
 /// any button. Every nested button goes through here so the two cannot drift apart.
@@ -512,6 +658,36 @@ mod measured_tests {
         st2.settings.look = Look::Modern;
         assert!(!std::rc::Rc::ptr_eq(&before, &st2.more_infos()));
         assert!(st2.more_measured(), "Modern's one-line rows need no measuring");
+    }
+
+    #[test]
+    fn button_loading_helpers_draw_tinted_spinner_and_mark_indicator() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        for look in [Look::Modern, Look::Classic] {
+            let mut st = phone(look);
+            let pal = crate::palette::palette(&st);
+            let d = st.density;
+            let mut idle_batch = Batch::new();
+            let mut busy_batch = Batch::new();
+            let rect = Rect::new(16.0 * d, 40.0 * d, 240.0 * d, 48.0 * d);
+            draw_button_loading(&gl, &mut r, &mut idle_batch, pal, &mut st, rect, "Install all", ButtonKind::Primary, false, false);
+            assert!(!st.indicator_drawn, "idle button must not mark indicator_drawn");
+
+            draw_button_loading(&gl, &mut r, &mut busy_batch, pal, &mut st, rect, "Installing 1/3...", ButtonKind::Primary, false, true);
+            assert!(st.indicator_drawn, "loading button must mark indicator_drawn for continuous animation");
+            assert!(busy_batch.len() > idle_batch.len(), "loading button must emit spinner primitives");
+
+            st.indicator_drawn = false;
+            let mut nested_idle = Batch::new();
+            let mut nested_busy = Batch::new();
+            let pill = Rect::new(260.0 * d, 120.0 * d, 92.0 * d, 34.0 * d);
+            draw_nested_button_loading(&gl, &mut r, &mut nested_idle, pal, &mut st, pill, "Sync", ButtonKind::Tinted, false, false);
+            assert!(!st.indicator_drawn);
+            draw_nested_button_loading(&gl, &mut r, &mut nested_busy, pal, &mut st, pill, "Sync", ButtonKind::Tinted, false, true);
+            assert!(st.indicator_drawn);
+            assert!(nested_busy.len() > nested_idle.len());
+        }
     }
 }
 

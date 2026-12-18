@@ -75,7 +75,7 @@ fn nested_button_in_a_settings_row_is_flat_in_modern_light_and_dark() {
         batch.rect(card, Rgba::hex(pal.card), pal.r_card * D);
         let kind = SetRowKind::Action("Sign in");
         let y = 100.0 * D + row_h;
-        crate::draw_ui::draw_settings_row(&gl, &mut r, &mut batch, &st, &pal, D, (0.0, st.width), y, row_h, 1, "AniList", "", &kind, false, false);
+        crate::draw_ui::draw_settings_row(&gl, &mut r, &mut batch, &mut st, &pal, D, (0.0, st.width), y, row_h, 1, "AniList", "", &kind, false, false, false);
         r.draw_layer(&gl, &batch, (W as i32, H as i32), true);
         let px = gl.capture((W, H));
         let row = st.card_row_rect(Rect::new(0.0, y, st.width, row_h));

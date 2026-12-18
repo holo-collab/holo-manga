@@ -861,10 +861,14 @@ impl HostCore {
                 });
                 s.send(HostMsg::Filters { source_id, json });
             }),
-            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => self.lists.run(move || {
-                let page = s.engine.web_url(source_id, &url, &title);
-                s.send(HostMsg::OpenPage { url: page.unwrap_or(fallback), title });
-            }),
+            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => {
+                // Dedicated thread so "Open in browser" never queues behind library update checks
+                // on `self.lists`, and bounded to 1.5s so a busy extension immediately falls back.
+                let _ = std::thread::Builder::new().name("open-title-web".into()).spawn(move || {
+                    let page = s.engine.web_url_fast(source_id, &url, &title, Duration::from_millis(1500));
+                    s.send(HostMsg::OpenPage { url: page.unwrap_or(fallback), title });
+                });
+            }
             AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
                 let t = Instant::now();
                 let anime = s.engine.is_anime(source_id);

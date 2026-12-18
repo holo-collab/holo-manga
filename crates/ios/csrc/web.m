@@ -28,9 +28,10 @@ static NSString *plain_reason(NSError *e, NSDictionary *messages) {
     }
 }
 
-@interface HoloWeb : UIViewController <WKNavigationDelegate>
+@interface HoloWeb : UIViewController <WKNavigationDelegate, WKUIDelegate>
 @property(strong) WKWebView *web;
 @property(strong) UILabel *titleLabel;
+@property(strong) UIProgressView *progressBar;
 @property(copy) NSString *startUrl;
 @property(copy) NSString *shownTitle;
 @property(copy) NSDictionary *messages;
@@ -38,6 +39,7 @@ static NSString *plain_reason(NSError *e, NSDictionary *messages) {
 @property(assign) int proxyPort;
 @property(strong) UIView *failView;
 @property(strong) UILabel *failLabel;
+@property(assign) BOOL observingProgress;
 @end
 
 static HoloWeb *current = nil;
@@ -57,13 +59,25 @@ static HoloWeb *current = nil;
     t.translatesAutoresizingMaskIntoConstraints = NO;
     t.accessibilityIdentifier = @"web-title";
     self.titleLabel = t;
+    UIButton *safariBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *safariImg = [UIImage systemImageNamed:@"safari"];
+    if (safariImg) {
+        [safariBtn setImage:safariImg forState:UIControlStateNormal];
+    } else {
+        [safariBtn setTitle:@"Safari" forState:UIControlStateNormal];
+    }
+    safariBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    safariBtn.accessibilityIdentifier = @"web-safari";
+    [safariBtn addTarget:self action:@selector(openExternal) forControlEvents:UIControlEventTouchUpInside];
+    [safariBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [safariBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:(self.messages[@"Done"] ?: @"Done") forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont boldSystemFontOfSize:16];
     b.translatesAutoresizingMaskIntoConstraints = NO;
     b.accessibilityIdentifier = @"web-done";
     [b addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
-    // A long page title gives way; the Done button always keeps its full width.
+    // A long page title gives way; the Safari and Done buttons always keep their full width.
     [b setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [t setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
@@ -86,10 +100,22 @@ static HoloWeb *current = nil;
     }
     self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     self.web.navigationDelegate = self;
+    self.web.UIDelegate = self;
+    self.web.allowsBackForwardNavigationGestures = YES;
     self.web.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.web addObserver:self forKeyPath:@"estimatedProgress" options:NSKeyValueObservingOptionNew context:NULL];
+    self.observingProgress = YES;
+    UIProgressView *prog = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar];
+    prog.translatesAutoresizingMaskIntoConstraints = NO;
+    prog.progressTintColor = [UIColor systemBlueColor];
+    prog.trackTintColor = [UIColor clearColor];
+    prog.progress = 0.08f;
+    self.progressBar = prog;
     [self.view addSubview:self.web];
     [self.view addSubview:bar];
+    [self.view addSubview:prog];
     [bar addSubview:t];
+    [bar addSubview:safariBtn];
     [bar addSubview:b];
     UILayoutGuide *g = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -99,9 +125,15 @@ static HoloWeb *current = nil;
         [bar.bottomAnchor constraintEqualToAnchor:g.topAnchor constant:48],
         [t.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:16],
         [t.centerYAnchor constraintEqualToAnchor:g.topAnchor constant:24],
-        [t.trailingAnchor constraintLessThanOrEqualToAnchor:b.leadingAnchor constant:-12],
+        [t.trailingAnchor constraintLessThanOrEqualToAnchor:safariBtn.leadingAnchor constant:-12],
+        [safariBtn.trailingAnchor constraintEqualToAnchor:b.leadingAnchor constant:-14],
+        [safariBtn.centerYAnchor constraintEqualToAnchor:g.topAnchor constant:24],
         [b.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-16],
         [b.centerYAnchor constraintEqualToAnchor:g.topAnchor constant:24],
+        [prog.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [prog.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [prog.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [prog.heightAnchor constraintEqualToConstant:2.5],
         [self.web.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
         [self.web.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.web.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
@@ -143,9 +175,62 @@ static HoloWeb *current = nil;
     [self load];
 }
 
+- (void)dealloc {
+    if (self.observingProgress && self.web) {
+        [self.web removeObserver:self forKeyPath:@"estimatedProgress"];
+        self.observingProgress = NO;
+    }
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if ((self.isBeingDismissed || self.presentingViewController == nil) && current == self) {
+        current = nil;
+    }
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"estimatedProgress"] && object == self.web) {
+        float p = (float)self.web.estimatedProgress;
+        self.progressBar.hidden = (p >= 1.0f);
+        [self.progressBar setProgress:p < 0.08f ? 0.08f : p animated:YES];
+    }
+}
+
+- (void)openExternal {
+    NSURL *u = self.web.URL ?: [NSURL URLWithString:self.startUrl];
+    if (u && ([u.scheme isEqualToString:@"https"] || [u.scheme isEqualToString:@"http"])) {
+        [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+    }
+}
+
+- (WKWebView *)webView:(WKWebView *)w createWebViewWithConfiguration:(WKWebViewConfiguration *)cfg forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
+    if (!action.targetFrame.isMainFrame && action.request.URL) {
+        [w loadRequest:action.request];
+    }
+    return nil;
+}
+
 - (void)load {
-    NSURL *u = [self.startUrl hasPrefix:@"/"] ? [NSURL fileURLWithPath:self.startUrl] : [NSURL URLWithString:self.startUrl];
-    if (!u) return;
+    NSURL *u = nil;
+    if ([self.startUrl hasPrefix:@"/"]) {
+        u = [NSURL fileURLWithPath:self.startUrl];
+    } else {
+        u = [NSURL URLWithString:self.startUrl];
+        if (!u && self.startUrl.length) {
+            NSString *enc = [self.startUrl stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLFragmentAllowedCharacterSet]];
+            if (enc) u = [NSURL URLWithString:enc];
+        }
+    }
+    if (!u) {
+        wlog([NSString stringWithFormat:@"web view: invalid url \"%@\"", self.startUrl ?: @""]);
+        self.failLabel.text = self.messages[@"This page could not be loaded."] ?: @"This page could not be loaded.";
+        self.failView.hidden = NO;
+        self.progressBar.hidden = YES;
+        return;
+    }
+    self.progressBar.hidden = NO;
+    [self.progressBar setProgress:0.08f animated:NO];
     if (u.isFileURL) {
         [self.web loadFileURL:u allowingReadAccessToURL:[u URLByDeletingLastPathComponent]];
     } else {

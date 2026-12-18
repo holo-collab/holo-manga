@@ -405,11 +405,11 @@ impl AppState {
         let install_btn = if self.platform_lacks.contains(&Lacks::AppSelfInstall) { self.tr("View") } else { self.tr("Update") };
         match &self.app_update {
             AppUpdateState::Idle => (self.tr("Check for updates"), String::new(), SetRowKind::Action(self.tr("Check"))),
-            AppUpdateState::Checking { .. } => (self.tr("Check for updates"), self.tr("Checking...").into(), SetRowKind::Info),
+            AppUpdateState::Checking { .. } => (self.tr("Check for updates"), self.tr("Checking...").into(), SetRowKind::Action(self.tr("Check"))),
             AppUpdateState::UpToDate => (self.tr("Check for updates"), self.tr("You're up to date").into(), SetRowKind::Action(self.tr("Check"))),
             AppUpdateState::Available(info) => (self.tr("Check for updates"), self.tr("Version {version} available").replace("{version}", &info.version), SetRowKind::Action(install_btn)),
             AppUpdateState::Downloading { done, total, .. } => (self.tr("Check for updates"), progress_words(*done, *total), SetRowKind::Action(self.tr("Cancel"))),
-            AppUpdateState::Installing(_) => (self.tr("Check for updates"), self.tr("Installing update...").into(), SetRowKind::Info),
+            AppUpdateState::Installing(_) => (self.tr("Check for updates"), self.tr("Installing update...").into(), SetRowKind::Action(install_btn)),
             AppUpdateState::ReadyToRestart(info) => (self.tr("Check for updates"), self.tr("Version {version} ready").replace("{version}", &info.version), SetRowKind::Action(self.tr("Restart"))),
             AppUpdateState::Failed(err) => (self.tr("Check for updates"), err.clone(), SetRowKind::Action(self.tr("Retry"))),
         }

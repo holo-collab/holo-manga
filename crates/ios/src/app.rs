@@ -393,7 +393,7 @@ pub fn foreground() {
         log::info!("FOREGROUND frames={}", app.frames);
         crate::probe::background_time(false);
         holo_securedns::shared().clear();
-        crate::web::reset_lookup_proxy();
+        crate::web::ensure_lookup_proxy_alive();
         app.log_next_draw = true;
         app.dirty = true;
     });

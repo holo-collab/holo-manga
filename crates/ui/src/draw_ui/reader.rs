@@ -556,7 +556,7 @@ fn draw_reader_chapter_error(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     wait_pal: &Palette,
     fail: manga_core::ui::ChapterFailure,
 ) {
@@ -573,7 +573,8 @@ fn draw_reader_chapter_error(
         draw_centered_text(gl, r, batch, line, 0.0, w, first + i as f32 * line_h, em, w, ink, Weight::Regular);
     }
     if fail.retry {
-        draw_button(gl, r, batch, wait_pal, d, st.reader_retry_rect(), st.tr("Retry"), ButtonKind::Tinted, false);
+        let loading = st.reader.as_ref().is_some_and(|rd| rd.loading_pages);
+        crate::parts::draw_button_loading(gl, r, batch, wait_pal, st, st.reader_retry_rect(), st.tr("Retry"), ButtonKind::Tinted, false, loading);
     }
 }
 

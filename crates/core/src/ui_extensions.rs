@@ -133,6 +133,14 @@ impl AppState {
         self.repo_refresh.values().any(|(_, busy)| *busy)
     }
 
+    /// True while `url` has an active repo fetch/refresh in flight.
+    pub fn repo_url_busy(&self, url: &str) -> bool {
+        let key = ui_setup::norm_repo_url(url);
+        self.repo_refresh
+            .iter()
+            .any(|(k, (_, busy))| *busy && ui_setup::norm_repo_url(k) == key)
+    }
+
     pub fn has_compatible_repo(&self) -> bool {
         self.repos.iter().any(|r| !self.repo_is_incompatible(r))
     }

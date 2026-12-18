@@ -53,6 +53,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             let top = row.status.y + i as f32 * gp::ROW_DESC_LINE_DP * d;
             r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, room, col, pal.weight(Role::RowDesc));
         }
+        let downloading = st.addon_share(a).is_some();
         for (rect, b) in &row.buttons {
             let (kind, danger) = match b {
                 AddonButton::Download | AddonButton::TryAgain => (ButtonKind::Primary, false),
@@ -60,7 +61,8 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
                 AddonButton::Update => (ButtonKind::Primary, false),
                 AddonButton::Delete => (ButtonKind::Quiet, true),
             };
-            crate::parts::draw_nested_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
+            let loading = downloading && matches!(b, AddonButton::Cancel | AddonButton::Download | AddonButton::Update);
+            crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, *rect, b.label(), kind, danger, loading);
         }
         // The rest of the card's actions are behind three dots, as on an extension's row.
         if let Some(m) = row.more {

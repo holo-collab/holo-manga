@@ -267,7 +267,7 @@ impl Net for Native {
                 &req.url,
                 holo_securedns::mode(),
                 self.proxy_port,
-                crate::web::reset_lookup_proxy,
+                crate::web::ensure_lookup_proxy_alive,
                 |h| {
                     holo_securedns::shared().distrust(h);
                 },
@@ -437,7 +437,7 @@ impl crate::download_net::Client for Native {
                 &req.url,
                 holo_securedns::mode(),
                 self.proxy_port,
-                crate::web::reset_lookup_proxy,
+                crate::web::ensure_lookup_proxy_alive,
                 |h| {
                     holo_securedns::shared().distrust(h);
                 },

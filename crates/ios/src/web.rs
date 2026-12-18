@@ -38,7 +38,7 @@ pub fn handover(closed: Closed, jar: &holo_ext_js::jar::Jar, state: &mut manga_c
         state.browser_check_open_failed();
         return Err("Couldn't read the web view identity. Open the site again");
     }
-    let names: Vec<String> = closed.cookies.iter().map(|c| format!("{}@{}", c.name, c.domain)).collect();
+    let _names: Vec<String> = closed.cookies.iter().map(|c| format!("{}@{}", c.name, c.domain)).collect();
     jar.replace_for_site(&closed.url, &closed.ua, closed.cookies);
     log::info!("web view: site cookies and browser identity imported");
     Ok(state.on_browser_check_done(&closed.url))
@@ -57,19 +57,30 @@ pub fn page_for(url: &str, resources: &std::path::Path) -> Option<String> {
 
 static PROXY: std::sync::Mutex<Option<holo_securedns::ProxyHandle>> = std::sync::Mutex::new(None);
 
-/// The loopback port of the lookup proxy (rebound automatically if the kernel reclaimed the socket while backgrounded)
-/// when the secure lookup setting is not Off; 0 otherwise or when it cannot start. The web view and the phone's own
-/// network stack both go through it, so both follow the setting.
-/// (`--no-web-proxy` is a test aid: they then use the system's lookup, to see what that gives on a network.)
+/// Probes whether the loopback listener at `port` is still accepting connections (iOS can
+/// silently reclaim listening sockets while suspended in the background).
+fn probe_proxy_alive(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(80)).is_ok()
+}
+
+/// The loopback port of the lookup proxy (rebound automatically only if the kernel reclaimed the
+/// socket while backgrounded) when the secure lookup setting is not Off; 0 otherwise or when it
+/// cannot start. Keeping the same live port across foreground resumes avoids breaking
+/// `WKWebsiteDataStore.defaultDataStore.proxyConfigurations` in WebKit's Networking Process.
 pub fn lookup_proxy_port() -> i32 {
     if holo_securedns::mode() == holo_securedns::Mode::Off || std::env::args().any(|a| a == "--no-web-proxy") {
         return 0;
     }
     let mut slot = PROXY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref h) = *slot {
-        if h.is_alive() {
+        if h.is_alive() && probe_proxy_alive(h.port()) {
             return h.port() as i32;
         }
+        log::info!("lookup proxy port {} reclaimed by iOS; rebinding", h.port());
+    }
+    if let Some(old) = slot.take() {
+        old.shutdown();
     }
     match holo_securedns::start_managed_proxy() {
         Ok(h) => {
@@ -85,11 +96,24 @@ pub fn lookup_proxy_port() -> i32 {
     }
 }
 
-/// Drops and shuts down the cached loopback lookup proxy so the next request binds a fresh listener.
-pub fn reset_lookup_proxy() {
-    let old = PROXY.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(h) = old {
-        h.shutdown();
+/// Checks the loopback proxy after returning from background, rebinding ONLY if iOS reclaimed
+/// the listening socket (never yanking a live proxy out from under WKWebView).
+pub fn ensure_lookup_proxy_alive() {
+    if holo_securedns::mode() == holo_securedns::Mode::Off || std::env::args().any(|a| a == "--no-web-proxy") {
+        return;
+    }
+    let mut slot = PROXY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref h) = *slot {
+        if h.is_alive() && probe_proxy_alive(h.port()) {
+            return;
+        }
+        log::info!("lookup proxy port {} dead after background; restarting", h.port());
+        if let Some(old) = slot.take() {
+            old.shutdown();
+        }
+        if let Ok(fresh) = holo_securedns::start_managed_proxy() {
+            *slot = Some(fresh);
+        }
     }
 }
 

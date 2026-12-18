@@ -352,7 +352,17 @@ impl AppState {
         let fallback = if m.url.starts_with("http") {
             m.url.clone()
         } else {
-            format!("{}/{}", src.base_url.trim_end_matches('/'), m.url.trim_start_matches('/'))
+            let base = src.base_url.trim_end_matches('/');
+            let path = m.url.trim_start_matches('/');
+            if base.ends_with("mangadex.org") {
+                if let Some(rest) = path.strip_prefix("manga/") {
+                    format!("{base}/title/{rest}")
+                } else {
+                    format!("{base}/{path}")
+                }
+            } else {
+                format!("{base}/{path}")
+            }
         };
         self.cmds.push(AppCmd::OpenTitleWebsite { source_id: m.source_id, url: m.url.clone(), title: m.title.clone(), fallback });
     }
@@ -373,5 +383,66 @@ impl AppState {
         } else {
             self.toast(crate::i18n::interpolate(self.tr("Showing all {n} chapters"), &[("n", &self.detail_chapters.len().to_string())]));
         }
+    }
+}
+
+#[cfg(test)]
+mod open_website_tests {
+    use super::*;
+    use crate::model::{MangaItem, SourceInfo};
+
+    #[test]
+    fn mangadex_fallback_rewrites_legacy_manga_path_to_title_url() {
+        let mut st = AppState::new(2.0);
+        st.sources.push(SourceInfo {
+            id: 2499283573021220255,
+            name: "MangaDex".into(),
+            lang: "en".into(),
+            pkg_name: "eu.kanade.tachiyomi.extension.en.mangadex".into(),
+            supports_latest: true,
+            is_nsfw: false,
+            is_local: false,
+            base_url: "https://mangadex.org".into(),
+            kind: 0,
+            configurable: false,
+        });
+        st.detail_manga = Some(MangaItem {
+            source_id: 2499283573021220255,
+            url: "/manga/6775cc71-0468-4209-9d5f-6114275852f8".into(),
+            title: "Test Manga".into(),
+            ..Default::default()
+        });
+        st.open_detail_website();
+        let cmds = st.take_cmds();
+        assert_eq!(cmds.len(), 1);
+        match &cmds[0] {
+            AppCmd::OpenTitleWebsite { fallback, .. } => {
+                assert_eq!(fallback, "https://mangadex.org/title/6775cc71-0468-4209-9d5f-6114275852f8");
+            }
+            other => panic!("expected OpenTitleWebsite, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn settings_row_loading_tracks_async_actions_across_sections() {
+        use crate::app_update::AppUpdateState;
+        use crate::ui::ui_sync::{SYNC_CHECK_ROW, SYNC_NOW_ROW, SYNC_RESTORE_ROW};
+
+        let mut st = AppState::new(2.0);
+        assert!(!st.settings_row_loading(SettingsSection::About, 5));
+        st.app_update = AppUpdateState::Checking { quiet: false };
+        assert!(st.settings_row_loading(SettingsSection::About, 5));
+        assert_eq!(st.settings_rows(SettingsSection::About)[5].2, SetRowKind::Action("Check"));
+
+        st.sync_checking = true;
+        assert!(st.settings_row_loading(SettingsSection::DiySync, SYNC_CHECK_ROW));
+        assert!(!st.settings_row_loading(SettingsSection::DiySync, SYNC_NOW_ROW));
+        st.sync_busy = true;
+        assert!(st.settings_row_loading(SettingsSection::DiySync, SYNC_NOW_ROW));
+        assert!(st.settings_row_loading(SettingsSection::DiySync, SYNC_RESTORE_ROW));
+
+        st.repo_refresh.insert("https://example.com/index.min.json".into(), (1, true));
+        assert!(st.repo_url_busy("https://example.com/index.min.json"));
+        assert!(st.settings_row_loading(SettingsSection::Browse, 3));
     }
 }

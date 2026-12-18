@@ -397,7 +397,7 @@ fn draw_setup_lists(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     pal: &Palette,
     l: &SetupLayout,
     dy: f32,
@@ -409,7 +409,8 @@ fn draw_setup_lists(
 ) {
     let d = st.density;
     if let Some(b) = l.official_list {
-        draw_button(gl, r, batch, pal, d, shifted(b, dy), st.tr(manga_core::ui::OFFICIAL_LIST_LABEL), ButtonKind::Primary, false);
+        let busy = st.repo_url_busy(manga_core::ui::OFFICIAL_LIST);
+        crate::parts::draw_button_loading(gl, r, batch, pal, st, shifted(b, dy), st.tr(manga_core::ui::OFFICIAL_LIST_LABEL), ButtonKind::Primary, false, busy);
     }
     for (i, kind) in [MediaKind::Manga, MediaKind::Anime].into_iter().enumerate() {
         let lab = shifted(l.labels[i], dy);
@@ -457,9 +458,9 @@ fn draw_setup_lists(
                         batch.circle(cx, cy + 6.0 * d, 1.5 * d, tone);
                     }
                     _ => {
-                        for k in -1..=1 {
-                            batch.circle(cx + k as f32 * 6.0 * d, cy, 1.6 * d, tone);
-                        }
+                        let ph = st.spin_phase();
+                        st.indicator_drawn = true;
+                        crate::parts::draw_tinted_spinner(batch, pal, ph, cx, cy, 16.0 * d, tone);
                     }
                 }
             }
@@ -534,7 +535,7 @@ fn draw_setup_chrome(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     pal: &Palette,
     page: SetupPage,
     l: &SetupLayout,
@@ -575,7 +576,10 @@ fn draw_setup_chrome(
         let x = if st.big_on() { sk.x + (sk.w - tw) * 0.5 } else { sk.x + sk.w - 4.0 * d - tw };
         setup_line(gl, r, batch, st.tr("Skip"), x, sk.y, sk.h, pal.px(Role::Button, d), sk.w, sub_c, pal.weight(Role::Button));
     }
-    draw_button(gl, r, batch, pal, d, l.primary, &st.setup_primary_label(page), ButtonKind::Primary, false);
+    let primary_loading = page == SetupPage::Restored
+        && st.setup_restored.as_ref().is_some_and(|info| info.is_installing());
+    let primary_label = st.setup_primary_label(page);
+    crate::parts::draw_button_loading(gl, r, batch, pal, st, l.primary, &primary_label, ButtonKind::Primary, false, primary_loading);
     if let (Some(b), Some(label)) = (l.secondary, st.setup_secondary_label(page)) {
         draw_button(gl, r, batch, pal, d, b, &label, ButtonKind::Quiet, false);
     }

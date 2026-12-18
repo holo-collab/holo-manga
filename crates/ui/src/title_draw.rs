@@ -298,7 +298,16 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("Add to library"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
             }
             if f.download.w > 0.0 {
-                draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+                let dl_busy = st.detail_chapters.iter().any(|c| st.downloading_chapters.contains_key(&c.id));
+                if dl_busy {
+                    let ph = st.spin_phase();
+                    st.indicator_drawn = true;
+                    draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |b, cx, cy| {
+                        crate::parts::draw_tinted_spinner(b, pal, ph, cx, cy, 16.0 * d, ink);
+                    });
+                } else {
+                    draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+                }
             }
 
             // Tracking: the third button while a tracker is signed in (the count alone when narrow).
@@ -437,7 +446,7 @@ pub(crate) fn draw_failed(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let lw = r.measure(line, bem, e.text.w, pal.weight(Role::Body));
         r.text(gl, batch, line, cx - lw * 0.5, label_baseline(e.text.y + i as f32 * 21.0 * d, 21.0 * d, bem), bem, e.text.w, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }
-    crate::parts::draw_button(gl, r, batch, pal, d, e.open, st.tr("Try again"), ButtonKind::Primary, false);
+    crate::parts::draw_button_loading(gl, r, batch, pal, st, e.open, st.tr("Try again"), ButtonKind::Primary, false, st.detail_loading);
     crate::parts::draw_button(gl, r, batch, pal, d, e.second, st.tr("Open in browser"), ButtonKind::Quiet, false);
     if let Some(b) = st.title_switch_button(&e) {
         crate::parts::draw_button(gl, r, batch, pal, d, b, st.tr("Switch source"), ButtonKind::Quiet, false);

@@ -590,7 +590,25 @@ impl Engine {
     /// None when the module predates the command or cannot say; the app then joins the
     /// site and the stored path itself.
     pub fn web_url(&self, source: i64, url: &str, title: &str) -> Option<String> {
-        let text = self.ask(source, "weburl", &format!("{}\t{}", field(url), field(title))).ok()?;
+        self.web_url_fast(source, url, title, self.opts.ask_limit)
+    }
+
+    /// Like [`Self::web_url`], but returns `None` immediately when the extension's runtime is
+    /// already busy (e.g. during a library update check) and caps execution to `limit`, so
+    /// "Open in browser" never stalls behind slow background fetches.
+    pub fn web_url_fast(&self, source: i64, url: &str, title: &str, limit: Duration) -> Option<String> {
+        if let Ok((pkg, _)) = self.find(source) {
+            let busy = self
+                .running
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&pkg).map(|r| r.in_use.load(std::sync::atomic::Ordering::Acquire) > 0))
+                .unwrap_or(false);
+            if busy {
+                return None;
+            }
+        }
+        let text = self.ask_with_limit(source, "weburl", &format!("{}\t{}", field(url), field(title)), limit).ok()?;
         text.lines()
             .find_map(|l| l.strip_prefix("url\t"))
             .map(|u| u.trim().to_string())

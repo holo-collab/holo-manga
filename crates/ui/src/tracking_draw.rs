@@ -211,7 +211,12 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
         let hidden_by_scroll = g.foot_top.is_none() && (b.y + b.h < hb || b.y > st.page_bottom());
         if !hidden_by_scroll {
             let kind = if row.dim { ButtonKind::Quiet } else { ButtonKind::Primary };
-            crate::parts::draw_button(gl, r, batch, pal, d, b, &row.name, kind, false);
+            let loading = st.tracking.library.as_ref().is_some_and(|l| {
+                l.started
+                    && l.stopped.is_none()
+                    && (l.checked < l.total || (l.link_total > 0 && l.linked + l.link_failed < l.link_total))
+            });
+            crate::parts::draw_button_loading(gl, r, batch, pal, st, b, &row.name, kind, false, loading);
         }
     }
 }

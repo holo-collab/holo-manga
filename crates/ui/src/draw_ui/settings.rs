@@ -41,7 +41,8 @@ pub(super) fn draw_private_settings(gl: &manga_platform::Gl, r: &mut Renderer, b
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
-        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, false, false);
+        let loading = st.private_bio_busy && title == st.tr("Fingerprint");
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, false, false, loading);
     }
 }
 
@@ -307,8 +308,10 @@ pub(super) fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 }
                 UeKind::Actions => {
                     let (retry, copy) = st.ue_buttons(part);
-                    let at = |b: Rect| shifted(b, hb - st.scroll_y);
-                    crate::parts::draw_button(gl, r, batch, pal, d, at(retry), st.tr("Try again"), ButtonKind::Primary, false);
+                    let dy = hb - st.scroll_y;
+                    let at = |b: Rect| shifted(b, dy);
+                    let busy = st.lib_sync.is_some();
+                    crate::parts::draw_button_loading(gl, r, batch, pal, st, at(retry), st.tr("Try again"), ButtonKind::Primary, false, busy);
                     if let Some(c) = copy {
                         crate::parts::draw_button(gl, r, batch, pal, d, at(c), st.tr("Copy details"), if pal.round { ButtonKind::Quiet } else { ButtonKind::Tinted }, false);
                     }
@@ -477,7 +480,10 @@ pub(super) fn draw_settings_sub(
             continue;
         }
         let shown_i = if run_start[i] || (!modern && (i == 0 || is_heading(i - 1))) { 0 } else { i.max(1) };
-        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, shown_i, title, sub, kind, st.listed_row_blocked(sec, i).is_some(), st.listed_choice_at(sec, i).is_some());
+        let blocked = st.listed_row_blocked(sec, i).is_some();
+        let pick = st.listed_choice_at(sec, i).is_some();
+        let loading = st.settings_row_loading(sec, i);
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, shown_i, title, sub, kind, blocked, pick, loading);
     }
 }
 
@@ -523,7 +529,7 @@ pub(crate) fn draw_settings_row(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     pal: &Palette,
     d: f32,
     (fx, fw): (f32, f32),
@@ -535,6 +541,7 @@ pub(crate) fn draw_settings_row(
     kind: &SetRowKind,
     blocked: bool,
     pick: bool,
+    loading: bool,
 ) {
     let tcol = if blocked { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
     let room = st.settings_note_room_px(kind, fx, fw);
@@ -565,17 +572,35 @@ pub(crate) fn draw_settings_row(
         match kind {
             SetRowKind::Toggle(on) => crate::parts::draw_switch(batch, pal, d, e, *on),
             SetRowKind::Value(v) => {
-                if pick {
-                    draw_row_updown(batch, pal, d, e);
+                if loading {
+                    let ph = st.spin_phase();
+                    st.indicator_drawn = true;
+                    crate::parts::draw_tinted_spinner(batch, pal, ph, e.x + e.w * 0.5, e.y + e.h * 0.5, 16.0 * d, Rgba::hex(pal.accent));
+                } else {
+                    if pick {
+                        draw_row_updown(batch, pal, d, e);
+                    } else {
+                        crate::parts::draw_row_chevron(batch, pal, d, e);
+                    }
+                    r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
+                }
+            }
+            SetRowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, e, a, ButtonKind::Tinted, false, loading),
+            SetRowKind::Action(_) => {
+                if loading {
+                    let ph = st.spin_phase();
+                    st.indicator_drawn = true;
+                    crate::parts::draw_tinted_spinner(batch, pal, ph, e.x + e.w * 0.5, e.y + e.h * 0.5, 16.0 * d, Rgba::hex(pal.accent));
                 } else {
                     crate::parts::draw_row_chevron(batch, pal, d, e);
                 }
-                r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
             }
-            SetRowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
-            SetRowKind::Action(_) => crate::parts::draw_row_chevron(batch, pal, d, e),
             SetRowKind::Info | SetRowKind::Heading => {}
         }
+    } else if loading {
+        let ph = st.spin_phase();
+        st.indicator_drawn = true;
+        crate::parts::draw_tinted_spinner(batch, pal, ph, card.x + card.w - 24.0 * d, card.y + card.h * 0.5, 16.0 * d, Rgba::hex(pal.accent));
     }
 }
 
