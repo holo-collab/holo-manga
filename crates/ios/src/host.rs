@@ -39,6 +39,7 @@ pub enum Msg {
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
     PageSaved { place: Option<String>, err: Option<String> },
+    ClipSaved { place: Option<String>, err: Option<String> },
     Filters { source_id: i64, json: String },
     /// An extension's preference screen (rows as JSON), to show or to refresh; `err` says why not.
     Settings { source_id: i64, json: String, err: String },
@@ -368,8 +369,13 @@ impl Host {
                 let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
                 s.say(Msg::PageList { source_id, url: chapter_url, pages, err });
             }),
-            AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => {
-                self.core.images.run(move || s.save_page_image(source_id, page_index, page_url, image_url, suggested_name))
+            AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name, crop } => {
+                self.core.images.run(move || s.save_page_image(source_id, page_index, page_url, image_url, suggested_name, crop))
+            }
+            AppCmd::ExportVideoClip { url, audio_url, headers, start_ms, end_ms, suggested_name } => {
+                let _ = std::thread::Builder::new().name("ios-clip".into()).spawn(move || {
+                    s.export_video_clip(url, audio_url, headers, start_ms, end_ms, suggested_name);
+                });
             }
             AppCmd::ResolveVideo { token } if token.starts_with(manga_core::addons::TORRENTIO_TOKEN) => self.core.lists.run(move || {
                 s.say(Msg::Resolved {
@@ -455,8 +461,8 @@ impl IosExtra {
         ok
     }
 
-    fn save_page_image(&self, source: i64, index: i32, page_url: String, image_url: String, suggested_name: String) {
-        let bytes = match self.core.fetch_page_bytes(source, index, page_url, image_url, |raw_path| {
+    fn save_page_image(&self, source: i64, index: i32, page_url: String, image_url: String, suggested_name: String, crop: Option<[f32; 4]>) {
+        let mut bytes = match self.core.fetch_page_bytes(source, index, page_url, image_url, |raw_path| {
             let rebased = crate::paths::rebase_download(raw_path, &self.downloads);
             std::fs::read(&rebased).or_else(|_| std::fs::read(raw_path)).map_err(|e| e.to_string())
         }) {
@@ -466,6 +472,15 @@ impl IosExtra {
                 return;
             }
         };
+        if let Some(c) = crop {
+            match manga_core::local::crop_image_bytes(&bytes, c) {
+                Ok(cropped) => bytes = cropped,
+                Err(e) => {
+                    self.say(Msg::PageSaved { place: None, err: Some(e) });
+                    return;
+                }
+            }
+        }
         let ext = manga_core::local::image_extension(&bytes);
         let file_name = format!("{suggested_name}.{ext}");
         let force_files = std::env::var_os("HOLO_SAVE_PAGE_TO_FILES").is_some();
@@ -477,6 +492,51 @@ impl IosExtra {
         match write_unique_page(&dir, &suggested_name, ext, &bytes) {
             Ok(_) => self.say(Msg::PageSaved { place: Some("Files / Saved Pages".to_string()), err: None }),
             Err(e) => self.say(Msg::PageSaved { place: None, err: Some(e) }),
+        }
+    }
+
+    fn export_video_clip(
+        &self,
+        url: String,
+        audio_url: Option<String>,
+        headers: Vec<(String, String)>,
+        start_ms: i64,
+        end_ms: i64,
+        suggested_name: String,
+    ) {
+        let dir = self.documents.join("Saved Clips");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.say(Msg::ClipSaved { place: None, err: Some(e.to_string()) });
+            return;
+        }
+        let unique = |ext: &str| -> PathBuf {
+            let base = if suggested_name.is_empty() { "holo_clip" } else { &suggested_name };
+            let first = dir.join(format!("{base}.{ext}"));
+            if !first.exists() {
+                return first;
+            }
+            for n in 2..=9999u32 {
+                let p = dir.join(format!("{base}_{n}.{ext}"));
+                if !p.exists() {
+                    return p;
+                }
+            }
+            first
+        };
+        let mp4 = unique("mp4");
+        match holo_rtx_player::ff::export_clip(None, &url, audio_url.as_deref(), &headers, start_ms, end_ms, &mp4) {
+            Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
+            Err(mp4_err) => {
+                let _ = std::fs::remove_file(&mp4);
+                let mkv = unique("mkv");
+                match holo_rtx_player::ff::export_clip(None, &url, audio_url.as_deref(), &headers, start_ms, end_ms, &mkv) {
+                    Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&mkv);
+                        self.say(Msg::ClipSaved { place: None, err: Some(mp4_err) });
+                    }
+                }
+            }
         }
     }
 

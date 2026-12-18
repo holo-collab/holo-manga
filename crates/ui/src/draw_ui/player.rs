@@ -1,6 +1,7 @@
 //! Video player overlay (classic OSD, HUD pills, error card, settings panel) and video framing.
 
 use manga_core::player::Hud;
+use manga_core::ui::ui_parts::label_baseline;
 use manga_core::ui::AppState;
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -97,6 +98,7 @@ pub(super) fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
 
     draw_player_hud_pills(gl, r, batch, st, hud, note.as_deref(), modern);
+    draw_player_clip_pill(gl, r, batch, st, modern);
 
     if busy {
         let ph = st.spin_phase();
@@ -111,6 +113,102 @@ pub(super) fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, bat
 
     draw_player_panel(gl, r, batch, st);
     crate::jump_draw::draw_jump_panel(gl, r, batch, st);
+    super::draw_toast(gl, r, batch, st);
+}
+
+/// Floating top-center pill while recording a video clip (red dot + timer + Save + X) or saving it.
+fn draw_player_clip_pill(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    modern: bool,
+) {
+    let Some(p) = st.player.as_ref() else { return };
+    if p.locked || p.pip {
+        return;
+    }
+    let d = st.density;
+    if let Some(start_ms) = p.clip_start_ms
+        && let Some(cp) = st.player_clip_pill_rects()
+    {
+        let elapsed_s = (p.position_ms - start_ms).abs() / 1000;
+        let label = format!("REC {}:{:02}", elapsed_s / 60, elapsed_s % 60);
+        let rad = if modern { cp.pill.h * 0.5 } else { 0.0 };
+        batch.rect(cp.pill, Rgba::hex(0x101216).with_alpha(0.88), rad);
+        batch.outline(cp.pill, Rgba::hex(0xFF4B4B).with_alpha(0.65), rad, d);
+
+        // Red recording indicator dot
+        let dot_s = 8.0 * d;
+        batch.rect(
+            Rect::new(cp.pill.x + 12.0 * d, cp.pill.y + (cp.pill.h - dot_s) * 0.5, dot_s, dot_s),
+            Rgba::hex(0xFF3B30),
+            dot_s * 0.5,
+        );
+        let em = 13.0 * d;
+        r.text(
+            gl,
+            batch,
+            &label,
+            cp.pill.x + 26.0 * d,
+            label_baseline(cp.pill.y, cp.pill.h, em),
+            em,
+            (cp.save.x - cp.pill.x - 30.0 * d).max(20.0),
+            Rgba::hex(0xFFFFFF),
+            Weight::Bold,
+        );
+
+        let btn_rad = if modern { cp.save.h * 0.5 } else { 0.0 };
+        batch.rect(cp.save, Rgba::hex(0x33B5E5), btn_rad);
+        let sw = r.measure(st.tr("Save"), 12.0 * d, cp.save.w, Weight::Bold);
+        r.text(
+            gl,
+            batch,
+            st.tr("Save"),
+            cp.save.x + (cp.save.w - sw) * 0.5,
+            label_baseline(cp.save.y, cp.save.h, 12.0 * d),
+            12.0 * d,
+            cp.save.w,
+            Rgba::hex(0x000000),
+            Weight::Bold,
+        );
+
+        batch.rect(cp.cancel, Rgba::hex(0xFFFFFF).with_alpha(0.14), btn_rad);
+        let cw = r.measure("×", 15.0 * d, cp.cancel.w, Weight::Bold);
+        r.text(
+            gl,
+            batch,
+            "×",
+            cp.cancel.x + (cp.cancel.w - cw) * 0.5,
+            label_baseline(cp.cancel.y, cp.cancel.h, 15.0 * d),
+            15.0 * d,
+            cp.cancel.w,
+            Rgba::hex(0xFFFFFF),
+            Weight::Bold,
+        );
+    } else if p.clip_saving {
+        let top_y = st.top_ins + 66.0 * d;
+        let lbl = st.tr("Saving clip...");
+        let em = 13.0 * d;
+        let lw = r.measure(lbl, em, st.width - 40.0 * d, Weight::Bold);
+        let pw = (lw + 28.0 * d).min(st.width - 24.0 * d);
+        let ph = 34.0 * d;
+        let rect = Rect::new((st.width - pw) * 0.5, top_y, pw, ph);
+        let rad = if modern { ph * 0.5 } else { 0.0 };
+        batch.rect(rect, Rgba::hex(0x101216).with_alpha(0.88), rad);
+        batch.outline(rect, Rgba::hex(0x33B5E5).with_alpha(0.65), rad, d);
+        r.text(
+            gl,
+            batch,
+            lbl,
+            rect.x + (pw - lw) * 0.5,
+            label_baseline(rect.y, ph, em),
+            em,
+            pw,
+            Rgba::hex(0xFFFFFF),
+            Weight::Bold,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

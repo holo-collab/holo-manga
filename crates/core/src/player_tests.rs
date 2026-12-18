@@ -1542,3 +1542,39 @@ fn a_stream_that_stays_buffering_keeps_buffering_without_a_complaint() {
     assert!(p.error.is_none(), "buffering for a long time is not an error: {:?}", p.error);
     assert!(p.buffering, "still waiting for the stream");
 }
+
+#[test]
+fn player_record_clip_and_save_pill_emits_export_command() {
+    use crate::player::PlayerPanel;
+    let (db, mut st) = playing_state();
+    st.on_playback_state(true, false, 12_000, 1_440_000, 1920, 1080, &db);
+    open_panel(&mut st, PlayerPanel::Menu);
+    assert!(st.player_panel_items().iter().any(|(l, _, a)| l == "Record clip" && *a == Some(PanelAct::ToggleClip)));
+
+    // Start recording at 12s
+    st.player_toggle_clip(1_000);
+    assert_eq!(st.player.as_ref().unwrap().clip_start_ms, Some(12_000));
+    let pill = st.player_clip_pill_rects().expect("recording pill visible");
+
+    // Advance playback to 19.5s and tap Save on the floating pill
+    st.on_playback_state(true, false, 19_500, 1_440_000, 1920, 1080, &db);
+    st.cmds.clear();
+    st.on_touch(0, pill.save.x + 6.0, pill.save.y + 6.0, 2_000, &db);
+    st.on_touch(2, pill.save.x + 6.0, pill.save.y + 6.0, 2_020, &db);
+    assert!(st.player.as_ref().unwrap().clip_start_ms.is_none());
+    assert!(st.player.as_ref().unwrap().clip_saving);
+
+    let clip = st.cmds.iter().find_map(|c| match c {
+        AppCmd::ExportVideoClip { start_ms, end_ms, suggested_name, .. } => {
+            Some((*start_ms, *end_ms, suggested_name.clone()))
+        }
+        _ => None,
+    }).expect("ExportVideoClip emitted");
+    assert_eq!(clip.0, 12_000);
+    assert_eq!(clip.1, 19_500);
+    assert!(clip.2.contains("_clip_12s_19s"));
+
+    st.on_video_clip_saved(Some("Movies/Holo Manga"), None);
+    assert!(!st.player.as_ref().unwrap().clip_saving);
+    assert_eq!(st.toast_msg, "Saved clip to Movies/Holo Manga");
+}

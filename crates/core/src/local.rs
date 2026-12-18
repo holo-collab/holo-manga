@@ -390,6 +390,30 @@ pub fn image_mime(ext: &str) -> &'static str {
     }
 }
 
+/// Crops encoded image bytes (PNG/JPEG/WebP/GIF/BMP/AVIF) by normalized `[x, y, w, h]` in `0.0..=1.0`,
+/// encoding the cropped region as lossless PNG.
+pub fn crop_image_bytes(bytes: &[u8], crop: [f32; 4]) -> Result<Vec<u8>, String> {
+    let img = crate::avif::decode_dynamic(bytes)?;
+    let (iw, ih) = (img.width(), img.height());
+    if iw == 0 || ih == 0 {
+        return Err("Image has zero dimensions".into());
+    }
+    let u0 = crop[0].clamp(0.0, 1.0);
+    let v0 = crop[1].clamp(0.0, 1.0);
+    let u1 = (u0 + crop[2].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let v1 = (v0 + crop[3].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let px = ((u0 * iw as f32).floor() as u32).min(iw.saturating_sub(1));
+    let py = ((v0 * ih as f32).floor() as u32).min(ih.saturating_sub(1));
+    let px2 = ((u1 * iw as f32).ceil() as u32).clamp(px + 1, iw);
+    let py2 = ((v1 * ih as f32).ceil() as u32).clamp(py + 1, ih);
+    let cropped = img.crop_imm(px, py, (px2 - px).max(1), (py2 - py).max(1));
+    let mut out = std::io::Cursor::new(Vec::new());
+    cropped
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed to encode cropped image: {e}"))?;
+    Ok(out.into_inner())
+}
+
 /// Decodes image bytes; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
 pub fn decode_local_bytes(bytes: &[u8], max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
     let img = crate::avif::decode_dynamic(bytes)?;

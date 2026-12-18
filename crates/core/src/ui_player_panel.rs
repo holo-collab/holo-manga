@@ -27,6 +27,8 @@ pub enum PanelAct {
     NeedsAddon(crate::addons::Addon),
     PrevEpisode,
     NextEpisode,
+    /// Start or stop & save a lossless video clip of the playing episode.
+    ToggleClip,
 }
 
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -103,6 +105,14 @@ impl AppState {
                 }
                 if p.has_next_episode() {
                     out.push((self.tr("Next episode").to_string(), false, Some(PanelAct::NextEpisode)));
+                }
+                if p.current_video().is_some_and(|v| !v.url.is_empty()) && !p.clip_saving {
+                    let (lbl, active) = if p.clip_start_ms.is_some() {
+                        (self.tr("Stop & save clip"), true)
+                    } else {
+                        (self.tr("Record clip"), false)
+                    };
+                    out.push((lbl.to_string(), active, Some(PanelAct::ToggleClip)));
                 }
                 if self.player_shows_lock() {
                     out.push((self.tr("Lock the screen").to_string(), false, Some(PanelAct::Lock)));
@@ -306,6 +316,7 @@ impl AppState {
             }
             Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
+            Some(PanelAct::ToggleClip) => self.player_toggle_clip(now),
             Some(PanelAct::Open(_)) => {}
             Some(PanelAct::Pick(c, i)) => self.player_look_pick(c, i, db),
             Some(PanelAct::NeedsAddon(a)) => self.needs_addon(a, db),

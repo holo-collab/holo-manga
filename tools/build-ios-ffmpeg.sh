@@ -175,6 +175,7 @@ EOF
                 --enable-securetransport --enable-videotoolbox --enable-libdav1d --enable-libxml2 \
                 --enable-protocol=http,https,tls,tcp,udp,file,crypto,data,hls,pipe,httpproxy,async,cache,subfile \
                 --enable-demuxer=matroska,mov,mpegts,hls,dash,flv,ogg,webm_dash_manifest,mp3,flac,wav,srt,ass,webvtt,concat,image2,avi,asf,m4v,hevc,h264,aac,ac3,eac3,dts,mpegvideo,mpegps \
+                --enable-muxer=mp4,matroska \
                 --enable-decoder=h264,hevc,vp8,vp9,av1,libdav1d,mpeg4,mpeg2video,mjpeg,png,webp,aac,aac_latm,opus,vorbis,flac,mp3,mp3float,mp2,ac3,eac3,dca,truehd,mlp,alac,wmav2,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,ass,ssa,subrip,srt,webvtt,movtext,pgssub,dvdsub,dvbsub,text \
                 --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,mpeg4_videotoolbox,mpeg2_videotoolbox,av1_videotoolbox \
                 --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,opus,vorbis,flac,mpegaudio,ac3,dca,mlp,mpeg4video,mpegvideo,mjpeg \

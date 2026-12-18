@@ -31,6 +31,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | FetchPageImage { .. }
             | FetchCoverImage { .. }
             | SavePageImage { .. }
+            | ExportVideoClip { .. }
             | ClearCoverCache
             | FetchRepoIndex { .. }
             | InstallExtension { .. }

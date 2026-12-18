@@ -179,6 +179,21 @@ struct Calls {
     cuda_bridge_destroy: Option<unsafe extern "C" fn(*mut c_void)>,
     cuda_bridge_copy: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, u64, u64, u32, u64, u32) -> c_int>,
     set_java_vm: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    clip_export: Option<
+        unsafe extern "C" fn(
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            i64,
+            i64,
+            *const c_char,
+            *mut i32,
+            *mut c_char,
+            c_int,
+        ) -> c_int,
+    >,
 }
 
 #[derive(Clone)]
@@ -216,6 +231,19 @@ unsafe extern "C" {
     fn holo_ff_cuda_bridge_destroy(b: *mut c_void);
     fn holo_ff_cuda_bridge_copy(b: *mut c_void, f: *mut c_void, fd: c_int, total: u64, y_off: u64, y_stride: u32, uv_off: u64, uv_stride: u32) -> c_int;
     fn holo_ff_set_java_vm(vm: *mut c_void) -> c_int;
+    fn holo_ff_clip_export(
+        url: *const c_char,
+        audio_url: *const c_char,
+        headers_crlf: *const c_char,
+        user_agent: *const c_char,
+        referer: *const c_char,
+        start_ms: i64,
+        end_ms: i64,
+        out_path: *const c_char,
+        abort_flag: *mut i32,
+        err: *mut c_char,
+        err_cap: c_int,
+    ) -> c_int;
 }
 
 impl FfLibrary {
@@ -250,6 +278,7 @@ impl FfLibrary {
                 cuda_bridge_destroy: Some(holo_ff_cuda_bridge_destroy),
                 cuda_bridge_copy: Some(holo_ff_cuda_bridge_copy),
                 set_java_vm: Some(holo_ff_set_java_vm),
+                clip_export: Some(holo_ff_clip_export),
             };
             return Ok(Self { _lib: None, calls });
         }
@@ -287,6 +316,7 @@ impl FfLibrary {
                 cuda_bridge_destroy: sym(&lib, "holo_ff_cuda_bridge_destroy").ok(),
                 cuda_bridge_copy: sym(&lib, "holo_ff_cuda_bridge_copy").ok(),
                 set_java_vm: sym(&lib, "holo_ff_set_java_vm").ok(),
+                clip_export: sym(&lib, "holo_ff_clip_export").ok(),
             };
             Ok(Self { _lib: Some(Arc::new(ManuallyDrop::new(lib))), calls })
         }
@@ -299,10 +329,87 @@ impl FfLibrary {
     pub fn set_java_vm(&self, vm: *mut c_void) -> bool {
         self.calls.set_java_vm.is_some_and(|f| unsafe { f(vm) == 0 })
     }
+
+    /// Losslessly stream-copies `[start_ms..end_ms]` from `url` (plus optional separate `audio_url`)
+    /// into `out_path` (`.mp4` or `.mkv`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_clip(
+        &self,
+        url: &str,
+        audio_url: Option<&str>,
+        headers: &[(String, String)],
+        start_ms: i64,
+        end_ms: i64,
+        out_path: &Path,
+    ) -> Result<(), String> {
+        let Some(f) = self.calls.clip_export else {
+            return Err("This FFmpeg build does not support video clipping yet".into());
+        };
+        let open_url = normalize_open_url(url);
+        let c_url = to_cstring_or_empty(&open_url);
+        let open_audio = audio_url.filter(|s| !s.is_empty()).map(normalize_open_url);
+        let c_audio = open_audio.as_deref().map(to_cstring_or_empty);
+        let mut ua = String::new();
+        let mut referer = String::new();
+        let mut extra = String::new();
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("user-agent") {
+                ua = v.clone();
+            } else if k.eq_ignore_ascii_case("referer") {
+                referer = v.clone();
+            } else if !k.is_empty() {
+                extra.push_str(k);
+                extra.push_str(": ");
+                extra.push_str(v);
+                extra.push_str("\r\n");
+            }
+        }
+        let c_hdr = if extra.is_empty() { None } else { Some(to_cstring_or_empty(&extra)) };
+        let c_ua = if ua.is_empty() { None } else { Some(to_cstring_or_empty(&ua)) };
+        let c_ref = if referer.is_empty() { None } else { Some(to_cstring_or_empty(&referer)) };
+        let out_str = out_path.to_string_lossy();
+        let c_out = to_cstring_or_empty(&out_str);
+        let mut abort_flag: i32 = 0;
+        let mut err = [0 as c_char; 512];
+        let rc = unsafe {
+            f(
+                c_url.as_ptr(),
+                c_audio.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                c_hdr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                c_ua.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                c_ref.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                start_ms,
+                end_ms,
+                c_out.as_ptr(),
+                &mut abort_flag,
+                err.as_mut_ptr(),
+                err.len() as c_int,
+            )
+        };
+        if rc != 0 {
+            let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned();
+            return Err(if msg.is_empty() { format!("clip export failed ({rc})") } else { msg });
+        }
+        Ok(())
+    }
 }
 
 pub fn set_java_vm(at: Option<&Path>, vm: *mut c_void) -> bool {
     FfLibrary::load(at).is_ok_and(|lib| lib.set_java_vm(vm))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_clip(
+    at: Option<&Path>,
+    url: &str,
+    audio_url: Option<&str>,
+    headers: &[(String, String)],
+    start_ms: i64,
+    end_ms: i64,
+    out_path: &Path,
+) -> Result<(), String> {
+    let lib = FfLibrary::load(at)?;
+    lib.export_clip(url, audio_url, headers, start_ms, end_ms, out_path)
 }
 
 fn open_library(at: Option<&Path>) -> Option<Library> {

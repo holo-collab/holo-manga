@@ -416,6 +416,10 @@ impl AppState {
             self.prompt_touch(kind, x, y, db);
             return;
         }
+        if self.reader_crop.is_some() {
+            self.reader_crop_touch(kind, x, y);
+            return;
+        }
         // A touch the system took away (Back from the side, Home from the bottom) ends with
         // nothing done, wherever it was.
         if kind == 3 {

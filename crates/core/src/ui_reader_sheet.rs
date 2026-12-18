@@ -14,7 +14,41 @@ pub enum SheetRow {
     Sharpen,
     KeepAwake,
     SavePage,
+    CropPage,
     AllSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CropHandle {
+    Move,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    NewBox,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReaderCropState {
+    pub page_idx: usize,
+    /// Full page rectangle in screen pixels.
+    pub page_rect: Rect,
+    /// Allowed interactive bounds (intersection of `page_rect` and screen).
+    pub visible_rect: Rect,
+    /// Active crop rectangle in screen pixels.
+    pub box_rect: Rect,
+    pub drag_handle: Option<CropHandle>,
+    pub drag_start_x: f32,
+    pub drag_start_y: f32,
+    pub drag_start_box: Rect,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CropBarRects {
+    pub bar: Rect,
+    pub cancel: Rect,
+    pub reset: Rect,
+    pub save: Rect,
 }
 
 const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage];
@@ -39,6 +73,7 @@ impl AppState {
         rows.push(SheetRow::KeepAwake);
         if r.pages.get(r.current_page).is_some() {
             rows.push(SheetRow::SavePage);
+            rows.push(SheetRow::CropPage);
         }
         rows.push(SheetRow::AllSettings);
         rows
@@ -48,7 +83,7 @@ impl AppState {
         (match row {
             SheetRow::GroupLayout | SheetRow::GroupDisplay => 30.0,
             SheetRow::MakeDefault => 48.0,
-            SheetRow::SavePage | SheetRow::AllSettings => 52.0,
+            SheetRow::SavePage | SheetRow::CropPage | SheetRow::AllSettings => 52.0,
             _ => 56.0,
         }) * self.density
     }
@@ -187,6 +222,10 @@ impl AppState {
                 self.reader_sheet_open = false;
                 self.save_current_reader_page();
             }
+            SheetRow::CropPage => {
+                self.reader_sheet_open = false;
+                self.open_reader_crop();
+            }
             SheetRow::AllSettings => {
                 self.reader_sheet_open = false;
                 self.push_screen(Screen::SettingsSub(SettingsSection::Reader));
@@ -247,7 +286,278 @@ impl AppState {
             page_url: p.url.clone(),
             image_url: p.image_url.clone(),
             suggested_name,
+            crop: None,
         });
+    }
+
+    /// Computes the active page's on-screen `(page_idx, page_rect)` using the same transform as the renderer.
+    pub fn reader_current_page_rect(&self) -> Option<(usize, Rect)> {
+        let r = self.reader.as_ref()?;
+        let idx = r.current_page;
+        if idx >= r.pages.len() {
+            return None;
+        }
+        let (w, h) = (self.width.max(1.0), self.height.max(1.0));
+        let (pw, ph) = r.page_sizes.get(&idx).copied().unwrap_or((1080, 1600));
+        let dual_active = self.is_dual_page_active();
+        let rect = if r.mode == ReaderMode::Webtoon {
+            let disp_w = w * r.zoom;
+            let mut cur_y = 0.0f32;
+            for i in 0..idx {
+                let (iw, ih) = r.page_sizes.get(&i).copied().unwrap_or((1080, 1600));
+                cur_y += disp_w * (ih as f32 / iw.max(1) as f32);
+            }
+            let disp_h = disp_w * (ph as f32 / pw.max(1) as f32);
+            let dx = (w - disp_w) * 0.5 + r.pan_x;
+            let dy = cur_y - r.strip_scroll + r.strip_pull_top;
+            Rect::new(dx, dy, disp_w, disp_h)
+        } else if dual_active {
+            let half_w = w * 0.5;
+            let is_rtl = r.mode != ReaderMode::Ltr;
+            let scale = (half_w / pw.max(1) as f32).min(h / ph.max(1) as f32) * r.zoom;
+            let (dw, dh) = (pw as f32 * scale, ph as f32 * scale);
+            let dx = if is_rtl { half_w + r.pan_x } else { half_w - dw + r.pan_x };
+            let dy = (h - dh) * 0.5 + r.pan_y;
+            Rect::new(dx, dy, dw, dh)
+        } else {
+            let scale = (w / pw.max(1) as f32).min(h / ph.max(1) as f32) * r.zoom;
+            let (dw, dh) = (pw as f32 * scale, ph as f32 * scale);
+            let dx = (w - dw) * 0.5 + r.pan_x;
+            let dy = (h - dh) * 0.5 + r.pan_y;
+            Rect::new(dx, dy, dw, dh)
+        };
+        Some((idx, rect))
+    }
+
+    fn intersect_rect(a: Rect, b: Rect) -> Rect {
+        let x0 = a.x.max(b.x);
+        let y0 = a.y.max(b.y);
+        let x1 = (a.x + a.w).min(b.x + b.w);
+        let y1 = (a.y + a.h).min(b.y + b.h);
+        Rect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+    }
+
+    /// Enters interactive manga panel crop mode for the currently displayed page.
+    pub fn open_reader_crop(&mut self) {
+        let Some((page_idx, page_rect)) = self.reader_current_page_rect() else {
+            self.toast(self.tr("No page to save"));
+            return;
+        };
+        if let Some(r) = self.reader.as_mut() {
+            r.hud_visible = false;
+        }
+        let d = self.density;
+        let bar = self.reader_crop_bar();
+        let screen_safe = Rect::new(
+            self.left_ins,
+            self.top_ins,
+            (self.width - self.left_ins - self.right_ins).max(1.0),
+            (bar.bar.y - 8.0 * d - self.top_ins).max(40.0 * d),
+        );
+        let visible_rect = Self::intersect_rect(page_rect, screen_safe);
+        let inset_x = (visible_rect.w * 0.10).min(28.0 * d);
+        let inset_y = (visible_rect.h * 0.12).min(36.0 * d);
+        let box_rect = Rect::new(
+            visible_rect.x + inset_x,
+            visible_rect.y + inset_y,
+            (visible_rect.w - 2.0 * inset_x).max(40.0 * d).min(visible_rect.w),
+            (visible_rect.h - 2.0 * inset_y).max(40.0 * d).min(visible_rect.h),
+        );
+        self.reader_crop = Some(ReaderCropState {
+            page_idx,
+            page_rect,
+            visible_rect,
+            box_rect,
+            drag_handle: None,
+            drag_start_x: 0.0,
+            drag_start_y: 0.0,
+            drag_start_box: box_rect,
+        });
+        self.needs_redraw = true;
+    }
+
+    pub fn close_reader_crop(&mut self) {
+        if self.reader_crop.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Bottom floating action bar for crop mode: `Cancel`, `Reset`, `Save`.
+    pub fn reader_crop_bar(&self) -> CropBarRects {
+        let d = self.density;
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let bar_w = (avail - 24.0 * d).min(360.0 * d).max(240.0 * d);
+        let bar_h = 56.0 * d;
+        let bar_x = self.left_ins + (avail - bar_w) * 0.5;
+        let bar_y = self.height - self.bot_ins - 14.0 * d - bar_h;
+        let bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
+        let pad = 8.0 * d;
+        let gap = 8.0 * d;
+        let btn_h = bar_h - 2.0 * pad;
+        let btn_w = ((bar_w - 2.0 * pad - 2.0 * gap) / 3.0).max(52.0 * d);
+        let cancel = Rect::new(bar_x + pad, bar_y + pad, btn_w, btn_h);
+        let reset = Rect::new(cancel.x + btn_w + gap, bar_y + pad, btn_w, btn_h);
+        let save = Rect::new(reset.x + btn_w + gap, bar_y + pad, btn_w, btn_h);
+        CropBarRects { bar, cancel, reset, save }
+    }
+
+    /// Handles touch/pointer input while crop mode is active (`kind`: 0 down, 1 move, 2 up, 3 cancel).
+    pub(crate) fn reader_crop_touch(&mut self, kind: i32, x: f32, y: f32) {
+        let bar = self.reader_crop_bar();
+        let d = self.density;
+        if kind == 3 {
+            if let Some(c) = self.reader_crop.as_mut() {
+                c.drag_handle = None;
+            }
+            return;
+        }
+        if kind == 0 {
+            if bar.bar.contains(x, y) {
+                if let Some(c) = self.reader_crop.as_mut() {
+                    c.drag_handle = None;
+                    c.drag_start_x = x;
+                    c.drag_start_y = y;
+                }
+                return;
+            }
+            let Some(c) = self.reader_crop.as_mut() else { return };
+            let b = c.box_rect;
+            let hit_r = 28.0 * d;
+            let near = |cx: f32, cy: f32| (x - cx).hypot(y - cy) <= hit_r;
+            let handle = if near(b.x, b.y) {
+                CropHandle::TopLeft
+            } else if near(b.x + b.w, b.y) {
+                CropHandle::TopRight
+            } else if near(b.x, b.y + b.h) {
+                CropHandle::BottomLeft
+            } else if near(b.x + b.w, b.y + b.h) {
+                CropHandle::BottomRight
+            } else if b.contains(x, y) {
+                CropHandle::Move
+            } else if c.visible_rect.contains(x, y) {
+                CropHandle::NewBox
+            } else {
+                return;
+            };
+            c.drag_handle = Some(handle);
+            c.drag_start_x = x;
+            c.drag_start_y = y;
+            c.drag_start_box = b;
+            self.needs_redraw = true;
+            return;
+        }
+        if kind == 1 {
+            let Some(c) = self.reader_crop.as_mut() else { return };
+            let Some(handle) = c.drag_handle else { return };
+            let bounds = c.visible_rect;
+            let min_s = (36.0 * d).min(bounds.w).min(bounds.h);
+            let dx = x - c.drag_start_x;
+            let dy = y - c.drag_start_y;
+            let sb = c.drag_start_box;
+            let bx0 = bounds.x;
+            let by0 = bounds.y;
+            let bx1 = bounds.x + bounds.w;
+            let by1 = bounds.y + bounds.h;
+            c.box_rect = match handle {
+                CropHandle::Move => {
+                    let nx = (sb.x + dx).clamp(bx0, (bx1 - sb.w).max(bx0));
+                    let ny = (sb.y + dy).clamp(by0, (by1 - sb.h).max(by0));
+                    Rect::new(nx, ny, sb.w, sb.h)
+                }
+                CropHandle::TopLeft => {
+                    let x1 = sb.x + sb.w;
+                    let y1 = sb.y + sb.h;
+                    let nx = (sb.x + dx).clamp(bx0, (x1 - min_s).max(bx0));
+                    let ny = (sb.y + dy).clamp(by0, (y1 - min_s).max(by0));
+                    Rect::new(nx, ny, x1 - nx, y1 - ny)
+                }
+                CropHandle::TopRight => {
+                    let x0 = sb.x;
+                    let y1 = sb.y + sb.h;
+                    let nx1 = (sb.x + sb.w + dx).clamp((x0 + min_s).min(bx1), bx1);
+                    let ny = (sb.y + dy).clamp(by0, (y1 - min_s).max(by0));
+                    Rect::new(x0, ny, nx1 - x0, y1 - ny)
+                }
+                CropHandle::BottomLeft => {
+                    let x1 = sb.x + sb.w;
+                    let y0 = sb.y;
+                    let nx = (sb.x + dx).clamp(bx0, (x1 - min_s).max(bx0));
+                    let ny1 = (sb.y + sb.h + dy).clamp((y0 + min_s).min(by1), by1);
+                    Rect::new(nx, y0, x1 - nx, ny1 - y0)
+                }
+                CropHandle::BottomRight => {
+                    let x0 = sb.x;
+                    let y0 = sb.y;
+                    let nx1 = (sb.x + sb.w + dx).clamp((x0 + min_s).min(bx1), bx1);
+                    let ny1 = (sb.y + sb.h + dy).clamp((y0 + min_s).min(by1), by1);
+                    Rect::new(x0, y0, nx1 - x0, ny1 - y0)
+                }
+                CropHandle::NewBox => {
+                    let sx = c.drag_start_x.clamp(bx0, bx1);
+                    let sy = c.drag_start_y.clamp(by0, by1);
+                    let cx = x.clamp(bx0, bx1);
+                    let cy = y.clamp(by0, by1);
+                    let x0 = sx.min(cx);
+                    let y0 = sy.min(cy);
+                    let w = (sx.max(cx) - x0).max(min_s).min(bx1 - x0);
+                    let h = (sy.max(cy) - y0).max(min_s).min(by1 - y0);
+                    Rect::new(x0, y0, w, h)
+                }
+            };
+            self.needs_redraw = true;
+            return;
+        }
+        if kind == 2 {
+            let had_drag = self.reader_crop.as_mut().and_then(|c| c.drag_handle.take()).is_some();
+            if had_drag {
+                self.needs_redraw = true;
+                return;
+            }
+            if bar.cancel.contains(x, y) {
+                self.close_reader_crop();
+            } else if bar.reset.contains(x, y) {
+                if let Some(c) = self.reader_crop.as_mut() {
+                    c.box_rect = c.visible_rect;
+                    self.needs_redraw = true;
+                }
+            } else if bar.save.contains(x, y) {
+                self.save_cropped_reader_page();
+            }
+        }
+    }
+
+    /// Emits `AppCmd::SavePageImage` with normalized `[x, y, w, h]` crop bounds and exits crop mode.
+    pub fn save_cropped_reader_page(&mut self) {
+        let Some(crop_state) = self.reader_crop.take() else { return };
+        let Some(r) = self.reader.as_ref() else {
+            self.toast(self.tr("No page to save"));
+            return;
+        };
+        let Some(p) = r.pages.get(crop_state.page_idx) else {
+            self.toast(self.tr("No page to save"));
+            return;
+        };
+        let pr = crop_state.page_rect;
+        let br = crop_state.box_rect;
+        let pw = pr.w.max(1.0);
+        let ph = pr.h.max(1.0);
+        let u0 = ((br.x - pr.x) / pw).clamp(0.0, 1.0);
+        let v0 = ((br.y - pr.y) / ph).clamp(0.0, 1.0);
+        let u1 = (((br.x + br.w) - pr.x) / pw).clamp(0.0, 1.0);
+        let v1 = (((br.y + br.h) - pr.y) / ph).clamp(0.0, 1.0);
+        let uw = (u1 - u0).max(0.01).min(1.0 - u0);
+        let vh = (v1 - v0).max(0.01).min(1.0 - v0);
+        let chapter = r.chapter().map(|c| c.name.as_str()).unwrap_or("");
+        let suggested_name = format!("{}_crop", Self::page_save_name(&r.manga.title, chapter, crop_state.page_idx + 1));
+        self.cmds.push(AppCmd::SavePageImage {
+            source_id: r.manga.source_id,
+            page_index: crop_state.page_idx as i32,
+            page_url: p.url.clone(),
+            image_url: p.image_url.clone(),
+            suggested_name,
+            crop: Some([u0, v0, uw, vh]),
+        });
+        self.needs_redraw = true;
     }
 
     /// Shows the confirmation or failure toast after saving a page image finishes.

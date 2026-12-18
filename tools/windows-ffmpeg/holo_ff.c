@@ -18,6 +18,7 @@ static const GUID HOLO_IID_ID3D11VideoContext1 = {0xa7f026da, 0xa5f8, 0x4487, {0
 #endif
 
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
@@ -2826,4 +2827,436 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
 
         av_packet_unref(ctx->pkt);
     }
+}
+
+/* ---- Lossless stream-copy video clipper (mp4 / matroska) ---- */
+
+static int clip_interrupt_cb(void* opaque) {
+    volatile int32_t* flag = (volatile int32_t*)opaque;
+    return (flag && *flag != 0) ? 1 : 0;
+}
+
+static int clip_open_input(AVFormatContext** out_fmt, const char* url,
+                           const char* headers_crlf, const char* user_agent, const char* referer,
+                           volatile int32_t* abort_flag, char* err, int err_len) {
+    AVFormatContext* fmt = avformat_alloc_context();
+    if (!fmt) {
+        set_err(err, err_len, "avformat_alloc_context failed");
+        return -1;
+    }
+    fmt->interrupt_callback.callback = clip_interrupt_cb;
+    fmt->interrupt_callback.opaque = (void*)abort_flag;
+
+    AVDictionary* opts = NULL;
+    build_open_opts(&opts, url, user_agent, referer, headers_crlf);
+    int r = avformat_open_input(&fmt, url, NULL, &opts);
+    av_dict_free(&opts);
+    if (r == AVERROR_INVALIDDATA && is_http_url(url)) {
+        const AVInputFormat* hls_fmt = av_find_input_format("hls");
+        if (hls_fmt) {
+            if (fmt) avformat_close_input(&fmt);
+            fmt = avformat_alloc_context();
+            if (fmt) {
+                fmt->interrupt_callback.callback = clip_interrupt_cb;
+                fmt->interrupt_callback.opaque = (void*)abort_flag;
+                AVDictionary* hopts = NULL;
+                build_open_opts(&hopts, url, user_agent, referer, headers_crlf);
+                r = avformat_open_input(&fmt, url, hls_fmt, &hopts);
+                av_dict_free(&hopts);
+            }
+        }
+    }
+    if (r < 0) {
+        if (fmt) avformat_close_input(&fmt);
+        set_av_err(err, err_len, "open clip source", r);
+        return -1;
+    }
+    if (is_http_url(url)) {
+        fmt->probesize = 512 * 1024;
+        fmt->max_analyze_duration = 1500000;
+    }
+    r = avformat_find_stream_info(fmt, NULL);
+    if (r < 0) {
+        avformat_close_input(&fmt);
+        set_av_err(err, err_len, "probe clip source", r);
+        return -1;
+    }
+    *out_fmt = fmt;
+    return 0;
+}
+
+static int64_t clip_pkt_us(const AVPacket* pkt, AVRational tb, int64_t start_us) {
+    int64_t ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+    if (ts == AV_NOPTS_VALUE) return AV_NOPTS_VALUE;
+    int64_t us = av_rescale_q(ts, tb, (AVRational){1, 1000000});
+    if (start_us != AV_NOPTS_VALUE) us -= start_us;
+    return us;
+}
+
+static int clip_write_rebased(AVFormatContext* out_fmt, int out_idx, AVStream* in_st,
+                              AVPacket* pkt, AVBSFContext* bsf, int64_t in_start_us,
+                              int64_t base_us, int64_t* last_dts, char* err, int err_len) {
+    AVStream* out_st = out_fmt->streams[out_idx];
+    AVRational us_tb = (AVRational){1, 1000000};
+
+    int64_t pts_us = (pkt->pts != AV_NOPTS_VALUE)
+        ? av_rescale_q(pkt->pts, in_st->time_base, us_tb) - (in_start_us != AV_NOPTS_VALUE ? in_start_us : 0)
+        : AV_NOPTS_VALUE;
+    int64_t dts_us = (pkt->dts != AV_NOPTS_VALUE)
+        ? av_rescale_q(pkt->dts, in_st->time_base, us_tb) - (in_start_us != AV_NOPTS_VALUE ? in_start_us : 0)
+        : pts_us;
+    if (pts_us == AV_NOPTS_VALUE) pts_us = dts_us;
+    if (dts_us == AV_NOPTS_VALUE) {
+        dts_us = base_us;
+        pts_us = base_us;
+    }
+    int64_t rel_pts_us = pts_us - base_us;
+    int64_t rel_dts_us = dts_us - base_us;
+    if (rel_dts_us < 0) rel_dts_us = 0;
+    if (rel_pts_us < rel_dts_us) rel_pts_us = rel_dts_us;
+
+    pkt->pts = av_rescale_q(rel_pts_us, us_tb, out_st->time_base);
+    pkt->dts = av_rescale_q(rel_dts_us, us_tb, out_st->time_base);
+    if (pkt->duration > 0) {
+        pkt->duration = av_rescale_q(pkt->duration, in_st->time_base, out_st->time_base);
+    }
+    if (*last_dts != AV_NOPTS_VALUE && pkt->dts <= *last_dts) {
+        pkt->dts = *last_dts + 1;
+    }
+    if (pkt->pts < pkt->dts) {
+        pkt->pts = pkt->dts;
+    }
+    *last_dts = pkt->dts;
+    pkt->stream_index = out_idx;
+    pkt->pos = -1;
+
+    if (bsf) {
+        int r = av_bsf_send_packet(bsf, pkt);
+        if (r < 0) {
+            set_av_err(err, err_len, "aac bsf send", r);
+            return -1;
+        }
+        while (1) {
+            AVPacket* fp = av_packet_alloc();
+            if (!fp) return -1;
+            r = av_bsf_receive_packet(bsf, fp);
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) {
+                av_packet_free(&fp);
+                break;
+            }
+            if (r < 0) {
+                av_packet_free(&fp);
+                set_av_err(err, err_len, "aac bsf recv", r);
+                return -1;
+            }
+            fp->stream_index = out_idx;
+            int wr = av_interleaved_write_frame(out_fmt, fp);
+            av_packet_free(&fp);
+            if (wr < 0) {
+                set_av_err(err, err_len, "write clip packet", wr);
+                return -1;
+            }
+        }
+        return 0;
+    }
+
+    int wr = av_interleaved_write_frame(out_fmt, pkt);
+    if (wr < 0) {
+        set_av_err(err, err_len, "write clip packet", wr);
+        return -1;
+    }
+    return 0;
+}
+
+HOLO_FF_API int holo_ff_clip_export(const char* url,
+                                    const char* audio_url,
+                                    const char* headers_crlf,
+                                    const char* user_agent,
+                                    const char* referer,
+                                    int64_t start_ms,
+                                    int64_t end_ms,
+                                    const char* out_path,
+                                    volatile int32_t* abort_flag,
+                                    char* err,
+                                    int err_len) {
+    if (!url || !*url || !out_path || !*out_path) {
+        set_err(err, err_len, "invalid clip arguments");
+        return -1;
+    }
+    if (start_ms < 0) start_ms = 0;
+    if (end_ms <= start_ms + 100) {
+        set_err(err, err_len, "clip is too short");
+        return -1;
+    }
+
+    ensure_av_log_cb();
+    clear_last_ff_err();
+    avformat_network_init();
+
+    AVFormatContext* in_v = NULL;
+    AVFormatContext* in_a = NULL;
+    AVFormatContext* out_fmt = NULL;
+    AVBSFContext* aac_bsf = NULL;
+    AVPacket* pkt = av_packet_alloc();
+    int rc = -1;
+    int wrote_header = 0;
+
+    if (!pkt) {
+        set_err(err, err_len, "out of memory");
+        goto cleanup;
+    }
+
+    if (clip_open_input(&in_v, url, headers_crlf, user_agent, referer, abort_flag, err, err_len) < 0) {
+        goto cleanup;
+    }
+    int v_in_idx = av_find_best_stream(in_v, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    if (v_in_idx >= 0 && (in_v->streams[v_in_idx]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+        v_in_idx = -1;
+        for (unsigned i = 0; i < in_v->nb_streams; i++) {
+            AVStream* cand = in_v->streams[i];
+            if (cand->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                !(cand->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+                v_in_idx = (int)i;
+                break;
+            }
+        }
+    }
+    if (v_in_idx < 0) {
+        set_err(err, err_len, "no video stream found");
+        goto cleanup;
+    }
+
+    int a_in_idx = -1;
+    int separate_audio = (audio_url && *audio_url);
+    if (separate_audio) {
+        if (clip_open_input(&in_a, audio_url, headers_crlf, user_agent, referer, abort_flag, err, err_len) == 0) {
+            a_in_idx = av_find_best_stream(in_a, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+            if (a_in_idx < 0) {
+                avformat_close_input(&in_a);
+                separate_audio = 0;
+            }
+        } else {
+            separate_audio = 0;
+        }
+    }
+    if (!separate_audio) {
+        a_in_idx = av_find_best_stream(in_v, AVMEDIA_TYPE_AUDIO, -1, v_in_idx, NULL, 0);
+    }
+
+    size_t plen = strlen(out_path);
+    int is_mkv = (plen >= 4 &&
+                  (out_path[plen - 4] == '.') &&
+                  (out_path[plen - 3] == 'm' || out_path[plen - 3] == 'M') &&
+                  (out_path[plen - 2] == 'k' || out_path[plen - 2] == 'K') &&
+                  (out_path[plen - 1] == 'v' || out_path[plen - 1] == 'V'));
+    const char* fmt_name = is_mkv ? "matroska" : "mp4";
+
+    int r = avformat_alloc_output_context2(&out_fmt, NULL, fmt_name, out_path);
+    if (r < 0 || !out_fmt) {
+        set_av_err(err, err_len, "create clip muxer", r < 0 ? r : AVERROR_MUXER_NOT_FOUND);
+        goto cleanup;
+    }
+
+    AVStream* in_vst = in_v->streams[v_in_idx];
+    AVStream* out_vst = avformat_new_stream(out_fmt, NULL);
+    if (!out_vst) {
+        set_err(err, err_len, "new video stream failed");
+        goto cleanup;
+    }
+    if (avcodec_parameters_copy(out_vst->codecpar, in_vst->codecpar) < 0) {
+        set_err(err, err_len, "copy video codecpar failed");
+        goto cleanup;
+    }
+    out_vst->codecpar->codec_tag = 0;
+    out_vst->time_base = in_vst->time_base;
+    int v_out_idx = out_vst->index;
+
+    int a_out_idx = -1;
+    AVStream* in_ast = NULL;
+    if (a_in_idx >= 0) {
+        AVFormatContext* a_src = separate_audio ? in_a : in_v;
+        in_ast = a_src->streams[a_in_idx];
+        AVStream* out_ast = avformat_new_stream(out_fmt, NULL);
+        if (!out_ast) {
+            set_err(err, err_len, "new audio stream failed");
+            goto cleanup;
+        }
+        if (avcodec_parameters_copy(out_ast->codecpar, in_ast->codecpar) < 0) {
+            set_err(err, err_len, "copy audio codecpar failed");
+            goto cleanup;
+        }
+        out_ast->codecpar->codec_tag = 0;
+        out_ast->time_base = in_ast->time_base;
+        a_out_idx = out_ast->index;
+
+        /* MPEG-TS / HLS AAC streams often carry ADTS headers without extradata; MP4 requires ASC. */
+        if (!is_mkv && in_ast->codecpar->codec_id == AV_CODEC_ID_AAC && in_ast->codecpar->extradata_size == 0) {
+            const AVBitStreamFilter* f = av_bsf_get_by_name("aac_adtstoasc");
+            if (f && av_bsf_alloc(f, &aac_bsf) == 0) {
+                if (avcodec_parameters_copy(aac_bsf->par_in, in_ast->codecpar) == 0 &&
+                    av_bsf_init(aac_bsf) == 0) {
+                    avcodec_parameters_copy(out_ast->codecpar, aac_bsf->par_out);
+                    out_ast->codecpar->codec_tag = 0;
+                } else {
+                    av_bsf_free(&aac_bsf);
+                }
+            }
+        }
+    }
+
+    if (!(out_fmt->oformat->flags & AVFMT_NOFILE)) {
+        r = avio_open(&out_fmt->pb, out_path, AVIO_FLAG_WRITE);
+        if (r < 0) {
+            set_av_err(err, err_len, "open output clip file", r);
+            goto cleanup;
+        }
+    }
+
+    AVDictionary* mux_opts = NULL;
+    if (!is_mkv) {
+        av_dict_set(&mux_opts, "movflags", "+faststart", 0);
+    }
+    r = avformat_write_header(out_fmt, &mux_opts);
+    av_dict_free(&mux_opts);
+    if (r < 0) {
+        set_av_err(err, err_len, "write clip header", r);
+        goto cleanup;
+    }
+    wrote_header = 1;
+
+    int64_t v_start_us = (in_v->start_time != AV_NOPTS_VALUE && in_v->start_time > 0) ? in_v->start_time : 0;
+    int64_t a_start_us = (separate_audio && in_a && in_a->start_time != AV_NOPTS_VALUE && in_a->start_time > 0) ? in_a->start_time : v_start_us;
+    int64_t target_start_us = start_ms * 1000LL;
+    int64_t target_end_us = end_ms * 1000LL;
+
+    int got_v_key = 0;
+    int64_t base_us = AV_NOPTS_VALUE;
+    int64_t last_v_dts = AV_NOPTS_VALUE;
+    int64_t last_a_dts = AV_NOPTS_VALUE;
+    int64_t v_pkts_written = 0;
+
+    for (int pass = 0; pass < 2 && v_pkts_written == 0; pass++) {
+        int64_t key_lookback_us = (pass == 0) ? 15000000LL : 60000000LL;
+        int64_t seek_target_us = (pass == 0)
+            ? target_start_us
+            : (target_start_us > 15000000LL ? target_start_us - 15000000LL : 0);
+        if (seek_target_us > 0 || pass > 0) {
+            av_seek_frame(in_v, -1, v_start_us + seek_target_us, AVSEEK_FLAG_BACKWARD);
+            if (separate_audio && in_a) {
+                av_seek_frame(in_a, -1, a_start_us + seek_target_us, AVSEEK_FLAG_BACKWARD);
+            }
+        }
+
+        while (1) {
+            if (abort_flag && *abort_flag) {
+                set_err(err, err_len, "clip cancelled");
+                goto cleanup;
+            }
+            r = av_read_frame(in_v, pkt);
+            if (r == AVERROR_EOF) break;
+            if (r < 0) {
+                if (v_pkts_written > 0) break;
+                set_av_err(err, err_len, "read clip packet", r);
+                goto cleanup;
+            }
+
+            if (pkt->stream_index == v_in_idx) {
+                int64_t us = clip_pkt_us(pkt, in_vst->time_base, v_start_us);
+                if (!got_v_key) {
+                    /* Wait for a keyframe close to target_start_us (covers 10-15s anime GOPs on pass 0,
+                     * and up to 60s still-frame GOPs on pass 1). */
+                    if (!(pkt->flags & AV_PKT_FLAG_KEY)) {
+                        av_packet_unref(pkt);
+                        continue;
+                    }
+                    if (us != AV_NOPTS_VALUE && us < target_start_us - key_lookback_us) {
+                        av_packet_unref(pkt);
+                        continue;
+                    }
+                    if (us != AV_NOPTS_VALUE && us > target_end_us) {
+                        av_packet_unref(pkt);
+                        break;
+                    }
+                    got_v_key = 1;
+                    int64_t dts_us = (pkt->dts != AV_NOPTS_VALUE)
+                        ? av_rescale_q(pkt->dts, in_vst->time_base, (AVRational){1, 1000000}) - v_start_us
+                        : us;
+                    base_us = (us != AV_NOPTS_VALUE) ? ((dts_us != AV_NOPTS_VALUE && dts_us < us) ? dts_us : us) : target_start_us;
+                }
+                if (us != AV_NOPTS_VALUE && us > target_end_us) {
+                    av_packet_unref(pkt);
+                    break;
+                }
+                if (clip_write_rebased(out_fmt, v_out_idx, in_vst, pkt, NULL, v_start_us, base_us, &last_v_dts, err, err_len) < 0) {
+                    av_packet_unref(pkt);
+                    goto cleanup;
+                }
+                v_pkts_written++;
+            } else if (!separate_audio && a_out_idx >= 0 && pkt->stream_index == a_in_idx) {
+                if (got_v_key) {
+                    int64_t us = clip_pkt_us(pkt, in_ast->time_base, v_start_us);
+                    if (us == AV_NOPTS_VALUE || (us >= base_us - 40000LL && us <= target_end_us + 50000LL)) {
+                        if (clip_write_rebased(out_fmt, a_out_idx, in_ast, pkt, aac_bsf, v_start_us, base_us, &last_a_dts, err, err_len) < 0) {
+                            av_packet_unref(pkt);
+                            goto cleanup;
+                        }
+                    }
+                }
+            }
+            av_packet_unref(pkt);
+        }
+    }
+
+    if (separate_audio && in_a && a_out_idx >= 0 && got_v_key) {
+        while (1) {
+            if (abort_flag && *abort_flag) {
+                set_err(err, err_len, "clip cancelled");
+                goto cleanup;
+            }
+            r = av_read_frame(in_a, pkt);
+            if (r == AVERROR_EOF || r < 0) break;
+            if (pkt->stream_index == a_in_idx) {
+                int64_t us = clip_pkt_us(pkt, in_ast->time_base, a_start_us);
+                if (us != AV_NOPTS_VALUE && us > target_end_us + 50000LL) {
+                    av_packet_unref(pkt);
+                    break;
+                }
+                if (us == AV_NOPTS_VALUE || us >= base_us - 40000LL) {
+                    if (clip_write_rebased(out_fmt, a_out_idx, in_ast, pkt, aac_bsf, a_start_us, base_us, &last_a_dts, err, err_len) < 0) {
+                        av_packet_unref(pkt);
+                        goto cleanup;
+                    }
+                }
+            }
+            av_packet_unref(pkt);
+        }
+    }
+
+    if (v_pkts_written == 0) {
+        set_err(err, err_len, "no video frames captured in clip range");
+        goto cleanup;
+    }
+
+    r = av_write_trailer(out_fmt);
+    if (r < 0) {
+        set_av_err(err, err_len, "finalize clip", r);
+        goto cleanup;
+    }
+    rc = 0;
+
+cleanup:
+    if (pkt) av_packet_free(&pkt);
+    if (aac_bsf) av_bsf_free(&aac_bsf);
+    if (out_fmt) {
+        if (!(out_fmt->oformat->flags & AVFMT_NOFILE) && out_fmt->pb) {
+            avio_closep(&out_fmt->pb);
+        }
+        avformat_free_context(out_fmt);
+    }
+    if (in_a) avformat_close_input(&in_a);
+    if (in_v) avformat_close_input(&in_v);
+    if (rc != 0 && wrote_header && out_path) {
+        remove(out_path);
+    }
+    return rc;
 }

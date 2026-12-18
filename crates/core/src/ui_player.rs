@@ -18,6 +18,13 @@ pub const PLAYER_NOTE_GAP_DP: f32 = 8.0;
 pub const PLAYER_ERROR_LINE_DP: f32 = 17.0;
 pub const PLAYER_ERROR_LINES_MAX: usize = 4;
 
+#[derive(Clone, Copy, Debug)]
+pub struct ClipPillRects {
+    pub pill: Rect,
+    pub save: Rect,
+    pub cancel: Rect,
+}
+
 impl AppState {
     pub fn player_osd_visible(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.osd_visible)
@@ -30,6 +37,110 @@ impl AppState {
     /// The viewer turned the player upright with the rotate button.
     pub fn player_upright(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.upright_lock == Some(true))
+    }
+
+    /// Geometry of the floating top-center recording pill while a clip is actively recording.
+    pub fn player_clip_pill_rects(&self) -> Option<ClipPillRects> {
+        let p = self.player.as_ref()?;
+        if p.clip_start_ms.is_none() || p.locked || p.pip {
+            return None;
+        }
+        let d = self.density;
+        let top_y = self.top_ins + 66.0 * d;
+        let pill_w = (232.0 * d).min((self.width - 24.0 * d).max(160.0 * d));
+        let pill_h = 36.0 * d;
+        let px = (self.width - pill_w) * 0.5;
+        let pill = Rect::new(px, top_y, pill_w, pill_h);
+        let pad = 4.0 * d;
+        let cancel_w = 28.0 * d;
+        let save_w = 56.0 * d;
+        let cancel = Rect::new(px + pill_w - pad - cancel_w, top_y + pad, cancel_w, pill_h - 2.0 * pad);
+        let save = Rect::new(cancel.x - 4.0 * d - save_w, top_y + pad, save_w, pill_h - 2.0 * pad);
+        Some(ClipPillRects { pill, save, cancel })
+    }
+
+    /// Toggles lossless video clip recording on/off from the Player menu.
+    pub fn player_toggle_clip(&mut self, _now: u64) {
+        let Some(p) = self.player.as_mut() else { return };
+        if p.clip_saving {
+            self.toast(self.tr("Already saving a clip..."));
+            return;
+        }
+        if p.clip_start_ms.is_some() {
+            self.player_finish_clip();
+            return;
+        }
+        if p.current_video().is_none_or(|v| v.url.is_empty()) {
+            self.toast(self.tr("Wait for the video to load first"));
+            return;
+        }
+        p.clip_start_ms = Some(p.position_ms.max(0));
+        p.drawer_open = false;
+        p.osd_visible = false;
+        self.toast(self.tr("Recording clip — tap Save when ready"));
+        self.needs_redraw = true;
+    }
+
+    /// Cancels an active clip recording without exporting.
+    pub fn player_cancel_clip(&mut self) {
+        if let Some(p) = self.player.as_mut() {
+            p.clip_start_ms = None;
+        }
+        self.toast(self.tr("Clip cancelled"));
+        self.needs_redraw = true;
+    }
+
+    /// Stops clip recording and emits `AppCmd::ExportVideoClip` for `[start_ms..end_ms]`.
+    pub fn player_finish_clip(&mut self) {
+        let Some(p) = self.player.as_mut() else { return };
+        let Some(raw_start) = p.clip_start_ms.take() else { return };
+        let raw_end = p.position_ms.max(0);
+        let (start_ms, end_ms) = if raw_end >= raw_start { (raw_start, raw_end) } else { (raw_end, raw_start) };
+        if end_ms - start_ms < 500 {
+            self.toast(self.tr("Clip is too short (record at least 1 second)"));
+            self.needs_redraw = true;
+            return;
+        }
+        let Some(v) = p.current_video().cloned() else {
+            self.toast(self.tr("No video playing"));
+            return;
+        };
+        if v.url.is_empty() {
+            self.toast(self.tr("No video playing"));
+            return;
+        }
+        let audio_url = v.audio.first().map(|a| a.url.clone()).filter(|u| !u.is_empty());
+        let ep_name = p.episode().name.clone();
+        let stem = Self::page_save_name(&p.manga.title, &ep_name, 1);
+        let stem = stem.strip_suffix("_p001").unwrap_or(&stem);
+        let suggested_name = format!("{stem}_clip_{}s_{}s", start_ms / 1000, end_ms / 1000);
+        p.clip_saving = true;
+        let dur_s = ((end_ms - start_ms) / 1000).max(1);
+        self.toast(format!("Saving {dur_s}s clip..."));
+        self.cmds.push(AppCmd::ExportVideoClip {
+            url: v.url,
+            audio_url,
+            headers: v.headers,
+            start_ms,
+            end_ms,
+            suggested_name,
+        });
+        self.needs_redraw = true;
+    }
+
+    /// Reports the result of a background video clip export.
+    pub fn on_video_clip_saved(&mut self, place: Option<&str>, error: Option<&str>) {
+        if let Some(p) = self.player.as_mut() {
+            p.clip_saving = false;
+        }
+        if let Some(e) = error.filter(|s| !s.is_empty()) {
+            self.toast(format!("Couldn't save clip: {e}"));
+        } else if let Some(p) = place.filter(|s| !s.is_empty()) {
+            self.toast(format!("Saved clip to {p}"));
+        } else {
+            self.toast(self.tr("Saved video clip"));
+        }
+        self.needs_redraw = true;
     }
 
     /// A phone, a tablet or a folded-out phone can turn the picture; a computer window's shape is
@@ -667,6 +778,16 @@ impl AppState {
     }
 
     fn player_tap(&mut self, x: f32, y: f32, now: u64, db: &MangaDb) {
+        if let Some(cp) = self.player_clip_pill_rects() {
+            if cp.cancel.contains(x, y) {
+                self.player_cancel_clip();
+                return;
+            }
+            if cp.save.contains(x, y) || cp.pill.contains(x, y) {
+                self.player_finish_clip();
+                return;
+            }
+        }
         // The 30-second message's button: the version list again.
         if self.player.as_ref().is_some_and(|p| !p.drawer_open && !p.locked) && self.player_torrent_tap(x, y) {
             return;

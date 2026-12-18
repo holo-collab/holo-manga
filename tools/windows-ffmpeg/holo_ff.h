@@ -167,6 +167,20 @@ HOLO_FF_API int holo_ff_cuda_bridge_copy(HoloCudaBridge* b, void* hw_frame,
                                          uint32_t y_pitch, uint64_t uv_offset, uint32_t uv_pitch);
 HOLO_FF_API int holo_ff_set_java_vm(void* vm);
 
+/* Losslessly stream-copies [start_ms..end_ms] from url (+ optional separate audio_url)
+ * into out_path (.mp4 or .mkv). Returns 0 on success, <0 on error. */
+HOLO_FF_API int holo_ff_clip_export(const char* url,
+                                    const char* audio_url,
+                                    const char* headers_crlf,
+                                    const char* user_agent,
+                                    const char* referer,
+                                    int64_t start_ms,
+                                    int64_t end_ms,
+                                    const char* out_path,
+                                    volatile int32_t* abort_flag,
+                                    char* err,
+                                    int err_len);
+
 #ifdef __cplusplus
 }
 #endif

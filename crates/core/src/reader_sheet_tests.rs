@@ -259,8 +259,8 @@ fn save_page_image_row_emits_command_with_sanitized_name_and_handles_callbacks()
     assert!(!st.reader_sheet_open, "tapping Save page image closes the sheet");
 
     let saved = st.cmds.iter().find_map(|c| match c {
-        AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => {
-            Some((*source_id, *page_index, page_url.clone(), image_url.clone(), suggested_name.clone()))
+        AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name, crop } => {
+            Some((*source_id, *page_index, page_url.clone(), image_url.clone(), suggested_name.clone(), *crop))
         }
         _ => None,
     }).expect("SavePageImage command emitted");
@@ -269,6 +269,7 @@ fn save_page_image_row_emits_command_with_sanitized_name_and_handles_callbacks()
     assert_eq!(saved.2, "/p4");
     assert_eq!(saved.3, "https://x/4.jpg");
     assert_eq!(saved.4, "Frieren_Beyond_Journey_Ch._12_Test_p005");
+    assert_eq!(saved.5, None);
     assert!(!saved.4.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
 
     st.on_page_saved(Some("Photos"), None);
@@ -286,4 +287,56 @@ fn save_page_image_row_emits_command_with_sanitized_name_and_handles_callbacks()
     st.save_current_reader_page();
     assert!(st.cmds.is_empty());
     assert_eq!(st.toast_msg, "No page to save");
+}
+
+#[test]
+fn reader_crop_overlay_and_crop_image_bytes_work_end_to_end() {
+    let (db, mut st) = reader(ReaderMode::Ltr);
+    st.reader.as_mut().unwrap().page_sizes.insert(0, (1000, 1000));
+
+    open_sheet(&mut st, &db);
+    assert!(st.reader_sheet_rows().iter().any(|(_, row)| *row == SheetRow::CropPage));
+    tap_row(&mut st, &db, SheetRow::CropPage, 2000);
+    assert!(!st.reader_sheet_open);
+    let c0 = st.reader_crop.clone().expect("crop overlay opened");
+    assert!(c0.box_rect.w > 30.0 && c0.box_rect.h > 30.0);
+
+    // Drag bottom-right corner inward and tap Save.
+    let br_x = c0.box_rect.x + c0.box_rect.w;
+    let br_y = c0.box_rect.y + c0.box_rect.h;
+    st.on_touch(0, br_x, br_y, 2100, &db);
+    st.on_touch(1, br_x - 40.0, br_y - 40.0, 2120, &db);
+    st.on_touch(2, br_x - 40.0, br_y - 40.0, 2140, &db);
+    let c1 = st.reader_crop.as_ref().unwrap();
+    assert!(c1.box_rect.w < c0.box_rect.w - 30.0);
+
+    let bar = st.reader_crop_bar();
+    st.cmds.clear();
+    st.on_touch(0, bar.save.x + 10.0, bar.save.y + 10.0, 2200, &db);
+    st.on_touch(2, bar.save.x + 10.0, bar.save.y + 10.0, 2220, &db);
+    assert!(st.reader_crop.is_none());
+
+    let crop = st.cmds.iter().find_map(|c| match c {
+        AppCmd::SavePageImage { suggested_name, crop: Some(rect), .. } => {
+            assert!(suggested_name.ends_with("_crop"));
+            Some(*rect)
+        }
+        _ => None,
+    }).expect("SavePageImage with crop emitted");
+    assert!(crop[0] >= 0.0 && crop[1] >= 0.0 && crop[2] > 0.05 && crop[3] > 0.05);
+
+    // Verify `crop_image_bytes` crops a real PNG to exact pixel dimensions and preserves pixel values.
+    let mut img = image::RgbaImage::new(200, 100);
+    for y in 0..100 {
+        for x in 0..200 {
+            let color = if x >= 100 && y >= 50 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
+            img.put_pixel(x, y, image::Rgba(color));
+        }
+    }
+    let mut raw = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img).write_to(&mut raw, image::ImageFormat::Png).unwrap();
+    let cropped_png = crate::local::crop_image_bytes(&raw.into_inner(), [0.5, 0.5, 0.5, 0.5]).unwrap();
+    let decoded = image::load_from_memory(&cropped_png).unwrap().to_rgba8();
+    assert_eq!((decoded.width(), decoded.height()), (100, 50));
+    assert_eq!(decoded.get_pixel(50, 25).0, [255, 0, 0, 255]);
 }

@@ -295,6 +295,13 @@ impl AppState {
             out.push(HoverSpot { rect: button, tip: "" });
             return true;
         }
+        if self.reader_crop.is_some() {
+            let bar = self.reader_crop_bar();
+            out.push(HoverSpot { rect: bar.cancel, tip: "" });
+            out.push(HoverSpot { rect: bar.reset, tip: "" });
+            out.push(HoverSpot { rect: bar.save, tip: "" });
+            return true;
+        }
         if let Some((_, btn)) = self.offline_qr_restore_rects() {
             out.push(HoverSpot { rect: btn, tip: "" });
             return true;

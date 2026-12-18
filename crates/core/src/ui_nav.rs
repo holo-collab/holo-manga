@@ -817,6 +817,10 @@ impl AppState {
             self.prompt_cancel();
             return true;
         }
+        if self.reader_crop.is_some() {
+            self.close_reader_crop();
+            return true;
+        }
         if self.offline_qr_restore.is_some() {
             self.close_offline_qr_restore(db);
             return true;

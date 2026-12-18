@@ -932,13 +932,54 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onSavePageImage(sourceId: Long, pageIndex: Int, pageUrl: String, imageUrl: String, suggestedName: String) {
+    fun onSavePageImage(
+        sourceId: Long,
+        pageIndex: Int,
+        pageUrl: String,
+        imageUrl: String,
+        suggestedName: String,
+        cropX: Float,
+        cropY: Float,
+        cropW: Float,
+        cropH: Float,
+    ) {
         ioPool.execute {
             try {
-                val (bytes, err) = extHost.fetchPageImageBytes(sourceId, pageIndex, pageUrl, imageUrl)
-                if (bytes == null || bytes.isEmpty()) {
+                val (rawBytes, err) = extHost.fetchPageImageBytes(sourceId, pageIndex, pageUrl, imageUrl)
+                if (rawBytes == null || rawBytes.isEmpty()) {
                     nativePageSaved("", err.ifEmpty { uiText("Couldn't save page") })
                     return@execute
+                }
+                val bytes = if (cropW > 0f && cropH > 0f) {
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        ?: run {
+                            nativePageSaved("", uiText("Couldn't decode image for cropping"))
+                            return@execute
+                        }
+                    try {
+                        val iw = bmp.width
+                        val ih = bmp.height
+                        val u0 = cropX.coerceIn(0f, 1f)
+                        val v0 = cropY.coerceIn(0f, 1f)
+                        val u1 = (u0 + cropW.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                        val v1 = (v0 + cropH.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                        val px = kotlin.math.floor((u0 * iw).toDouble()).toInt().coerceIn(0, (iw - 1).coerceAtLeast(0))
+                        val py = kotlin.math.floor((v0 * ih).toDouble()).toInt().coerceIn(0, (ih - 1).coerceAtLeast(0))
+                        val px2 = kotlin.math.ceil((u1 * iw).toDouble()).toInt().coerceIn(px + 1, iw.coerceAtLeast(1))
+                        val py2 = kotlin.math.ceil((v1 * ih).toDouble()).toInt().coerceIn(py + 1, ih.coerceAtLeast(1))
+                        val cropped = android.graphics.Bitmap.createBitmap(bmp, px, py, (px2 - px).coerceAtLeast(1), (py2 - py).coerceAtLeast(1))
+                        try {
+                            val out = java.io.ByteArrayOutputStream()
+                            cropped.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                            out.toByteArray()
+                        } finally {
+                            if (cropped !== bmp) cropped.recycle()
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                } else {
+                    rawBytes
                 }
                 val (ext, mime) = detectPageImageFormat(bytes)
                 val stem = suggestedName.ifBlank { "holo_manga_page" }
@@ -986,6 +1027,86 @@ class MainActivity : Activity() {
                 }
             } catch (e: Throwable) {
                 nativePageSaved("", e.message ?: uiText("Couldn't save page"))
+            }
+        }
+    }
+
+    fun onSaveVideoClipFile(tmpPath: String, suggestedName: String, ext: String) {
+        ioPool.execute {
+            val srcFile = File(tmpPath)
+            try {
+                if (!srcFile.isFile || srcFile.length() <= 0L) {
+                    Log.w("HoloClip", "empty clip temp file: $tmpPath")
+                    nativeClipSaved("", uiText("Clip file is empty"))
+                    return@execute
+                }
+                val cleanExt = if (ext.equals("mkv", ignoreCase = true)) "mkv" else "mp4"
+                val mime = if (cleanExt == "mkv") "video/x-matroska" else "video/mp4"
+                val rawStem = suggestedName.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_', '.')
+                val stem = rawStem.take(80).ifBlank { "holo_clip" }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val resolver = contentResolver
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, "$stem.$cleanExt")
+                        put(MediaStore.Video.Media.MIME_TYPE, mime)
+                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Holo Manga")
+                        put(MediaStore.Video.Media.IS_PENDING, 1)
+                    }
+                    var place = "Movies/Holo Manga"
+                    var uri = runCatching { resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) }.getOrNull()
+                    if (uri == null && cleanExt == "mkv") {
+                        // Some Android ROMs reject video/x-matroska in MediaStore.Video; save to Downloads instead.
+                        val dlValues = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, "$stem.$cleanExt")
+                            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Holo Manga")
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        uri = runCatching { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlValues) }.getOrNull()
+                        if (uri != null) place = "Download/Holo Manga"
+                    }
+                    if (uri == null) {
+                        Log.w("HoloClip", "MediaStore insert returned null for $stem.$cleanExt ($mime)")
+                        nativeClipSaved("", uiText("Couldn't save clip"))
+                        return@execute
+                    }
+                    try {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            srcFile.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                        } ?: throw java.io.IOException("Failed to open video output stream")
+                        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                        resolver.update(uri, done, null, null)
+                        Log.i("HoloClip", "Saved clip $stem.$cleanExt (${srcFile.length()} B) to $place")
+                        nativeClipSaved(place, "")
+                    } catch (e: Throwable) {
+                        Log.w("HoloClip", "Failed writing clip to MediaStore: ${e.message}")
+                        runCatching { resolver.delete(uri, null, null) }
+                        nativeClipSaved("", e.message ?: uiText("Couldn't save clip"))
+                    }
+                } else {
+                    val hasStoragePerm = checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                    val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Holo Manga")
+                    val usePublic = hasStoragePerm && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()
+                    val dir = if (usePublic) publicDir else File(getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir, "Holo Manga")
+                    if (!dir.exists()) dir.mkdirs()
+                    var out = File(dir, "$stem.$cleanExt")
+                    var suffix = 2
+                    while (out.exists() && suffix <= 9999) {
+                        out = File(dir, "${stem}_${suffix}.$cleanExt")
+                        suffix++
+                    }
+                    srcFile.inputStream().use { inp -> out.outputStream().use { o -> inp.copyTo(o, 64 * 1024) } }
+                    if (usePublic) {
+                        MediaScannerConnection.scanFile(this, arrayOf(out.absolutePath), arrayOf(mime), null)
+                    }
+                    Log.i("HoloClip", "Saved clip ${out.name} (${out.length()} B) to ${dir.absolutePath}")
+                    nativeClipSaved("Movies/Holo Manga", "")
+                }
+            } catch (e: Throwable) {
+                Log.w("HoloClip", "Clip save failed: ${e.message}")
+                nativeClipSaved("", e.message ?: uiText("Couldn't save clip"))
+            } finally {
+                runCatching { srcFile.delete() }
             }
         }
     }
@@ -1492,6 +1613,7 @@ class MainActivity : Activity() {
     private external fun nativeClosePlayer()
     private external fun nativeWebViewClosed()
     private external fun nativePageSaved(place: String, error: String)
+    private external fun nativeClipSaved(place: String, error: String)
     private external fun nativeOpenTranslations()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
 

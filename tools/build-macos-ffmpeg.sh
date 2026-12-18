@@ -90,9 +90,9 @@ EOF
 chmod +x "$PC_BIN/pkg-config"
 
 FF_PREFIX="$WORK/ffmpeg-prefix"
-if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v2-dav1d-ok" ]; then
-    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (VideoToolbox + libdav1d + SecureTransport + DASH + HLS fMP4 seek) for macOS arm64"
-    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v1-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v2-dav1d-ok"
+if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v3-muxer-ok" ]; then
+    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (VideoToolbox + libdav1d + SecureTransport + DASH + HLS fMP4 seek + MP4/MKV muxers) for macOS arm64"
+    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v1-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v2-dav1d-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v3-muxer-ok"
     tar -xf "$FFMPEG_TXZ" -C "$WORK"
     (
         cd "$WORK/ffmpeg-${FFMPEG_VER}"
@@ -122,6 +122,8 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             --enable-swresample \
             --enable-swscale \
             --enable-zlib \
+            --disable-bzlib \
+            --disable-lzma \
             --enable-libxml2 \
             --enable-libdav1d \
             --enable-network \
@@ -130,6 +132,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,av1_videotoolbox,mpeg2_videotoolbox \
             --enable-protocol=file,http,https,tls,tcp,udp,crypto,hls,data,pipe,subfile,async \
             --enable-demuxer=matroska,mov,mpegts,mpegps,hls,dash,webm_dash_manifest,asf,ogg,flac,mp3,wav,ass,srt,webvtt,concat,avi,flv,ivf,m4v,h264,hevc,aac,ac3,eac3,dts \
+            --enable-muxer=mp4,matroska \
             --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis,mlp,mpeg4video,mpegvideo \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,av1_frame_split,av1_metadata,vp9_superframe,null \
             --enable-decoder=h264,hevc,vp8,vp9,av1,libdav1d,mpeg4,mpeg2video,mpeg1video,vc1,wmv3,mjpeg,png,webp,aac,aac_latm,opus,vorbis,mp3,mp3float,mp2,flac,ac3,eac3,dca,truehd,mlp,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,ass,ssa,subrip,srt,text,webvtt,movtext,pgssub,dvdsub,dvbsub \
@@ -144,7 +147,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
         grep -q "hevc_videotoolbox" "$WORK/configure.log" || { echo "hevc_videotoolbox not enabled!" >&2; exit 1; }
         make -j"$NCPU"
         make install
-        touch "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v2-dav1d-ok"
+        touch "$WORK/.ffmpeg-${FFMPEG_VER}-macos-v3-muxer-ok"
     )
 fi
 

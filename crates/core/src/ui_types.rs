@@ -471,12 +471,22 @@ pub enum AppCmd {
         cover_key: String,
         url: String,
     },
-    /// Save the current reader page image to Photos/Pictures or a user-chosen file.
+    /// Save the current reader page image (or a normalized `[x, y, w, h]` crop) to Photos/Pictures or a file.
     SavePageImage {
         source_id: i64,
         page_index: i32,
         page_url: String,
         image_url: String,
+        suggested_name: String,
+        crop: Option<[f32; 4]>,
+    },
+    /// Losslessly stream-copy `[start_ms..end_ms]` of the active video into Movies/Videos/Files.
+    ExportVideoClip {
+        url: String,
+        audio_url: Option<String>,
+        headers: Vec<(String, String)>,
+        start_ms: i64,
+        end_ms: i64,
         suggested_name: String,
     },
     OpenWebView {

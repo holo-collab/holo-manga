@@ -594,6 +594,8 @@ pub struct AppState {
     pub sync_seed_tried: bool,
     /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
     pub lan_qr: Option<LanQrUiState>,
+    /// Interactive crop overlay while saving a selected panel in the manga reader.
+    pub reader_crop: Option<ReaderCropState>,
     /// Offline animated multi-QR fountain backup modal state.
     pub offline_qr: Option<OfflineQrUiState>,
     /// Offline QR restore progress / completion dialog state.
@@ -1184,6 +1186,7 @@ impl AppState {
             sync_startup_done: false,
             sync_seed_tried: false,
             lan_qr: None,
+            reader_crop: None,
             offline_qr: None,
             offline_qr_restore: None,
             lan_include_private: false,
@@ -2144,7 +2147,8 @@ mod wording_tests;
 mod ui_select;
 #[path = "ui_reader_sheet.rs"]
 mod ui_reader_sheet;
-pub use ui_reader_sheet::SheetRow;
+pub use ui_player::ClipPillRects;
+pub use ui_reader_sheet::{CropBarRects, CropHandle, ReaderCropState, SheetRow};
 #[cfg(test)]
 #[path = "title_bar_tests.rs"]
 mod title_bar_tests;

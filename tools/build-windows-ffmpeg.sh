@@ -132,9 +132,9 @@ Cflags: -I\${includedir} -I\${includedir}/libxml2 -DLIBXML_STATIC
 EOF
 fi
 
-if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v4-ok" ]; then
-    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (D3D11VA + Schannel TLS 1.3 + WinHTTP HTTP/2 + DASH + HLS fMP4 seek + bitmap subs) for win64"
-    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-tls13-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-hlsseek-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v2-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v3-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v4-ok"
+if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v5-muxer-ok" ]; then
+    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (D3D11VA + Schannel TLS 1.3 + WinHTTP HTTP/2 + DASH + HLS fMP4 seek + bitmap subs + MP4/MKV muxers) for win64"
+    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-tls13-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-hlsseek-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v2-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v3-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v4-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v5-muxer-ok"
     tar -xf "$FFMPEG_TXZ" -C "$WORK"
     (
         cd "$WORK/ffmpeg-${FFMPEG_VER}"
@@ -172,6 +172,8 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             --enable-swresample \
             --enable-swscale \
             --enable-zlib \
+            --disable-bzlib \
+            --disable-lzma \
             --enable-libxml2 \
             --enable-network \
             --enable-schannel \
@@ -179,6 +181,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2,mpeg2_d3d11va,mpeg2_d3d11va2,vc1_d3d11va,vc1_d3d11va2,wmv3_d3d11va,wmv3_d3d11va2 \
             --enable-protocol=file,http,https,tls,tcp,udp,crypto,hls,data,pipe,subfile,async \
             --enable-demuxer=matroska,mov,mpegts,mpegps,hls,dash,webm_dash_manifest,asf,ogg,flac,mp3,wav,ass,srt,webvtt,concat,avi,flv,ivf,m4v,h264,hevc,aac,ac3,eac3,dts \
+            --enable-muxer=mp4,matroska \
             --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis,mlp,mpeg4video,mpegvideo \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,av1_frame_split,av1_metadata,vp9_superframe,null \
             --enable-decoder=h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video,mpeg1video,vc1,wmv3,mjpeg,png,webp,aac,aac_latm,opus,vorbis,mp3,mp3float,mp2,flac,ac3,eac3,dca,truehd,mlp,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,ass,ssa,subrip,srt,text,webvtt,movtext,pgssub,dvdsub,dvbsub \
@@ -194,7 +197,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
         grep -q "av1_d3d11va2" "$WORK/configure.log" || { echo "av1_d3d11va2 not enabled!" >&2; exit 1; }
         make -j"$(nproc)"
         make install
-        touch "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v4-ok"
+        touch "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-dash-v5-muxer-ok"
     )
 fi
 

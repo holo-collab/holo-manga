@@ -75,6 +75,7 @@ pub enum Msg {
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
     PageSaved { place: Option<String>, err: Option<String> },
+    ClipSaved { place: Option<String>, err: Option<String> },
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
     Repo(String, Result<Vec<RepoExtension>, String>),
@@ -516,7 +517,8 @@ impl Host {
         self.core.set_source_setting(source, key, value.to_string());
     }
 
-    /// Saves the reader's current page image to a chosen file or automatically to Pictures/Holo Manga.
+    /// Saves the reader's current page image (or cropped region) to a chosen file or Pictures/Holo Manga.
+    #[allow(clippy::too_many_arguments)]
     pub fn save_page_image(
         &self,
         source_id: i64,
@@ -524,13 +526,14 @@ impl Host {
         page_url: String,
         image_url: String,
         suggested_name: String,
+        crop: Option<[f32; 4]>,
         auto_dir: bool,
         dialog_title: String,
         filter_label: String,
     ) {
         let s = self.extra.clone();
         self.core.images.run(move || {
-            let bytes = match s.core.fetch_page_bytes(source_id, page_index, page_url, image_url, |raw| {
+            let mut bytes = match s.core.fetch_page_bytes(source_id, page_index, page_url, image_url, |raw| {
                 manga_core::local::read_local_image_bytes(&format!("file://{raw}"))
             }) {
                 Ok(b) => b,
@@ -539,6 +542,15 @@ impl Host {
                     return;
                 }
             };
+            if let Some(c) = crop {
+                match manga_core::local::crop_image_bytes(&bytes, c) {
+                    Ok(cropped) => bytes = cropped,
+                    Err(e) => {
+                        s.send(Msg::PageSaved { place: None, err: Some(e) });
+                        return;
+                    }
+                }
+            }
             let ext = manga_core::local::image_extension(&bytes);
             let direct_dir = std::env::var_os("HOLO_SAVE_PAGE_DIR")
                 .map(PathBuf::from)
@@ -569,6 +581,76 @@ impl Host {
                     Err(e) => send(Msg::PageSaved { place: None, err: Some(e.to_string()) }),
                 }
             });
+        });
+    }
+
+    /// Losslessly stream-copies `[start_ms..end_ms]` of a playing video into `Videos/Holo Manga`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_video_clip(
+        &self,
+        holo_ffmpeg_lib: Option<PathBuf>,
+        url: String,
+        audio_url: Option<String>,
+        mut headers: Vec<(String, String)>,
+        start_ms: i64,
+        end_ms: i64,
+        suggested_name: String,
+    ) {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            self.core.shared.jar.apply(&url, &mut headers, holo_ext_js::net::now_ms());
+        }
+        let send = self.extra.send.clone();
+        let data = self.extra.data.clone();
+        let _ = std::thread::Builder::new().name("export-clip".into()).spawn(move || {
+            let dir = std::env::var_os("HOLO_SAVE_CLIP_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_videos_dir(&data));
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                send(Msg::ClipSaved { place: None, err: Some(e.to_string()) });
+                return;
+            }
+            let mp4_path = unique_clip_path(&dir, &suggested_name, "mp4");
+            let res = holo_rtx_player::ff::export_clip(
+                holo_ffmpeg_lib.as_deref(),
+                &url,
+                audio_url.as_deref(),
+                &headers,
+                start_ms,
+                end_ms,
+                &mp4_path,
+            );
+            match res {
+                Ok(()) => send(Msg::ClipSaved { place: Some(short_save_place(&mp4_path)), err: None }),
+                Err(mp4_err) => {
+                    let _ = std::fs::remove_file(&mp4_path);
+                    let source_err = mp4_err.starts_with("open clip source")
+                        || mp4_err.starts_with("probe clip source")
+                        || mp4_err.contains("no video stream")
+                        || mp4_err.contains("no video frames")
+                        || mp4_err.contains("too short");
+                    if source_err {
+                        send(Msg::ClipSaved { place: None, err: Some(mp4_err) });
+                        return;
+                    }
+                    let mkv_path = unique_clip_path(&dir, &suggested_name, "mkv");
+                    match holo_rtx_player::ff::export_clip(
+                        holo_ffmpeg_lib.as_deref(),
+                        &url,
+                        audio_url.as_deref(),
+                        &headers,
+                        start_ms,
+                        end_ms,
+                        &mkv_path,
+                    ) {
+                        Ok(()) => send(Msg::ClipSaved { place: Some(short_save_place(&mkv_path)), err: None }),
+                        Err(_) => {
+                            let _ = std::fs::remove_file(&mkv_path);
+                            send(Msg::ClipSaved { place: None, err: Some(mp4_err) });
+                        }
+                    }
+                }
+            }
         });
     }
 
@@ -817,6 +899,32 @@ fn default_pictures_dir(data: &Path) -> PathBuf {
         return pic.join("Holo Manga");
     }
     data.join("saved_pages")
+}
+
+fn default_videos_dir(data: &Path) -> PathBuf {
+    if let Some(vid) = std::env::var_os("XDG_VIDEOS_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return vid.join("Holo Manga");
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    if let Some(vid) = home.map(|h| h.join("Videos")).filter(|p| p.parent().is_some_and(Path::is_dir)) {
+        return vid.join("Holo Manga");
+    }
+    data.join("saved_clips")
+}
+
+fn unique_clip_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let base = if stem.is_empty() { "holo_clip" } else { stem };
+    let first = dir.join(format!("{base}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999u32 {
+        let p = dir.join(format!("{base}_{n}.{ext}"));
+        if !p.exists() {
+            return p;
+        }
+    }
+    first
 }
 
 fn short_save_place(path: &Path) -> String {

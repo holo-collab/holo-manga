@@ -197,9 +197,9 @@ EOF
     VA_LINK=(-L"$VA_PREFIX/lib" -lva -lva-drm)
 fi
 
-if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v2-ok" ]; then
+if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v4-ok" ]; then
     echo "== building static PIC LGPL FFmpeg ${FFMPEG_VER} (NVDEC + VAAPI-DRM + DASH + HLS fMP4 seek) for linux"
-    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v1-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v2-ok"
+    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v1-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v3-ok"
     tar -xf "$FFMPEG_TXZ" -C "$WORK"
     (
         cd "$WORK/ffmpeg-${FFMPEG_VER}"
@@ -227,6 +227,8 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             --enable-swresample \
             --enable-swscale \
             --enable-zlib \
+            --disable-bzlib \
+            --disable-lzma \
             --enable-libxml2 \
             --enable-network \
             --enable-ffnvcodec \
@@ -236,6 +238,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             "${VA_FLAGS[@]}" \
             --enable-protocol=file,http,tcp,udp,crypto,hls,data,pipe,subfile,async \
             --enable-demuxer=matroska,mov,mpegts,mpegps,hls,dash,webm_dash_manifest,asf,ogg,flac,mp3,wav,ass,srt,webvtt,concat,avi,flv,ivf,m4v,h264,hevc,aac,ac3,eac3,dts \
+            --enable-muxer=mp4,matroska \
             --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis,mlp,mpeg4video,mpegvideo \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,av1_frame_split,av1_metadata,vp9_superframe,null \
             --enable-decoder=h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video,mpeg1video,vc1,wmv3,mjpeg,png,webp,aac,aac_latm,opus,vorbis,mp3,mp3float,mp2,flac,ac3,eac3,dca,truehd,mlp,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,ass,ssa,subrip,srt,text,webvtt,movtext,pgssub,dvdsub,dvbsub \
@@ -248,7 +251,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
         grep -q "hevc_nvdec" "$WORK/configure.log" || { echo "hevc_nvdec not enabled!" >&2; exit 1; }
         make -j"$(nproc)"
         make install
-        touch "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v2-ok"
+        touch "$WORK/.ffmpeg-${FFMPEG_VER}-linux-v4-ok"
     )
 fi
 

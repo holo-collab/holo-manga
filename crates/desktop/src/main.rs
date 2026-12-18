@@ -1732,15 +1732,25 @@ impl App {
                 AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
                 AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.state.tr("Save a backup"), self.state.tr("Backup"), self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
-                AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => self.host.save_page_image(
+                AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name, crop } => self.host.save_page_image(
                     source_id,
                     page_index,
                     page_url,
                     image_url,
                     suggested_name,
+                    crop,
                     self.state.big_on(),
                     self.state.tr("Save page image").into(),
                     self.state.tr("Image").into(),
+                ),
+                AppCmd::ExportVideoClip { url, audio_url, headers, start_ms, end_ms, suggested_name } => self.host.export_video_clip(
+                    self.holo_ffmpeg_lib.clone(),
+                    url,
+                    audio_url,
+                    headers,
+                    start_ms,
+                    end_ms,
+                    suggested_name,
                 ),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),
@@ -1906,6 +1916,7 @@ impl App {
             },
             Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
             Msg::PageSaved { place, err } => st.on_page_saved(place.as_deref(), err.as_deref()),
+            Msg::ClipSaved { place, err } => st.on_video_clip_saved(place.as_deref(), err.as_deref()),
             Msg::DownloadProgress { chapter_id, done, total } => {
                 st.on_chapter_download_progress(chapter_id, done, total);
             }

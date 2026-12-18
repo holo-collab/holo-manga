@@ -164,6 +164,10 @@ enum Msg {
         place: String,
         error: String,
     },
+    ClipSaved {
+        place: String,
+        error: String,
+    },
     /// `w == 0` means the cover could not be fetched.
     CoverLoaded {
         cover_key: String,
@@ -361,6 +365,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PageProgress { .. } => "PageProgress",
         Msg::PageFailed { .. } => "PageFailed",
         Msg::PageSaved { .. } => "PageSaved",
+        Msg::ClipSaved { .. } => "ClipSaved",
         Msg::CoverLoaded { .. } => "CoverLoaded",
         Msg::RepoIndexLoaded { .. } => "RepoIndexLoaded",
         Msg::RepoMetaLoaded { .. } => "RepoMetaLoaded",
@@ -668,6 +673,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             let mut msg_note = String::new();
             match msg {
                 Msg::Init { data_dir, density, text_scale, activity: act, background } => {
+                    let _ = APP_DATA_DIR.set(data_dir.clone());
                     app_data_dir = data_dir.clone();
                     HEADLESS.store(background, std::sync::atomic::Ordering::Relaxed);
                     state.base_density = density.max(1.0);
@@ -1128,6 +1134,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::PageSaved { place, error } => {
                     state.on_page_saved((!place.is_empty()).then_some(place.as_str()), (!error.is_empty()).then_some(error.as_str()));
+                    dirty = true;
+                }
+                Msg::ClipSaved { place, error } => {
+                    state.on_video_clip_saved((!place.is_empty()).then_some(place.as_str()), (!error.is_empty()).then_some(error.as_str()));
                     dirty = true;
                 }
                 Msg::PageImageLoaded { page_key, page_index, w, h, rgba } => {
@@ -1720,6 +1730,116 @@ fn flush_cmds(
             AppCmd::PlayerLookChanged => {
                 continue;
             }
+            AppCmd::ExportVideoClip { url, audio_url, headers, start_ms, end_ms, suggested_name } => {
+                // Prefer the live playback URL from `HoloAndroidVideo` so remote HTTP/HLS
+                // streams go through StreamProxy (OkHttp HTTP/2, cookies, Cloudflare, SecureDns,
+                // AES-128 decryption, and ReadAhead cache) and Torrentio uses its local relay.
+                let (url, audio_url, headers) = if let Some(hv) = holo_video.as_ref().filter(|hv| !hv.source_url().is_empty()) {
+                    let src = hv.source_url().to_string();
+                    let aud = hv.audio_urls().first().cloned();
+                    let hdrs = if src.starts_with("http://127.0.0.1:") { Vec::new() } else { headers.clone() };
+                    (src, aud, hdrs)
+                } else {
+                    (url.clone(), audio_url.clone(), headers.clone())
+                };
+                let start_ms = *start_ms;
+                let end_ms = *end_ms;
+                let suggested_name = suggested_name.clone();
+                let act_ref = clone_activity(activity);
+                let _ = std::thread::Builder::new().name("android-clip".into()).spawn(move || {
+                    log::info!(
+                        "android-clip: exporting {}..{}ms from {}",
+                        start_ms,
+                        end_ms,
+                        url.chars().take(120).collect::<String>()
+                    );
+                    let Some(base) = APP_DATA_DIR.get() else {
+                        send(Msg::ClipSaved { place: String::new(), error: "Storage not ready".into() });
+                        return;
+                    };
+                    let tmp_dir = base.join("clips_tmp");
+                    if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
+                        send(Msg::ClipSaved { place: String::new(), error: e.to_string() });
+                        return;
+                    }
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    let mp4_path = tmp_dir.join(format!("clip_{stamp}.mp4"));
+                    let mkv_path = tmp_dir.join(format!("clip_{stamp}.mkv"));
+                    let (final_path, ext) = match holo_rtx_player::ff::export_clip(
+                        None,
+                        &url,
+                        audio_url.as_deref(),
+                        &headers,
+                        start_ms,
+                        end_ms,
+                        &mp4_path,
+                    ) {
+                        Ok(()) => (mp4_path, "mp4"),
+                        Err(mp4_err) => {
+                            let _ = std::fs::remove_file(&mp4_path);
+                            let source_err = mp4_err.starts_with("open clip source")
+                                || mp4_err.starts_with("probe clip source")
+                                || mp4_err.contains("no video stream")
+                                || mp4_err.contains("no video frames")
+                                || mp4_err.contains("too short");
+                            if source_err {
+                                log::warn!("android-clip: export failed: {mp4_err}");
+                                send(Msg::ClipSaved { place: String::new(), error: mp4_err });
+                                return;
+                            }
+                            log::info!("android-clip: mp4 mux failed ({mp4_err}), retrying mkv");
+                            match holo_rtx_player::ff::export_clip(
+                                None,
+                                &url,
+                                audio_url.as_deref(),
+                                &headers,
+                                start_ms,
+                                end_ms,
+                                &mkv_path,
+                            ) {
+                                Ok(()) => (mkv_path, "mkv"),
+                                Err(mkv_err) => {
+                                    let _ = std::fs::remove_file(&mkv_path);
+                                    log::warn!("android-clip: mkv fallback failed: {mkv_err}");
+                                    send(Msg::ClipSaved { place: String::new(), error: mp4_err });
+                                    return;
+                                }
+                            }
+                        }
+                    };
+                    let Some(act) = act_ref else {
+                        let _ = std::fs::remove_file(&final_path);
+                        send(Msg::ClipSaved { place: String::new(), error: "Activity unavailable".into() });
+                        return;
+                    };
+                    let Some(vm) = JVM.get() else {
+                        let _ = std::fs::remove_file(&final_path);
+                        send(Msg::ClipSaved { place: String::new(), error: "JVM unavailable".into() });
+                        return;
+                    };
+                    let path_str = final_path.to_string_lossy().to_string();
+                    let jni_res = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                        let jp = env.new_string(&path_str)?;
+                        let jn = env.new_string(&suggested_name)?;
+                        let je = env.new_string(ext)?;
+                        env.call_method(
+                            act.as_obj(),
+                            jni_str!("onSaveVideoClipFile"),
+                            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                            &[JValue::Object(&jp), JValue::Object(&jn), JValue::Object(&je)],
+                        )?;
+                        Ok(())
+                    });
+                    if let Err(e) = jni_res {
+                        let _ = std::fs::remove_file(&final_path);
+                        send(Msg::ClipSaved { place: String::new(), error: e.to_string() });
+                    }
+                });
+                continue;
+            }
             _ => {}
         }
         if handle_local_cmd(&cmd, state, activity) {
@@ -2294,20 +2414,25 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Object(&jk), JValue::Object(&ju)],
                 )?;
             }
-            AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => {
+            AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name, crop } => {
                 let jp = env.new_string(&page_url)?;
                 let ji = env.new_string(&image_url)?;
                 let jn = env.new_string(&suggested_name)?;
+                let [cx, cy, cw, ch] = crop.unwrap_or([0.0, 0.0, 0.0, 0.0]);
                 env.call_method(
                     obj,
                     jni_str!("onSavePageImage"),
-                    jni_sig!("(JILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    jni_sig!("(JILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFFF)V"),
                     &[
                         JValue::Long(source_id),
                         JValue::Int(page_index),
                         JValue::Object(&jp),
                         JValue::Object(&ji),
                         JValue::Object(&jn),
+                        JValue::Float(cx),
+                        JValue::Float(cy),
+                        JValue::Float(cw),
+                        JValue::Float(ch),
                     ],
                 )?;
             }
@@ -2638,6 +2763,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::Haptic => {
                 env.call_method(obj, jni_str!("onHaptic"), jni_sig!("()V"), &[])?;
             }
+            // Handled directly by background FFmpeg clipper in flush_cmds.
+            AppCmd::ExportVideoClip { .. } => {}
             AppCmd::ScanQrCode => {
                 env.call_method(obj, jni_str!("onScanQrCode"), jni_sig!("()V"), &[])?;
             }
@@ -3452,6 +3579,23 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageSaved(
         let place = jstr(env, &place);
         let error = jstr(env, &error);
         send(Msg::PageSaved { place, error });
+        Ok(())
+    });
+}
+
+static APP_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeClipSaved(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    place: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let place = jstr(env, &place);
+        let error = jstr(env, &error);
+        send(Msg::ClipSaved { place, error });
         Ok(())
     });
 }

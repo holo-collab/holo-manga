@@ -1208,6 +1208,7 @@ impl App {
                 },
                 Msg::PageFailed { key, index, err } => self.state.on_page_failed(&key, index, err),
                 Msg::PageSaved { place, err } => self.state.on_page_saved(place.as_deref(), err.as_deref()),
+                Msg::ClipSaved { place, err } => self.state.on_video_clip_saved(place.as_deref(), err.as_deref()),
                 Msg::Filters { source_id, json } => self.state.on_source_filters_loaded(source_id, &json),
                 Msg::Settings { source_id, json, err } => {
                     if err.is_empty() {

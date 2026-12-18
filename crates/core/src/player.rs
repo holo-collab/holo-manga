@@ -268,6 +268,10 @@ pub struct PlayerState {
     pub torrent: Option<TorrentStats>,
     pub torrent_line: String,
     pub torrent_poll_at: u64,
+    /// Active lossless video clip start position in milliseconds (`Some` while recording).
+    pub clip_start_ms: Option<i64>,
+    /// True while a background FFmpeg stream-copy clip export is running.
+    pub clip_saving: bool,
 }
 
 impl PlayerState {
@@ -337,6 +341,8 @@ impl PlayerState {
             torrent: None,
             torrent_line: String::new(),
             torrent_poll_at: 0,
+            clip_start_ms: None,
+            clip_saving: false,
         }
     }
 

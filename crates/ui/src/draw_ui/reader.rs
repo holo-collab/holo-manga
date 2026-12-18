@@ -375,7 +375,9 @@ pub(super) fn draw_reader_screen(
     }
 
     let modern = st.modern();
-    if let Some(reader) = st.reader.as_ref() {
+    if st.reader_crop.is_some() {
+        draw_reader_crop_overlay(gl, r, batch, st);
+    } else if let Some(reader) = st.reader.as_ref() {
         let form = st.bars_form();
         if modern && (reader.hud_visible || form > 0.003) {
             let from = batch.len();
@@ -744,6 +746,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SheetRow::Sharpen => (st.tr("Sharpen pages").to_string(), Some(st.settings.npu_upscale)),
             SheetRow::KeepAwake => (st.tr("Keep the screen on").to_string(), Some(st.settings.keep_screen_on)),
             SheetRow::SavePage => (st.tr("Save page image").to_string(), None),
+            SheetRow::CropPage => (st.tr("Crop & save").to_string(), None),
             SheetRow::AllSettings => (st.tr("All reader settings").to_string(), None),
         };
         let text_w = p.w - 2.0 * pad - 60.0 * d;
@@ -752,7 +755,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             batch.clip_y(from, list_top, list_foot);
             continue;
         }
-        if matches!(row, SheetRow::MakeDefault | SheetRow::SavePage | SheetRow::AllSettings) {
+        if matches!(row, SheetRow::MakeDefault | SheetRow::SavePage | SheetRow::CropPage | SheetRow::AllSettings) {
             let (em, weight) = (13.5 * d, palette(st).weight(Role::RowTitle));
             let lines = wrap_lines(r, &title, em, text_w, 2, weight);
             if lines.len() <= 1 {
@@ -784,4 +787,87 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         }
         batch.clip_y(from, list_top, list_foot);
     }
+}
+
+/// Interactive manga panel crop overlay: dark scrim outside the crop box, rule-of-thirds guides,
+/// cyan corner handles, top hint pill, and bottom Cancel / Reset / Save action bar.
+fn draw_reader_crop_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(crop) = st.reader_crop.as_ref() else { return };
+    let (w, h, d) = (st.width, st.height, st.density);
+    let pal = crate::palette::reader_content_palette(st);
+    let b = crop.box_rect;
+    let scrim = Rgba::hex(0x000000).with_alpha(0.62);
+
+    // 4 scrim bands around the bright unmasked crop region
+    if b.y > 0.0 {
+        batch.rect(Rect::new(0.0, 0.0, w, b.y), scrim, 0.0);
+    }
+    let bot_y = b.y + b.h;
+    if bot_y < h {
+        batch.rect(Rect::new(0.0, bot_y, w, h - bot_y), scrim, 0.0);
+    }
+    if b.x > 0.0 {
+        batch.rect(Rect::new(0.0, b.y, b.x, b.h), scrim, 0.0);
+    }
+    let right_x = b.x + b.w;
+    if right_x < w {
+        batch.rect(Rect::new(right_x, b.y, w - right_x, b.h), scrim, 0.0);
+    }
+
+    // Rule-of-thirds guides + crisp border
+    let guide = Rgba::hex(0xFFFFFF).with_alpha(0.28);
+    let lw = (1.0 * d).max(1.0);
+    for k in [1.0 / 3.0, 2.0 / 3.0] {
+        batch.rect(Rect::new(b.x + b.w * k, b.y, lw, b.h), guide, 0.0);
+        batch.rect(Rect::new(b.x, b.y + b.h * k, b.w, lw), guide, 0.0);
+    }
+    batch.outline(b, Rgba::hex(0xFFFFFF).with_alpha(0.9), 0.0, (1.5 * d).max(1.0));
+
+    // Thick cyan L-shaped corner handles
+    let accent = Rgba::hex(pal.accent);
+    let arm = (18.0 * d).min(b.w * 0.35).min(b.h * 0.35).max(8.0 * d);
+    let thick = (3.5 * d).max(2.5);
+    // Top-left
+    batch.rect(Rect::new(b.x - thick * 0.5, b.y - thick * 0.5, arm, thick), accent, 0.0);
+    batch.rect(Rect::new(b.x - thick * 0.5, b.y - thick * 0.5, thick, arm), accent, 0.0);
+    // Top-right
+    batch.rect(Rect::new(b.x + b.w - arm + thick * 0.5, b.y - thick * 0.5, arm, thick), accent, 0.0);
+    batch.rect(Rect::new(b.x + b.w - thick * 0.5, b.y - thick * 0.5, thick, arm), accent, 0.0);
+    // Bottom-left
+    batch.rect(Rect::new(b.x - thick * 0.5, b.y + b.h - thick * 0.5, arm, thick), accent, 0.0);
+    batch.rect(Rect::new(b.x - thick * 0.5, b.y + b.h - arm + thick * 0.5, thick, arm), accent, 0.0);
+    // Bottom-right
+    batch.rect(Rect::new(b.x + b.w - arm + thick * 0.5, b.y + b.h - thick * 0.5, arm, thick), accent, 0.0);
+    batch.rect(Rect::new(b.x + b.w - thick * 0.5, b.y + b.h - arm + thick * 0.5, thick, arm), accent, 0.0);
+
+    // Top subtle hint pill
+    let hint = st.tr("Drag corners or draw over a panel");
+    let hem = 12.5 * d;
+    let hw = r.measure(hint, hem, w - 32.0 * d, Weight::Medium);
+    let pill_w = (hw + 24.0 * d).min(w - 24.0 * d);
+    let pill_h = 30.0 * d;
+    let pill_x = (w - pill_w) * 0.5;
+    let pill_y = st.top_ins + 12.0 * d;
+    let pill_rad = if pal.round { pill_h * 0.5 } else { 0.0 };
+    batch.rect(Rect::new(pill_x, pill_y, pill_w, pill_h), Rgba::hex(0x000000).with_alpha(0.72), pill_rad);
+    r.text(
+        gl,
+        batch,
+        hint,
+        pill_x + (pill_w - hw) * 0.5,
+        label_baseline(pill_y, pill_h, hem),
+        hem,
+        pill_w - 16.0 * d,
+        Rgba::hex(0xF5F5F5),
+        Weight::Medium,
+    );
+
+    // Bottom floating action bar
+    let bar = st.reader_crop_bar();
+    let bar_rad = if pal.round { 22.0 * d } else { 0.0 };
+    batch.rect(bar.bar, Rgba::hex(0x14161A).with_alpha(0.92), bar_rad);
+    batch.outline(bar.bar, Rgba::hex(0xFFFFFF).with_alpha(0.16), bar_rad, d);
+    draw_button(gl, r, batch, pal, d, bar.cancel, st.tr("Cancel"), ButtonKind::Quiet, false);
+    draw_button(gl, r, batch, pal, d, bar.reset, st.tr("Reset"), ButtonKind::Quiet, false);
+    draw_button(gl, r, batch, pal, d, bar.save, st.tr("Save"), ButtonKind::Primary, false);
 }

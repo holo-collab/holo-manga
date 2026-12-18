@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 pub struct HoloAndroidVideo {
     engine: HoloEngine,
+    source_url: String,
+    audio_urls: Vec<String>,
     tracks: Arc<Mutex<Vec<TrackInfo>>>,
     sub_dir: PathBuf,
     sub_gen: u64,
@@ -140,12 +142,15 @@ impl HoloAndroidVideo {
         on_note: impl Fn(Note, Option<String>) + Send + 'static,
     ) -> Self {
         let (set, mut lists) = look_options(anime4k, smooth, display_hz);
-        for a in audio_urls {
-            let clean = a.replace(['\n', '\r', '\0'], "");
-            if !clean.is_empty() {
-                lists.push(("audio-files".into(), "append".into(), clean));
-            }
+        let kept_audio_urls: Vec<String> = audio_urls
+            .into_iter()
+            .map(|a| a.replace(['\n', '\r', '\0'], ""))
+            .filter(|clean| !clean.is_empty())
+            .collect();
+        for clean in &kept_audio_urls {
+            lists.push(("audio-files".into(), "append".into(), clean.clone()));
         }
+        let source_url = url.clone();
         let tracks = Arc::new(Mutex::new(Vec::<TrackInfo>::new()));
         let audio_names_arc = Arc::new(Mutex::new(audio_names));
         let tracks_cb = tracks.clone();
@@ -184,11 +189,21 @@ impl HoloAndroidVideo {
 
         Self {
             engine,
+            source_url,
+            audio_urls: kept_audio_urls,
             tracks,
             sub_dir,
             sub_gen: u64::MAX,
             last_look: (anime4k, smooth),
         }
+    }
+
+    pub fn source_url(&self) -> &str {
+        &self.source_url
+    }
+
+    pub fn audio_urls(&self) -> &[String] {
+        &self.audio_urls
     }
 
     pub fn take_frame(&self) -> Option<Frame> {
