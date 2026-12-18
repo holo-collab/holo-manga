@@ -1,11 +1,12 @@
 //! Dedicated background SQLite worker so check saves and whole-library reads
 //! never block the drawing thread.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 
 use crate::db::MangaDb;
-use crate::ui::{read_library, save_check_answer, AppCmd, CheckSaved, LibraryRead};
+use crate::ui::{read_library, save_check_answer, AppCmd, CheckAnswer, CheckSaved, LibraryRead, LibraryReadAsk};
 
 /// Reply from the background DB worker back to the platform event loop.
 pub enum DbReply {
@@ -30,12 +31,31 @@ impl DbWorker {
         };
         let (tx, rx) = mpsc::channel::<AppCmd>();
         let spawned = std::thread::Builder::new().name("holo-db-worker".into()).spawn(move || {
-            // Execute in FIFO order so any ReadLibrary queued after a save observes it.
-            for job in rx {
-                match job {
-                    AppCmd::SaveCheckAnswer(a) => send(DbReply::CheckSaved(save_check_answer(&db, a))),
-                    AppCmd::ReadLibrary(ask) => send(DbReply::LibraryRead(read_library(&db, &ask))),
-                    _ => {}
+            // Drain incoming commands so a pending ReadLibrary runs promptly after the current
+            // SaveCheckAnswer instead of sitting behind a burst of 30+ queued check saves, while
+            // still observing every save that was already processed before it.
+            let mut saves: VecDeque<CheckAnswer> = VecDeque::new();
+            let mut pending_read: Option<LibraryReadAsk> = None;
+            let push_cmd = |cmd: AppCmd, saves: &mut VecDeque<CheckAnswer>, read: &mut Option<LibraryReadAsk>| match cmd {
+                AppCmd::SaveCheckAnswer(a) => saves.push_back(a),
+                AppCmd::ReadLibrary(ask) => {
+                    let updates = ask.updates || read.as_ref().is_some_and(|prev| prev.updates);
+                    *read = Some(LibraryReadAsk { updates, ..ask });
+                }
+                _ => {}
+            };
+            loop {
+                if saves.is_empty() && pending_read.is_none() {
+                    let Ok(cmd) = rx.recv() else { break };
+                    push_cmd(cmd, &mut saves, &mut pending_read);
+                }
+                while let Ok(cmd) = rx.try_recv() {
+                    push_cmd(cmd, &mut saves, &mut pending_read);
+                }
+                if let Some(ask) = pending_read.take() {
+                    send(DbReply::LibraryRead(read_library(&db, &ask)));
+                } else if let Some(a) = saves.pop_front() {
+                    send(DbReply::CheckSaved(save_check_answer(&db, a)));
                 }
             }
         });

@@ -180,6 +180,7 @@ impl AppState {
             // Titles an earlier, stopped check never heard from are not waited for any more.
             self.stopped_pending.clear();
             self.update_stopped = None;
+            self.lib_reload_ms = 0;
             self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
@@ -573,14 +574,18 @@ impl AppState {
                     self.request_episode_videos();
                 }
             }
-            // A library update answers hundreds of times; rebuilding the whole list for
-            // each answer stalls the screen, so do it at most every 1.5 s (and on the writer
-            // thread when available so opening a title never freezes the UI thread).
-            let throttled = self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) < 1500;
+            // A library update answers hundreds of times; rebuild immediately on the first
+            // discovery (`lib_reload_ms == 0`) and at most every 1.5 s after that.
+            let want_updates = had_new
+                || self.lib_sync.as_ref().is_some_and(|sync| sync.updates_dirty);
+            let throttled = self.lib_sync.is_some()
+                && self.lib_reload_ms != 0
+                && self.clock_ms.saturating_sub(self.lib_reload_ms) < 1500;
             if !throttled {
-                let want_updates = had_new
-                    || self.lib_sync.as_mut().is_some_and(|sync| std::mem::take(&mut sync.updates_dirty));
-                self.lib_reload_ms = self.clock_ms;
+                if let Some(sync) = self.lib_sync.as_mut() {
+                    sync.updates_dirty = false;
+                }
+                self.lib_reload_ms = self.clock_ms.max(1);
                 if self.check_writes_elsewhere {
                     self.ask_library_read(want_updates);
                 } else {
@@ -588,6 +593,7 @@ impl AppState {
                     if want_updates {
                         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
                         self.updates_generation += 1;
+                        self.needs_redraw = true;
                     }
                     if self.private_unlocked {
                         self.reload_private_library(db);

@@ -66,6 +66,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | PickLocalFolder
             | PickBackupToCreate { .. }
             | PickBackupToRestore { .. }
+            | RestoreBackupFile { .. }
             | Haptic
             | PlayVideo { .. }
             | StopPlayer

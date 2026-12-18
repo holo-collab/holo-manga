@@ -130,6 +130,10 @@ impl AppState {
         if self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions {
             self.refresh_repo_lists(Self::repo_now(), false);
         }
+        if self.check_writes_elsewhere {
+            self.clock_ms = now_ms;
+            self.flush_dirty_updates();
+        }
         let pages_changed = self.reader_page_watch(now_ms);
         if pages_changed {
             return true;

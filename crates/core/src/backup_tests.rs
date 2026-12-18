@@ -1740,6 +1740,85 @@ fn a_taken_sign_in_is_checked_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn restore_only_counts_library_favorites_sets_last_updated_and_prompts_destination() {
+    // Build a Mihon/TachiyomiSY-style backup with 2 real library favorites (with chapters)
+    // and 50 non-library browsing-history entries (`favorite = false`).
+    let mut pb = Vec::new();
+    for i in 0..2 {
+        let mut ch = Vec::new();
+        write_str(&mut ch, 1, &format!("/fav/{i}/c1"));
+        write_str(&mut ch, 2, "Chapter 1");
+        write_i64(&mut ch, 8, 1_700_000_000_000);
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 77);
+        write_str(&mut m, 2, &format!("/fav/{i}"));
+        write_str(&mut m, 3, &format!("Favorite {i}"));
+        write_i64(&mut m, 13, 1_700_000_000_000);
+        write_bytes(&mut m, 16, &ch);
+        write_tag(&mut m, 100, 0);
+        write_varint(&mut m, 1); // favorite = true
+        write_bytes(&mut pb, 1, &m);
+    }
+    for i in 0..50 {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 77);
+        write_str(&mut m, 2, &format!("/hist/{i}"));
+        write_str(&mut m, 3, &format!("Browsed {i}"));
+        write_tag(&mut m, 100, 0);
+        write_varint(&mut m, 0); // favorite = false (non-library history)
+        write_bytes(&mut pb, 1, &m);
+    }
+    let tmp = std::env::temp_dir().join(format!("holo_fav_count_{}.tachibk", std::process::id()));
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&pb).unwrap();
+    std::fs::write(&tmp, enc.finish().unwrap()).unwrap();
+
+    // 1. Inspecting reports only the 2 actual library favorites, not 52.
+    assert_eq!(inspect_tachibk_file(&tmp).unwrap(), (2, 0, false));
+
+    // 2. Picking for restore with preset_private=false opens the destination dialog with accurate count.
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = crate::ui::AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.converted_extensions = true;
+    st.load_from_db(&db);
+    st.on_backup_picked_for_restore(&mut db, &tmp, false);
+    let dlg = st.restore_dest.as_ref().expect("destination dialog must open");
+    assert_eq!((dlg.manga_count, dlg.anime_count), (2, 0));
+
+    // Tap "My library" -> emits RestoreBackupFile { to_private: false }.
+    let (_, my_lib, _, _) = st.restore_dest_rects().unwrap();
+    st.on_touch(0, my_lib.x + my_lib.w * 0.5, my_lib.y + my_lib.h * 0.5, 0, &db);
+    st.on_touch(2, my_lib.x + my_lib.w * 0.5, my_lib.y + my_lib.h * 0.5, 30, &db);
+    assert!(st.restore_dest.is_none());
+    let cmd = st.take_cmds().into_iter().find_map(|c| match c {
+        crate::ui::AppCmd::RestoreBackupFile { path, to_private } => Some((path, to_private)),
+        _ => None,
+    });
+    assert_eq!(cmd, Some((tmp.display().to_string(), false)));
+
+    // 3. Restoring reports 2 manga (NOT 52), auto-adds official + 18+ JS repos, and sets last_updated > 0
+    //    so the first update check detects genuinely new chapters!
+    st.restore_backup(&mut db, &tmp, false);
+    assert!(st.active_toast().unwrap().contains("2 manga"), "toast={:?}", st.active_toast());
+    assert!(db.list_repos().unwrap().iter().any(|r| r.url == crate::ui::OFFICIAL_ADULT_LIST), "18+ official JS repo added");
+    let fav = db.get_manga_by_source_url(77, "/fav/0").unwrap().unwrap();
+    let added = db
+        .refresh_chapters(
+            fav.id,
+            &[
+                crate::model::ChapterItem { url: "/fav/0/c1".into(), name: "Chapter 1".into(), chapter_number: 1.0, date_upload: 1_700_000_000_000, ..Default::default() },
+                crate::model::ChapterItem { url: "/fav/0/c2".into(), name: "Chapter 2".into(), chapter_number: 2.0, date_upload: 1_797_000_000_000, ..Default::default() },
+            ],
+            1_797_000_100_000,
+        )
+        .unwrap();
+    assert_eq!(added, 1, "first update check after backup restore detects newly released chapter");
+    let _ = std::fs::remove_file(&tmp);
+}
+
 fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {

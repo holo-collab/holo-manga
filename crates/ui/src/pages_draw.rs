@@ -760,6 +760,75 @@ pub(crate) fn draw_offline_qr_restore_modal(gl: &manga_platform::Gl, r: &mut Ren
     }
 }
 
+/// Destination chooser shown after picking a `.tachibk` backup ("My library" vs "Private library").
+pub(crate) fn draw_restore_dest_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::ui_parts::ButtonKind;
+    let Some((b, my_lib, priv_btn, cancel)) = st.restore_dest_rects() else { return };
+    let Some(dlg) = st.restore_dest.as_ref() else { return };
+    let pal = palette(st);
+    let d = st.density;
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
+    if pal.round {
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+    } else {
+        batch.rect(b, Rgba::hex(pal.menu), 0.0);
+        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
+
+    let pad = gp::DIALOG_PAD_DP * d;
+    let room = (b.w - 2.0 * pad).max(40.0);
+    let tem = pal.px(Role::Heading, d);
+    let title = st.tr("Restore backup");
+    let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
+    r.text(
+        gl,
+        batch,
+        title,
+        b.x + (b.w - tw) * 0.5,
+        label_baseline(b.y + gp::DIALOG_TOP_DP * d, 24.0 * d, tem),
+        tem,
+        room,
+        Rgba::hex(pal.text),
+        pal.weight(Role::Heading),
+    );
+
+    let summary = match (dlg.manga_count, dlg.anime_count) {
+        (0, 0) => st.tr("Where should the titles in this backup go?").to_string(),
+        (m, 0) => format!("{m} manga · {}", st.tr("Where should these titles go?")),
+        (0, a) => format!("{a} anime · {}", st.tr("Where should these titles go?")),
+        (m, a) => format!("{m} manga, {a} anime · {}", st.tr("Where should these titles go?")),
+    };
+    let bem = pal.px(Role::Body, d);
+    let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
+    let lines = crate::draw_ui::wrap_lines(r, &summary, bem, room, 2, pal.weight(Role::Body));
+    let body_top = b.y + gp::DIALOG_TOP_DP * d + 32.0 * d;
+    for (i, line) in lines.iter().enumerate() {
+        let lw = r.measure(line, bem, room, pal.weight(Role::Body)).min(room);
+        let ly = body_top + i as f32 * 19.0 * d;
+        r.text(
+            gl,
+            batch,
+            line,
+            b.x + (b.w - lw) * 0.5,
+            label_baseline(ly, 18.0 * d, bem),
+            bem,
+            room,
+            sub_ink,
+            pal.weight(Role::Body),
+        );
+    }
+
+    crate::parts::draw_button(gl, r, batch, pal, d, my_lib, st.tr("My library"), ButtonKind::Primary, false);
+    if pal.round {
+        crate::parts::draw_secondary_button(gl, r, batch, pal, d, priv_btn, st.tr("Private library"));
+        crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, st.tr("Cancel"));
+    } else {
+        crate::parts::draw_button(gl, r, batch, pal, d, priv_btn, st.tr("Private library"), ButtonKind::Quiet, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, cancel, st.tr("Cancel"), ButtonKind::Quiet, false);
+    }
+}
+
 /// Modal dialog for unified AirDrop-style Nearby Transfer (BLE discovery + Wi-Fi fast-path / BLE fallback).
 pub(crate) fn draw_ble_nearby_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     use manga_core::ui::{BleModalMode, BleNearbyPhase, BleTransport};

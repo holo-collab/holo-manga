@@ -508,8 +508,8 @@ fn apply_manga_and_chapters(
 ) -> Result<HashMap<(i64, i64), i64>, String> {
     let mut upsert_manga = tx
         .prepare_cached(
-            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added, kind, last_updated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(source_id, url) DO UPDATE SET
                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
@@ -521,7 +521,8 @@ fn apply_manga_and_chapters(
                in_library = MAX(manga.in_library, excluded.in_library),
                is_private = CASE WHEN excluded.is_private != 0 THEN 1 ELSE manga.is_private END,
                category_id = CASE WHEN excluded.category_id != 0 THEN excluded.category_id ELSE manga.category_id END,
-               date_added = CASE WHEN excluded.date_added != 0 THEN excluded.date_added ELSE manga.date_added END",
+               date_added = CASE WHEN excluded.date_added != 0 THEN excluded.date_added ELSE manga.date_added END,
+               last_updated = MAX(manga.last_updated, excluded.last_updated)",
         )
         .map_err(|e| e.to_string())?;
     let mut get_manga_id = tx
@@ -568,6 +569,20 @@ fn apply_manga_and_chapters(
             m.categories.first().and_then(|ord| map.get(ord).copied()).unwrap_or(0)
         };
         let genre = m.genres.join(", ");
+        // If the backup already carries this title's chapters, record a non-zero baseline
+        // `last_updated` so the very first update check on the new device detects newly
+        // released chapters instead of swallowing them as an initial back-catalog fetch.
+        let restored_last_updated = if m.chapters.is_empty() {
+            0
+        } else {
+            m.chapters
+                .iter()
+                .flat_map(|c| [c.date_fetch, c.date_upload])
+                .chain(std::iter::once(m.date_added))
+                .max()
+                .unwrap_or(0)
+                .max(1)
+        };
         upsert_manga
             .execute(params![
                 m.source_id,
@@ -584,6 +599,7 @@ fn apply_manga_and_chapters(
                 cat_id,
                 m.date_added,
                 m.kind,
+                restored_last_updated,
             ])
             .map_err(|e| e.to_string())?;
         let manga_id: i64 = get_manga_id
@@ -592,10 +608,14 @@ fn apply_manga_and_chapters(
         if to_private {
             let _ = tx.execute("DELETE FROM history WHERE manga_id = ?1", params![manga_id]);
         }
-        if m.kind == 1 {
-            stats.anime_count += 1;
-        } else {
-            stats.manga_count += 1;
+        // Only count actual library titles (`favorite == true`), not thousands of
+        // non-library browsing/history rows included in Mihon/TachiyomiSY backups.
+        if m.favorite {
+            if m.kind == 1 {
+                stats.anime_count += 1;
+            } else {
+                stats.manga_count += 1;
+            }
         }
         // Links the title lacks are added and the ones it has only go further along; none is
         // lowered or removed, and the offset and sync time kept here stay. Nothing is sent.
@@ -785,6 +805,27 @@ pub fn backup_file_is_private(path: &Path) -> bool {
         }
     });
     private
+}
+
+/// Inspects a `.tachibk` file without mutating the database, returning
+/// `(favorite_manga_count, favorite_anime_count, marked_private)`.
+pub fn inspect_tachibk_file(path: &Path) -> Result<(usize, usize, bool), String> {
+    let raw = std::fs::read(path).map_err(|e| format!("Cannot read backup: {e}"))?;
+    let pb = decode_tachibk(&raw)?;
+    let parsed = parse_backup_pb(&pb)?;
+    let mut manga = 0usize;
+    let mut anime = 0usize;
+    for m in &parsed.mangas {
+        if !m.favorite {
+            continue;
+        }
+        if m.kind == 1 {
+            anime += 1;
+        } else {
+            manga += 1;
+        }
+    }
+    Ok((manga, anime, parsed.marked_private))
 }
 
 /// Exports either the Normal (`is_private = false`) or Private (`is_private = true`) Library

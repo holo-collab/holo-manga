@@ -146,19 +146,34 @@ impl AppState {
         }
         // The check's last answer already asked for the final read; an answer after Stop asks
         // for one (they come in a short burst, and one read is out at a time). While running,
-        // stream newly discovered chapters onto the Updates page at most every 1.5 s instead of
-        // waiting until every remaining title finishes.
+        // stream newly discovered chapters onto the Updates page immediately (with a short 250 ms
+        // coalescing window) instead of waiting until every remaining title finishes.
         if !was_running {
             if ok {
                 self.ask_library_read(added > 0);
             }
-        } else if let Some(sync) = self.lib_sync.as_mut() {
-            if sync.updates_dirty && self.clock_ms.saturating_sub(self.lib_reload_ms) >= 1500 {
-                sync.updates_dirty = false;
-                self.lib_reload_ms = self.clock_ms;
-                self.ask_library_read(true);
-            }
+        } else {
+            self.flush_dirty_updates();
         }
+    }
+
+    /// Flushes newly saved mid-check updates onto the Updates page immediately for the first
+    /// discovery (`lib_reload_ms == 0`) and at most every 1.5 s after that — called both from
+    /// `on_check_saved` and from `tick_indicator`, so a newly updated title never waits for slow
+    /// remaining titles to finish.
+    pub(crate) fn flush_dirty_updates(&mut self) -> bool {
+        let ready = self.lib_sync.as_ref().is_some_and(|s| s.updates_dirty)
+            && !self.lib_read_out
+            && (self.lib_reload_ms == 0 || self.clock_ms.saturating_sub(self.lib_reload_ms) >= 1500);
+        if !ready {
+            return false;
+        }
+        if let Some(sync) = self.lib_sync.as_mut() {
+            sync.updates_dirty = false;
+        }
+        self.lib_reload_ms = self.clock_ms.max(1);
+        self.ask_library_read(true);
+        true
     }
 
     /// The lists after chapters were marked read or unread from a title's page. The page already
@@ -228,6 +243,7 @@ impl AppState {
             if let Some(u) = r.updates {
                 if r.updates_generation == self.updates_generation {
                     self.updates = u;
+                    self.needs_redraw = true;
                 } else {
                     // Rows changed here since it was asked (read, downloaded): read again.
                     self.lib_read_again = Some(true);
@@ -243,10 +259,13 @@ impl AppState {
                 }
                 self.private_count = r.private_count;
                 self.continue_items = r.continue_items;
+                self.needs_redraw = true;
             }
         }
         if let Some(updates) = self.lib_read_again.take() {
             self.ask_library_read(updates);
+        } else {
+            self.flush_dirty_updates();
         }
     }
 }

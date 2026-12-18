@@ -522,7 +522,9 @@ fn empty_lists_offer_the_official_list_in_both_looks() {
         let r = st.official_repo_rect().unwrap();
         st.on_touch(0, r.x + r.w / 2.0, r.y + r.h / 2.0, 1000, &db);
         st.on_touch(2, r.x + r.w / 2.0, r.y + r.h / 2.0, 1030, &db);
-        assert_eq!(db.list_repos().unwrap().len(), 1);
+        let urls: Vec<String> = db.list_repos().unwrap().into_iter().map(|r| r.url).collect();
+        assert!(urls.contains(&ui_setup::OFFICIAL_LIST.to_string()));
+        assert!(urls.contains(&ui_setup::OFFICIAL_ADULT_LIST.to_string()));
         assert!(st.official_repo_rect().is_none());
     }
 }

@@ -116,6 +116,9 @@ impl AppState {
         if let Some(r) = self.offline_qr_rects() {
             return Some((ModalKind::LanQr, r.panel));
         }
+        if let Some((b, _, _, _)) = self.restore_dest_rects() {
+            return Some((ModalKind::History, b));
+        }
         if let Some((b, _)) = self.offline_qr_restore_rects() {
             return Some((ModalKind::LanQr, b));
         }

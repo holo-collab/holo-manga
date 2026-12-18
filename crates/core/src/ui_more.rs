@@ -419,7 +419,11 @@ impl AppState {
             PrivateLibrary => (
                 self.tr("Private library"),
                 if !self.private_vault_exists {
-                    self.tr("Not set up")
+                    if self.private_count > 0 {
+                        self.tr("Set up password to view")
+                    } else {
+                        self.tr("Not set up")
+                    }
                 } else if self.private_unlocked {
                     self.tr("Unlocked")
                 } else {

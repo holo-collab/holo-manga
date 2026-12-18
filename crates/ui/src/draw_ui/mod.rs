@@ -205,6 +205,9 @@ pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch
     if !st.big_on() && st.offline_qr_restore.is_some() {
         crate::pages_draw::draw_offline_qr_restore_modal(gl, r, batch, st);
     }
+    if st.restore_dest.is_some() {
+        crate::pages_draw::draw_restore_dest_dialog(gl, r, batch, st);
+    }
     if !st.big_on() && st.ble_nearby.is_some() {
         crate::pages_draw::draw_ble_nearby_modal(gl, r, batch, st);
     }

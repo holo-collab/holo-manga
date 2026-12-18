@@ -599,6 +599,11 @@ pub enum AppCmd {
     PickBackupToRestore {
         preset_private: bool,
     },
+    /// Executes a backup restore after the user chose Normal vs Private in `RestoreDestDialog`.
+    RestoreBackupFile {
+        path: String,
+        to_private: bool,
+    },
     /// Phone: keep Android's backup schedule in step (at start and after each change).
     /// Carries everything the job needs, as it runs without the engine.
     ScheduleAutoBackup {
@@ -738,6 +743,13 @@ pub enum AppCmd {
     /// Secure BLE Nearby Transfer: stop scanning, advertising, and disconnect any active BLE session.
     BleStop,
     ExitApp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreDestDialog {
+    pub path: String,
+    pub manga_count: usize,
+    pub anime_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

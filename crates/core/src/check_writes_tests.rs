@@ -437,6 +437,16 @@ fn updates_appear_during_a_running_check_before_all_titles_finish() {
     assert!(st.lib_sync.is_some(), "check is still running with 6 titles pending");
     assert_eq!(st.updates.len(), 2, "newly found chapters appear immediately on Updates page");
 
+    // Title 4 finds 1 more new chapter 200 ms later (throttled within 1.5 s): even if NO other
+    // titles arrive for 2 seconds, tick_indicator flushes the dirty update automatically!
+    st.clock_ms += 200;
+    st.on_chapters_loaded(5 + (4 % 3) as i64, "/m/4", chapters(4, 6), None, 2500, &ui_db);
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert_eq!(st.updates.len(), 2, "still throttled at +200 ms");
+    st.tick_indicator(st.clock_ms + 1600);
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert_eq!(st.updates.len(), 3, "tick_indicator flushed dirty updates without waiting for next title");
+
     drop((ui_db, writer));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -52,7 +52,10 @@ impl AppState {
             Some(e) => e.nsfw != 0,
             None => s.is_nsfw && !self.settings.all_ages_pkgs.contains(&s.pkg_name),
         };
-        self.settings.show_nsfw_sources || !adult || self.library.iter().any(|m| m.source_id == s.id)
+        self.settings.show_nsfw_sources
+            || !adult
+            || self.library.iter().any(|m| m.source_id == s.id)
+            || self.private_library.iter().any(|m| m.source_id == s.id)
     }
 
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
@@ -358,7 +361,7 @@ impl AppState {
     /// extension list can be counted without rescanning the library per row.
     fn need_index(&self) -> NeedIndex {
         let mut per_source: HashMap<i64, usize> = HashMap::new();
-        for m in &self.library {
+        for m in self.library.iter().chain(self.private_library.iter()) {
             *per_source.entry(m.source_id).or_default() += 1;
         }
         NeedIndex { installed: self.sources.iter().map(|s| s.id).collect(), per_source }
@@ -408,7 +411,7 @@ impl AppState {
             .flat_map(|e| e.source_ids.iter().copied())
             .collect();
         let mut counts: HashMap<i64, usize> = HashMap::new();
-        for m in &self.library {
+        for m in self.library.iter().chain(self.private_library.iter()) {
             if m.source_id != 0
                 && m.source_id != LOCAL_SOURCE_ID
                 && !is_torrentio_source(m.source_id)
@@ -472,6 +475,9 @@ impl AppState {
             s.id.hash(&mut h);
         }
         for m in &self.library {
+            m.source_id.hash(&mut h);
+        }
+        for m in &self.private_library {
             m.source_id.hash(&mut h);
         }
         h.finish()
@@ -987,6 +993,14 @@ impl AppState {
     pub(super) fn handle_repos_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         if self.official_repo_rect().is_some_and(|r| r.contains(x, y)) {
             self.on_prompt_result(PROMPT_ADD_REPO, ui_setup::OFFICIAL_LIST.into(), db);
+            if self.settings.show_nsfw_sources {
+                let adult = ui_setup::norm_repo_url(ui_setup::OFFICIAL_ADULT_LIST);
+                if !self.repos.iter().any(|r| ui_setup::norm_repo_url(&r.url) == adult) {
+                    let _ = db.add_repo(ui_setup::OFFICIAL_ADULT_LIST, "Official Holo JS (18+)");
+                    self.repos = db.list_repos().unwrap_or_default();
+                    self.request_repo_list(ui_setup::OFFICIAL_ADULT_LIST.into());
+                }
+            }
             return;
         }
         for i in 0..self.repos.len() {

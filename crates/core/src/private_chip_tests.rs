@@ -81,8 +81,16 @@ fn asked_for_password(st: &AppState) -> bool {
 #[test]
 fn the_chip_exists_only_once_a_password_exists_and_is_last_in_every_row() {
     let (db, mut st) = phone(Look::Modern);
+    // Synced private titles with no password yet still surface the Private chip so users can set a password and view them.
     assert!(!st.private_vault_exists);
-    assert!(!st.has_category_tabs(), "no categories and no password: no row at all");
+    assert_eq!(st.private_count, 2);
+    assert!(st.has_category_tabs(), "synced private titles surface the Private chip");
+    assert_eq!(st.chip_count(), 2);
+    assert_eq!(st.chip_kind(1), Some(LibChip::Private));
+    // With neither categories, password, nor private titles: no row at all.
+    db.clear_private_library().unwrap();
+    st.load_from_db(&db);
+    assert!(!st.has_category_tabs(), "no categories, no password, and no private titles: no row at all");
     assert_eq!(st.chip_count(), 1);
     assert!((0..st.chip_count()).all(|i| st.chip_kind(i) != Some(LibChip::Private)));
     // A password makes the row, with All and Private only (no categories to list).
@@ -427,6 +435,8 @@ fn the_settings_page_has_every_action_and_no_titles() {
 #[test]
 fn setting_up_from_the_settings_page_makes_the_chip_appear() {
     let (db, mut st) = phone(Look::Modern);
+    db.clear_private_library().unwrap();
+    st.load_from_db(&db);
     assert!(!st.has_category_tabs());
     st.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateSetup { .. })), "no password yet: the page is where it is set up");

@@ -825,6 +825,10 @@ impl AppState {
             self.close_ble_nearby(db);
             return true;
         }
+        if self.restore_dest.take().is_some() {
+            self.needs_redraw = true;
+            return true;
+        }
         if self.offline_qr_restore.is_some() {
             self.close_offline_qr_restore(db);
             return true;

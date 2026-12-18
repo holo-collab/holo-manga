@@ -298,6 +298,8 @@ fn two_device_e2ee_sync_restore_and_delta_merge_work_and_respect_private_vault()
     }]).unwrap();
 
     // Private manga must NOT leak when sync_include_private == false
+    st_a.settings.sync_include_private = false;
+    let _ = db_a.save_settings(&st_a.settings);
     let priv_manga = db_a.upsert_manga(&sample_manga(77, "/m/secret", "Secret Title", 0)).unwrap();
     db_a.set_manga_private(priv_manga.id, true, true).unwrap();
 
@@ -318,6 +320,8 @@ fn two_device_e2ee_sync_restore_and_delta_merge_work_and_respect_private_vault()
     let db_b = MangaDb::open_in_memory().unwrap();
     let mut st_b = AppState::new(1.0);
     st_b.load_from_db(&db_b);
+    st_b.settings.sync_include_private = false;
+    let _ = db_b.save_settings(&st_b.settings);
     st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
     st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "wrong-strong-pass-123".into(), &db_b);
     st_b.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "topsecret-key".into(), &db_b);
@@ -571,7 +575,7 @@ fn failed_merge_snapshot_upload_retries_automatically_on_next_sync() {
 
     st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
     st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
-    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    assert!(st_a.settings.sync_include_private, "private vault sync defaults on");
     pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
     st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
     pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
@@ -590,7 +594,7 @@ fn failed_merge_snapshot_upload_retries_automatically_on_next_sync() {
     srv.fail_snapshot_413 = true;
     st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
     st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
-    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    assert!(st_b.settings.sync_include_private, "private vault sync defaults on");
     pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
     st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
     pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
@@ -631,6 +635,8 @@ fn enabling_private_vault_after_sync_uploads_private_library_on_next_sync() {
     db_a.set_in_library(ma.id, true, 0).unwrap();
     st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
     st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    st_a.settings.sync_include_private = false;
+    let _ = db_a.save_settings(&st_a.settings);
     pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
     st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
     pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
@@ -639,6 +645,8 @@ fn enabling_private_vault_after_sync_uploads_private_library_on_next_sync() {
     let db_b = MangaDb::open_in_memory().unwrap();
     let mut st_b = AppState::new(1.0);
     st_b.load_from_db(&db_b);
+    st_b.settings.sync_include_private = false;
+    let _ = db_b.save_settings(&st_b.settings);
     let pb = db_b.upsert_manga(&sample_manga(2, "/m/b_priv", "Hidden B", 0)).unwrap();
     db_b.set_manga_private(pb.id, true, true).unwrap();
     st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
@@ -1035,6 +1043,7 @@ fn unmatched_source_reports_name_when_repos_settle_with_zero_installs() {
         &db_rx,
         2_000,
     );
+    st_rx.on_repo_list_loaded(crate::ui::OFFICIAL_ADULT_LIST, Vec::new(), &db_rx, 2_000);
     assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
     assert!(st_rx.active_toast().unwrap().contains("Android Only Site"));
     assert!(st_rx.lan_pending_sources.is_empty());

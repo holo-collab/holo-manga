@@ -1541,16 +1541,22 @@ impl AppState {
         }
     }
 
-    /// How many chips the row has: the Private chip is the last, once a password exists.
+    /// Whether the Library chip row includes the Private chip: whenever a vault password exists
+    /// OR synced private titles already exist in the database waiting for a password to be set.
+    pub fn show_private_chip(&self) -> bool {
+        self.private_vault_exists || self.private_count > 0
+    }
+
+    /// How many chips the row has: the Private chip is the last, once a password or synced private titles exist.
     pub fn chip_count(&self) -> usize {
-        self.plain_chip_count() + usize::from(self.private_vault_exists)
+        self.plain_chip_count() + usize::from(self.show_private_chip())
     }
 
     /// What chip `i` stands for.
     pub fn chip_kind(&self, i: usize) -> Option<LibChip> {
         let plain = self.plain_chip_count();
         if i >= plain {
-            return (i == plain && self.private_vault_exists).then_some(LibChip::Private);
+            return (i == plain && self.show_private_chip()).then_some(LibChip::Private);
         }
         Some(match i {
             0 => LibChip::All,

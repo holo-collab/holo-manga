@@ -784,9 +784,9 @@ impl AppState {
     }
 
     /// The Library's row of chips: the categories when they are on and there are some, and the
-    /// Private chip as soon as a private password exists.
+    /// Private chip as soon as a private password or synced private titles exist.
     pub fn has_category_tabs(&self) -> bool {
-        (self.settings.show_category_tabs && !self.categories.is_empty()) || self.private_vault_exists
+        (self.settings.show_category_tabs && !self.categories.is_empty()) || self.show_private_chip()
     }
 
     pub fn has_library_banner(&self) -> bool {

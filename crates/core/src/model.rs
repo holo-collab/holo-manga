@@ -867,8 +867,8 @@ impl Default for AppSettings {
             setup_langs_seeded: true,
             new_look_note_seen: false,
             default_reader_mode: ReaderMode::Rtl,
-            // Fresh installs start with 18+ off; an install that saved a choice keeps it.
-            show_nsfw_sources: false,
+            // Show 18+ sources by default; users can still hide them in Browse settings.
+            show_nsfw_sources: true,
             all_ages_pkgs: Vec::new(),
             source_langs: vec!["en".into(), "all".into()],
             source_langs_before_all: Vec::new(),
@@ -950,7 +950,7 @@ impl Default for AppSettings {
             app_update_last_check: 0,
             sync_url: String::new(),
             sync_auto: true,
-            sync_include_private: false,
+            sync_include_private: true,
             sync_last_ok_ms: 0,
             sync_last_err: String::new(),
         }

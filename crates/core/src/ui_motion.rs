@@ -175,6 +175,7 @@ impl AppState {
             || (self.lan_qr.is_some() && !self.big_on())
             || (self.offline_qr.is_some() && !self.big_on())
             || (self.offline_qr_restore.is_some() && !self.big_on())
+            || self.restore_dest.is_some()
             || (self.ble_nearby.is_some() && !self.big_on())
             || (self.dl_sheet().is_some() && !self.pop_glass())
     }

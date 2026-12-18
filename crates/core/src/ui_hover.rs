@@ -314,6 +314,12 @@ impl AppState {
             }
             return true;
         }
+        if let Some((_, my_lib, priv_btn, cancel)) = self.restore_dest_rects() {
+            out.push(HoverSpot { rect: my_lib, tip: "" });
+            out.push(HoverSpot { rect: priv_btn, tip: "" });
+            out.push(HoverSpot { rect: cancel, tip: "" });
+            return true;
+        }
         if let Some((_, btn)) = self.offline_qr_restore_rects() {
             out.push(HoverSpot { rect: btn, tip: "" });
             return true;

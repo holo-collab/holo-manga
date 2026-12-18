@@ -1755,6 +1755,7 @@ impl App {
                     suggested_name,
                 ),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
+                AppCmd::RestoreBackupFile { path, to_private } => self.state.on_backup_picked(&mut self.db, Path::new(&path), false, to_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),
                 AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.state.tr("Folder for automatic backups"), self.send.clone()),
                 #[cfg(video)]
@@ -2031,7 +2032,13 @@ impl App {
                 self.dirty = true;
             }
             Msg::Db(reply) => st.on_db_reply(reply, db),
-            Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
+            Msg::BackupPicked { path, create, private } => {
+                if create {
+                    st.on_backup_picked(&mut self.db, Path::new(&path), true, private);
+                } else {
+                    st.on_backup_picked_for_restore(&mut self.db, Path::new(&path), private);
+                }
+            }
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
             Msg::BackupFolderPicked(path) => st.on_auto_backup_folder(path, db),
             Msg::Settings { source, json, err } => match self.settings.as_mut() {

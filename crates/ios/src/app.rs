@@ -508,7 +508,7 @@ impl App {
                 match purpose {
                     crate::picker::Purpose::Restore => {
                         if let Some(file) = files.first() {
-                            self.state.on_backup_picked(&mut self.db, file, false, self.restore_private);
+                            self.state.on_backup_picked_for_restore(&mut self.db, file, self.restore_private);
                         }
                     }
                     crate::picker::Purpose::Local => {
@@ -791,6 +791,9 @@ impl App {
                 AppCmd::PickBackupToRestore { preset_private } => {
                     self.restore_private = preset_private;
                     crate::picker::pick(crate::picker::Purpose::Restore);
+                }
+                AppCmd::RestoreBackupFile { path, to_private } => {
+                    self.state.on_backup_picked(&mut self.db, std::path::Path::new(&path), false, to_private);
                 }
                 AppCmd::ScanQrCode => {
                     let opened = crate::qr::open(

@@ -603,6 +603,8 @@ pub struct AppState {
     pub offline_qr: Option<OfflineQrUiState>,
     /// Offline QR restore progress / completion dialog state.
     pub offline_qr_restore: Option<OfflineQrRestoreUiState>,
+    /// Destination picker shown after picking a `.tachibk` backup ("My library" vs "Private library").
+    pub restore_dest: Option<RestoreDestDialog>,
     /// Secure Bluetooth Low Energy (BLE) Nearby Transfer modal state.
     pub ble_nearby: Option<BleNearbyUiState>,
     /// Include Private Vault entries in LAN QR transfer.
@@ -1199,6 +1201,7 @@ impl AppState {
             reader_crop: None,
             offline_qr: None,
             offline_qr_restore: None,
+            restore_dest: None,
             ble_nearby: None,
             lan_include_private: false,
             lan_include_sync: true,

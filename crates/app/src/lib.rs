@@ -2918,6 +2918,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Bool(preset_private)],
                 )?;
             }
+            AppCmd::RestoreBackupFile { path, to_private } => {
+                send(Msg::RestoreBackup { path, to_private });
+            }
             AppCmd::PickBackupToCreate { is_private } => {
                 env.call_method(
                     obj,

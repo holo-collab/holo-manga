@@ -18,6 +18,75 @@ impl AppState {
         }
     }
 
+    /// Called by iOS/Desktop when the user picks a `.tachibk` file to restore.
+    /// If `preset_private` is true or the file carries Holo's `HOLO_PRIVATE` marker, it restores
+    /// straight into the private library (prompting unlock if needed). Otherwise it opens the
+    /// in-app destination dialog ("My library" vs "Private library") showing the real favorite count.
+    pub fn on_backup_picked_for_restore(&mut self, db: &mut MangaDb, path: &Path, preset_private: bool) {
+        if preset_private || backup::backup_file_is_private(path) {
+            self.on_backup_picked(db, path, false, true);
+            return;
+        }
+        match backup::inspect_tachibk_file(path) {
+            Ok((manga_count, anime_count, marked_private)) => {
+                if marked_private {
+                    self.on_backup_picked(db, path, false, true);
+                } else {
+                    self.restore_dest = Some(RestoreDestDialog {
+                        path: path.display().to_string(),
+                        manga_count,
+                        anime_count,
+                    });
+                    self.needs_redraw = true;
+                }
+            }
+            Err(e) => {
+                self.toast(crate::i18n::interpolate(self.tr("Restore failed: {error}"), &[("error", &e)]));
+            }
+        }
+    }
+
+    /// Geometry of the restore destination dialog: `(panel, my_library_btn, private_btn, cancel_btn)`.
+    pub fn restore_dest_rects(&self) -> Option<(Rect, Rect, Rect, Rect)> {
+        self.restore_dest.as_ref()?;
+        let d = self.density;
+        let (x0, ww) = self.question_window();
+        let (top_safe, area_h) = self.question_area();
+        let side = super::glass_parts::DIALOG_SIDE_DP * d;
+        let btn_pad = self.box_btn_pad_dp();
+        let w = (ww - 2.0 * side).min(380.0 * d).max(260.0 * d);
+        let btn_h = 42.0 * d;
+        let gap = 10.0 * d;
+        let h = (264.0 * d).min(area_h - 16.0 * d);
+        let px = x0 + (ww - w) * 0.5;
+        let py = top_safe + ((area_h - h) * 0.5).max(0.0);
+        let panel = Rect::new(px, py, w, h);
+        let bw = w - 2.0 * btn_pad * d;
+        let bx = px + btn_pad * d;
+        let cancel = Rect::new(bx, py + h - btn_pad * d - btn_h, bw, btn_h);
+        let private_btn = Rect::new(bx, cancel.y - gap - btn_h, bw, btn_h);
+        let my_lib_btn = Rect::new(bx, private_btn.y - gap - btn_h, bw, btn_h);
+        Some((panel, my_lib_btn, private_btn, cancel))
+    }
+
+    pub(crate) fn restore_dest_tap(&mut self, x: f32, y: f32) {
+        let Some((panel, my_lib, private_btn, cancel)) = self.restore_dest_rects() else { return };
+        if my_lib.contains(x, y) {
+            if let Some(dlg) = self.restore_dest.take() {
+                self.cmds.push(AppCmd::RestoreBackupFile { path: dlg.path, to_private: false });
+                self.needs_redraw = true;
+            }
+        } else if private_btn.contains(x, y) {
+            if let Some(dlg) = self.restore_dest.take() {
+                self.cmds.push(AppCmd::RestoreBackupFile { path: dlg.path, to_private: true });
+                self.needs_redraw = true;
+            }
+        } else if cancel.contains(x, y) || !panel.contains(x, y) {
+            self.restore_dest = None;
+            self.needs_redraw = true;
+        }
+    }
+
     /// The person picked a file to save a backup to, or one to restore. A backup made from
     /// the private library goes back behind the lock even when picked from the plain
     /// "Restore backup", so its titles never show in the open library.
@@ -85,6 +154,19 @@ impl AppState {
             self.set_media_kind(MediaKind::Manga, db);
         } else if stats.manga_count == 0 && stats.anime_count > 0 && self.kind() != 1 {
             self.set_media_kind(MediaKind::Anime, db);
+        }
+        if stats.manga_count + stats.anime_count > 0 && self.converted_extensions {
+            let existing = db.list_repos().unwrap_or_default();
+            let has_url = |target: &str| {
+                let norm = ui_setup::norm_repo_url(target);
+                existing.iter().any(|r| ui_setup::norm_repo_url(&r.url) == norm)
+            };
+            if !has_url(ui_setup::OFFICIAL_LIST) {
+                let _ = db.add_repo(ui_setup::OFFICIAL_LIST, "Official Holo JS");
+            }
+            if (self.settings.show_nsfw_sources || to_private) && !has_url(ui_setup::OFFICIAL_ADULT_LIST) {
+                let _ = db.add_repo(ui_setup::OFFICIAL_ADULT_LIST, "Official Holo JS (18+)");
+            }
         }
         self.load_from_db(db);
         self.setup_after_restore(&stats, db);

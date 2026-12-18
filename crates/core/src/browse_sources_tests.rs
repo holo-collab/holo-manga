@@ -127,13 +127,13 @@ fn the_extensions_tab_counts_waiting_updates() {
 }
 
 #[test]
-fn a_fresh_install_hides_adult_sources() {
+fn a_fresh_install_shows_adult_sources_and_keeps_opt_out() {
     let db = MangaDb::open_in_memory().unwrap();
-    assert!(!db.load_settings().show_nsfw_sources, "off until asked for");
+    assert!(db.load_settings().show_nsfw_sources, "18+ sources shown by default");
     let mut s = db.load_settings();
-    s.show_nsfw_sources = true;
+    s.show_nsfw_sources = false;
     db.save_settings(&s).unwrap();
-    assert!(db.load_settings().show_nsfw_sources, "an install that chose keeps its choice");
+    assert!(!db.load_settings().show_nsfw_sources, "an install that hid them keeps its choice");
 }
 
 #[test]
@@ -201,6 +201,7 @@ fn the_anime_side_offers_the_address_box_when_only_a_manga_list_is_added() {
 #[test]
 fn an_empty_search_says_when_the_match_is_a_hidden_18_plus_site() {
     let (db, mut st) = browse();
+    st.settings.show_nsfw_sources = false;
     st.set_media_kind(MediaKind::Anime, &db);
     st.browse_subtab = BrowseSubTab::Extensions;
     st.repo_extensions = vec![

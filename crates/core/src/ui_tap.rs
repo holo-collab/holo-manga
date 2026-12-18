@@ -78,6 +78,10 @@ impl AppState {
             self.ble_nearby_tap(x, y, db);
             return true;
         }
+        if self.restore_dest.is_some() {
+            self.restore_dest_tap(x, y);
+            return true;
+        }
         if self.offline_qr_restore.is_some() {
             self.offline_qr_restore_tap(x, y, db);
             return true;
