@@ -118,6 +118,10 @@ pub enum AddonNews {
 
 struct IosExtra {
     core: Arc<SharedCore>,
+    /// Native network stack (`RoutedNet`: NSURLSession + Secure DNS + cookie jar) used by the
+    /// loopback video relay so FFmpeg/holo-player gets HTTP/2, iOS TLS, and kept site cookies.
+    relay_net: Arc<dyn holo_ext_js::net::Net>,
+    relay: Mutex<Option<Arc<holo_js_host::relay::Relay>>>,
     send: Mutex<Sender<Msg>>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The watcher of the system's stream downloads is running.
@@ -185,6 +189,7 @@ impl Host {
             .native
             .as_ref()
             .map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
+        let relay_net: Arc<dyn holo_ext_js::net::Net> = route.clone();
         let video: Arc<dyn crate::download_net::Client> = Arc::new(crate::download_net::Downloads {
             route,
             web: Arc::new(crate::download_net::RustClient(holo_js_host::video_agent())),
@@ -214,6 +219,8 @@ impl Host {
         let core = HostCore::new(engine, jar, pnet, video, cfg, host_send);
         let extra = Arc::new(IosExtra {
             core: core.shared.clone(),
+            relay_net,
+            relay: Mutex::new(None),
             send: Mutex::new(send.clone()),
             wake: wake.clone(),
             hls_watching: Default::default(),
@@ -430,9 +437,62 @@ impl Host {
     pub fn poll(&self) -> Vec<Msg> {
         self.got.try_iter().collect()
     }
+
+    /// Routes HTTP/HTTPS video URLs and separate audio tracks through the loopback HTTP/2 relay
+    /// backed by Apple's `NSURLSession` + cookie jar + Secure DNS so FFmpeg (`holo-player`) isn't
+    /// rejected with 403 by Cloudflare / strict CDNs.
+    pub fn wrap_video(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        audio: &[String],
+    ) -> (String, Vec<(String, String)>, Vec<String>) {
+        self.extra.wrap_video(url, headers, audio)
+    }
 }
 
 impl IosExtra {
+    fn ensure_relay(&self) -> Option<Arc<holo_js_host::relay::Relay>> {
+        let mut slot = self.relay.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref r) = *slot
+            && r.is_alive()
+        {
+            return Some(r.clone());
+        }
+        match holo_js_host::relay::Relay::start(self.relay_net.clone()) {
+            Ok(r) => {
+                let r = Arc::new(r);
+                *slot = Some(r.clone());
+                log::info!("video: loopback HTTP/2 relay started");
+                Some(r)
+            }
+            Err(e) => {
+                log::warn!("video: loopback relay could not start ({e}); using direct stream");
+                *slot = None;
+                None
+            }
+        }
+    }
+
+    fn wrap_video(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        audio: &[String],
+    ) -> (String, Vec<(String, String)>, Vec<String>) {
+        if !holo_js_host::relay::is_relayable(url) {
+            return (url.to_string(), headers.to_vec(), audio.to_vec());
+        }
+        let Some(r) = self.ensure_relay() else {
+            return (url.to_string(), headers.to_vec(), audio.to_vec());
+        };
+        let wrapped_url = r.wrap(url, headers);
+        let wrapped_audio = audio
+            .iter()
+            .map(|a| if holo_js_host::relay::is_relayable(a) { r.wrap(a, headers) } else { a.clone() })
+            .collect();
+        (wrapped_url, Vec::new(), wrapped_audio)
+    }
     fn say(&self, m: Msg) {
         let _ = self.send.lock().unwrap().send(m);
         (self.wake)();
@@ -523,13 +583,16 @@ impl IosExtra {
             }
             first
         };
+        let audio_slice: Vec<String> = audio_url.into_iter().collect();
+        let (clip_url, clip_headers, clip_audio_vec) = self.wrap_video(&url, &headers, &audio_slice);
+        let clip_audio = clip_audio_vec.first().map(|s| s.as_str());
         let mp4 = unique("mp4");
-        match holo_rtx_player::ff::export_clip(None, &url, audio_url.as_deref(), &headers, start_ms, end_ms, &mp4) {
+        match holo_rtx_player::ff::export_clip(None, &clip_url, clip_audio, &clip_headers, start_ms, end_ms, &mp4) {
             Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
             Err(mp4_err) => {
                 let _ = std::fs::remove_file(&mp4);
                 let mkv = unique("mkv");
-                match holo_rtx_player::ff::export_clip(None, &url, audio_url.as_deref(), &headers, start_ms, end_ms, &mkv) {
+                match holo_rtx_player::ff::export_clip(None, &clip_url, clip_audio, &clip_headers, start_ms, end_ms, &mkv) {
                     Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
                     Err(_) => {
                         let _ = std::fs::remove_file(&mkv);

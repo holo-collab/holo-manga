@@ -863,8 +863,9 @@ impl App {
             && crate::video::Video::holo_built()
             && let Some((wgpu, size)) = wgpu_host
         {
-            log::info!("video: starting holo-player (wgpu Metal zero-copy)");
-            crate::video::Video::open_holo(wgpu, url, headers, resume_ms, &self.play_audio, &self.play_audio_names, size)
+            let (play_url, play_headers, play_audio) = self.host.wrap_video(url, headers, &self.play_audio);
+            log::info!("video: starting holo-player (wgpu Metal zero-copy, relayed={})", play_url != url);
+            crate::video::Video::open_holo(wgpu, &play_url, &play_headers, resume_ms, &play_audio, &self.play_audio_names, size)
         } else {
             let has_ext_ass = self
                 .state
@@ -876,8 +877,9 @@ impl App {
                 && crate::video::Video::fallback_built()
                 && (self.force_fallback || has_ext_ass || crate::fallback::needs_fallback_from_start(url));
             if first_fallback {
+                let (play_url, play_headers, play_audio) = self.host.wrap_video(url, headers, &self.play_audio);
                 log::info!("video: the fallback player starts it ({})", if has_ext_ass { "external ASS subtitle" } else { "a container Apple's player can't open" });
-                crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio).map(|mut v| {
+                crate::video::Video::open_fallback(&play_url, &play_headers, resume_ms, &play_audio).map(|mut v| {
                     v.set_audio_names(self.play_audio_names.clone());
                     v
                 })
@@ -939,7 +941,8 @@ impl App {
             // Closing the old engine deactivates its audio session. Do that before
             // the fallback opens and activates the replacement session.
             self.video = None;
-            if let Some(mut nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+            let (play_url, play_headers, play_audio) = self.host.wrap_video(&url, &headers, &self.play_audio);
+            if let Some(mut nv) = crate::video::Video::open_fallback(&play_url, &play_headers, self.play_pos, &play_audio) {
                 nv.set_audio_names(self.play_audio_names.clone());
                 self.video = Some(nv);
                 self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
@@ -1005,7 +1008,8 @@ impl App {
                 g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
             }
             self.video = None;
-            if let Some(mut nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+            let (play_url, play_headers, play_audio) = self.host.wrap_video(&url, &headers, &self.play_audio);
+            if let Some(mut nv) = crate::video::Video::open_fallback(&play_url, &play_headers, self.play_pos, &play_audio) {
                 nv.set_audio_names(self.play_audio_names.clone());
                 self.video = Some(nv);
                 self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };

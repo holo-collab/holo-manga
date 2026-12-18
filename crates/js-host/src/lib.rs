@@ -6,6 +6,7 @@
 //! (Torrentio / native dialogs / self-update on desktop; AVAssetDownloadTask HLS / Photos on iOS).
 
 pub mod convert;
+pub mod relay;
 
 use holo_ext_js::anime;
 use holo_ext_js::engine::{Engine, Feed, PageRef};

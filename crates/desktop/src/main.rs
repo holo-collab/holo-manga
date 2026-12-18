@@ -14,7 +14,7 @@ mod hdr_window;
 mod icon;
 mod mac_icon;
 mod native_net;
-mod relay;
+use holo_js_host::relay;
 mod tl_pack;
 mod torrentio;
 mod tracking;
@@ -1163,7 +1163,7 @@ impl App {
         if !relay::is_relayable(url) {
             return as_is(headers);
         }
-        if self.video_relay.is_none() {
+        if self.video_relay.as_ref().is_none_or(|r| !r.is_alive()) {
             let Some(net) = native_net::Native::available() else { return as_is(headers) };
             match relay::Relay::start(net) {
                 Ok(r) => {
@@ -1745,15 +1745,25 @@ impl App {
                     self.state.tr("Save page image").into(),
                     self.state.tr("Image").into(),
                 ),
-                AppCmd::ExportVideoClip { url, audio_url, headers, start_ms, end_ms, suggested_name } => self.host.export_video_clip(
-                    self.holo_ffmpeg_lib.clone(),
-                    url,
-                    audio_url,
-                    headers,
-                    start_ms,
-                    end_ms,
-                    suggested_name,
-                ),
+                AppCmd::ExportVideoClip { url, audio_url, headers, start_ms, end_ms, suggested_name } => {
+                    #[cfg(video)]
+                    let (clip_url, clip_headers, clip_audio) = {
+                        let aud: Vec<(String, String)> = audio_url.into_iter().map(|a| (a, String::new())).collect();
+                        let (u, h, mut a) = self.through_relay(&url, headers, &aud);
+                        (u, h, a.pop().map(|(x, _)| x))
+                    };
+                    #[cfg(not(video))]
+                    let (clip_url, clip_headers, clip_audio) = (url, headers, audio_url);
+                    self.host.export_video_clip(
+                        self.holo_ffmpeg_lib.clone(),
+                        clip_url,
+                        clip_audio,
+                        clip_headers,
+                        start_ms,
+                        end_ms,
+                        suggested_name,
+                    );
+                }
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
                 AppCmd::RestoreBackupFile { path, to_private } => self.state.on_backup_picked(&mut self.db, Path::new(&path), false, to_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),

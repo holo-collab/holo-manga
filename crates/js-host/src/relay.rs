@@ -1,10 +1,11 @@
-//! A small relay for video on the desktop.
+//! A small loopback HTTP relay for video streams (shared by desktop and iOS).
 //!
-//! The player library (ffmpeg) can only speak HTTP/1.1, and some video servers (AnimePahe's owocdn.top,
-//! for one) turn that away with "403 Forbidden" however right the headers are. The app's own network
-//! layer uses the system's HTTP/2 stack, which they accept. So the player is pointed at this relay on the
-//! loopback address instead: it asks the real server with the headers the extension gave, and hands the
-//! answer back. Playlists (HLS) have their addresses rewritten so every piece comes back through here too.
+//! FFmpeg's built-in HTTP/TLS client only speaks HTTP/1.1 with a non-browser TLS fingerprint, and
+//! Cloudflare / strict video CDNs (AnimePahe's owocdn.top, MissAV's surrit.com, etc.) reject that
+//! with "403 Forbidden" even when all headers are set. The app's own network layer uses the OS
+//! HTTP/2 + TLS stack (NSURLSession on iOS/macOS, WinHTTP on Windows, curl on Linux) with the
+//! shared cookie jar and Secure DNS. Pointing the player at this loopback relay routes playlists,
+//! keys, and segments through that native stack with the extension's exact headers.
 
 use holo_ext_js::net::{Net, Request};
 use std::collections::HashMap;
@@ -60,6 +61,13 @@ impl Relay {
             }
         })?;
         Ok(Relay { inner })
+    }
+
+    /// Probes whether the loopback listener is still accepting connections (iOS can silently
+    /// reclaim listening sockets while suspended in the background).
+    pub fn is_alive(&self) -> bool {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.inner.port));
+        TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok()
     }
 
     /// The address to give the player in place of `url`; the relay asks the server with `headers`.
@@ -456,8 +464,15 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
     let first_cap = inner.chunk.min(FIRST_CHUNK).max(1);
     let min_cap = inner.chunk.min(MIN_CHUNK).max(1);
     let first_end = wanted_end.map_or(start + first_cap - 1, |e| e.min(start + first_cap - 1));
+    let path_low = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let looks_manifest = path_low.ends_with(".m3u8") || path_low.ends_with(".m3u") || path_low.ends_with(".mpd");
+    let initial_range = if range.is_none() && looks_manifest { None } else { Some((start, Some(first_end))) };
     let t0 = Instant::now();
-    let mut first = match fetch(inner, &url, &session, Some((start, Some(first_end)))) {
+    let mut first = match fetch(inner, &url, &session, initial_range) {
+        Ok(a) if a.status == 416 && range.is_none() && initial_range.is_some() => match fetch(inner, &url, &session, None) {
+            Ok(b) => b,
+            Err(e) => return text(&mut s, 502, &e),
+        },
         Ok(a) => a,
         Err(e) => return text(&mut s, 502, &e),
     };
@@ -822,7 +837,7 @@ mod tests {
     #[ignore]
     fn live_relay_plays_a_video_from_a_server_that_only_answers_http2() {
         let (Ok(url), Ok(referer)) = (std::env::var("HOLO_RELAY_URL"), std::env::var("HOLO_RELAY_REFERER")) else { return };
-        let net = crate::native_net::Native::available().expect("no system HTTP/2 stack");
+        let net: Arc<dyn Net> = Arc::new(holo_ext_js::net::Web::default());
         let r = Relay::start(net).unwrap();
         let local = r.wrap(&url, &[("Referer".into(), referer), ("User-Agent".into(), "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0".into())]);
         let out = std::process::Command::new("mpv")
