@@ -435,3 +435,29 @@ fn setting_up_from_the_settings_page_makes_the_chip_appear() {
     assert!(st.has_category_tabs() && st.chip_count() == 2);
     assert!(!st.private_chip, "setting up does not move the Library onto Private");
 }
+
+#[test]
+fn locking_or_backing_out_of_private_settings_returns_to_more() {
+    let (db, mut st) = with_password(Look::Modern);
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+
+    // Open More -> Private library via unlock, then Back returns to More.
+    st.more_row_act(MoreRow::PrivateLibrary, &db);
+    unlock(&mut st, &db);
+    assert_eq!(st.screen, Screen::PrivateLibrary);
+    assert_eq!(st.back_stack.len(), 1);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+
+    // Re-open More -> Private library (already unlocked) and tap Lock now -> returns to More, not Library.
+    st.more_row_act(MoreRow::PrivateLibrary, &db);
+    assert_eq!(st.screen, Screen::PrivateLibrary);
+    let lock_idx = st.private_row_kinds().iter().position(|r| *r == PrivateRow::Lock).unwrap();
+    let r = st.private_row_rect(lock_idx);
+    tap_rect(&mut st, &db, r);
+    assert!(!st.private_unlocked);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+    assert!(st.back_stack.is_empty());
+    assert!(!st.last_secure_screen);
+}

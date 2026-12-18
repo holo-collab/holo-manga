@@ -844,11 +844,23 @@ impl AppState {
         Some(Rect::new(0.0, self.height - self.bot_ins - h, self.width, h))
     }
 
-    /// The lower edge of a short message: above the Start button on a title's page,
-    /// near the bottom everywhere else.
+    /// The lower edge of a short message: above any bottom bar (selection tray, reader/player
+    /// HUD or crop bar, floating nav bar, or the title Start button), near the bottom otherwise.
     pub fn toast_bottom(&self) -> f32 {
         let d = self.density;
-        let low = if self.floating_bar() { self.nav_bar_rect().y - 12.0 * d } else { self.height - self.bot_ins - 60.0 * d };
+        let mut low = if self.floating_bar() { self.nav_bar_rect().y - 12.0 * d } else { self.height - self.bot_ins - 60.0 * d };
+        if self.tray_on() {
+            low = low.min(self.full_bar_rect().y - 12.0 * d);
+        }
+        if self.screen == Screen::Reader {
+            if self.reader_crop.is_some() {
+                low = low.min(self.reader_crop_bar().bar.y - 12.0 * d);
+            } else if self.reader.as_ref().is_some_and(|r| r.hud_visible) {
+                low = low.min(self.reader_bottom_bar().y - 12.0 * d);
+            }
+        } else if self.screen == Screen::Player && self.player.as_ref().is_some_and(|p| p.osd_visible) {
+            low = low.min(self.player_bottom_bar().y - 12.0 * d);
+        }
         match (self.screen == Screen::MangaDetail).then(|| self.detail_fab_rect()).flatten() {
             Some(fab) => low.min(fab.y - 12.0 * d),
             None => low,

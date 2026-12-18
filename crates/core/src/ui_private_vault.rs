@@ -379,7 +379,8 @@ impl AppState {
         self.clear_private_armed = false;
         self.private_count = db.count_private_library(self.kind());
 
-        if self.player.as_ref().is_some_and(|p| p.manga.is_private) {
+        let playing_private = self.player.as_ref().is_some_and(|p| p.manga.is_private);
+        if playing_private {
             self.player = None;
             self.cmds.push(AppCmd::StopPlayer);
             self.cmds.push(AppCmd::PlayerScreen { on: false });
@@ -401,15 +402,19 @@ impl AppState {
         }
         self.forget_private_titles_in_back_list(detail_private, db);
         if self.screen == Screen::PrivateLibrary
+            || (playing_private && self.screen == Screen::Player)
             || (reading_private && self.screen == Screen::Reader)
             || (detail_private && self.screen == Screen::MangaDetail)
         {
             self.close_inline_search();
             self.lib_sheet_open = false;
+            let return_to_more = self.screen == Screen::PrivateLibrary
+                && matches!(self.back_stack.first(), Some((Screen::Main(MainTab::More), _)));
+            let more_scroll = if return_to_more { self.back_stack[0].1 } else { 0.0 };
             self.back_stack.clear();
             self.detail_return.clear();
-            self.screen = Screen::Main(MainTab::Library);
-            self.scroll_y = 0.0;
+            self.screen = if return_to_more { Screen::Main(MainTab::More) } else { Screen::Main(MainTab::Library) };
+            self.scroll_y = more_scroll;
         }
         self.refresh_secure_screen();
     }

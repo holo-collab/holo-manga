@@ -17,6 +17,9 @@ OUT_ROOT="${2:-${HOLO_FFMPEG_IOS_DIR:-$HOME/.cache/holo-bundle/ios-ffmpeg}}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 IOS_MIN="${IOS_MIN:-16.0}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+# Clear iOS target env vars (e.g. IPHONEOS_DEPLOYMENT_TARGET inherited from tools/bundle-ios.sh)
+# so Meson's native macOS host compiler checks and build tools (pkgconf, fribidi gen.tab) target macOS.
+unset IPHONEOS_DEPLOYMENT_TARGET SDKROOT CFLAGS CXXFLAGS OBJCFLAGS LDFLAGS CC CXX AR RANLIB STRIP
 
 case "$KIND" in
   device)
@@ -211,7 +214,7 @@ EOF
         rm -rf "$WORK/build-libass"
         meson setup "$WORK/build-libass" "$SRC/libass-0.17.3" --cross-file "$CROSS_FILE" --prefix="$PREFIX" \
             --default-library=static --buildtype=minsize -Dfontconfig=disabled -Dcoretext=enabled -Ddirectwrite=disabled \
-            -Dlibunibreak=disabled -Dasm=disabled -Dtest=disabled -Dprofile=disabled -Dfuzz=disabled
+            -Dlibunibreak=disabled -Dasm=disabled -Dtest=false -Dprofile=false
         ninja -C "$WORK/build-libass" -j"$JOBS" install
     fi
 fi
