@@ -3,6 +3,8 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -10,6 +12,7 @@ typedef void (*hp_bio_cb)(int kind, const uint8_t *key, int len, const char *err
 
 static NSString *const kService = @"holo.private.vault";
 static NSString *const kAccount = @"master-key";
+static atomic_bool g_bio_busy = ATOMIC_VAR_INIT(false);
 
 static NSDictionary *base_query(void) {
     return @{(__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService : kService, (__bridge id)kSecAttrAccount : kAccount};
@@ -42,16 +45,23 @@ void hbio_clear(void) {
 // Keeps the 32-byte key behind the face or finger (after one check). The answer comes through `cb`:
 // kind 1 done, kind 0 with the reason.
 void hbio_enroll(const uint8_t *key, int len, const char *reason, hp_bio_cb cb) {
+    if (atomic_exchange(&g_bio_busy, true)) {
+        return;
+    }
     NSData *data = [NSData dataWithBytes:key length:len];
+    NSString *prompt = [NSString stringWithUTF8String:reason];
     LAContext *c = [LAContext new];
-    [c evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:[NSString stringWithUTF8String:reason] reply:^(BOOL ok, NSError *e) {
+    c.localizedFallbackTitle = @"";
+    [c evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:prompt reply:^(BOOL ok, NSError *e) {
         if (!ok) {
+            atomic_store(&g_bio_busy, false);
             cb(0, NULL, 0, (e.localizedDescription ?: @"Not turned on").UTF8String);
             return;
         }
         CFErrorRef err = NULL;
         SecAccessControlRef ac = SecAccessControlCreateWithFlags(NULL, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, kSecAccessControlBiometryCurrentSet, &err);
         if (!ac) {
+            atomic_store(&g_bio_busy, false);
             cb(0, NULL, 0, "This phone can't keep the key behind a face or finger");
             if (err) CFRelease(err);
             return;
@@ -60,8 +70,10 @@ void hbio_enroll(const uint8_t *key, int len, const char *reason, hp_bio_cb cb) 
         NSMutableDictionary *q = [base_query() mutableCopy];
         q[(__bridge id)kSecValueData] = data;
         q[(__bridge id)kSecAttrAccessControl] = (__bridge id)ac;
+        q[(__bridge id)kSecUseAuthenticationContext] = c;
         OSStatus s = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
         CFRelease(ac);
+        atomic_store(&g_bio_busy, false);
         if (s == errSecSuccess) cb(1, NULL, 0, "");
         else {
             char buf[80];
@@ -71,23 +83,31 @@ void hbio_enroll(const uint8_t *key, int len, const char *reason, hp_bio_cb cb) 
     }];
 }
 
-// Asks for the face or finger and gives the key back: kind 2 with the key; kind 3 with words when it did not work
-// (the person is then asked for the password).
+// Asks for the face or finger and gives the key back: kind 2 with the key; kind 3 with words when
+// the user cancelled or fell back to password; kind 4 when the saved keychain entry is gone/invalidated.
 void hbio_unlock(const char *reason, hp_bio_cb cb) {
+    if (atomic_exchange(&g_bio_busy, true)) {
+        return;
+    }
     NSString *prompt = [NSString stringWithUTF8String:reason];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        LAContext *ctx = [LAContext new];
+        ctx.localizedReason = prompt;
+        ctx.localizedFallbackTitle = @"Use Password";
         NSMutableDictionary *q = [base_query() mutableCopy];
         q[(__bridge id)kSecReturnData] = @YES;
-        q[(__bridge id)kSecUseOperationPrompt] = prompt;
+        q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+        q[(__bridge id)kSecUseAuthenticationContext] = ctx;
         CFTypeRef out = NULL;
         OSStatus s = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
+        atomic_store(&g_bio_busy, false);
         if (s == errSecSuccess && out) {
             NSData *d = (__bridge_transfer NSData *)out;
             cb(2, d.bytes, (int)d.length, "");
         } else if (s == errSecUserCanceled || s == errSecAuthFailed) {
             cb(3, NULL, 0, "Unlock with password");
         } else if (s == errSecItemNotFound) {
-            cb(3, NULL, 0, "Face ID unlock is no longer set up. Unlock with password");
+            cb(4, NULL, 0, "Face ID unlock is no longer set up. Unlock with password");
         } else {
             char buf[80];
             snprintf(buf, sizeof buf, "Unlock with password (%d)", (int)s);

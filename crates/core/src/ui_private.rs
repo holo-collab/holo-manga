@@ -114,8 +114,11 @@ impl AppState {
                     self.private_has_bio = false;
                     self.toast(self.tr("Fingerprint unlock disabled"));
                 } else if self.private_can_bio {
-                    if let Some(mk) = self.private_master_key.as_ref() {
-                        self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: mk.as_bytes().to_vec() });
+                    if !self.private_bio_busy {
+                        if let Some(mk) = self.private_master_key.as_ref() {
+                            self.private_bio_busy = true;
+                            self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: mk.as_bytes().to_vec() });
+                        }
                     }
                 } else {
                     self.toast(self.tr("Fingerprint hardware unavailable"));

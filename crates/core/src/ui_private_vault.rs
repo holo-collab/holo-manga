@@ -58,7 +58,10 @@ impl AppState {
         if !self.private_vault_exists {
             self.cmds.push(AppCmd::PromptPrivateSetup { error: String::new() });
         } else if self.private_has_bio {
-            self.cmds.push(AppCmd::UnlockPrivateBiometric);
+            if !self.private_bio_busy {
+                self.private_bio_busy = true;
+                self.cmds.push(AppCmd::UnlockPrivateBiometric);
+            }
         } else {
             self.cmds.push(AppCmd::PromptPrivateUnlock {
                 has_bio: false,
@@ -80,11 +83,15 @@ impl AppState {
                         };
                         self.private_vault_exists = true;
                         self.private_unlocked = true;
+                        self.private_has_bio = false;
+                        self.private_bio_busy = false;
                         self.private_master_key = Some(mk);
                         self.reload_private_library(db);
                         self.private_count = self.private_library.len();
                         self.toast(self.tr("Private Library password created"));
+                        self.cmds.push(AppCmd::ClearPrivateBiometric);
                         if let Some(bytes) = enroll_bytes {
+                            self.private_bio_busy = true;
                             self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
                         }
                         self.execute_pending_private_action(db);
@@ -99,6 +106,7 @@ impl AppState {
                 match security::unlock_with_password(db, &p1) {
                     Ok(mk) => {
                         self.private_unlocked = true;
+                        self.private_bio_busy = false;
                         self.private_master_key = Some(mk);
                         self.reload_private_library(db);
                         self.private_count = self.private_library.len();
@@ -124,6 +132,7 @@ impl AppState {
                         self.private_master_key = Some(mk);
                         self.toast(self.tr("Private Library password updated"));
                         if let Some(bytes) = enroll_bytes {
+                            self.private_bio_busy = true;
                             self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
                         }
                     }
@@ -137,6 +146,7 @@ impl AppState {
     }
 
     pub fn on_private_bio_result(&mut self, kind: i32, key32: Option<Vec<u8>>, err: String, db: &MangaDb) {
+        self.private_bio_busy = false;
         match kind {
             1 => {
                 self.private_has_bio = true;
@@ -156,6 +166,9 @@ impl AppState {
                             return;
                         }
                         Err(e) => {
+                            // Self-heal stale or mismatched keychain entries (e.g. surviving iOS app reinstall).
+                            self.private_has_bio = false;
+                            self.cmds.push(AppCmd::ClearPrivateBiometric);
                             self.cmds.push(AppCmd::PromptPrivateUnlock {
                                 has_bio: false,
                                 error: e,
@@ -172,6 +185,15 @@ impl AppState {
             3 => {
                 self.cmds.push(AppCmd::PromptPrivateUnlock {
                     has_bio: self.private_has_bio,
+                    error: err,
+                });
+            }
+            4 => {
+                // Keychain entry missing or invalidated by system biometry change.
+                self.private_has_bio = false;
+                self.cmds.push(AppCmd::ClearPrivateBiometric);
+                self.cmds.push(AppCmd::PromptPrivateUnlock {
+                    has_bio: false,
                     error: err,
                 });
             }
@@ -359,6 +381,7 @@ impl AppState {
     pub fn lock_private_library(&mut self, db: &MangaDb) {
         self.private_master_key = None;
         self.private_unlocked = false;
+        self.private_bio_busy = false;
         self.private_library.clear();
         // The worked-out list of private titles goes with them.
         *self.private_list_cache.borrow_mut() = None;

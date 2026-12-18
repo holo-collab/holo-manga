@@ -712,6 +712,7 @@ pub struct AppState {
     pub private_unlocked: bool,
     pub private_has_bio: bool,
     pub private_can_bio: bool,
+    pub private_bio_busy: bool,
     pub private_count: usize,
     pub private_library: Vec<MangaItem>,
     /// The Library's Private chip is the chosen one. It is never saved, so the app starts on
@@ -1260,6 +1261,7 @@ impl AppState {
             private_unlocked: false,
             private_has_bio: false,
             private_can_bio: false,
+            private_bio_busy: false,
             private_count: 0,
             private_library: Vec::new(),
             private_chip: false,

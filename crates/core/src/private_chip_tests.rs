@@ -471,3 +471,42 @@ fn locking_or_backing_out_of_private_settings_returns_to_more() {
     assert!(st.back_stack.is_empty());
     assert!(!st.last_secure_screen);
 }
+
+#[test]
+fn biometric_unlock_deduplicates_in_flight_and_self_heals_stale_key() {
+    let (db, mut st) = with_password(Look::Modern);
+    st.private_can_bio = true;
+    st.private_has_bio = true;
+    st.cmds.clear();
+
+    // Tapping twice while Face ID is in flight must emit only ONE UnlockPrivateBiometric command.
+    st.request_private_unlock(PendingPrivateAction::ChoosePrivateChip);
+    st.request_private_unlock(PendingPrivateAction::ChoosePrivateChip);
+    let bio_cmds = st.cmds.iter().filter(|c| matches!(c, AppCmd::UnlockPrivateBiometric)).count();
+    assert_eq!(bio_cmds, 1, "in-flight guard must stop duplicate Face ID prompts");
+    assert!(st.private_bio_busy);
+
+    // A stale 32-byte key (e.g. surviving iOS Keychain across reinstall) must auto-clear biometric
+    // state and fall back to password prompt without looping back into Face ID.
+    st.cmds.clear();
+    st.on_private_bio_result(2, Some(vec![0xAA; 32]), String::new(), &db);
+    assert!(!st.private_bio_busy);
+    assert!(!st.private_has_bio, "stale keychain key must disable biometric until re-enrolled");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ClearPrivateBiometric)));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateUnlock { has_bio: false, error } if error.contains("Biometric key"))));
+
+    // Subsequent unlock attempt goes straight to password prompt (never loops Face ID again).
+    st.cmds.clear();
+    st.request_private_unlock(PendingPrivateAction::ChoosePrivateChip);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::UnlockPrivateBiometric)));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateUnlock { has_bio: false, .. })));
+
+    // Missing/invalidated keychain entry (kind 4) also clears biometric flag cleanly.
+    st.private_has_bio = true;
+    st.private_bio_busy = true;
+    st.cmds.clear();
+    st.on_private_bio_result(4, None, "Face ID unlock is no longer set up".into(), &db);
+    assert!(!st.private_bio_busy);
+    assert!(!st.private_has_bio);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ClearPrivateBiometric)));
+}

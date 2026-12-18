@@ -196,7 +196,8 @@ pub fn unlock_with_master_key(db: &MangaDb, key32: &[u8; 32]) -> Result<VaultKey
     let meta = load_meta(db).ok_or_else(|| "Private Library password is not set up".to_string())?;
     let check_blob = B64.decode(&meta.check_b64).map_err(|_| "Corrupt verification tag".to_string())?;
     let mk = VaultKey::from_bytes(*key32);
-    let plain = open_blob(&mk, CHECK_AAD, &check_blob)?;
+    let plain = open_blob(&mk, CHECK_AAD, &check_blob)
+        .map_err(|_| "Biometric key no longer matches. Unlock with your password.".to_string())?;
     if plain.as_slice() != CHECK_PLAIN {
         return Err("Biometric key mismatch".into());
     }

@@ -375,7 +375,7 @@ pub fn background() {
         app.awake_set = false;
         log::info!("video: background progress saved and brightness restored");
         // As on Android, leaving the app locks the private library again and closes any open Wi-Fi import port.
-        if app.state.private_unlocked {
+        if app.state.private_unlocked && !app.state.private_bio_busy {
             app.state.lock_private_library(&app.db);
         }
         if app.state.close_lan_qr_if_listening(&app.db) {
@@ -2162,10 +2162,20 @@ pub fn start() {
         });
     }
     // Face ID: whether the phone can check a face, and whether a key is kept for the private library.
+    // On iOS, Keychain items survive app uninstall; if no local private vault exists yet, clear any
+    // orphaned key from a previous install so Face ID never returns a stale mismatched key.
     {
         let (can, why) = crate::privacy::can();
         app.state.private_can_bio = can;
-        app.state.private_has_bio = crate::privacy::has();
+        if !app.state.private_vault_exists {
+            if crate::privacy::has() {
+                log::info!("face id: clearing orphaned keychain key (no local private vault)");
+                crate::privacy::clear();
+            }
+            app.state.private_has_bio = false;
+        } else {
+            app.state.private_has_bio = crate::privacy::has();
+        }
         if args.iter().any(|a| a == "--bio-status") {
             log::info!("face id: can {can} ({why}), key kept {}", app.state.private_has_bio);
         }
