@@ -487,3 +487,71 @@ fn converted_extensions_keep_wasm_over_apk_and_surface_ios_reasons() {
     ios.on_extension_installed("x.wasm", false, "it needs a newer version of the app");
     assert_eq!(ios.toast_msg, "Couldn't install wasm: needs a newer app version. Nothing changed.");
 }
+
+#[test]
+fn hybrid_android_accepts_both_apk_and_js_and_tracks_formats_separately() {
+    let apk = RepoExtension {
+        name: "MangaDex".into(),
+        pkg: "eu.kanade.tachiyomi.extension.en.mangadex".into(),
+        apk: "https://keiyoushi.example/mangadex.apk".into(),
+        lang: "en".into(),
+        version: "1.4.206".into(),
+        code: 206,
+        source_ids: vec![12345],
+        repo_base_url: "https://keiyoushi.example".into(),
+        ..Default::default()
+    };
+    let js = RepoExtension {
+        name: "MangaDex".into(),
+        pkg: "eu.kanade.tachiyomi.extension.en.mangadex".into(),
+        apk: "https://holo.example/mangadex.js.gz".into(),
+        lang: "en".into(),
+        version: "1.4.205".into(),
+        code: 205,
+        source_ids: vec![12345],
+        repo_base_url: "https://holo.example".into(),
+        unpacked_sha256: Some("sha_new".into()),
+        ..Default::default()
+    };
+    let wasm = RepoExtension {
+        apk: "https://holo.example/mangadex.wasm.gz".into(),
+        ..js.clone()
+    };
+
+    let mut st = AppState::new(3.0);
+    st.hybrid_extensions = true;
+    assert!(st.is_compatible_ext(&apk));
+    assert!(st.is_compatible_ext(&js));
+    assert!(!st.is_compatible_ext(&wasm), "retired wasm stays rejected on hybrid Android");
+
+    st.merge_repo_extensions(vec![apk.clone(), js.clone(), wasm]);
+    assert_eq!(st.repo_extensions.len(), 2, "both APK and JS entries coexist for the same pkg");
+
+    // Installing the JS variant marks ONLY the JS row installed, not the APK row.
+    st.on_hybrid_installed_versions(
+        HashMap::new(),
+        [(js.pkg.clone(), 205)].into_iter().collect(),
+        [(js.pkg.clone(), "1.4.205".into())].into_iter().collect(),
+        [(js.pkg.clone(), "sha_old".into())].into_iter().collect(),
+    );
+    let js_row = st.repo_extensions.iter().find(|e| AppState::is_js_ext(e)).unwrap();
+    let apk_row = st.repo_extensions.iter().find(|e| !AppState::is_js_ext(e)).unwrap();
+    assert_eq!(js_row.installed_code, 205);
+    assert!(js_row.has_update(), "JS sha mismatch flags update on JS row only");
+    assert_eq!(apk_row.installed_code, 0, "APK row stays uninstalled");
+    assert!(!apk_row.has_update());
+
+    // Subtitle distinguishes JS vs APK on hybrid Android.
+    let sub_js = st.ext_row_subtitle_fit_for(js_row, 0, 500.0, &mut |s| s.len() as f32 * 6.0);
+    let sub_apk = st.ext_row_subtitle_fit_for(apk_row, 0, 500.0, &mut |s| s.len() as f32 * 6.0);
+    assert!(sub_js.ends_with("· JS"), "got {sub_js}");
+    assert!(sub_apk.ends_with("· APK"), "got {sub_apk}");
+
+    // When neither is installed and library needs source 12345, missing_extensions deduplicates
+    // to a single entry (preferring JS for silent in-app install).
+    st.on_hybrid_installed_versions(HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    st.library.push(MangaItem { id: 1, source_id: 12345, title: "Test".into(), in_library: true, ..Default::default() });
+    let missing = st.missing_extensions();
+    assert_eq!(missing.len(), 1);
+    assert!(AppState::is_js_ext(&missing[0].0));
+}

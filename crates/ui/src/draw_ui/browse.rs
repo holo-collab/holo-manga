@@ -802,7 +802,7 @@ fn draw_ext_row_body(
     }
     let sub_role = if !grouped_glass && need_cnt > 0 { Role::Chip } else { Role::Meta };
     let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(sub_role));
-    let sub = AppState::ext_row_subtitle_fit(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
+    let sub = st.ext_row_subtitle_fit_for(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
     let sub_col = if !grouped_glass && need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
     r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, sub_px, sub_room, sub_col, sub_w);
 

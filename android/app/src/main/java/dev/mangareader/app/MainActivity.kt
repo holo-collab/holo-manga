@@ -1630,6 +1630,7 @@ class MainActivity : Activity() {
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()
     private external fun nativeWebViewClosed()
+    private external fun nativeWebViewCookies(url: String, finalUrl: String, cookies: String, userAgent: String)
     private external fun nativePageSaved(place: String, error: String)
     private external fun nativeClipSaved(place: String, error: String)
     private external fun nativeOpenTranslations()
@@ -1689,6 +1690,8 @@ class MainActivity : Activity() {
             }
             val div = View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) }
             var destroyed = false
+            var lastUrl = url
+            var webUa = ""
             val wv = WebView(this).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -1698,14 +1701,20 @@ class MainActivity : Activity() {
                 settings.setSupportZoom(true)
                 settings.builtInZoomControls = true
                 settings.displayZoomControls = false
+                webUa = settings.userAgentString.orEmpty()
                 webChromeClient = WebChromeClient()
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                webViewClient = WebViewClient()
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                        if (!pageUrl.isNullOrBlank()) lastUrl = pageUrl
+                    }
+                }
                 loadUrl(url)
             }
             done.setOnClickListener {
                 CookieManager.getInstance().flush()
+                runCatching { wv.url }?.getOrNull()?.takeIf { it.isNotBlank() }?.let { lastUrl = it }
                 if (!destroyed) {
                     destroyed = true
                     wv.destroy()
@@ -1718,10 +1727,23 @@ class MainActivity : Activity() {
             dlg.setContentView(box)
             dlg.setOnDismissListener {
                 CookieManager.getInstance().flush()
+                if (!destroyed) {
+                    runCatching { wv.url }?.getOrNull()?.takeIf { it.isNotBlank() }?.let { lastUrl = it }
+                }
+                val finalUrl = lastUrl.ifEmpty { url }
+                val rawCookies = runCatching {
+                    val cm = CookieManager.getInstance()
+                    val a = cm.getCookie(finalUrl).orEmpty()
+                    val b = if (finalUrl != url) cm.getCookie(url).orEmpty() else ""
+                    listOf(a, b).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                }.getOrDefault("")
                 eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.clearFailedCheck(url)
                 if (!destroyed) {
                     destroyed = true
                     wv.destroy()
+                }
+                if (rawCookies.isNotBlank() || webUa.isNotBlank()) {
+                    nativeWebViewCookies(url, finalUrl, rawCookies, webUa)
                 }
                 // Whatever failed behind it (often a site check) gets loaded again.
                 nativeWebViewClosed()

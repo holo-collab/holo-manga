@@ -238,6 +238,21 @@ impl AppState {
         steps.swap_remove(at)
     }
 
+    /// Same as [`Self::ext_row_subtitle_fit`], adding a short `JS` / `APK` format tag on hybrid
+    /// platforms (Android) so APK and JS entries are visually distinguishable.
+    pub fn ext_row_subtitle_fit_for(&self, ext: &RepoExtension, need: usize, room: f32, measure: &mut dyn FnMut(&str) -> f32) -> String {
+        if !self.hybrid_extensions || ext.apk.trim().is_empty() {
+            return Self::ext_row_subtitle_fit(ext, need, room, measure);
+        }
+        let tag = if Self::is_js_ext(ext) { "JS" } else { "APK" };
+        let base = Self::ext_row_subtitle_steps(ext, need);
+        let mut steps: Vec<String> = base.iter().map(|s| format!("{s} \u{b7} {tag}")).collect();
+        steps.extend(base);
+        let last = steps.len() - 1;
+        let at = steps.iter().position(|s| measure(s) <= room).unwrap_or(last);
+        steps.swap_remove(at)
+    }
+
     /// The room (px) a grouped row's words have, from the words' left edge to the more button (or the
     /// text button of a row without one).
     pub fn ext_row_words_w(&self, cw: f32, installed: bool) -> f32 {

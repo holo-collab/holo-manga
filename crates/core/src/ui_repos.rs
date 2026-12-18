@@ -85,10 +85,21 @@ impl AppState {
         out
     }
 
+    /// Whether this device can run in-app `.js` / `.js.gz` extensions (either JS-only or hybrid).
+    pub fn supports_js_extensions(&self) -> bool {
+        self.converted_extensions || self.hybrid_extensions
+    }
+
     /// Whether `ext` is a converted desktop/iOS module package (`.wasm` or `.js`).
     pub fn is_converted_ext(ext: &RepoExtension) -> bool {
         let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
         path.ends_with(".wasm") || path.ends_with(".wasm.gz") || path.ends_with(".js") || path.ends_with(".js.gz")
+    }
+
+    /// Whether `ext` is a QuickJS/JSC `.js` or `.js.gz` module package.
+    pub fn is_js_ext(ext: &RepoExtension) -> bool {
+        let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
+        path.ends_with(".js") || path.ends_with(".js.gz")
     }
 
     /// Whether `ext` can be installed on this platform (or has an empty filename in unit fixtures).
@@ -96,15 +107,42 @@ impl AppState {
         if ext.apk.trim().is_empty() {
             return true;
         }
+        if self.hybrid_extensions {
+            return !Self::is_converted_ext(ext) || Self::is_js_ext(ext);
+        }
         Self::is_converted_ext(ext) == self.converted_extensions
     }
 
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
     /// When a platform runs converted modules (`.wasm`/`.js`), a converted entry always beats an `.apk`
     /// entry so adding a Mihon/Aniyomi repo alongside the converted list never hides installable
-    /// extensions; otherwise `.apk` beats converted modules.
+    /// extensions; on hybrid platforms (Android), both `.apk` and `.js`/`.js.gz` entries coexist
+    /// keyed by `(pkg, is_js)`; otherwise `.apk` beats converted modules.
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
         let had_updates = !self.extension_updates().is_empty();
+        if self.hybrid_extensions {
+            let hybrid_ok = |e: &RepoExtension| e.apk.trim().is_empty() || !Self::is_converted_ext(e) || Self::is_js_ext(e);
+            let mut by_key: HashMap<(String, bool), RepoExtension> = self
+                .repo_extensions
+                .drain(..)
+                .filter(|e| hybrid_ok(e))
+                .map(|e| ((e.pkg.clone(), Self::is_js_ext(&e)), e))
+                .collect();
+            for ext in incoming {
+                if !hybrid_ok(&ext) {
+                    continue;
+                }
+                let key = (ext.pkg.clone(), Self::is_js_ext(&ext));
+                let keep_old = by_key.get(&key).is_some_and(|old| old.code > ext.code);
+                if !keep_old {
+                    by_key.insert(key, ext);
+                }
+            }
+            self.repo_extensions = by_key.into_values().collect();
+            self.sync_installed_flags();
+            self.note_banner_appeared(had_updates);
+            return;
+        }
         let wants_converted = self.converted_extensions;
         let is_converted = |e: &RepoExtension| Self::is_converted_ext(e);
         let mut by_pkg: HashMap<String, RepoExtension> = self
@@ -162,6 +200,29 @@ impl AppState {
         self.installed_version_names = names;
     }
 
+    /// Hybrid Android host reports APK and JS installed versions, JS version names, and JS checksums
+    /// together so APK rows and JS rows track their own format accurately.
+    pub fn on_hybrid_installed_versions(
+        &mut self,
+        apk_versions: HashMap<String, i64>,
+        js_versions: HashMap<String, i64>,
+        js_names: HashMap<String, String>,
+        js_checksums: HashMap<String, String>,
+    ) {
+        let had_updates = !self.extension_updates().is_empty();
+        let mut merged = apk_versions.clone();
+        for (k, v) in &js_versions {
+            merged.entry(k.clone()).or_insert(*v);
+        }
+        self.installed_apk_versions = apk_versions;
+        self.installed_js_versions = js_versions;
+        self.installed_version_names = js_names;
+        self.installed_checksums = js_checksums;
+        self.installed_versions = Some(merged);
+        self.sync_installed_flags();
+        self.note_banner_appeared(had_updates);
+    }
+
     pub fn sync_installed_flags(&mut self) {
         // The page lists installed extensions from the lists' entries; with no list loaded (no network)
         // each installed one stands in for its own entry, so it can still be opened, set up or removed.
@@ -170,12 +231,31 @@ impl AppState {
         let have_sources: HashSet<String> = self.sources.iter().filter(|s| !s.is_local && !s.pkg_name.is_empty()).map(|s| s.pkg_name.clone()).collect();
         self.repo_extensions.retain(|e| !e.stand_in || have_sources.contains(&e.pkg));
         for src in self.sources.iter().filter(|s| !s.is_local && !s.pkg_name.is_empty()) {
-            if self.repo_extensions.iter().any(|e| e.pkg == src.pkg_name) {
+            let has_matching_entry = if self.hybrid_extensions {
+                let src_is_js = self.installed_js_versions.contains_key(&src.pkg_name);
+                let src_is_apk = self.installed_apk_versions.contains_key(&src.pkg_name);
+                self.repo_extensions.iter().any(|e| {
+                    e.pkg == src.pkg_name
+                        && (e.stand_in
+                            || (Self::is_js_ext(e) && src_is_js)
+                            || (!Self::is_js_ext(e) && src_is_apk)
+                            || (!src_is_js && !src_is_apk))
+                })
+            } else {
+                self.repo_extensions.iter().any(|e| e.pkg == src.pkg_name)
+            };
+            if has_matching_entry {
                 continue;
             }
+            let apk = if self.hybrid_extensions && self.installed_js_versions.contains_key(&src.pkg_name) {
+                format!("{}.js", src.pkg_name)
+            } else {
+                String::new()
+            };
             self.repo_extensions.push(RepoExtension {
                 name: src.name.clone(),
                 pkg: src.pkg_name.clone(),
+                apk,
                 lang: src.lang.clone(),
                 version: self.installed_version_names.get(&src.pkg_name).cloned().unwrap_or_default(),
                 nsfw: i32::from(src.is_nsfw && !self.settings.all_ages_pkgs.contains(&src.pkg_name)),
@@ -190,6 +270,35 @@ impl AppState {
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let real = self.installed_versions.as_ref();
         for ext in &mut self.repo_extensions {
+            if self.hybrid_extensions {
+                let is_js = Self::is_js_ext(ext);
+                if is_js {
+                    ext.installed_sha256 = self.installed_checksums.get(&ext.pkg).cloned();
+                    ext.installed_version = self.installed_version_names.get(&ext.pkg).cloned().unwrap_or_default();
+                    ext.installed_code = self.installed_js_versions.get(&ext.pkg).copied().unwrap_or(0);
+                } else if ext.stand_in {
+                    ext.installed_sha256 = None;
+                    ext.installed_version = String::new();
+                    ext.installed_code = self
+                        .installed_apk_versions
+                        .get(&ext.pkg)
+                        .or_else(|| self.installed_js_versions.get(&ext.pkg))
+                        .copied()
+                        .unwrap_or_else(|| if installed_pkgs.contains(ext.pkg.as_str()) { 1 } else { 0 });
+                } else {
+                    ext.installed_sha256 = None;
+                    ext.installed_version = String::new();
+                    let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
+                    if let Some(&c) = self.installed_apk_versions.get(&ext.pkg) {
+                        ext.installed_code = c;
+                    } else if sid_match && !self.installed_js_versions.contains_key(&ext.pkg) && real.is_none() {
+                        ext.installed_code = ext.installed_code.max(ext.code.max(1));
+                    } else {
+                        ext.installed_code = 0;
+                    }
+                }
+                continue;
+            }
             ext.installed_sha256 = self.installed_checksums.get(&ext.pkg).cloned();
             ext.installed_version = self.installed_version_names.get(&ext.pkg).cloned().unwrap_or_default();
             let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
@@ -267,6 +376,21 @@ impl AppState {
                 (cnt > 0).then(|| (e.clone(), cnt))
             })
             .collect();
+        if self.hybrid_extensions {
+            // Avoid double-installing both APK and JS for the same package when tapping "Install all";
+            // prefer JS since it installs silently in-app without Android's system installer prompt.
+            let mut by_pkg: HashMap<String, (RepoExtension, usize)> = HashMap::new();
+            for (ext, cnt) in out {
+                let replace = match by_pkg.get(&ext.pkg) {
+                    None => true,
+                    Some((old, _)) => Self::is_js_ext(&ext) && !Self::is_js_ext(old),
+                };
+                if replace {
+                    by_pkg.insert(ext.pkg.clone(), (ext, cnt));
+                }
+            }
+            out = by_pkg.into_values().collect();
+        }
         out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
         out
     }
@@ -342,7 +466,7 @@ impl AppState {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page(), self.big_on()).hash(&mut h);
         for e in &self.repo_extensions {
-            (&e.pkg, e.code, e.installed_code, &e.unpacked_sha256, &e.installed_sha256).hash(&mut h);
+            (&e.pkg, Self::is_js_ext(e), e.code, e.installed_code, &e.unpacked_sha256, &e.installed_sha256).hash(&mut h);
         }
         for s in &self.sources {
             s.id.hash(&mut h);
@@ -776,9 +900,9 @@ impl AppState {
         None
     }
 
-    /// A one-tap list suggestion on platforms using converted extensions.
+    /// A one-tap list suggestion on platforms supporting converted JS extensions.
     pub fn official_repo_rect(&self) -> Option<Rect> {
-        if !self.converted_extensions || !self.repos.is_empty() {
+        if !self.supports_js_extensions() || !self.repos.is_empty() {
             return None;
         }
         let r = if self.repos_glass() { self.repo_list_rect() } else { self.repo_card_rect(0) };

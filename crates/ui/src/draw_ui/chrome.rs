@@ -766,9 +766,13 @@ pub(super) fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     }
     if st.wide_sidebar() {
         draw_sidebar(gl, r, batch, st, active, st.nav_rail_width());
+        if st.library_tray_drawn() {
+            batch.mark_controls();
+            crate::library_draw::draw_tray(gl, r, batch, st);
+        }
     } else if st.use_nav_rail() {
         draw_nav_rail(gl, r, batch, st, active);
-        if st.rail_glass() && st.library_tray_drawn() {
+        if st.library_tray_drawn() {
             batch.mark_controls();
             crate::library_draw::draw_tray(gl, r, batch, st);
         }
@@ -957,6 +961,10 @@ fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     if st.floating_bar() {
         draw_floating_bar(gl, r, batch, st, active);
+        return;
+    }
+    if st.library_flow() && st.selecting_titles() {
+        crate::library_draw::draw_tray(gl, r, batch, st);
         return;
     }
     let top = st.bottom_bar_top();

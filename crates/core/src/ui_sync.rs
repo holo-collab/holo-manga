@@ -1410,7 +1410,9 @@ impl AppState {
             return false;
         }
         if !self.has_compatible_repo() {
-            let msg = if self.converted_extensions {
+            let msg = if self.hybrid_extensions {
+                self.tr("Extensions needed — add a JS or APK repo to install them")
+            } else if self.converted_extensions {
                 self.tr("Extensions needed — add a JS repo to install them")
             } else {
                 self.tr("Extensions needed — add an APK repo to install them")

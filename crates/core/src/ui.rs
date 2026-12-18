@@ -637,6 +637,9 @@ pub struct AppState {
     pub platform_lacks: Vec<Lacks>,
     /// This platform installs the published converted extension format.
     pub converted_extensions: bool,
+    /// This platform supports both native `.apk` extensions and in-app `.js` / `.js.gz` extensions
+    /// side-by-side (Android).
+    pub hybrid_extensions: bool,
     pub browser_check: Option<ui_browser_check::BrowserCheck>,
     /// The open page of an extension's own settings (iPhone, where extensions run in the app).
     pub ext_settings: Option<ExtSettings>,
@@ -903,6 +906,8 @@ pub struct AppState {
     pub ext_removing: HashSet<String>,
     /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
     pub installed_versions: Option<HashMap<String, i64>>,
+    pub installed_apk_versions: HashMap<String, i64>,
+    pub installed_js_versions: HashMap<String, i64>,
     pub installed_version_names: HashMap<String, String>,
     pub installed_checksums: HashMap<String, String>,
     /// The screen's own scale; `density` is this times the interface size.
@@ -1213,6 +1218,7 @@ impl AppState {
             addons_unavailable: Vec::new(),
             platform_lacks: Vec::new(),
             converted_extensions: false,
+            hybrid_extensions: false,
             browser_check: None,
             ext_settings: None,
             video_as_pictures: false,
@@ -1355,6 +1361,8 @@ impl AppState {
             ext_updating: HashSet::new(),
             ext_removing: HashSet::new(),
             installed_versions: None,
+            installed_apk_versions: HashMap::new(),
+            installed_js_versions: HashMap::new(),
             installed_version_names: HashMap::new(),
             installed_checksums: HashMap::new(),
             base_density: density,

@@ -22,6 +22,10 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 manga-core = { path = "../core", default-features = false }
+holo-ext-js = { path = "../ext-js", default-features = false, features = ["quickjs"] }
+rquickjs = { version = "0.15.0", features = ["bindgen"] }
+holo-js-host = { path = "../js-host" }
+holo-securedns = { path = "../securedns" }
 holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
 holo-sync-client = { path = "../sync" }

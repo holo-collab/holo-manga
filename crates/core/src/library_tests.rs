@@ -916,32 +916,32 @@ fn the_trays_category_list_grows_out_of_the_trays_category_button() {
 }
 
 #[test]
-fn the_tray_replaces_the_tab_bar_with_four_actions_and_taps_land_on_what_is_drawn() {
+fn the_tray_replaces_the_tab_bar_with_five_actions_and_taps_land_on_what_is_drawn() {
     let (db, mut st) = library(Look::Modern, 12);
     let d = st.density;
     start_selecting(&mut st, &db, 0);
     let r1 = cover(&st, 1);
     tap_rect(&mut st, &db, r1);
-    assert_eq!(st.tray_actions().map(|a| a.label(false)), ["Category", "Mark read", "Download", "Remove"]);
-    assert_eq!(st.tray_actions().map(|a| a.label(true)), ["Category", "Mark watched", "Download", "Remove"]);
+    assert_eq!(st.tray_actions().map(|a| a.label(false)), ["Category", "Private", "Mark read", "Download", "Remove"]);
+    assert_eq!(st.tray_actions().map(|a| a.label(true)), ["Category", "Private", "Watched", "Download", "Remove"]);
     let rects = st.tray_item_rects();
     let bar = st.nav_bar_rect();
     assert_eq!(bar, gp::tab_bar(st.width, st.height, st.bot_ins, d), "the tray is the bar's place");
     for (i, r) in rects.iter().enumerate() {
-        assert_eq!(*r, gp::bar_item(bar, i, 4, d), "the same geometry as the drawing");
+        assert_eq!(*r, gp::bar_item(bar, i, 5, d), "the same geometry as the drawing");
     }
     // A tap where the History tab was does not switch tabs now.
     // Mark read: both picked titles.
     let ids: Vec<i64> = st.selected_title_ids();
     assert_eq!(ids.len(), 2);
-    tap_rect(&mut st, &db, rects[1]);
+    tap_rect(&mut st, &db, rects[2]);
     for id in &ids {
         assert!(db.list_chapters(*id).unwrap().iter().all(|c| c.read));
     }
     assert!(st.selecting_titles(), "picking carries on after Mark read");
     // Download: unread chapters of the picked titles (here all are read now, so none).
     st.cmds.clear();
-    tap_rect(&mut st, &db, rects[2]);
+    tap_rect(&mut st, &db, rects[3]);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. })));
     // Category opens the category list above the tray; picking one moves them all.
     db.add_category("Reading").unwrap();
@@ -958,12 +958,42 @@ fn the_tray_replaces_the_tab_bar_with_four_actions_and_taps_land_on_what_is_draw
     }
     // Remove asks first, then does it and leaves picking.
     let n = st.library.len();
-    tap_rect(&mut st, &db, rects[3]);
+    tap_rect(&mut st, &db, rects[4]);
     assert_eq!(st.library.len(), n);
     assert!(st.selecting_titles());
     answer_question(&mut st, &db, true);
     assert_eq!(st.library.len(), n - 2);
     assert!(!st.selecting_titles());
+}
+
+#[test]
+fn select_all_can_move_titles_to_category_or_private_library() {
+    let (db, mut st) = library(Look::Modern, 6);
+    db.add_category("Favorites").unwrap();
+    st.categories = db.list_categories().unwrap();
+    let fav_id = st.categories[0].id;
+    start_selecting(&mut st, &db, 0);
+    st.select_all_titles();
+    assert_eq!(st.selected_titles_count(), 6);
+    let rects = st.tray_item_rects();
+
+    // Move all selected titles to Favorites category.
+    tap_rect(&mut st, &db, rects[0]);
+    let cat_rect = menu_item(&st, CoverAct::Category(fav_id));
+    tap_rect(&mut st, &db, cat_rect);
+    for m in &st.library {
+        assert_eq!(db.get_manga_by_id(m.id).unwrap().unwrap().category_id, fav_id);
+    }
+
+    // Move all selected titles to Private Library: asks to set up vault first, then moves all on unlock.
+    st.cmds.clear();
+    tap_rect(&mut st, &db, rects[1]);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateSetup { .. })), "asks for private vault setup when locked");
+    st.on_private_password_submit(1, "secret123".into(), "secret123".into(), &db);
+    assert!(st.library.is_empty(), "all 6 titles left normal library");
+    assert_eq!(st.private_library.len(), 6, "all 6 titles moved to private library");
+    assert_eq!(st.private_count, 6);
+    assert!(!st.selecting_titles(), "selection clears after moving to private library");
 }
 
 #[test]
@@ -974,7 +1004,7 @@ fn download_in_the_tray_asks_for_the_unread_chapters_of_every_picked_title() {
     tap_rect(&mut st, &db, r1);
     st.cmds.clear();
     let rects = st.tray_item_rects();
-    tap_rect(&mut st, &db, rects[2]);
+    tap_rect(&mut st, &db, rects[3]);
     let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();
     assert_eq!(n, 6, "three unread chapters of each of the two titles");
 }
@@ -1019,7 +1049,7 @@ fn a_tray_remove_asks_about_the_picked_count_and_cancel_keeps_the_picking() {
     tap_rect(&mut st, &db, r1);
     let rects = st.tray_item_rects();
     let n = st.library.len();
-    tap_rect(&mut st, &db, rects[3]);
+    tap_rect(&mut st, &db, rects[4]);
     let d = st.history_dialog.clone().expect("asks in the shared question");
     assert!(d.title.contains('2') && d.title.ends_with('?') && d.go == "Remove", "{d:?}");
     assert_eq!(st.library.len(), n, "asked first");
@@ -1028,7 +1058,7 @@ fn a_tray_remove_asks_about_the_picked_count_and_cancel_keeps_the_picking() {
     // Pick one more title: the question is about three now.
     let r2 = cover(&st, 2);
     tap_rect(&mut st, &db, r2);
-    tap_rect(&mut st, &db, rects[3]);
+    tap_rect(&mut st, &db, rects[4]);
     assert!(st.history_dialog.as_ref().is_some_and(|d| d.title.contains('3')));
     answer_question(&mut st, &db, true);
     assert_eq!(st.library.len(), n - 3);
@@ -1522,14 +1552,14 @@ fn on_a_wide_window_picking_shows_a_glass_tray_clear_of_the_side_panel_and_its_b
     let bar = st.full_bar_rect();
     assert!(bar.x >= 0.0 && bar.x + bar.w <= st.width, "the tray stays inside the page, clear of the side panel");
     assert!(st.frame_shift() + bar.x >= st.side_frame());
-    // Its four buttons are the drawn ones.
+    // Its five buttons are the drawn ones.
     for (i, r) in st.tray_item_rects().iter().enumerate() {
-        assert_eq!(*r, gp::bar_item(bar, i, 4, st.density));
+        assert_eq!(*r, gp::bar_item(bar, i, 5, st.density));
     }
-    // Mark read is on the second button: it runs for both picked titles.
+    // Mark read is on the third button: it runs for both picked titles.
     let ids = st.selected_title_ids();
     let rects = st.tray_item_rects();
-    window_tap(&mut st, &db, rects[1]);
+    window_tap(&mut st, &db, rects[2]);
     for id in &ids {
         assert!(db.list_chapters(*id).unwrap().iter().all(|c| c.read));
     }
@@ -1575,14 +1605,13 @@ fn a_click_where_the_phones_tray_would_be_but_is_not_drawn_picks_the_cover_under
 fn the_tray_buttons_light_under_the_mouse_and_the_tabs_under_the_tray_do_not() {
     let (db, mut st) = library(Look::Modern, 12);
     start_selecting(&mut st, &db, 0);
-    let spots: Vec<Rect> = st.hover_spots().iter().map(|s| s.rect).collect();
+    let hover = st.hover_spots();
+    let spots: Vec<Rect> = hover.iter().map(|s| s.rect).collect();
     for r in st.tray_item_rects() {
-        assert!(spots.contains(&r), "a tray button lights");
+        assert_eq!(spots.iter().filter(|&&s| s == r).count(), 1, "a tray button lights once (no duplicate tab spot)");
     }
-    let bar = st.full_bar_rect();
-    let tabs = (0..MainTab::ALL.len()).map(|i| gp::bar_item(bar, i, MainTab::ALL.len(), st.density));
-    for t in tabs {
-        assert!(!spots.contains(&t), "no tab lights while the tray is there");
+    for tab in MainTab::ALL {
+        assert!(!hover.iter().any(|s| s.tip == tab.label()), "no tab tip while the tray is there");
     }
 }
 

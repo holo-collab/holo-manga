@@ -5,6 +5,7 @@
 use manga_ui::draw_ui;
 mod wgpu_surface;
 mod holo_video;
+mod js_host;
 mod torrentio;
 mod tracking;
 mod tracking_gate;
@@ -76,6 +77,10 @@ enum Msg {
     PipAction(i32),
     ClosePlayer,
     WebViewClosed,
+    /// Cookies & User-Agent captured from Android's WebView on close, for the JS cookie jar.
+    WebViewCookies { url: String, final_url: String, cookies: String, ua: String },
+    /// Answers from the in-process QuickJS extension host (`holo-js-host`).
+    JsHost(holo_js_host::HostMsg),
     /// Built-in QR scanner decoded a payload.
     QrScanned(String),
     /// Built-in QR scanner completed an offline multi-QR fountain backup stream.
@@ -339,6 +344,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PipAction { .. } => "PipAction",
         Msg::ClosePlayer { .. } => "ClosePlayer",
         Msg::WebViewClosed { .. } => "WebViewClosed",
+        Msg::WebViewCookies { .. } => "WebViewCookies",
+        Msg::JsHost(_) => "JsHost",
         Msg::QrScanned { .. } => "QrScanned",
         Msg::OfflineQrBackup(_) => "OfflineQrBackup",
         Msg::RunOfflineQrRestore => "RunOfflineQrRestore",
@@ -578,10 +585,28 @@ fn spawn_worker() {
         .expect("spawn holo-manga-gl");
 }
 
+fn merge_hybrid_sources(apk: &[SourceInfo], js: &[SourceInfo]) -> Vec<SourceInfo> {
+    let js_ids: std::collections::HashSet<i64> = js.iter().map(|s| s.id).collect();
+    let mut out: Vec<SourceInfo> = apk.iter().filter(|s| !js_ids.contains(&s.id)).cloned().collect();
+    out.extend(js.iter().cloned());
+    out
+}
+
 fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut state = AppState::new(3.0);
+    // Android supports BOTH native `.apk` extensions and in-process `.js` / `.js.gz` extensions.
+    state.hybrid_extensions = true;
     // Android now renders video as a wgpu texture via `PagePass` (VIDEO_FRAME), just like iOS & desktop.
     state.video_as_pictures = true;
+    let mut js_host: Option<js_host::AndroidJsHost> = None;
+    let mut apk_sources: Vec<SourceInfo> = Vec::new();
+    let mut js_sources: Vec<SourceInfo> = Vec::new();
+    let mut js_source_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut apk_versions: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    let mut js_versions: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    let mut js_version_names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut js_checksums: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut js_pkgs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut db: Option<MangaDb> = None;
     let mut sent_language = String::new();
     let mut activity: Option<Global<JObject<'static>>> = None;
@@ -721,6 +746,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
                     tracking::init(&data_dir);
                     sync::init(&data_dir);
+                    holo_securedns::set(state.settings.secure_dns_mode, state.settings.secure_dns_provider);
+                    if js_host.is_none() {
+                        let host = js_host::AndroidJsHost::start(&data_dir, Arc::new(|m| send(Msg::JsHost(m))));
+                        host.load_installed();
+                        js_host = Some(host);
+                    }
                     state.sync_startup_probe(&opened);
                     // A run with no window has no one to report the add-on: it reads the disk itself.
                     if background {
@@ -907,6 +938,195 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::WebViewClosed => {
                     state.on_webview_done();
                     dirty = true;
+                }
+                Msg::WebViewCookies { url, final_url, cookies, ua } => {
+                    if let Some(jh) = js_host.as_ref() {
+                        jh.import_webview_cookies(&url, &final_url, &cookies, &ua);
+                    }
+                    if state.on_browser_check_done(&url) {
+                        dirty = true;
+                    }
+                }
+                Msg::JsHost(hm) => {
+                    use holo_js_host::HostMsg;
+                    match hm {
+                        HostMsg::Sources(list) => {
+                            js_source_ids = list.iter().map(|s| s.id).collect();
+                            js_sources = list;
+                            state.on_sources_loaded(merge_hybrid_sources(&apk_sources, &js_sources));
+                            if let Some(d) = db.as_ref() {
+                                state.save_settings_if_changed(d);
+                            }
+                            dirty = true;
+                        }
+                        HostMsg::Versions(codes, names, checksums) => {
+                            js_pkgs = codes.keys().cloned().collect();
+                            js_versions = codes;
+                            js_version_names = names;
+                            js_checksums = checksums;
+                            state.on_hybrid_installed_versions(
+                                apk_versions.clone(),
+                                js_versions.clone(),
+                                js_version_names.clone(),
+                                js_checksums.clone(),
+                            );
+                            dirty = true;
+                        }
+                        HostMsg::Repo(repo_url, res) => {
+                            match res {
+                                Ok(mut list) => {
+                                    if let Some(d) = db.as_ref() {
+                                        state.on_repo_list_loaded(&repo_url, list, d, AppState::repo_now());
+                                        state.remember_repo_sides(d);
+                                        state.save_settings_if_changed(d);
+                                    } else {
+                                        let key = repo_url.trim().trim_end_matches('/').to_string();
+                                        for e in &mut list {
+                                            e.repo_url = key.clone();
+                                        }
+                                        state.merge_repo_extensions(list);
+                                    }
+                                    state.on_setup_repo_loaded(&repo_url, None);
+                                }
+                                Err(err) if err == manga_core::ui::REPO_INCOMPATIBLE_MARKER => {
+                                    state.on_repo_incompatible(&repo_url, db.as_ref());
+                                }
+                                Err(err) => {
+                                    state.on_setup_repo_loaded(&repo_url, Some(err.clone()));
+                                    state.toast(manga_core::i18n::interpolate(state.tr("Repo error: {error}"), &[("error", &err)]));
+                                }
+                            }
+                            dirty = true;
+                        }
+                        HostMsg::RepoMeta(url, json) => {
+                            if let Some(d) = db.as_ref() {
+                                state.on_repo_meta(&url, &json, d);
+                            }
+                        }
+                        HostMsg::Installed { pkg, ok, msg } => {
+                            state.on_extension_installed(&pkg, ok, &msg);
+                            dirty = true;
+                        }
+                        HostMsg::Removed { pkg, ok, msg } => {
+                            state.on_extension_removed(&pkg, ok, &msg);
+                            dirty = true;
+                        }
+                        HostMsg::Feed { source_id, page, items, more, err } => {
+                            if let Some(d) = db.as_ref() {
+                                state.on_source_feed_loaded(source_id, page, items, more, err, d);
+                                dirty = true;
+                            }
+                        }
+                        HostMsg::GlobalSearch { source_id, query, items, err } => {
+                            state.on_global_search_loaded(source_id, &query, items, err);
+                            dirty = true;
+                        }
+                        HostMsg::Details { item, err } => {
+                            if let Some(d) = db.as_ref() {
+                                state.on_manga_details_loaded(*item, err, d);
+                                dirty = true;
+                            }
+                        }
+                        HostMsg::Chapters { source_id, url, chapters, err } => {
+                            if let Some(d) = db.as_ref() {
+                                state.on_chapters_loaded(source_id, &url, chapters, err, now_ms(), d);
+                                dirty = true;
+                            }
+                        }
+                        HostMsg::PageList { source_id, url, pages, err } => {
+                            if let Some(d) = db.as_ref() {
+                                state.on_page_list_loaded(source_id, &url, pages, err, now_ms(), d);
+                                dirty = true;
+                            }
+                        }
+                        HostMsg::Page { key, index, w, h, rgba } => {
+                            state.on_page_arrived(&key, index);
+                            if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                                pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                                pp.upload_rgba(g.gl(), key.clone(), w, h, &rgba);
+                            }
+                            let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
+                            if let Some(d) = db.as_ref() {
+                                state.on_page_size(&key, index, w, h, d);
+                            }
+                            if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
+                                let prio = (index - cur_pg).abs() <= 2;
+                                enqueue_upscale(
+                                    UpscaleJob::Page {
+                                        page_key: key,
+                                        page_index: index,
+                                        w,
+                                        h,
+                                        rgba,
+                                        use_realesrgan: state.settings.npu_model_realesrgan,
+                                    },
+                                    prio,
+                                );
+                            }
+                            dirty = true;
+                        }
+                        HostMsg::PageFailed { key, index, err } => {
+                            state.on_page_failed(&key, index, err);
+                            dirty = true;
+                        }
+                        HostMsg::Cover { key, w, h, rgba } => {
+                            pending_covers.push_back((key, w, h, rgba));
+                            dirty = true;
+                        }
+                        HostMsg::DownloadProgress { chapter_id, done, total } => {
+                            if state.on_chapter_download_progress(chapter_id, done, total) {
+                                dirty = true;
+                            }
+                        }
+                        HostMsg::DownloadDone { chapter_id, dir, err } => {
+                            if let Some(d) = db.as_ref() {
+                                state.on_chapter_download_done(chapter_id, dir, err, d);
+                                dirty = true;
+                            }
+                        }
+                        HostMsg::Filters { source_id, json } => {
+                            state.on_source_filters_loaded(source_id, &json);
+                            dirty = true;
+                        }
+                        HostMsg::Videos { json, err } => {
+                            state.on_videos_loaded(&json, &err);
+                            dirty = true;
+                        }
+                        HostMsg::Hoster { token, json, err } => {
+                            state.on_hoster_loaded(&token, &json, &err);
+                            dirty = true;
+                        }
+                        HostMsg::Resolved { token, json, err } => {
+                            state.on_video_resolved_for(&token, &json, &err);
+                            dirty = true;
+                        }
+                        HostMsg::Subtitle { url, text, err } => {
+                            state.on_subtitle_loaded(&url, &text, &err);
+                            dirty = true;
+                        }
+                        HostMsg::Settings { source_id, json, err } => {
+                            if !err.is_empty() {
+                                state.toast(err);
+                            } else {
+                                let name = state
+                                    .sources
+                                    .iter()
+                                    .find(|s| s.id == source_id)
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_else(|| "Extension".into());
+                                state.on_source_settings(source_id, &name, &json);
+                            }
+                            dirty = true;
+                        }
+                        HostMsg::OpenPage { url, title } => {
+                            state.cmds.push(AppCmd::OpenWebView { url, title });
+                            dirty = true;
+                        }
+                        HostMsg::Toast(msg) => {
+                            state.toast(msg);
+                            dirty = true;
+                        }
+                    }
                 }
                 Msg::QrScanned(code) => {
                     if let Some(d) = db.as_ref() {
@@ -1105,8 +1325,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::SourcesLoaded(json) => {
-                    let list: Vec<SourceInfo> = serde_json::from_str(&json).unwrap_or_default();
-                    state.on_sources_loaded(list);
+                    apk_sources = serde_json::from_str(&json).unwrap_or_default();
+                    state.on_sources_loaded(merge_hybrid_sources(&apk_sources, &js_sources));
                     if let Some(d) = db.as_ref() {
                         state.save_settings_if_changed(d);
                     }
@@ -1224,6 +1444,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::RepoIndexLoaded { repo_url, json, error } => {
                     if error == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
+                        if let Some(jh) = js_host.as_ref() {
+                            // Kotlin APK host saw a converted JS repo — hand it to QuickJS host!
+                            jh.fetch_repo(repo_url);
+                            continue;
+                        }
                         state.on_repo_incompatible(&repo_url, db.as_ref());
                     } else if !error.is_empty() {
                         state.on_setup_repo_loaded(&repo_url, Some(error.clone()));
@@ -1283,8 +1508,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::InstalledVersions { json } => {
-                    let map: std::collections::HashMap<String, i64> = serde_json::from_str(&json).unwrap_or_default();
-                    state.on_installed_versions(map);
+                    apk_versions = serde_json::from_str(&json).unwrap_or_default();
+                    state.on_hybrid_installed_versions(
+                        apk_versions.clone(),
+                        js_versions.clone(),
+                        js_version_names.clone(),
+                        js_checksums.clone(),
+                    );
                     dirty = true;
                 }
                 Msg::ExtensionRemoved { pkg, ok, msg } => {
@@ -1562,7 +1792,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             dirty |= state.needs_redraw;
         }
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
-        flush_cmds(&mut state, activity.as_ref(), &mut holo_video, &mut pending_holo_play, gfx.as_ref(), page_pass.as_mut());
+        flush_cmds(
+            &mut state,
+            activity.as_ref(),
+            &mut holo_video,
+            &mut pending_holo_play,
+            gfx.as_ref(),
+            page_pass.as_mut(),
+            js_host.as_ref(),
+            &js_source_ids,
+            &js_pkgs,
+        );
         perf.phase(perf::Phase::Cmds);
 
         // Covers go into the graphics store within a small budget per frame (the rest next frame).
@@ -1669,7 +1909,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 state.flush_reader_progress(now_ms(), d);
             }
             // Dispatch any cover / reader page fetches queued during draw_app immediately!
-            flush_cmds(&mut state, activity.as_ref(), &mut holo_video, &mut pending_holo_play, gfx.as_ref(), page_pass.as_mut());
+            flush_cmds(
+            &mut state,
+            activity.as_ref(),
+            &mut holo_video,
+            &mut pending_holo_play,
+            gfx.as_ref(),
+            page_pass.as_mut(),
+            js_host.as_ref(),
+            &js_source_ids,
+            &js_pkgs,
+        );
             perf.phase(perf::Phase::Cmds);
             dirty = want_more;
         }
@@ -1720,6 +1970,9 @@ fn flush_cmds(
     pending_holo_play: &mut Option<(String, i64, Vec<String>, Vec<String>)>,
     gfx: Option<&WgpuSurface>,
     mut page_pass: Option<&mut PagePass>,
+    js_host: Option<&js_host::AndroidJsHost>,
+    js_source_ids: &std::collections::HashSet<i64>,
+    js_pkgs: &std::collections::HashSet<String>,
 ) {
     state.sync_prompt();
     state.note_bars();
@@ -1892,6 +2145,82 @@ fn flush_cmds(
         }
         if handle_local_cmd(&cmd, state, activity) {
             continue;
+        }
+        let mut cmd = cmd;
+        if let Some(jh) = js_host {
+            let player_is_js = state
+                .player
+                .as_ref()
+                .is_some_and(|p| js_source_ids.contains(&p.manga.source_id));
+            if let AppCmd::PlayVideo { url, headers, .. } = &mut cmd {
+                if player_is_js {
+                    jh.apply_cookies(url, headers, now_ms());
+                }
+            }
+            if let AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name, crop } = &cmd {
+                if *source_id != LOCAL_SOURCE_ID
+                    && js_source_ids.contains(source_id)
+                    && !image_url.starts_with("file://")
+                    && !image_url.starts_with("cbz://")
+                {
+                    let (sid, pidx, purl, iurl, sname, crop_arr) = (
+                        *source_id,
+                        *page_index,
+                        page_url.clone(),
+                        image_url.clone(),
+                        suggested_name.clone(),
+                        crop.unwrap_or([0.0, 0.0, 0.0, 0.0]),
+                    );
+                    let act_ref = clone_activity(activity);
+                    jh.fetch_page_to_temp(sid, pidx, purl, iurl, move |res| match res {
+                        Ok(tmp_path) => {
+                            let Some(act) = act_ref else {
+                                let _ = std::fs::remove_file(&tmp_path);
+                                send(Msg::PageSaved { place: String::new(), error: "Activity unavailable".into() });
+                                return;
+                            };
+                            let Some(vm) = JVM.get() else {
+                                let _ = std::fs::remove_file(&tmp_path);
+                                send(Msg::PageSaved { place: String::new(), error: "JVM unavailable".into() });
+                                return;
+                            };
+                            let file_url = format!("file://{}", tmp_path.display());
+                            let [cx, cy, cw, ch] = crop_arr;
+                            let jni_res = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                                let jp = env.new_string("")?;
+                                let ji = env.new_string(&file_url)?;
+                                let jn = env.new_string(&sname)?;
+                                env.call_method(
+                                    act.as_obj(),
+                                    jni_str!("onSavePageImage"),
+                                    jni_sig!("(JILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFFF)V"),
+                                    &[
+                                        JValue::Long(sid),
+                                        JValue::Int(pidx),
+                                        JValue::Object(&jp),
+                                        JValue::Object(&ji),
+                                        JValue::Object(&jn),
+                                        JValue::Float(cx),
+                                        JValue::Float(cy),
+                                        JValue::Float(cw),
+                                        JValue::Float(ch),
+                                    ],
+                                )?;
+                                Ok(())
+                            });
+                            if let Err(e) = jni_res {
+                                let _ = std::fs::remove_file(&tmp_path);
+                                send(Msg::PageSaved { place: String::new(), error: e.to_string() });
+                            }
+                        }
+                        Err(e) => send(Msg::PageSaved { place: String::new(), error: e }),
+                    });
+                    continue;
+                }
+            }
+            if matches!(jh.route_cmd(&cmd, js_source_ids, js_pkgs, player_is_js), js_host::CmdRoute::Consumed) {
+                continue;
+            }
         }
         if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !cmd.needed_in_background() {
             if let Some(failure) = page_command_failure(&cmd) { send(failure); }
@@ -4031,6 +4360,26 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePipAction(_en
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeWebViewClosed(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
     send(Msg::WebViewClosed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeWebViewCookies(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    url: JString<'_>,
+    final_url: JString<'_>,
+    cookies: JString<'_>,
+    user_agent: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::WebViewCookies {
+            url: jstr(env, &url),
+            final_url: jstr(env, &final_url),
+            cookies: jstr(env, &cookies),
+            ua: jstr(env, &user_agent),
+        });
+        Ok(())
+    });
 }
 
 #[unsafe(no_mangle)]

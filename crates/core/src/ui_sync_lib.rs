@@ -29,6 +29,8 @@ pub struct LibrarySync {
     pub lost: Vec<UpdateError>,
     /// A check of some earlier titles again (not the whole library).
     pub retry: bool,
+    /// New chapters were saved during this check and haven't been read into `self.updates` yet.
+    pub updates_dirty: bool,
 }
 
 /// A line in the Updates list: a day heading or an update (index into `updates`).
@@ -278,6 +280,9 @@ impl AppState {
             Ok(n) => {
                 sync.ok += 1;
                 sync.new_chapters += n;
+                if n > 0 {
+                    sync.updates_dirty = true;
+                }
                 if n > 0 && !title.is_empty() {
                     sync.updated_titles.push((title.clone(), n));
                 }
@@ -516,6 +521,7 @@ impl AppState {
                     self.detail_error = Some(reason.clone());
                 }
             }
+            let had_new = added.as_ref().is_ok_and(|&n| n > 0);
             self.note_library_sync(source_id, manga_url, saved_id, saved.title.clone(), added, db);
             let detail_open = self.detail_manga.as_ref().is_some_and(|d| d.id == saved_id || (d.source_id == source_id && d.url == manga_url));
             let player_open = self.player.as_ref().is_some_and(|p| p.manga.id == saved_id || (p.manga.source_id == source_id && p.manga.url == manga_url));
@@ -572,11 +578,17 @@ impl AppState {
             // thread when available so opening a title never freezes the UI thread).
             let throttled = self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) < 1500;
             if !throttled {
+                let want_updates = had_new
+                    || self.lib_sync.as_mut().is_some_and(|sync| std::mem::take(&mut sync.updates_dirty));
                 self.lib_reload_ms = self.clock_ms;
                 if self.check_writes_elsewhere {
-                    self.ask_library_read(false);
+                    self.ask_library_read(want_updates);
                 } else {
                     self.reload_library(db);
+                    if want_updates {
+                        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                        self.updates_generation += 1;
+                    }
                     if self.private_unlocked {
                         self.reload_private_library(db);
                     }

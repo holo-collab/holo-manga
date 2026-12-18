@@ -80,7 +80,7 @@ impl AppState {
     }
 
     pub(super) fn capture_browser_check(&mut self, raw: &str, retry: AppCmd) -> bool {
-        if !self.converted_extensions { return false; }
+        if !self.supports_js_extensions() { return false; }
         let Some(SiteFailure::BrowserChallenge { url }) = SiteFailure::parse(raw) else { return false; };
         let on_page = matches!((&self.screen, &retry),
             (Screen::SourceBrowse, AppCmd::FetchSourceFeed { .. }) |

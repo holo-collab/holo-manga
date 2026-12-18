@@ -747,6 +747,8 @@ pub enum PendingPrivateAction {
     /// Choose the Private chip in the Library once it is unlocked.
     ChoosePrivateChip,
     ToggleMangaPrivate(i64),
+    /// Move selected library titles to or from the private library once unlocked.
+    MoveTitlesPrivate { ids: Vec<i64>, to_private: bool },
     RestoreBackup(String),
     CreateBackup(String),
     PickPrivateBackupCreate,

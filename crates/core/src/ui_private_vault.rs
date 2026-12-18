@@ -209,6 +209,9 @@ impl AppState {
                     self.apply_toggle_detail_private(db);
                 }
             }
+            PendingPrivateAction::MoveTitlesPrivate { ids, to_private } => {
+                self.move_titles_private(&ids, to_private, db);
+            }
             PendingPrivateAction::PickPrivateBackupCreate => {
                 self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
             }

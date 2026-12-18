@@ -488,13 +488,14 @@ pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, b
 fn tray_icon(act: TrayAct) -> LineIcon {
     match act {
         TrayAct::Category => LineIcon::Tag,
+        TrayAct::Private => LineIcon::Lock,
         TrayAct::MarkRead => LineIcon::Eye,
         TrayAct::Download => LineIcon::Down,
         TrayAct::Remove => LineIcon::Trash,
     }
 }
 
-/// The tray that takes the tab bar's place while covers are picked: four equal actions.
+/// The tray that takes the tab bar's place while covers are picked: five equal actions.
 pub(crate) fn draw_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let d = st.density;

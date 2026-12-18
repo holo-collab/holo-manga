@@ -134,13 +134,10 @@ impl AppState {
             return;
         }
         let ok = s.result.is_ok();
+        let added = s.result.as_ref().copied().unwrap_or(0);
         let was_running = self.lib_sync.is_some();
         self.note_library_sync(s.source_id, &s.manga_url, s.manga_id, s.title, s.result, db);
-        if !ok {
-            return;
-        }
-        // The title's page was opened meanwhile: it shows what was saved.
-        if self.detail_manga.as_ref().is_some_and(|d| d.id == s.manga_id) {
+        if ok && self.detail_manga.as_ref().is_some_and(|d| d.id == s.manga_id) {
             self.detail_chapters = db.list_chapters(s.manga_id).unwrap_or_default();
             if let Ok(Some(m)) = db.get_manga_by_id(s.manga_id) {
                 self.detail_manga = Some(m);
@@ -148,12 +145,19 @@ impl AppState {
             self.refresh_secure_screen();
         }
         // The check's last answer already asked for the final read; an answer after Stop asks
-        // for one (they come in a short burst, and one read is out at a time).
+        // for one (they come in a short burst, and one read is out at a time). While running,
+        // stream newly discovered chapters onto the Updates page at most every 1.5 s instead of
+        // waiting until every remaining title finishes.
         if !was_running {
-            self.ask_library_read(false);
-        } else if self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) >= 1500 {
-            self.lib_reload_ms = self.clock_ms;
-            self.ask_library_read(false);
+            if ok {
+                self.ask_library_read(added > 0);
+            }
+        } else if let Some(sync) = self.lib_sync.as_mut() {
+            if sync.updates_dirty && self.clock_ms.saturating_sub(self.lib_reload_ms) >= 1500 {
+                sync.updates_dirty = false;
+                self.lib_reload_ms = self.clock_ms;
+                self.ask_library_read(true);
+            }
         }
     }
 

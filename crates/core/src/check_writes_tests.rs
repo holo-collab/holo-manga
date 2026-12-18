@@ -411,3 +411,32 @@ fn entering_library_or_updates_tab_reads_off_the_drawing_thread() {
     drop((ui_db, writer));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn updates_appear_during_a_running_check_before_all_titles_finish() {
+    let (ui_db, writer, mut st, dir) = big_library("live_updates", 10, 5);
+    st.check_writes_elsewhere = true;
+    st.clock_ms = 10_000;
+    assert_eq!(st.queue_library_sync(), 10);
+    st.cmds.clear();
+    let mut reads = 0;
+
+    // First 3 titles have no new chapters: should not waste library reads or touch lib_reload_ms.
+    for i in 0..3 {
+        st.clock_ms += 100;
+        st.on_chapters_loaded(5 + (i % 3) as i64, &format!("/m/{i}"), chapters(i, 5), None, 2, &ui_db);
+        host_thread(&mut st, &ui_db, &writer, &mut reads);
+    }
+    assert_eq!(reads, 0, "no wasted reads when no new chapters arrived yet");
+    assert!(st.updates.is_empty());
+
+    // Title 3 finds 2 new chapters while 6 titles are still pending: Updates refreshes right away!
+    st.clock_ms += 100;
+    st.on_chapters_loaded(5 + (3 % 3) as i64, "/m/3", chapters(3, 7), None, 2000, &ui_db);
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert!(st.lib_sync.is_some(), "check is still running with 6 titles pending");
+    assert_eq!(st.updates.len(), 2, "newly found chapters appear immediately on Updates page");
+
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -201,6 +201,7 @@ pub struct CoverMenuItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAct {
     Category,
+    Private,
     MarkRead,
     Download,
     Remove,
@@ -210,7 +211,8 @@ impl TrayAct {
     pub fn label(self, anime: bool) -> &'static str {
         match self {
             TrayAct::Category => "Category",
-            TrayAct::MarkRead if anime => "Mark watched",
+            TrayAct::Private => "Private",
+            TrayAct::MarkRead if anime => "Watched",
             TrayAct::MarkRead => "Mark read",
             TrayAct::Download => "Download",
             TrayAct::Remove => "Remove",
@@ -909,9 +911,9 @@ impl AppState {
         Rect::new(cover.x + cover.w - m - s, cover.y + m, s, s)
     }
 
-    /// The tray's four actions.
-    pub fn tray_actions(&self) -> [TrayAct; 4] {
-        [TrayAct::Category, TrayAct::MarkRead, TrayAct::Download, TrayAct::Remove]
+    /// The tray's five actions.
+    pub fn tray_actions(&self) -> [TrayAct; 5] {
+        [TrayAct::Category, TrayAct::Private, TrayAct::MarkRead, TrayAct::Download, TrayAct::Remove]
     }
 
     /// The tray is on the screen while covers are picked.
@@ -935,18 +937,18 @@ impl AppState {
         self.library_tray_drawn() || self.title_tray_on()
     }
 
-    /// The tray is the tab bar's place with four equal items.
-    pub fn tray_item_rects(&self) -> [Rect; 4] {
+    /// The tray is the tab bar's place with five equal items.
+    pub fn tray_item_rects(&self) -> [Rect; 5] {
         let bar = self.full_bar_rect();
         let d = self.density;
-        [0, 1, 2, 3].map(|i| gp::bar_item(bar, i, 4, d))
+        [0, 1, 2, 3, 4].map(|i| gp::bar_item(bar, i, 5, d))
     }
 
     /// A tap while picking. True when it was the tray's or a cover's (the page takes no other).
     pub(crate) fn title_selection_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
         let bar = self.full_bar_rect();
         if self.library_tray_drawn() && bar.contains(x, y) {
-            let i = gp::bar_column_at(bar, x, 4, self.density);
+            let i = gp::bar_column_at(bar, x, 5, self.density);
             self.run_tray(self.tray_actions()[i], db);
             return true;
         }
@@ -986,6 +988,14 @@ impl AppState {
         }
         match act {
             TrayAct::Category => self.open_category_list(MenuFor::Picked, self.tray_item_rects()[0], false),
+            TrayAct::Private => {
+                let ids: Vec<i64> = picked.iter().map(|m| m.id).collect();
+                if self.private_unlocked {
+                    self.move_titles_private(&ids, true, db);
+                } else {
+                    self.request_private_unlock(PendingPrivateAction::MoveTitlesPrivate { ids, to_private: true });
+                }
+            }
             TrayAct::MarkRead => {
                 self.mark_titles_read(&picked, db);
             }
@@ -1070,6 +1080,35 @@ impl AppState {
         let name = if category == 0 { self.tr("Default").to_string() } else { self.categories.iter().find(|c| c.id == category).map(|c| c.name.clone()).unwrap_or_default() };
         let titles = self.titles_label_tr(titles.len());
         self.toast(crate::i18n::interpolate(self.tr("Moved {titles} to {name}"), &[("titles", &titles), ("name", &name)]));
+    }
+
+    pub(crate) fn move_titles_private(&mut self, ids: &[i64], to_private: bool, db: &MangaDb) {
+        let mut moved = 0usize;
+        for &id in ids {
+            if db.set_manga_private(id, true, to_private).is_ok() {
+                moved += 1;
+            }
+        }
+        if moved == 0 {
+            return;
+        }
+        self.reload_library(db);
+        if self.private_unlocked {
+            self.reload_private_library(db);
+        }
+        self.private_count = db.count_private_library(self.kind());
+        self.reload_history(db, self.kind());
+        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.updates_generation += 1;
+        self.clear_title_selection();
+        self.refresh_secure_screen();
+        let titles = self.titles_label_tr(moved);
+        let tpl = if to_private {
+            self.tr("Moved {titles} to Private Library")
+        } else {
+            self.tr("Moved {titles} to Library")
+        };
+        self.toast(crate::i18n::interpolate(tpl, &[("titles", &titles)]));
     }
 
     // ---- press and hold ----
