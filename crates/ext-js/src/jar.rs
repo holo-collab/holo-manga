@@ -38,11 +38,15 @@ struct Group {
     cookies: Vec<Cookie>,
 }
 
-/// The cookies and identities kept, one group per site the person opened.
+/// The cookies and identities kept, one group per site the person opened, plus in-memory
+/// session/bot cookies (`Set-Cookie`) learned automatically across HTTP responses.
 pub struct Jar {
     groups: Mutex<Vec<Group>>,
+    runtime: Mutex<Vec<Cookie>>,
     file: Option<PathBuf>,
 }
+
+const MAX_RUNTIME_COOKIES: usize = 512;
 
 /// The address's host, in lower case, without port or sign-in part.
 pub fn host_of(url: &str) -> Option<String> {
@@ -78,6 +82,70 @@ fn belongs_to(c: &Cookie, site_host: &str) -> bool {
     site_host == d || site_host.ends_with(&format!(".{d}")) || d.ends_with(&format!(".{site_host}"))
 }
 
+/// Parses one HTTP `Set-Cookie` header value into `(Cookie, should_delete)` when valid for `req_host`.
+fn parse_set_cookie(raw: &str, req_host: &str, now_ms: i64) -> Option<(Cookie, bool)> {
+    let mut parts = raw.split(';');
+    let first = parts.next()?.trim();
+    let (name, value) = first.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let value = value.trim();
+    let mut domain = req_host.to_ascii_lowercase();
+    let mut path = "/".to_string();
+    let mut secure = false;
+    let mut expires_ms: i64 = 0;
+    let mut delete = false;
+
+    for attr in parts {
+        let attr = attr.trim();
+        if attr.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = attr.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if k.eq_ignore_ascii_case("domain") {
+                let d = v.trim_start_matches('.').to_ascii_lowercase();
+                if d.is_empty() || !d.contains('.') {
+                    return None;
+                }
+                if req_host == d || req_host.ends_with(&format!(".{d}")) {
+                    domain = format!(".{d}");
+                } else {
+                    // Reject cross-site cookie injection.
+                    return None;
+                }
+            } else if k.eq_ignore_ascii_case("path") && v.starts_with('/') {
+                path = v.to_string();
+            } else if k.eq_ignore_ascii_case("max-age") {
+                if let Ok(secs) = v.parse::<i64>() {
+                    if secs <= 0 {
+                        delete = true;
+                    } else {
+                        expires_ms = now_ms.saturating_add(secs.saturating_mul(1000));
+                    }
+                }
+            }
+        } else if attr.eq_ignore_ascii_case("secure") {
+            secure = true;
+        }
+    }
+
+    Some((
+        Cookie {
+            domain,
+            path,
+            name: name.to_string(),
+            value: value.to_string(),
+            secure,
+            expires_ms,
+        },
+        delete,
+    ))
+}
+
 impl Jar {
     pub fn new(file: Option<PathBuf>) -> Jar {
         let groups = file
@@ -85,7 +153,7 @@ impl Jar {
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice::<Vec<Group>>(&b).ok())
             .unwrap_or_default();
-        Jar { groups: Mutex::new(groups), file }
+        Jar { groups: Mutex::new(groups), runtime: Mutex::new(Vec::new()), file }
     }
 
     fn save(&self, groups: &[Group]) {
@@ -105,6 +173,10 @@ impl Jar {
     /// Nothing at all for the site (the person signed out) clears it.
     pub fn replace_for_site(&self, site_url: &str, ua: &str, store: Vec<Cookie>) {
         let Some(host) = host_of(site_url) else { return };
+        {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.retain(|c| !belongs_to(c, &host));
+        }
         let mut g = self.groups.lock().unwrap();
         g.retain(|x| host_of(&x.site).as_deref() != Some(host.as_str()));
         let mine: Vec<Cookie> = store.into_iter().filter(|c| !c.name.is_empty() && belongs_to(c, &host)).collect();
@@ -114,28 +186,73 @@ impl Jar {
         self.save(&g);
     }
 
+    /// Absorbs `Set-Cookie` headers from an HTTP response into the in-memory runtime cookie store
+    /// so session, CSRF, and bot-management cookies (e.g. `__cf_bm`) carry across subsequent
+    /// extension, image, and video-relay requests without overwriting WebView passes or UAs.
+    pub fn absorb_set_cookies(&self, url: &str, resp_headers: &[(String, String)], now_ms: i64) {
+        let Some(req_host) = host_of(url) else { return };
+        let mut parsed: Vec<(Cookie, bool)> = Vec::new();
+        for (k, v) in resp_headers {
+            if !k.eq_ignore_ascii_case("set-cookie") {
+                continue;
+            }
+            if let Some(entry) = parse_set_cookie(v, &req_host, now_ms) {
+                parsed.push(entry);
+            }
+        }
+        if parsed.is_empty() {
+            return;
+        }
+        let mut rt = self.runtime.lock().unwrap();
+        rt.retain(|c| c.expires_ms == 0 || c.expires_ms > now_ms);
+        for (cookie, delete) in parsed {
+            rt.retain(|c| {
+                !(c.name == cookie.name
+                    && c.domain.eq_ignore_ascii_case(&cookie.domain)
+                    && c.path == cookie.path)
+            });
+            if !delete {
+                rt.push(cookie);
+            }
+        }
+        if rt.len() > MAX_RUNTIME_COOKIES {
+            let excess = rt.len() - MAX_RUNTIME_COOKIES;
+            rt.drain(0..excess);
+        }
+    }
+
     /// Adds what is kept for `url` to the request's headers: its cookies merged into the `Cookie`
     /// line (a cookie of the same name replaces the extension's: the person just earned it), and
     /// the web view's `User-Agent`. Returns whether anything was added.
     pub fn apply(&self, url: &str, headers: &mut Vec<(String, String)>, now_ms: i64) -> bool {
         let (Some(host), https) = (host_of(url), url.starts_with("https://")) else { return false };
         let path = path_of(url);
+        let mut add: Vec<(String, String)> = Vec::new();
+        {
+            let rt = self.runtime.lock().unwrap();
+            for c in rt.iter() {
+                let alive = c.expires_ms == 0 || c.expires_ms > now_ms;
+                if alive && (https || !c.secure) && domain_matches(&c.domain, &host) && path_matches(&c.path, &path) {
+                    add.push((c.name.clone(), c.value.clone()));
+                }
+            }
+        }
         let g = self.groups.lock().unwrap();
-        let mut add: Vec<(&str, &str)> = Vec::new();
-        let mut ua: Option<&str> = None;
+        let mut ua: Option<String> = None;
         for grp in g.iter() {
             let mut used = false;
             for c in &grp.cookies {
                 let alive = c.expires_ms == 0 || c.expires_ms > now_ms;
                 if alive && (https || !c.secure) && domain_matches(&c.domain, &host) && path_matches(&c.path, &path) {
-                    add.push((&c.name, &c.value));
+                    add.push((c.name.clone(), c.value.clone()));
                     used = true;
                 }
             }
             if used && !grp.ua.is_empty() {
-                ua = Some(&grp.ua);
+                ua = Some(grp.ua.clone());
             }
         }
+        drop(g);
         if add.is_empty() {
             return false;
         }
@@ -144,9 +261,9 @@ impl Jar {
             .map(|i| headers[i].1.split(';').filter_map(|p| p.trim().split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect())
             .unwrap_or_default();
         for (n, v) in add {
-            match pairs.iter_mut().find(|(a, _)| a == n) {
-                Some(p) => p.1 = v.to_string(),
-                None => pairs.push((n.to_string(), v.to_string())),
+            match pairs.iter_mut().find(|(a, _)| a == &n) {
+                Some(p) => p.1 = v,
+                None => pairs.push((n, v)),
             }
         }
         let line = pairs.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>().join("; ");
@@ -156,8 +273,8 @@ impl Jar {
         }
         if let Some(ua) = ua {
             match headers.iter().position(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
-                Some(i) => headers[i].1 = ua.to_string(),
-                None => headers.push(("User-Agent".into(), ua.to_string())),
+                Some(i) => headers[i].1 = ua,
+                None => headers.push(("User-Agent".into(), ua)),
             }
         }
         true
@@ -211,8 +328,12 @@ pub struct JarNet<N> {
 impl<N: Net> Net for JarNet<N> {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let mut r = req.clone();
-        let added = self.jar.apply(&req.url, &mut r.headers, crate::net::now_ms());
+        let now = crate::net::now_ms();
+        let added = self.jar.apply(&req.url, &mut r.headers, now);
         let mut out = self.inner.send(&r);
+        if let Ok(ref resp) = out {
+            self.jar.absorb_set_cookies(&req.url, &resp.headers, now);
+        }
         plain_refusal_after_pass(&req.url, &r.headers, &mut out);
         if added {
             // Names only, never values.
@@ -260,6 +381,9 @@ impl Net for RoutedNet {
             (Some(n), true) => n.send(&r),
             _ => self.web.send(&r),
         };
+        if let Ok(ref resp) = out {
+            self.jar.absorb_set_cookies(&req.url, &resp.headers, now);
+        }
         plain_refusal_after_pass(&req.url, &r.headers, &mut out);
         if !native {
             log::info!("site request {}: through the app's own client, answer {}", host_of(&req.url).unwrap_or_default(), out.as_ref().map_or_else(|e| format!("failed ({e})"), |x| {
@@ -480,6 +604,47 @@ mod tests {
         r.jar.replace_for_site("https://site.example/", "WebView/1", vec![c(".site.example", "cf", "1")]);
         assert_eq!(r.send(&get("https://site.example/")).unwrap().reason, "web");
         assert!(!r.uses_native("https://site.example/", 1));
+    }
+
+    #[test]
+    fn set_cookie_headers_are_absorbed_and_sent_on_subsequent_requests_without_clobbering_webview_pass() {
+        let jar = Arc::new(Jar::new(None));
+        let now = 1_000_000;
+        jar.absorb_set_cookies(
+            "https://c.surrit.com/abc/video.m3u8",
+            &[
+                ("Set-Cookie".into(), "__cf_bm=bot_tok_1; Path=/; Domain=surrit.com; Secure; Max-Age=1800".into()),
+                ("Set-Cookie".into(), "evil=1; Domain=other.example; Path=/".into()),
+            ],
+            now,
+        );
+        // Subdomain cookie absorbed and applied; cross-site cookie rejected.
+        let mut h = Vec::new();
+        assert!(jar.apply("https://d.surrit.com/abc/seg0.jpeg", &mut h, now + 5000));
+        assert_eq!(hdr(&h, "cookie").as_deref(), Some("__cf_bm=bot_tok_1"));
+        assert!(hdr(&h, "user-agent").is_none(), "runtime Set-Cookie must not override UA");
+        assert!(!jar.apply("https://other.example/", &mut Vec::new(), now + 5000));
+
+        // WebView pass overrides runtime cookie of same name and supplies WebView UA.
+        jar.replace_for_site("https://c.surrit.com/", "Safari/18", vec![c(".surrit.com", "__cf_bm", "webview_tok")]);
+        let mut h2 = Vec::new();
+        assert!(jar.apply("https://c.surrit.com/abc/seg1.jpeg", &mut h2, now + 5000));
+        assert_eq!(hdr(&h2, "cookie").as_deref(), Some("__cf_bm=webview_tok"));
+        assert_eq!(hdr(&h2, "user-agent").as_deref(), Some("Safari/18"));
+
+        // Max-Age=0 deletes the runtime cookie cleanly.
+        jar.absorb_set_cookies(
+            "https://site.example/login",
+            &[("Set-Cookie".into(), "sid=abc; Path=/; Max-Age=60".into())],
+            now,
+        );
+        assert!(jar.apply("https://site.example/page", &mut Vec::new(), now + 1000));
+        jar.absorb_set_cookies(
+            "https://site.example/logout",
+            &[("Set-Cookie".into(), "sid=; Path=/; Max-Age=0".into())],
+            now + 2000,
+        );
+        assert!(!jar.apply("https://site.example/page", &mut Vec::new(), now + 3000));
     }
 
 }

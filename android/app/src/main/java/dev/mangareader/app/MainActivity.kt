@@ -56,6 +56,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.security.KeyStore
 import java.text.SimpleDateFormat
@@ -1654,6 +1656,98 @@ class MainActivity : Activity() {
                     .putExtra(ExtensionSettingsActivity.EXTRA_SOURCE_ID, sourceId)
                     .putExtra(ExtensionSettingsActivity.EXTRA_TITLE, name),
             )
+        }
+    }
+
+    /** OkHttp client shared with Rust QuickJS extensions (HTTP/2, Conscrypt TLS, Secure DNS, WebView cookies). */
+    private val jsHttpClient: okhttp3.OkHttpClient by lazy {
+        extHost.httpClient().newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    /**
+     * Executes one HTTP request on behalf of the in-process JS extension host over Android's OkHttp
+     * HTTP/2 stack. Binary frame format:
+     *   [0] == 0: error -> UTF-8 error message bytes
+     *   [0] == 1: ok    -> u16 BE status, u32 BE headers_len, UTF-8 "Key\nValue\n" headers, body bytes
+     */
+    fun onJsHttpSend(method: String, url: String, headersText: String, body: ByteArray): ByteArray {
+        val maxBody = 32 * 1024 * 1024
+        return try {
+            val reqBuilder = okhttp3.Request.Builder().url(url)
+            var contentType: okhttp3.MediaType? = null
+            if (headersText.isNotEmpty()) {
+                val lines = headersText.split('\n')
+                var i = 0
+                while (i + 1 < lines.size) {
+                    val k = lines[i]
+                    val v = lines[i + 1]
+                    i += 2
+                    if (k.isNotEmpty()) {
+                        if (k.equals("Content-Type", ignoreCase = true)) {
+                            contentType = v.toMediaTypeOrNull()
+                        }
+                        if (!k.equals("Accept-Encoding", ignoreCase = true) && !k.equals("Content-Length", ignoreCase = true)) {
+                            reqBuilder.addHeader(k, v)
+                        }
+                    }
+                }
+            }
+            val upper = method.uppercase(Locale.ROOT)
+            val reqBody = if (okhttp3.internal.http.HttpMethod.permitsRequestBody(upper)) {
+                body.toRequestBody(contentType)
+            } else {
+                null
+            }
+            reqBuilder.method(upper, reqBody)
+            jsHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val hdrSb = StringBuilder()
+                val hs = resp.headers
+                for (idx in 0 until hs.size) {
+                    val k = hs.name(idx).replace('\n', ' ').replace('\r', ' ')
+                    val v = hs.value(idx).replace('\n', ' ').replace('\r', ' ')
+                    hdrSb.append(k).append('\n').append(v).append('\n')
+                }
+                val hdrBytes = hdrSb.toString().toByteArray(Charsets.UTF_8)
+                val bodyBytes = resp.body.let { rb ->
+                    val ins = rb.byteStream()
+                    val buf = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(16384)
+                    var total = 0
+                    while (true) {
+                        val n = ins.read(chunk)
+                        if (n <= 0) break
+                        val take = minOf(n, maxBody - total)
+                        if (take > 0) {
+                            buf.write(chunk, 0, take)
+                            total += take
+                        }
+                        if (total >= maxBody) break
+                    }
+                    buf.toByteArray()
+                }
+                val out = java.io.ByteArrayOutputStream(1 + 2 + 4 + hdrBytes.size + bodyBytes.size)
+                out.write(1)
+                val code = resp.code.coerceIn(0, 65535)
+                out.write((code ushr 8) and 0xFF)
+                out.write(code and 0xFF)
+                val hl = hdrBytes.size
+                out.write((hl ushr 24) and 0xFF)
+                out.write((hl ushr 16) and 0xFF)
+                out.write((hl ushr 8) and 0xFF)
+                out.write(hl and 0xFF)
+                out.write(hdrBytes)
+                out.write(bodyBytes)
+                out.toByteArray()
+            }
+        } catch (e: Throwable) {
+            val msg = (e.message ?: e.javaClass.simpleName).toByteArray(Charsets.UTF_8)
+            val out = ByteArray(1 + msg.size)
+            out[0] = 0
+            System.arraycopy(msg, 0, out, 1, msg.size)
+            out
         }
     }
 

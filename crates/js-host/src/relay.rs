@@ -23,7 +23,14 @@ const TARGET_CHUNK_MS: u64 = 2_500;
 const MAX_SESSIONS: usize = 6;
 const MAX_REDIRECTS: usize = 6;
 const MAX_PLAYLIST: usize = 4 << 20;
-const DEFAULT_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
+#[cfg(target_os = "ios")]
+const DEFAULT_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+#[cfg(target_os = "macos")]
+const DEFAULT_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+#[cfg(target_os = "windows")]
+const DEFAULT_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+#[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "windows")))]
+const DEFAULT_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 #[derive(Default)]
 struct Sessions {
@@ -350,23 +357,82 @@ struct Answer {
     url: String,
 }
 
-/// One request to the real server, following redirects, with the session's headers.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host}"))
+}
+
+fn build_request_headers(session: &[(String, String)], range: Option<(u64, Option<u64>)>) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = session
+        .iter()
+        .filter(|(k, _)| !["host", "accept-encoding", "connection", "content-length", "range"].iter().any(|n| k.eq_ignore_ascii_case(n)))
+        .map(|(k, v)| {
+            if k.eq_ignore_ascii_case("origin") {
+                (k.clone(), v.trim().trim_end_matches('/').to_string())
+            } else {
+                (k.clone(), v.clone())
+            }
+        })
+        .collect();
+    // The system's own name for itself is what some servers turn away; a browser's name is not.
+    if header(&headers, "user-agent").is_none() {
+        headers.push(("User-Agent".into(), DEFAULT_AGENT.into()));
+    }
+    if header(&headers, "accept").is_none() {
+        headers.push(("Accept".into(), "*/*".into()));
+    }
+    if header(&headers, "accept-language").is_none() {
+        headers.push(("Accept-Language".into(), "en-US,en;q=0.9".into()));
+    }
+    if let Some((a, b)) = range {
+        headers.push(("Range".into(), format!("bytes={a}-{}", b.map(|b| b.to_string()).unwrap_or_default())));
+    }
+    headers
+}
+
+/// One request to the real server, following redirects, with the session's headers and generic
+/// 403 `Origin`/`Referer` recovery for strict video CDNs.
 fn fetch(inner: &Inner, url: &str, session: &[(String, String)], range: Option<(u64, Option<u64>)>) -> Result<Answer, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
-        let mut headers: Vec<(String, String)> = session
-            .iter()
-            .filter(|(k, _)| !["host", "accept-encoding", "connection", "content-length", "range"].iter().any(|n| k.eq_ignore_ascii_case(n)))
-            .cloned()
-            .collect();
-        // The system's own name for itself is what some servers turn away; a browser's name is not.
-        if header(&headers, "user-agent").is_none() {
-            headers.push(("User-Agent".into(), DEFAULT_AGENT.into()));
+        let headers = build_request_headers(session, range);
+        let mut r = inner.net.send(&Request { method: "GET".into(), url: url.clone(), headers: headers.clone(), body: Vec::new() })?;
+        if r.status == 403 && holo_ext_js::challenge::detect(&url, &r).is_none() {
+            let has_ref = header(&headers, "referer").map(|s| s.to_string());
+            let has_ori = header(&headers, "origin").is_some();
+            let retry_headers = match (has_ref, has_ori) {
+                // Extension gave Referer without Origin (many CDNs require matching Origin).
+                (Some(ref_url), false) => origin_of(&ref_url).map(|ori| {
+                    let mut h = headers.clone();
+                    h.push(("Origin".into(), ori));
+                    h
+                }),
+                // Extension gave neither Referer nor Origin (try same-origin).
+                (None, false) => origin_of(&url).map(|ori| {
+                    let mut h = headers.clone();
+                    h.push(("Referer".into(), format!("{ori}/")));
+                    h.push(("Origin".into(), ori));
+                    h
+                }),
+                // Both were sent and refused: some CDNs reject Origin on GET video streams.
+                (Some(_), true) => {
+                    let mut h = headers.clone();
+                    h.retain(|(k, _)| !k.eq_ignore_ascii_case("origin"));
+                    Some(h)
+                }
+                _ => None,
+            };
+            if let Some(rh) = retry_headers
+                && let Ok(r2) = inner.net.send(&Request { method: "GET".into(), url: url.clone(), headers: rh, body: Vec::new() })
+                && r2.status != 403
+            {
+                r = r2;
+            }
         }
-        if let Some((a, b)) = range {
-            headers.push(("Range".into(), format!("bytes={a}-{}", b.map(|b| b.to_string()).unwrap_or_default())));
-        }
-        let r = inner.net.send(&Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() })?;
         if matches!(r.status, 301 | 302 | 303 | 307 | 308)
             && let Some(loc) = header(&r.headers, "location")
         {
@@ -925,5 +991,32 @@ mod tests {
         let reqs = fake.requests();
         assert!(reqs.len() >= 2, "expected small initial chunk followed by continuation");
         assert_eq!(header(&reqs[0].headers, "range"), Some(format!("bytes=0-{}", FIRST_CHUNK - 1).as_str()));
+    }
+
+    #[test]
+    fn relay_recovers_from_403_when_cdn_requires_origin_matching_referer() {
+        struct StrictOriginCdn;
+        impl Net for StrictOriginCdn {
+            fn send(&self, req: &Request) -> Result<holo_ext_js::net::Response, String> {
+                let ref_ok = header(&req.headers, "referer") == Some("https://site.example/watch/1");
+                let ori_ok = header(&req.headers, "origin") == Some("https://site.example");
+                if ref_ok && ori_ok {
+                    Ok(holo_ext_js::net::Response {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "video/mp2t".into())],
+                        body: b"TSDATA".to_vec(),
+                        ..Default::default()
+                    })
+                } else {
+                    Ok(holo_ext_js::net::Response { status: 403, body: b"forbidden".to_vec(), ..Default::default() })
+                }
+            }
+        }
+        let r = Relay::start(Arc::new(StrictOriginCdn)).unwrap();
+        assert!(r.is_alive());
+        // Extension provided Referer only (no Origin): relay auto-adds Origin from Referer on 403.
+        let local = r.wrap("https://cdn.example/seg0.ts", &[("Referer".into(), "https://site.example/watch/1".into())]);
+        let (st, _, body) = get(&local, "");
+        assert_eq!((st, body), (200, b"TSDATA".to_vec()));
     }
 }

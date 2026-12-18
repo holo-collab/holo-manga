@@ -24,6 +24,8 @@ mod tests {
             (403, vec![("Cf-Mitigated".into(), "challenge".into())], ""),
             (503, vec![], "<html><title>Just a moment...</title><script src='/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1'></script></html>"),
             (403, vec![], "<html><title>Checking your browser</title><script>window._cf_chl_opt = {};</script></html>"),
+            (403, vec![], "<html><script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script><title>Just a moment...</title></html>"),
+            (403, vec![], "<html><title>DDoS-Guard</title><script src='https://check.ddos-guard.net/check.js'></script></html>"),
             // Domain-agnostic POWBlock redirects
             (302, vec![("Server".into(), "OtherProxy".into()), ("Location".into(), "https://other.example/edge/challenge?src=x".into())], "Redirecting to bot challenge page..."),
             (302, vec![("Cache-Control".into(), "no-store".into()), ("Location".into(), "/edge/challenge?src=x".into())], ""),
@@ -100,7 +102,17 @@ pub fn detect(url: &str, response: &Response) -> Option<Failure> {
         return None;
     }
     let tagged = header(response, "cf-mitigated").is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge"));
-    let marker = body.contains("/cdn-cgi/challenge-platform/") || body.contains("_cf_chl_opt");
-    let page = body.contains("<script") && (body.contains("just a moment") || body.contains("checking your browser") || body.contains("cf-chl-"));
-    (tagged || (html && marker && page)).then(|| Failure::BrowserChallenge { url: url.into() })
+    let marker = body.contains("/cdn-cgi/challenge-platform/")
+        || body.contains("_cf_chl_opt")
+        || body.contains("challenges.cloudflare.com/turnstile");
+    let page = body.contains("<script")
+        && (body.contains("just a moment")
+            || body.contains("checking your browser")
+            || body.contains("cf-chl-")
+            || body.contains("turnstile"));
+    let ddos_guard = html
+        && body.contains("<script")
+        && (body.contains("check.ddos-guard.net")
+            || (body.contains("ddos-guard") && body.contains("checking your browser")));
+    (tagged || (html && marker && page) || ddos_guard).then(|| Failure::BrowserChallenge { url: url.into() })
 }

@@ -674,6 +674,8 @@ impl SharedCore {
 pub struct HostCore {
     pub shared: Arc<SharedCore>,
     pub lists: Pool,
+    /// Dedicated pool for background library update checks so they never starve foreground taps.
+    pub updates: Pool,
     pub search: Pool,
     pub images: Pool,
     pub downloads: Pool,
@@ -716,6 +718,7 @@ impl HostCore {
         HostCore {
             shared,
             lists: Pool::new(pools.lists, "lists"),
+            updates: Pool::new(pools.lists.clamp(2, 4), "updates"),
             search: Pool::new(pools.search, "search"),
             images: Pool::new(pools.images, "images"),
             downloads: Pool::new(pools.downloads, "downloads"),
@@ -878,18 +881,21 @@ impl HostCore {
                 let err = got.as_ref().err().cloned();
                 s.send(HostMsg::Details { item: Box::new(got.map(|t| convert::manga_item(source_id, anime, &t)).unwrap_or_default()), err });
             }),
-            AppCmd::FetchChapters { source_id, manga_url, manga_title, .. } => self.lists.run(move || {
-                let t = Instant::now();
-                let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
-                log::info!(
-                    "chapters {source_id}: {} in {} ms",
-                    got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
-                    t.elapsed().as_millis()
-                );
-                let err = got.as_ref().err().cloned();
-                let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
-                s.send(HostMsg::Chapters { source_id, url: manga_url, chapters, err });
-            }),
+            AppCmd::FetchChapters { source_id, manga_url, manga_title, background } => {
+                let pool = if background { &self.updates } else { &self.lists };
+                pool.run(move || {
+                    let t = Instant::now();
+                    let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
+                    log::info!(
+                        "chapters {source_id}: {} in {} ms",
+                        got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
+                        t.elapsed().as_millis()
+                    );
+                    let err = got.as_ref().err().cloned();
+                    let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
+                    s.send(HostMsg::Chapters { source_id, url: manga_url, chapters, err });
+                });
+            }
             AppCmd::FetchPageList { source_id, chapter_url } => self.lists.run(move || {
                 let t = Instant::now();
                 let got = s.engine.pages(source_id, &chapter_url);

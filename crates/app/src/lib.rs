@@ -748,7 +748,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     sync::init(&data_dir);
                     holo_securedns::set(state.settings.secure_dns_mode, state.settings.secure_dns_provider);
                     if js_host.is_none() {
-                        let host = js_host::AndroidJsHost::start(&data_dir, Arc::new(|m| send(Msg::JsHost(m))));
+                        let native_net: Option<Arc<dyn holo_ext_js::net::Net>> = clone_activity(activity.as_ref())
+                            .map(|act| Arc::new(AndroidOkHttpNet { act }) as Arc<dyn holo_ext_js::net::Net>);
+                        let host = js_host::AndroidJsHost::start(&data_dir, native_net, Arc::new(|m| send(Msg::JsHost(m))));
                         host.load_installed();
                         js_host = Some(host);
                     }
@@ -2316,6 +2318,81 @@ fn saf_read_bytes(act: &Global<JObject<'static>>, uri: &str) -> Result<Vec<u8>, 
     })
     .map_err(|e| e.to_string())?
     .ok_or_else(|| "Couldn't read file from folder".to_string())
+}
+
+/// Bridges Android JS extensions (`holo-ext-js`) onto Android's OkHttp HTTP/2 + Conscrypt TLS +
+/// Secure DNS stack so JS extensions have the exact same network reliability as native APK extensions.
+struct AndroidOkHttpNet {
+    act: Global<JObject<'static>>,
+}
+
+impl holo_ext_js::net::Net for AndroidOkHttpNet {
+    fn send(&self, req: &holo_ext_js::net::Request) -> Result<holo_ext_js::net::Response, String> {
+        let Some(vm) = JVM.get() else { return Err("JVM unavailable".into()) };
+        let sent_ms = holo_ext_js::net::now_ms();
+        let mut hdrs = String::new();
+        for (k, v) in &req.headers {
+            if k.eq_ignore_ascii_case("accept-encoding") || k.eq_ignore_ascii_case("content-length") {
+                continue;
+            }
+            hdrs.push_str(&k.replace(['\r', '\n', '\0'], " "));
+            hdrs.push('\n');
+            hdrs.push_str(&v.replace(['\r', '\n', '\0'], " "));
+            hdrs.push('\n');
+        }
+        let raw = vm
+            .attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+                let jm = env.new_string(&req.method)?;
+                let ju = env.new_string(&req.url)?;
+                let jh = env.new_string(&hdrs)?;
+                let jb = env.byte_array_from_slice(&req.body)?;
+                let res = env.call_method(
+                    self.act.as_obj(),
+                    jni_str!("onJsHttpSend"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)[B"),
+                    &[JValue::Object(&jm), JValue::Object(&ju), JValue::Object(&jh), JValue::Object(&jb)],
+                )?;
+                let obj = res.l()?;
+                if obj.is_null() {
+                    return Ok(Vec::new());
+                }
+                let arr = env.cast_local::<JByteArray>(obj)?;
+                env.convert_byte_array(&arr)
+            })
+            .map_err(|e| format!("Android HTTP JNI error: {e}"))?;
+        let received_ms = holo_ext_js::net::now_ms();
+        if raw.is_empty() {
+            return Err("Empty response from Android HTTP stack".into());
+        }
+        if raw[0] == 0 {
+            return Err(String::from_utf8_lossy(&raw[1..]).into_owned());
+        }
+        if raw.len() < 7 {
+            return Err("Truncated response from Android HTTP stack".into());
+        }
+        let status = u16::from_be_bytes([raw[1], raw[2]]);
+        let hdr_len = u32::from_be_bytes([raw[3], raw[4], raw[5], raw[6]]) as usize;
+        if raw.len() < 7 + hdr_len {
+            return Err("Truncated headers from Android HTTP stack".into());
+        }
+        let hdr_text = String::from_utf8_lossy(&raw[7..7 + hdr_len]);
+        let mut headers = Vec::new();
+        let mut lines = hdr_text.split('\n');
+        while let (Some(k), Some(v)) = (lines.next(), lines.next()) {
+            if !k.is_empty() {
+                headers.push((k.to_string(), v.to_string()));
+            }
+        }
+        let body = raw[7 + hdr_len..].to_vec();
+        Ok(holo_ext_js::net::Response {
+            status,
+            reason: String::new(),
+            headers,
+            body,
+            sent_ms,
+            received_ms,
+        })
+    }
 }
 
 /// Executes Local Source (`source_id == 0`) commands on a background thread

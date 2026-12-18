@@ -33,18 +33,19 @@ pub struct AndroidJsHost {
 }
 
 impl AndroidJsHost {
-    pub fn start(data: &Path, send: HostSender) -> Self {
+    pub fn start(data: &Path, native: Option<Arc<dyn Net>>, send: HostSender) -> Self {
         let _ = std::fs::create_dir_all(data);
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
         let widened = jar.widen_bare_domains();
         if widened > 0 {
             log::info!("android-js: widened {widened} site cookies");
         }
+        let prefer_native = native.is_some();
         let route = Arc::new(RoutedNet {
             web: Arc::new(Web::default()),
-            native: None,
+            native,
             jar: jar.clone(),
-            prefer_native: false,
+            prefer_native,
         });
         let net: Arc<dyn Net> = route.clone();
         let qjs = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
