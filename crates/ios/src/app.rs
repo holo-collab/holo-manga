@@ -2385,6 +2385,7 @@ fn setup_ios_system_fonts(caches: &std::path::Path) {
         ("HiraginoSans-W3", "ヒラギノ角ゴシック W3.ttc"),
         ("AppleSDGothicNeo-Regular", "AppleSDGothicNeo.ttc"),
         ("PingFangSC-Regular", "Hiragino Sans GB.ttc"),
+        ("KohinoorDevanagari-Regular", "Kohinoor.ttc"),
         ("ArialUnicodeMS", "Arial Unicode.ttf"),
     ];
     let mut linked_primary = false;
