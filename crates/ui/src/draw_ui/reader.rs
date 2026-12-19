@@ -196,11 +196,15 @@ fn draw_webtoon_chapter_pages(
             let dst = Rect::new((w - disp_w) * 0.5 + pan_x, top, disp_w, disp_h);
             if !page_pass.draw(gl, screen_u, &key, dst, 1.0) {
                 batch.rect(dst, Rgba::hex(0x141414), 0.0);
-                draw_page_wait(
-                    gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
-                    page_progress.get(&idx).copied(), page_errors.get(&idx), retry_for(idx),
-                    retry_label, page_error_template, page_label_template,
-                );
+                // Only animate loading spinners when the placeholder is actually inside the viewport
+                // so preloading off-screen webtoon pages never triggers 8 Hz full-screen redraws at rest.
+                if top + disp_h > 0.0 && top < h {
+                    draw_page_wait(
+                        gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                        page_progress.get(&idx).copied(), page_errors.get(&idx), retry_for(idx),
+                        retry_label, page_error_template, page_label_template,
+                    );
+                }
             }
         }
         cur_y += disp_h;

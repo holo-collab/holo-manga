@@ -94,9 +94,16 @@ struct ModuleChecksum {
     sha256: Option<String>,
 }
 
+struct InstalledCache {
+    dir_mtime: Option<std::time::SystemTime>,
+    list: std::sync::Arc<Vec<Description>>,
+    by_source: std::collections::HashMap<i64, (String, String, bool)>,
+}
+
 pub struct Store {
     dir: PathBuf,
     checksums: std::sync::Mutex<std::collections::HashMap<String, ModuleChecksum>>,
+    installed_cache: std::sync::Mutex<Option<InstalledCache>>,
 }
 
 /// Makes each download's file name its own, so two installs of one package never write to the same file.
@@ -152,7 +159,7 @@ fn unpack_if_packed(part: &Path, e: &Entry) -> Result<(), String> {
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into(), checksums: Default::default() }
+        Store { dir: dir.into(), checksums: Default::default(), installed_cache: Default::default() }
     }
 
     pub fn dir(&self) -> &Path {
@@ -212,8 +219,17 @@ impl Store {
         sha256
     }
 
-    /// The installed extensions, by package name. A description without its module is skipped.
-    pub fn installed(&self) -> Vec<Description> {
+    fn installed_snapshot(&self) -> (std::sync::Arc<Vec<Description>>, std::collections::HashMap<i64, (String, String, bool)>) {
+        let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        {
+            let guard = self.installed_cache.lock().unwrap();
+            if let Some(c) = guard.as_ref()
+                && dir_mtime.is_some()
+                && c.dir_mtime == dir_mtime
+            {
+                return (c.list.clone(), c.by_source.clone());
+            }
+        }
         let mut out: Vec<Description> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
@@ -224,7 +240,37 @@ impl Store {
             .filter(|d| self.module_path(&d.pkg, &d.build).exists())
             .collect();
         out.sort_by(|a, b| a.pkg.cmp(&b.pkg));
-        out
+        let mut by_source = std::collections::HashMap::with_capacity(out.len() * 2);
+        for d in &out {
+            for s in &d.sources {
+                by_source.entry(s.id).or_insert_with(|| (d.pkg.clone(), s.lang.clone(), s.anime));
+            }
+        }
+        let list = std::sync::Arc::new(out);
+        let mut guard = self.installed_cache.lock().unwrap();
+        *guard = Some(InstalledCache { dir_mtime, list: list.clone(), by_source: by_source.clone() });
+        (list, by_source)
+    }
+
+    /// O(1) cached lookup for a source id -> `(pkg, lang, is_anime)`.
+    pub fn find_source(&self, source: i64) -> Option<(String, String, bool)> {
+        let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        {
+            let guard = self.installed_cache.lock().unwrap();
+            if let Some(c) = guard.as_ref()
+                && dir_mtime.is_some()
+                && c.dir_mtime == dir_mtime
+            {
+                return c.by_source.get(&source).cloned();
+            }
+        }
+        let (_, by_source) = self.installed_snapshot();
+        by_source.get(&source).cloned()
+    }
+
+    /// The installed extensions, by package name. A description without its module is skipped.
+    pub fn installed(&self) -> Vec<Description> {
+        (*self.installed_snapshot().0).clone()
     }
 
     /// The installed extensions with each module's own checksum, for the report to the app only. Per-request
@@ -312,17 +358,21 @@ impl Store {
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         let mut cache = self.checksums.lock().unwrap();
         cache.remove(&d.pkg);
+        *self.installed_cache.lock().unwrap() = None;
         let target = self.module_path(&d.pkg, &d.build);
         let other = self.module_path(&d.pkg, if d.build == crate::index::BUILD_JSC { crate::index::BUILD } else { crate::index::BUILD_JSC });
         std::fs::rename(part, &target).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
         let _ = std::fs::remove_file(&other);
-        std::fs::rename(&tmp, self.description(&d.pkg)).map_err(|e| e.to_string())
+        let res = std::fs::rename(&tmp, self.description(&d.pkg)).map_err(|e| e.to_string());
+        *self.installed_cache.lock().unwrap() = None;
+        res
     }
 
     /// Removes an extension: its module, description and saved settings.
     pub fn remove(&self, pkg: &str) -> Result<(), String> {
         let mut cache = self.checksums.lock().unwrap();
         cache.remove(pkg);
+        *self.installed_cache.lock().unwrap() = None;
         // The description goes first: without it the extension no longer counts as installed.
         for p in [
             self.description(pkg),
@@ -336,6 +386,7 @@ impl Store {
                 Err(e) => return Err(e.to_string()),
             }
         }
+        *self.installed_cache.lock().unwrap() = None;
         Ok(())
     }
 
@@ -425,6 +476,26 @@ mod download_tests {
         s.remove(&e.pkg).unwrap();
         assert!(s.installed().is_empty());
         assert!(s.checksums.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn find_source_uses_cache_and_invalidates_on_put_and_remove() {
+        let (s, dir) = store();
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = module();
+        let e = entry(&m, String::new());
+        let src = SourceDesc { id: 4242, name: "FastExt".into(), lang: "en".into(), anime: true, ..Default::default() };
+        let d = Description::from_entry(&e, vec![src]);
+        let part = dir.join("fast.part");
+        std::fs::write(&part, &m).unwrap();
+        assert_eq!(s.find_source(4242), None);
+        s.put(&part, &d).unwrap();
+        assert_eq!(s.find_source(4242), Some(("x.y".into(), "en".into(), true)));
+        // Second lookup hits the in-memory cache cleanly.
+        assert_eq!(s.find_source(4242), Some(("x.y".into(), "en".into(), true)));
+        s.remove(&e.pkg).unwrap();
+        assert_eq!(s.find_source(4242), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -204,6 +204,9 @@ impl Video {
     }
 
     /// Starts the primary `holo-player` (`wgpu` Metal zero-copy) engine on `url`.
+    /// `wake` is called from the video thread whenever a new frame or state change arrives so the
+    /// UI loop draws at exact native video FPS (and 0 FPS when paused) instead of 120 Hz polling.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_holo(
         wgpu: WgpuHost,
         url: &str,
@@ -212,6 +215,7 @@ impl Video {
         audio: &[String],
         audio_names: &[String],
         size: (u32, u32),
+        wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Video> {
         if url.trim().is_empty() {
             return None;
@@ -274,37 +278,61 @@ impl Video {
 
         let engine = HoloEngine::start(opts, move |note| match note {
             Note::State { playing, buffering, pos_ms, dur_ms, w, h } => {
-                let mut g = shared_cb.lock().unwrap();
-                g.state.playing = playing;
-                g.state.buffering = buffering;
-                g.state.pos_ms = pos_ms;
-                g.state.dur_ms = dur_ms;
-                g.state.w = w as i32;
-                g.state.h = h as i32;
+                let should_wake = {
+                    let mut g = shared_cb.lock().unwrap();
+                    let changed = g.state.playing != playing
+                        || g.state.buffering != buffering
+                        || g.state.dur_ms != dur_ms
+                        || g.state.w != w as i32
+                        || g.state.h != h as i32
+                        || (g.state.pos_ms / 500 != pos_ms / 500);
+                    g.state.playing = playing;
+                    g.state.buffering = buffering;
+                    g.state.pos_ms = pos_ms;
+                    g.state.dur_ms = dur_ms;
+                    g.state.w = w as i32;
+                    g.state.h = h as i32;
+                    changed
+                };
+                if should_wake {
+                    wake();
+                }
             }
             Note::Frame => {
-                let mut g = shared_cb.lock().unwrap();
-                g.frames_shown = g.frames_shown.saturating_add(1);
+                {
+                    let mut g = shared_cb.lock().unwrap();
+                    g.frames_shown = g.frames_shown.saturating_add(1);
+                }
+                wake();
             }
             Note::Tracks(t) => {
                 let has_audio = t.iter().any(|x| x.kind == TrackKind::Audio);
-                let mut g = shared_cb.lock().unwrap();
-                g.state.sound = Some(has_audio);
-                g.tracks = t;
-                g.tracks_ready = true;
+                {
+                    let mut g = shared_cb.lock().unwrap();
+                    g.state.sound = Some(has_audio);
+                    g.tracks = t;
+                    g.tracks_ready = true;
+                }
+                wake();
             }
             Note::Ended => {
-                let mut g = shared_cb.lock().unwrap();
-                g.state.ended = true;
-                g.state.playing = false;
-                g.state.buffering = false;
+                {
+                    let mut g = shared_cb.lock().unwrap();
+                    g.state.ended = true;
+                    g.state.playing = false;
+                    g.state.buffering = false;
+                }
+                wake();
             }
             Note::Failed(msg) => {
                 log::warn!("video: holo-player failed: {msg}");
-                let mut g = shared_cb.lock().unwrap();
-                g.state.failed = Some(msg);
-                g.state.playing = false;
-                g.state.buffering = false;
+                {
+                    let mut g = shared_cb.lock().unwrap();
+                    g.state.failed = Some(msg);
+                    g.state.playing = false;
+                    g.state.buffering = false;
+                }
+                wake();
             }
             Note::Said(msg) => {
                 log::info!("video: holo-player: {msg}");
@@ -316,6 +344,7 @@ impl Video {
             }
             Note::Lowered(msg) => {
                 log::info!("video: holo-player lowered: {msg}");
+                wake();
             }
         });
 

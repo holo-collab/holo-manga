@@ -2115,11 +2115,18 @@ impl App {
             Msg::Video(n) => {
                 use holo_rtx_player::engine::Note;
                 match n {
-                    Note::State { playing, buffering, pos_ms, dur_ms, w, h } => st.on_playback_state(playing, buffering, pos_ms, dur_ms, w as i32, h as i32, db),
+                    Note::State { playing, buffering, pos_ms, dur_ms, w, h } => {
+                        if !st.on_playback_state(playing, buffering, pos_ms, dur_ms, w as i32, h as i32, db) {
+                            return;
+                        }
+                    }
                     Note::Frame => self.show_frame(),
                     Note::Ended => st.on_playback_completed(db),
                     Note::Failed(e) => st.on_playback_error(&e),
-                    Note::Said(t) => log::info!("video: {t}"),
+                    Note::Said(t) => {
+                        log::info!("video: {t}");
+                        return;
+                    }
                     Note::Tracks(list) => {
                         use holo_rtx_player::engine::TrackKind as Kind;
                         let kind = |k| if k == Kind::Sub { manga_core::player::TrackKind::Sub } else { manga_core::player::TrackKind::Audio };
@@ -3051,8 +3058,17 @@ impl ApplicationHandler<Msg> for App {
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {
             let shown = self.state.player_osd_visible();
+            let had_hud = self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let had_note = self.state.player.as_ref().is_some_and(|p| p.note.is_some());
+            let had_lock_hint = self.state.player.as_ref().is_some_and(|p| p.locked && now < p.lock_hint_until);
             self.state.player_tick(now);
-            self.dirty |= shown != self.state.player_osd_visible() || self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let now_hud = self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let now_note = self.state.player.as_ref().is_some_and(|p| p.note.is_some());
+            let now_lock_hint = self.state.player.as_ref().is_some_and(|p| p.locked && now < p.lock_hint_until);
+            self.dirty |= shown != self.state.player_osd_visible()
+                || had_hud != now_hud
+                || had_note != now_note
+                || had_lock_hint != now_lock_hint;
         }
         #[cfg(video)]
         self.sync_subtitles();
@@ -3090,10 +3106,14 @@ impl ApplicationHandler<Msg> for App {
         {
             g.window.request_redraw();
         }
-        let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
+        let waiting_on_time = animating || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
+        let next_wake = [hud_wake, self.state.indicator_wake_ms(), self.state.player_tick_wake_ms()]
+            .into_iter()
+            .flatten()
+            .min();
         el.set_control_flow(if waiting_on_time {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else if let Some(at) = [hud_wake, self.state.indicator_wake_ms()].into_iter().flatten().min() {
+        } else if let Some(at) = next_wake {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(at.saturating_sub(now).max(1)))
         } else if self.state.settings.auto_update_hours > 0 || self.state.settings.auto_backup_hours > 0 {
             // Idle, but the automatic check and backup need the clock looked at now and then.

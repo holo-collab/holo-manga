@@ -443,18 +443,19 @@ impl SharedCore {
             return;
         }
         let got = fetched.and_then(|b| {
-            let decoded = manga_core::avif::decode_rgba(&b)?;
+            let (w, h, rgba) = manga_core::avif::decode_rgba(&b)?;
             if let Some(cf) = cache_file.as_ref() {
-                let stored = manga_core::disk_cache::optimize_page_bytes(&b);
-                if manga_core::disk_cache::write_atomic(cf, &stored).is_ok() {
-                    manga_core::disk_cache::trim_lru(
+                let stored = manga_core::disk_cache::optimize_page_bytes_with_rgba(&b, w, h, &rgba);
+                if manga_core::disk_cache::write_atomic(cf, stored.as_ref()).is_ok() {
+                    manga_core::disk_cache::trim_lru_throttled(
                         &self.cfg.paths.pages,
                         manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
                         manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
+                        stored.len() as u64,
                     );
                 }
             }
-            Ok(decoded)
+            Ok((w, h, rgba))
         });
         if self.page_epoch.load(Ordering::Acquire) != epoch {
             return;
@@ -471,7 +472,7 @@ impl SharedCore {
         if is_torrentio_source(source) || source == TRACKER_COVERS_SOURCE_ID {
             return (plain, false);
         }
-        if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
+        if !self.engine.has_source(source) {
             return (plain, false);
         }
         if Engine::is_loopback_cover_url(url) {

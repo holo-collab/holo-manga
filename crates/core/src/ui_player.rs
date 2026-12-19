@@ -566,9 +566,62 @@ impl AppState {
         !was
     }
 
-    /// True while the player needs periodic ticks (controls timer, long press, gesture label).
+    /// True while the player has an active timer/countdown (OSD auto-hide while playing,
+    /// long-press 2x boost, temporary gesture/note/lock-hint pill, or torrent stall poll).
     pub fn player_wants_tick(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.note.is_some() || p.locked || (p.torrent_hash.is_some() && (p.loading || p.buffering)))
+        let Some(p) = self.player.as_ref() else { return false };
+        let osd_countdown = p.osd_visible && p.playing && p.error.is_none() && !p.drawer_open && !self.jump_open && p.down.is_none();
+        let lock_hint = p.locked && self.clock_ms < p.lock_hint_until;
+        let long_press = p.down.is_some() && !p.moved && !p.boosted && !p.locked && !p.drawer_open && p.playing && p.drag == Drag::None;
+        osd_countdown
+            || long_press
+            || p.hud.is_some()
+            || p.note.is_some()
+            || lock_hint
+            || (p.torrent_hash.is_some() && (p.loading || p.buffering))
+    }
+
+    /// Exact epoch millisecond when the player next needs `player_tick` to expire a timer or poll
+    /// torrent stats, or `None` when idle (so hosts sleep at 0 FPS while paused or locked).
+    pub fn player_tick_wake_ms(&self) -> Option<u64> {
+        let p = self.player.as_ref()?;
+        let mut wake: Option<u64> = None;
+        let mut push = |at: u64| {
+            wake = Some(wake.map_or(at, |cur| cur.min(at)));
+        };
+        if p.osd_visible && p.playing && p.error.is_none() && !p.drawer_open && !self.jump_open && p.down.is_none() {
+            push(p.osd_until);
+        }
+        if let Some((_, _, at)) = p.down
+            && !p.moved
+            && !p.boosted
+            && !p.locked
+            && !p.drawer_open
+            && p.playing
+            && p.drag == Drag::None
+        {
+            push(at.saturating_add(LONG_PRESS_MS));
+        }
+        if let Some((_, until)) = p.hud
+            && p.down.is_none()
+        {
+            push(until);
+        }
+        if let Some((_, until)) = p.note.as_ref() {
+            push(*until);
+        }
+        if p.locked && self.clock_ms < p.lock_hint_until {
+            push(p.lock_hint_until);
+        }
+        if p.torrent_hash.is_some() && (p.loading || p.buffering) {
+            let next = if p.torrent_poll_at > 0 {
+                p.torrent_poll_at.saturating_add(1_000)
+            } else {
+                self.clock_ms.saturating_add(1)
+            };
+            push(next);
+        }
+        wake
     }
 
     /// The player tells the person something in a sentence on the video (a few seconds).
@@ -1484,12 +1537,20 @@ impl AppState {
         self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title, audio: video.audio });
     }
 
-    /// Android's player reporting its clock and picture size.
-    pub fn on_playback_state(&mut self, playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32, db: &MangaDb) {
-        let Some(p) = self.player.as_mut() else { return };
+    /// Player engine reporting its clock and picture size. Returns `true` when visible player UI
+    /// changed (play/buffer/size state, or seekbar/clip clock while controls or clip pill are shown).
+    pub fn on_playback_state(&mut self, playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32, db: &MangaDb) -> bool {
+        let Some(p) = self.player.as_mut() else { return false };
         if !p.started {
-            return;
+            return false;
         }
+        let prev_playing = p.playing;
+        let prev_buffering = p.buffering;
+        let prev_pos = p.position_ms;
+        let prev_dur = p.duration_ms;
+        let prev_size = (p.video_w, p.video_h);
+        let osd_or_clip = p.osd_visible || p.clip_start_ms.is_some();
+        let mut visual_change = prev_playing != playing || prev_buffering != buffering;
         p.playing = playing;
         // Numbers from an earlier stall are not today's: the next poll brings fresh ones.
         if p.buffering && !buffering && p.torrent.is_some() {
@@ -1497,18 +1558,28 @@ impl AppState {
             p.torrent_line.clear();
             p.torrent_poll_at = 0;
             self.needs_redraw = true;
+            visual_change = true;
         }
-        let Some(p) = self.player.as_mut() else { return };
+        let Some(p) = self.player.as_mut() else { return visual_change };
         p.buffering = buffering;
         if pos_ms >= 0 {
             p.position_ms = pos_ms;
+            if osd_or_clip && (pos_ms / 500 != prev_pos / 500 || (pos_ms - prev_pos).abs() >= 500) {
+                visual_change = true;
+            }
         }
         if dur_ms > 0 {
             p.duration_ms = dur_ms;
+            if osd_or_clip && dur_ms != prev_dur {
+                visual_change = true;
+            }
         }
         if w > 0 && h > 0 {
             p.video_w = w;
             p.video_h = h;
+            if (w, h) != prev_size {
+                visual_change = true;
+            }
         }
         let idx = p.episode_idx.min(p.episodes.len().saturating_sub(1));
         let manga_id = p.manga.id;
@@ -1527,6 +1598,7 @@ impl AppState {
             db,
         );
         self.player_progress(db, false);
+        visual_change
     }
 
     /// The video engine's own short phrases, in words for the person.

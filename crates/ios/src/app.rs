@@ -207,6 +207,7 @@ struct App {
     tier_guard: Option<manga_platform::AutoTierGuard>,
     gpu_key: String,
     last_present: Option<Instant>,
+    last_system_poll: Option<Instant>,
     geo: Option<Geometry>,
     batch: Batch,
     dirty: bool,
@@ -598,7 +599,15 @@ impl App {
     }
 
     /// Follows the view's size, scale and safe area, and the system's look and motion settings.
-    fn follow_system(&mut self, ui: &Ui) {
+    /// Runs immediately on UIKit layout/trait/foreground notifications and at most once every 2s
+    /// otherwise so 120 Hz scrolling and video playback never spam ObjC/Mach IPC every frame.
+    fn follow_system(&mut self, ui: &Ui) -> bool {
+        let dirty = uikit::take_system_dirty();
+        let periodic = self.last_system_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if !dirty && self.geo.is_some() && !periodic {
+            return false;
+        }
+        self.last_system_poll = Some(Instant::now());
         let g = ui.geometry();
         if self.geo != Some(g) {
             let scale_changed = self.geo.is_none_or(|o| o.scale != g.scale || o.w != g.w);
@@ -638,6 +647,7 @@ impl App {
             self.state.set_system_reduced(rm);
             self.dirty = true;
         }
+        true
     }
 
     /// The status bar's writing and whether it shows, for the screen now.
@@ -879,7 +889,7 @@ impl App {
         {
             let (play_url, play_headers, play_audio) = self.host.wrap_video(url, headers, &self.play_audio);
             log::info!("video: starting holo-player (wgpu Metal zero-copy, relayed={})", play_url != url);
-            crate::video::Video::open_holo(wgpu, &play_url, &play_headers, resume_ms, &play_audio, &self.play_audio_names, size)
+            crate::video::Video::open_holo(wgpu, &play_url, &play_headers, resume_ms, &play_audio, &self.play_audio_names, size, Arc::new(uikit::wake))
         } else {
             let has_ext_ass = self
                 .state
@@ -969,8 +979,9 @@ impl App {
             return;
         }
         self.housekeeping.on_state(&st);
-        self.video_said.events.report_state(&st, now, &mut self.state, &self.db);
-        self.dirty = true;
+        if self.video_said.events.report_state(&st, now, &mut self.state, &self.db) {
+            self.dirty = true;
+        }
         if let Some(line) = v.stats()
             && now >= self.video_said.stats_at_ms + 10_000
         {
@@ -1584,7 +1595,7 @@ impl App {
         for e in uikit::drain() {
             self.event(e);
         }
-        self.follow_system(ui);
+        let system_polled = self.follow_system(ui);
         if self.queue_after.is_some() && !self.state.translate_pack.is_empty() && self.state.translate_key_set && self.state.settings.translate_checked {
             if let Some((ch, m)) = self.queue_after.take() {
                 log::info!("queue test: queued");
@@ -1597,9 +1608,9 @@ impl App {
             self.always_awake = false;
         }
         let want_awake = self.housekeeping.want_awake(self.always_awake, self.state.long_work_running());
-        // The request is made again whenever the system's own flag does not match it (it can be reset when the
-        // app was inactive), not only when what is wanted changes.
-        if want_awake != self.awake_set || ui.keeps_awake() != want_awake {
+        // The request is made again whenever the system's own flag does not match it (checked on
+        // state transitions or periodic/foreground system polls, never 120x/sec during scrolling).
+        if want_awake != self.awake_set || (system_polled && ui.keeps_awake() != want_awake) {
             self.awake_set = want_awake;
             ui.keep_awake(want_awake);
             log::info!("screen kept awake: {want_awake} (system flag now {})", ui.keeps_awake());
@@ -1683,8 +1694,17 @@ impl App {
         // finger turns into the fast-forward hold.
         if self.state.player_wants_tick() {
             let shown = self.state.player_osd_visible();
+            let had_hud = self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let had_note = self.state.player.as_ref().is_some_and(|p| p.note.is_some());
+            let had_lock_hint = self.state.player.as_ref().is_some_and(|p| p.locked && now < p.lock_hint_until);
             self.state.player_tick(now);
-            self.dirty |= shown != self.state.player_osd_visible() || self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let now_hud = self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let now_note = self.state.player.as_ref().is_some_and(|p| p.note.is_some());
+            let now_lock_hint = self.state.player.as_ref().is_some_and(|p| p.locked && now < p.lock_hint_until);
+            self.dirty |= shown != self.state.player_osd_visible()
+                || had_hud != now_hud
+                || had_note != now_note
+                || had_lock_hint != now_lock_hint;
         }
         self.run_cmds(ui);
         self.follow_status_bar(ui);
@@ -1706,7 +1726,22 @@ impl App {
         if !self.state.needs_scroll_frame() {
             self.state.frame_clock.note_idle();
         }
-        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.runner.is_some() || self.end_at.is_some() || self.video.is_some();
+        // `holo-player` wakes UIKit via `uikit::wake()` on each decoded video frame (24/30/60 fps)
+        // and goes completely idle when paused; only legacy AVPlayer/mpv polling or an active finger
+        // hold for 2x boost needs CADisplayLink kept running between events.
+        let legacy_video_active = self.video.as_ref().is_some_and(|v| {
+            !v.is_holo() && self.state.player.as_ref().is_some_and(|p| p.playing || p.buffering)
+        });
+        let player_hold_active = self.finger.is_some() && self.state.player_wants_tick();
+        let moving = self.dirty
+            || animating
+            || self.state.needs_scroll_frame()
+            || self.drag.is_some()
+            || !self.script.is_empty()
+            || self.runner.is_some()
+            || self.end_at.is_some()
+            || legacy_video_active
+            || player_hold_active;
         ui.set_running(moving);
         if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
             log::info!("FRAME_TICK_OVER_BUDGET screen={:?} total_ms={:.3} budget_ms=8.333", self.state.screen, tick_started.elapsed().as_secs_f64() * 1000.0);
@@ -1997,6 +2032,7 @@ impl App {
             tier_guard: None,
             gpu_key: String::new(),
             last_present: None,
+            last_system_poll: None,
             geo: None,
             batch: Batch::new(),
             dirty: true,

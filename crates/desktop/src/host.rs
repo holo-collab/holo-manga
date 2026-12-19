@@ -675,7 +675,7 @@ impl Host {
         let s_set = self.core.shared.clone();
         crate::tracking_gate::WasmGate::new(
             self.extra.net.clone(),
-            Arc::new(move |id| s_has.engine.installed().iter().any(|d| d.sources.iter().any(|x| x.id == id))),
+            Arc::new(move |id| s_has.engine.has_source(id)),
             Arc::new(move |id| s_set.engine.settings(id)),
         )
     }

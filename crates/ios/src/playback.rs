@@ -184,22 +184,28 @@ impl Events {
         st
     }
 
-    pub fn report_state(&mut self, st: &State, now: u64, state: &mut AppState, db: &MangaDb) {
+    pub fn report_state(&mut self, st: &State, now: u64, state: &mut AppState, db: &MangaDb) -> bool {
         if let Some(why) = &st.failed {
             if !self.failed {
                 self.failed = true;
                 log::info!("video: failed: {why}");
                 state.on_playback_error(why);
+                return true;
             }
-        } else if (!st.ended || !self.ended) && (now >= self.at_ms + 250 || self.ended != st.ended) {
+            return false;
+        }
+        if (!st.ended || !self.ended) && (now >= self.at_ms + 250 || self.ended != st.ended) {
             self.at_ms = now;
-            state.on_playback_state(st.playing, st.buffering, st.pos_ms, st.dur_ms, st.w, st.h, db);
+            let mut dirty = state.on_playback_state(st.playing, st.buffering, st.pos_ms, st.dur_ms, st.w, st.h, db);
             if st.ended && !self.ended {
                 log::info!("video: completed");
                 state.on_playback_completed(db);
+                dirty = true;
             }
             self.ended = st.ended;
+            return dirty;
         }
+        false
     }
 }
 

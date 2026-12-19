@@ -642,6 +642,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut tier_guard: Option<manga_platform::AutoTierGuard> = None;
     let mut gpu_key = String::new();
     let mut last_present: Option<std::time::Instant> = None;
+    let mut last_tz_poll: Option<std::time::Instant> = None;
+    let mut cached_tz_ms: i64 = local_utc_offset_ms();
     loop {
         perf.poll_switch();
         let msgs: Vec<Msg> = {
@@ -652,7 +654,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             // A finger resting on a chapter row is checked again soon: it may become a hold.
             let animating = state.spinner_drawn
                 || state.pending_center_tap.is_some()
-                || state.player_wants_tick()
                 || state.long_press_pending()
                 || state.ble_nearby.is_some();
             // Glides and springs are stepped once per screen refresh, by the display's own frame
@@ -682,10 +683,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     q = cvar.wait_timeout(q, left).unwrap().0;
                 }
             } else {
-                // A shown indicator wakes the loop once a step (eight times a second), not at
-                // every refresh: drawing the whole page 120 times a second for it while a library
-                // check ran is what made lists judder then.
-                let spin_wake = state.indicator_wake_ms();
+                // A shown indicator or player timer wakes the loop at its exact deadline instead of
+                // forcing 30–120 FPS full-screen redraws while paused, locked, or checking library.
+                let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms()].into_iter().flatten().min();
                 while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() {
                     q = cvar.wait(q).unwrap();
                 }
@@ -711,7 +711,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         };
         perf.begin();
         state.clock_ms = now_ms().max(0) as u64;
-        state.tz_offset_ms = local_utc_offset_ms();
+        if last_tz_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            cached_tz_ms = local_utc_offset_ms();
+            last_tz_poll = Some(std::time::Instant::now());
+        }
+        state.tz_offset_ms = cached_tz_ms;
         if state.tick_indicator(state.clock_ms) {
             dirty = true;
         }
@@ -719,7 +723,21 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             state.tick_taps(state.clock_ms);
         }
         if state.player_wants_tick() {
+            let shown = state.player_osd_visible();
+            let had_hud = state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let had_note = state.player.as_ref().is_some_and(|p| p.note.is_some());
+            let had_lock_hint = state.player.as_ref().is_some_and(|p| p.locked && state.clock_ms < p.lock_hint_until);
             state.player_tick(state.clock_ms);
+            let now_hud = state.player.as_ref().is_some_and(|p| p.hud.is_some());
+            let now_note = state.player.as_ref().is_some_and(|p| p.note.is_some());
+            let now_lock_hint = state.player.as_ref().is_some_and(|p| p.locked && state.clock_ms < p.lock_hint_until);
+            if shown != state.player_osd_visible()
+                || had_hud != now_hud
+                || had_note != now_note
+                || had_lock_hint != now_lock_hint
+            {
+                dirty = true;
+            }
         }
 
         for msg in msgs {
@@ -929,10 +947,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h } => {
-                    if let Some(d) = db.as_ref() {
-                        state.on_playback_state(playing, buffering, pos_ms, dur_ms, w, h, d);
+                    if let Some(d) = db.as_ref()
+                        && state.on_playback_state(playing, buffering, pos_ms, dur_ms, w, h, d)
+                    {
+                        dirty = true;
                     }
-                    dirty = true;
                 }
                 Msg::PlaybackError(m) => {
                     state.on_playback_error(&m);

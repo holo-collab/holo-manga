@@ -1578,3 +1578,59 @@ fn player_record_clip_and_save_pill_emits_export_command() {
     assert!(!st.player.as_ref().unwrap().clip_saving);
     assert_eq!(st.toast_msg, "Saved clip to Movies/Holo Manga");
 }
+
+#[test]
+fn paused_and_locked_player_stay_at_zero_ticks_and_hidden_osd_ignores_clock_updates() {
+    let (db, mut st) = playing_state();
+    st.clock_ms = 10_000;
+    // Initial transition to playing with OSD hidden: visual change once (size + buffering),
+    // then steady clock updates do not ask for redundant redraws while OSD is hidden.
+    st.player.as_mut().unwrap().osd_visible = false;
+    // Buffering transition triggers redraw; steady clock updates while OSD is hidden do not.
+    assert!(st.on_playback_state(true, true, 1_000, 1_440_000, 1920, 1080, &db));
+    assert!(st.on_playback_state(true, false, 1_000, 1_440_000, 1920, 1080, &db));
+    assert!(!st.on_playback_state(true, false, 1_250, 1_440_000, 1920, 1080, &db));
+    assert!(!st.on_playback_state(true, false, 2_000, 1_440_000, 1920, 1080, &db));
+    assert!(!st.player_wants_tick());
+    assert_eq!(st.player_tick_wake_ms(), None);
+
+    // Paused with OSD visible: OSD stays up while paused, so zero timer ticks are needed.
+    assert!(st.on_playback_state(false, false, 2_000, 1_440_000, 1920, 1080, &db));
+    st.player.as_mut().unwrap().osd_visible = true;
+    st.player.as_mut().unwrap().osd_until = 14_000;
+    assert!(!st.player_wants_tick(), "paused OSD must not spin a tick timer");
+    assert_eq!(st.player_tick_wake_ms(), None);
+
+    // Playing with OSD visible: wants a single wake at osd_until, and clock ticks redraw.
+    assert!(st.on_playback_state(true, false, 2_000, 1_440_000, 1920, 1080, &db));
+    assert!(st.player_wants_tick());
+    assert_eq!(st.player_tick_wake_ms(), Some(14_000));
+    assert!(st.on_playback_state(true, false, 3_000, 1_440_000, 1920, 1080, &db));
+
+    // Locked after lock hint expires: zero timer ticks.
+    st.player.as_mut().unwrap().osd_visible = false;
+    st.player.as_mut().unwrap().locked = true;
+    st.player.as_mut().unwrap().lock_hint_until = 12_000;
+    assert!(st.player_wants_tick());
+    assert_eq!(st.player_tick_wake_ms(), Some(12_000));
+    st.clock_ms = 12_500;
+    assert!(!st.player_wants_tick(), "expired lock hint must stay idle");
+    assert_eq!(st.player_tick_wake_ms(), None);
+}
+
+#[test]
+fn html_only_title_description_reports_zero_lines_without_spinning() {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 1920.0;
+    st.detail_manga = Some(MangaItem {
+        source_id: 5,
+        url: "/m/html".into(),
+        title: "HTML Desc".into(),
+        description: "<br><p>   </p>".into(),
+        ..Default::default()
+    });
+    assert_eq!(st.title_desc_total_lines(), 0);
+    st.set_desc_lines_measured(0);
+    assert_eq!(st.title_desc_total_lines(), 0);
+}

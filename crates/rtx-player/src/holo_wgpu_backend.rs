@@ -358,6 +358,7 @@ pub(crate) fn run(
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut, unused_variables))]
     let mut cuda_vk_gen: u64 = 0;
     let mut hw_in_flight: VecDeque<ImportedYuv> = VecDeque::with_capacity(3);
+    let mut ext_direct_meta: Option<(u8, u8, bool)> = None;
     let mut zero_copy_active = false;
     let mut have_yuv_uploaded = false;
 
@@ -402,6 +403,7 @@ pub(crate) fn run(
                 want_seek_preview = true;
                 empty_since = None;
                 hw_in_flight.clear();
+                ext_direct_meta = None;
                 sess.clock.set_buffering(!sess.paused);
             }
             if eff.audio_seeked {
@@ -630,6 +632,7 @@ pub(crate) fn run(
                                     );
                                     video.draw_yuv(&mut enc, &dst.view);
                                     queue.submit([enc.finish()]);
+                                    ext_direct_meta = None;
                                     zero_copy_active = true;
                                     have_yuv_uploaded = false;
                                     true
@@ -650,6 +653,7 @@ pub(crate) fn run(
                             session.zero_copy_flag.store(false, Ordering::Release);
                             drop(cuda_bridge.take());
                             drop(cuda_vk_buf.take());
+                            ext_direct_meta = None;
                             zero_copy_active = false;
                             upload_hw_fallback_yuv(&mut video, hw_frame, frame_pts_ms, &session.pool, &mut have_yuv_uploaded)
                         }
@@ -685,32 +689,15 @@ pub(crate) fn run(
                                     told_hwaccel_mode = Some(zc_label);
                                     note(Note::Said(format!("wgpu zero-copy active: {zc_label}")));
                                 }
-                                let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", dw, dh);
-                                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                    label: Some("wgpu-ext-yuv-blit"),
-                                });
-                                video.draw_external_semiplanar(
-                                    &mut enc,
-                                    &imported.y_view,
-                                    &imported.uv_view,
-                                    &dst.view,
-                                    imported.w,
-                                    imported.h,
-                                    imported.surf_w,
-                                    imported.surf_h,
-                                    imported.uv_w,
-                                    imported.uv_h,
-                                    imported.bpc,
-                                    color_space,
-                                    color_trc,
-                                    full_range,
-                                );
-                                queue.submit([enc.finish()]);
+                                // Keep the imported IOSurface/DMA-BUF live and defer YUV->RGB conversion
+                                // into the single `wgpu-present` pass below so normal playback avoids an
+                                // extra full-resolution `work_tex` allocation, render pass, and submit.
                                 hw_in_flight.push_back(imported);
                                 let max_in_flight = if cfg!(target_os = "ios") && u64::from(dw) * u64::from(dh) > 2_500_000 { 1 } else { 2 };
                                 while hw_in_flight.len() > max_in_flight {
                                     hw_in_flight.pop_front();
                                 }
+                                ext_direct_meta = Some((color_space, color_trc, full_range));
                                 zero_copy_active = true;
                                 have_yuv_uploaded = false;
                                 true
@@ -719,6 +706,7 @@ pub(crate) fn run(
                                 log::warn!("zero-copy surface import failed ({e}), falling back to hw-yuv copy");
                                 session.zero_copy_flag.store(false, Ordering::Release);
                                 hw_in_flight.clear();
+                                ext_direct_meta = None;
                                 zero_copy_active = false;
                                 note(Note::Said(format!("zero-copy unavailable ({e}), switched to hw-yuv copy")));
                                 upload_hw_fallback_yuv(&mut video, hw_frame, frame_pts_ms, &session.pool, &mut have_yuv_uploaded)
@@ -758,6 +746,7 @@ pub(crate) fn run(
                                                         video.draw_rgba_tex_rotated(&mut enc, &iv, &dst.view, rot_quad);
                                                     }
                                                     queue.submit([enc.finish()]);
+                                                    ext_direct_meta = None;
                                                     zero_copy_active = true;
                                                     have_yuv_uploaded = false;
                                                     zc_ok = true;
@@ -781,6 +770,7 @@ pub(crate) fn run(
                         } else {
                             session.zero_copy_flag.store(false, Ordering::Release);
                             hw_in_flight.clear();
+                            ext_direct_meta = None;
                             drop(cuda_bridge.take());
                             drop(cuda_vk_buf.take());
                             if let Some(mut imp) = vk_importer.take() {
@@ -812,6 +802,7 @@ pub(crate) fn run(
                         v,
                         ..
                     } => {
+                        ext_direct_meta = None;
                         zero_copy_active = false;
                         if told_hwaccel_mode == Some("videotoolbox-metal-zerocopy") {
                             told_hwaccel_mode = Some("sw-yuv");
@@ -830,6 +821,7 @@ pub(crate) fn run(
                         true
                     }
                     DecodedVideo::Av1 { color_trc, frame: av1, .. } => {
+                        ext_direct_meta = None;
                         zero_copy_active = false;
                         note_hdr_tonemap(&mut told_hdr_tonemap, color_trc, false, format_args!("{}-bit, rav1d-av1", av1.bpc()), note);
                         video.upload_av1(&av1, color_trc);
@@ -910,16 +902,41 @@ pub(crate) fn run(
                 smooth = Some(sm);
             }
 
-            // Ensure base RGBA working texture exists when Smooth, Anime4K, or D3D11 zero-copy needs it.
+            // Ensure base RGBA working texture exists when Smooth or Anime4K needs it.
             if (use_anime4k || use_smooth)
-                && !zero_copy_active
-                && have_yuv_uploaded
                 && (fresh_frame || !use_smooth || work_tex.as_ref().is_none_or(|t| (t.w, t.h) != (vw, vh)))
             {
-                let wk = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", vw, vh);
-                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("wgpu-base-yuv") });
-                video.draw_yuv(&mut enc, &wk.view);
-                queue.submit([enc.finish()]);
+                if zero_copy_active
+                    && let Some((cs, trc, fr)) = ext_direct_meta
+                    && let Some(imp) = hw_in_flight.back()
+                {
+                    let wk = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", vw, vh);
+                    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("wgpu-ext-yuv-work"),
+                    });
+                    video.draw_external_semiplanar(
+                        &mut enc,
+                        &imp.y_view,
+                        &imp.uv_view,
+                        &wk.view,
+                        imp.w,
+                        imp.h,
+                        imp.surf_w,
+                        imp.surf_h,
+                        imp.uv_w,
+                        imp.uv_h,
+                        imp.bpc,
+                        cs,
+                        trc,
+                        fr,
+                    );
+                    queue.submit([enc.finish()]);
+                } else if !zero_copy_active && have_yuv_uploaded {
+                    let wk = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", vw, vh);
+                    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("wgpu-base-yuv") });
+                    video.draw_yuv(&mut enc, &wk.view);
+                    queue.submit([enc.finish()]);
+                }
             }
 
             if use_smooth && let Some(sm) = smooth.as_mut() {
@@ -987,7 +1004,27 @@ pub(crate) fn run(
             }
 
             if !drew_stage {
-                if zero_copy_active && let Some(wk) = work_tex.as_ref() {
+                if zero_copy_active
+                    && let Some((cs, trc, fr)) = ext_direct_meta
+                    && let Some(imp) = hw_in_flight.back()
+                {
+                    video.draw_external_semiplanar(
+                        &mut enc,
+                        &imp.y_view,
+                        &imp.uv_view,
+                        out_view_ref,
+                        imp.w,
+                        imp.h,
+                        imp.surf_w,
+                        imp.surf_h,
+                        imp.uv_w,
+                        imp.uv_h,
+                        imp.bpc,
+                        cs,
+                        trc,
+                        fr,
+                    );
+                } else if zero_copy_active && let Some(wk) = work_tex.as_ref() {
                     video.draw_rgba_tex(&mut enc, &wk.view, out_view_ref);
                 } else if have_yuv_uploaded {
                     video.draw_yuv(&mut enc, out_view_ref);
@@ -1051,15 +1088,15 @@ pub(crate) fn run(
                 session.pending_ctl = Some(c);
             }
         } else {
-            let wait_ms = if backgrounded {
+            let wait_ms = if backgrounded || (session.paused && !session.needs_redraw) {
                 100
             } else if smooth_tick {
                 session.pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
             } else if let Some(pts) = next_pts_ms && !session.paused && !buffering {
                 let delta = pts - session.clock.clock_ms();
-                delta.clamp(2, 16) as u64
+                delta.clamp(2, 40) as u64
             } else {
-                16
+                25
             };
             if let Ok(In::Ctl(c)) = rx.recv_timeout(Duration::from_millis(wait_ms)) {
                 if matches!(c, Ctl::Stop) {

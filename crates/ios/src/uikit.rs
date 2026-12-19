@@ -66,6 +66,7 @@ pub enum Ev {
 static QUEUE: Mutex<VecDeque<Ev>> = Mutex::new(VecDeque::new());
 /// The scene is in the foreground and active: only then is anything drawn.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static SYSTEM_DIRTY: AtomicBool = AtomicBool::new(true);
 /// `UIStatusBarStyle` the view controller answers with.
 /// The ways the screen may turn (UIInterfaceOrientationMask bits): upright, except while the player is open.
 static ORIENTATIONS: AtomicUsize = AtomicUsize::new(PORTRAIT);
@@ -77,6 +78,11 @@ static STATUS_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
+}
+
+/// True once after UIKit reports a layout, safe-area, trait, or foreground change.
+pub fn take_system_dirty() -> bool {
+    SYSTEM_DIRTY.swap(false, Ordering::AcqRel)
 }
 
 pub fn drain() -> Vec<Ev> {
@@ -158,18 +164,21 @@ define_class!(
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
             let _: () = unsafe { msg_send![super(self), layoutSubviews] };
+            SYSTEM_DIRTY.store(true, Ordering::Release);
             post(Ev::Wake);
         }
 
         #[unsafe(method(safeAreaInsetsDidChange))]
         fn safe_area_changed(&self) {
             let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
+            SYSTEM_DIRTY.store(true, Ordering::Release);
             post(Ev::Wake);
         }
 
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_changed(&self, previous: Option<&UITraitCollection>) {
             let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: previous] };
+            SYSTEM_DIRTY.store(true, Ordering::Release);
             post(Ev::Wake);
         }
     }
@@ -353,6 +362,7 @@ define_class!(
         #[unsafe(method(sceneDidBecomeActive:))]
         fn did_become_active(&self, _scene: &UIScene) {
             ACTIVE.store(true, Ordering::Relaxed);
+            SYSTEM_DIRTY.store(true, Ordering::Release);
             crate::app::activity(true);
             post(Ev::Wake);
         }
@@ -373,6 +383,7 @@ define_class!(
 
         #[unsafe(method(sceneWillEnterForeground:))]
         fn will_enter_foreground(&self, _scene: &UIScene) {
+            SYSTEM_DIRTY.store(true, Ordering::Release);
             crate::app::foreground();
         }
     }

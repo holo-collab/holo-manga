@@ -1000,10 +1000,11 @@ pub(crate) fn draw_manga_grid(
     if browse && !items.is_empty() {
         let fy = st.browse_footer_y(grid_top) - st.scroll_y;
         let cx = st.content_left() + st.content_width() * 0.5;
-        if st.browse_loading {
+        let footer_visible = fy <= st.height + 40.0 * d && fy + 70.0 * d >= 0.0;
+        if st.browse_loading && footer_visible {
             let ph = st.spin_phase();
             draw_spinner(batch, pal, &mut st.indicator_drawn, ph, cx, fy + 28.0 * d, crate::loading::REGULAR_DP * d);
-        } else if st.browse_error.is_some() {
+        } else if st.browse_error.is_some() && footer_visible {
             let retry = if st.big_on() {
                 st.tr("Press A to retry")
             } else if st.desktop {

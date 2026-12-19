@@ -1,13 +1,21 @@
 //! Persistent disk cache helpers for square cover thumbnails and bounded-LRU reader pages.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// Default bounded capacity for cached online reader pages (256 MiB).
 pub const PAGE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Target size after an LRU trim pass (200 MiB).
 pub const PAGE_CACHE_TRIM_BYTES: u64 = 200 * 1024 * 1024;
+/// Minimum new bytes written before re-scanning the page cache directory for LRU eviction.
+const PAGE_CACHE_TRIM_EVERY_BYTES: u64 = 16 * 1024 * 1024;
+/// Only touch file mtime on cache hits when older than this, avoiding redundant metadata writes.
+const READ_HIT_TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
+/// Tracks bytes written since the last throttled LRU scan (starts at threshold so the first write trims stale files).
+static TRIM_PENDING_BYTES: AtomicU64 = AtomicU64::new(PAGE_CACHE_TRIM_EVERY_BYTES);
 
 /// Stable 64-bit FNV-1a digest over `parts` separated by `\0`.
 pub fn fnv1a64(parts: &[&str]) -> String {
@@ -39,7 +47,8 @@ pub fn page_cache_name(source_id: i64, image_url: &str) -> String {
     format!("p_{}", fnv1a64(&[&src, image_url]))
 }
 
-/// Reads a non-trivial cached file (`> 64` bytes) and refreshes its modification time for LRU.
+/// Reads a non-trivial cached file (`> 64` bytes) and refreshes its modification time for LRU
+/// (only when older than [`READ_HIT_TOUCH_INTERVAL`] so warm cache hits avoid APFS/FS metadata writes).
 pub fn read_hit(path: &Path) -> Option<Vec<u8>> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() <= 64 {
@@ -49,7 +58,14 @@ pub fn read_hit(path: &Path) -> Option<Vec<u8>> {
     if bytes.len() <= 64 {
         return None;
     }
-    if let Ok(f) = fs::File::options().write(true).open(path) {
+    let stale_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .is_none_or(|age| age >= READ_HIT_TOUCH_INTERVAL);
+    if stale_mtime
+        && let Ok(f) = fs::File::options().write(true).open(path)
+    {
         let _ = f.set_modified(SystemTime::now());
     }
     Some(bytes)
@@ -94,6 +110,36 @@ pub fn encode_cover_jpeg(rgba: &[u8], size: u32, quality: u8) -> Result<Vec<u8>,
     Ok(out)
 }
 
+/// Keeps compact WebP/JPEG/AVIF payloads as-is with zero copy; only transcodes oversized
+/// uncompressed/giant PNGs (> 1.5 MiB) into q90 JPEG directly from the already-decoded `rgba`
+/// buffer (avoiding a second full PNG decode on CPU).
+pub fn optimize_page_bytes_with_rgba<'a>(bytes: &'a [u8], w: u32, h: u32, rgba: &[u8]) -> Cow<'a, [u8]> {
+    const REENCODE_THRESHOLD: usize = 1_572_864;
+    if bytes.len() <= REENCODE_THRESHOLD {
+        return Cow::Borrowed(bytes);
+    }
+    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Png))
+        && w > 0
+        && h > 0
+        && rgba.len() == (w as usize * h as usize * 4)
+    {
+        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+        for px in rgba.chunks_exact(4) {
+            rgb.extend_from_slice(&px[..3]);
+        }
+        let mut out = Vec::new();
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .is_ok()
+            && !out.is_empty()
+            && out.len() < bytes.len()
+        {
+            return Cow::Owned(out);
+        }
+    }
+    Cow::Borrowed(bytes)
+}
+
 /// Keeps compact WebP/JPEG/AVIF payloads as-is (zero generation loss); only transcodes oversized
 /// uncompressed/giant PNGs (> 1.5 MiB) into q90 JPEG when smaller.
 pub fn optimize_page_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -101,24 +147,32 @@ pub fn optimize_page_bytes(bytes: &[u8]) -> Vec<u8> {
     if bytes.len() <= REENCODE_THRESHOLD {
         return bytes.to_vec();
     }
-    if matches!(
-        image::guess_format(bytes),
-        Ok(image::ImageFormat::Png)
-    ) {
-        if let Ok(img) = image::load_from_memory(bytes) {
-            let rgb = img.to_rgb8();
-            let mut out = Vec::new();
-            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
-                .encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
-                .is_ok()
-                && !out.is_empty()
-                && out.len() < bytes.len()
-            {
-                return out;
-            }
+    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Png))
+        && let Ok(img) = image::load_from_memory(bytes)
+    {
+        let rgb = img.to_rgb8();
+        let mut out = Vec::new();
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+            .is_ok()
+            && !out.is_empty()
+            && out.len() < bytes.len()
+        {
+            return out;
         }
     }
     bytes.to_vec()
+}
+
+/// Throttled variant of [`trim_lru`] for hot page-fetch workers: accumulates written bytes and
+/// only walks the directory once every 16 MiB written instead of `stat()`-ing every cached file
+/// on every single page fetch.
+pub fn trim_lru_throttled(dir: &Path, max_bytes: u64, target_bytes: u64, added_bytes: u64) {
+    let prev = TRIM_PENDING_BYTES.fetch_add(added_bytes.max(1), Ordering::AcqRel);
+    if prev + added_bytes.max(1) >= PAGE_CACHE_TRIM_EVERY_BYTES {
+        TRIM_PENDING_BYTES.store(0, Ordering::Release);
+        trim_lru(dir, max_bytes, target_bytes);
+    }
 }
 
 /// Removes stale `.tmp` files and trims oldest-modified files when total size exceeds `max_bytes`.
@@ -179,11 +233,12 @@ mod tests {
         let f2 = dir.join("mid");
         let f3 = dir.join("new");
         write_atomic(&f1, &[1u8; 200]).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
         write_atomic(&f2, &[2u8; 200]).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
         write_atomic(&f3, &[3u8; 200]).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        // Backdate f1 (3h) and f2 (2h) so f1 is stale enough for read_hit to refresh its mtime.
+        let now = SystemTime::now();
+        let _ = fs::File::options().write(true).open(&f1).unwrap().set_modified(now - Duration::from_secs(3 * 3600));
+        let _ = fs::File::options().write(true).open(&f2).unwrap().set_modified(now - Duration::from_secs(2 * 3600));
         // Touch f1 via read_hit so f2 becomes oldest.
         assert_eq!(read_hit(&f1).unwrap().len(), 200);
 
@@ -192,5 +247,13 @@ mod tests {
         assert!(!f2.exists(), "oldest untouched entry must be evicted");
         assert!(f3.exists(), "newest entry must be retained");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optimize_page_bytes_with_rgba_borrows_small_payloads() {
+        let raw = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+        let out = optimize_page_bytes_with_rgba(&raw, 1, 1, &[10, 20, 30, 255]);
+        assert!(matches!(out, Cow::Borrowed(_)), "small payloads must not copy");
+        assert_eq!(out.as_ref(), raw.as_slice());
     }
 }

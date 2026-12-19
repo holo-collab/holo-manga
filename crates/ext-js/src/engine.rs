@@ -429,12 +429,17 @@ impl Engine {
         self.store.remove(pkg)
     }
 
-    /// Which extension and language a source id belongs to.
+    /// Which extension and language a source id belongs to (O(1) cached lookup).
     fn find(&self, source: i64) -> Result<(String, String), String> {
-        self.installed()
-            .into_iter()
-            .find_map(|d| d.sources.iter().find(|s| s.id == source).map(|s| (d.pkg.clone(), s.lang.clone())))
+        self.store
+            .find_source(source)
+            .map(|(pkg, lang, _)| (pkg, lang))
             .ok_or_else(|| "this source's extension isn't installed".to_string())
+    }
+
+    /// True when any installed extension provides `source` (O(1) cached lookup).
+    pub fn has_source(&self, source: i64) -> bool {
+        self.store.find_source(source).is_some()
     }
 
     fn evict_excess(cap: usize, map: &mut HashMap<String, Arc<Running>>, keep: Option<&str>) -> Vec<Arc<Running>> {
@@ -636,7 +641,7 @@ impl Engine {
 
     /// Whether the source lists anime (as its module said when it was installed).
     pub fn is_anime(&self, source: i64) -> bool {
-        self.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source && s.anime))
+        self.store.find_source(source).is_some_and(|(_, _, anime)| anime)
     }
 
     /// An episode's servers and their videos as the module's JSON array (see the module

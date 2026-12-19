@@ -596,7 +596,10 @@ impl AppState {
         }
         let (key, n) = self.desc_lines_measured.get();
         if key == self.title_desc_key() {
-            return n.max(1);
+            return n;
+        }
+        if crate::model::plain_description(text).trim().is_empty() {
+            return 0;
         }
         let room_dp = if self.title_two_pane() { self.title_pane_split().0 / self.density } else { self.width / self.density - 32.0 };
         let per_line = (room_dp / 7.2).max(8.0);
