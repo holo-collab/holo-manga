@@ -271,6 +271,7 @@ impl AppState {
         (self.touch.active && self.touch.moved)
             || self.fling_vel.abs() > 25.0
             || self.title_left_fling.abs() > 25.0
+            || self.title_info_modal.as_ref().is_some_and(|m| m.scroll_vel.abs() > 25.0)
     }
 
     pub fn glass_quality_label(&self, q: GlassQuality) -> &'static str {

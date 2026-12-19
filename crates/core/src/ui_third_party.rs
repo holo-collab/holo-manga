@@ -93,6 +93,7 @@ pub struct TitleInfoModal {
     pub local_cover_url: String,
     pub scroll_y: f32,
     pub max_scroll: f32,
+    pub scroll_vel: f32,
     pub char_scroll: f32,
     pub rel_scroll: f32,
     pub rec_scroll: f32,
@@ -151,15 +152,15 @@ impl Default for DiscoverState {
 }
 
 /// Carousel layout constants inside the Title Info modal.
-pub const MODAL_CHAR_CARD_W_DP: f32 = 96.0;
-pub const MODAL_CHAR_IMG_H_DP: f32 = 118.0;
-pub const MODAL_CHAR_GAP_DP: f32 = 10.0;
-pub const MODAL_CHAR_TEXT_H_DP: f32 = 42.0;
+pub const MODAL_CHAR_CARD_W_DP: f32 = 100.0;
+pub const MODAL_CHAR_IMG_H_DP: f32 = 126.0;
+pub const MODAL_CHAR_GAP_DP: f32 = 12.0;
+pub const MODAL_CHAR_TEXT_H_DP: f32 = 48.0;
 
-pub const DETAIL_CAROUSEL_CARD_W_DP: f32 = 96.0;
-pub const DETAIL_CAROUSEL_COVER_H_DP: f32 = 134.0;
-pub const DETAIL_CAROUSEL_GAP_DP: f32 = 10.0;
-pub const DETAIL_CAROUSEL_TEXT_H_DP: f32 = 44.0;
+pub const DETAIL_CAROUSEL_CARD_W_DP: f32 = 100.0;
+pub const DETAIL_CAROUSEL_COVER_H_DP: f32 = 140.0;
+pub const DETAIL_CAROUSEL_GAP_DP: f32 = 12.0;
+pub const DETAIL_CAROUSEL_TEXT_H_DP: f32 = 48.0;
 pub const DETAIL_CAROUSEL_TOTAL_H_DP: f32 = gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + DETAIL_CAROUSEL_COVER_H_DP + DETAIL_CAROUSEL_TEXT_H_DP;
 
 /// Row heights on `Screen::AiringSchedule` (matching Updates' glass & classic heights).
@@ -614,20 +615,22 @@ impl AppState {
             let px = x0 + (ww - pw) * 0.5;
             let py = ((self.height - ph) * 0.5).max(self.top_ins + 16.0 * d);
             let panel = Rect::new(px, py, pw, ph);
-            let head = Rect::new(panel.x, panel.y, panel.w, 56.0 * d);
-            let close = Rect::new(panel.x + panel.w - 48.0 * d, panel.y + 6.0 * d, 44.0 * d, 44.0 * d);
-            let refresh = Rect::new(close.x - 44.0 * d, panel.y + 6.0 * d, 44.0 * d, 44.0 * d);
+            let head = Rect::new(panel.x, panel.y, panel.w, 60.0 * d);
+            let close = Rect::new(panel.x + panel.w - 16.0 * d - 40.0 * d, panel.y + 10.0 * d, 40.0 * d, 40.0 * d);
+            let refresh = Rect::new(close.x - 44.0 * d, panel.y + 10.0 * d, 40.0 * d, 40.0 * d);
             let bot_pad = 12.0 * d;
             let body = Rect::new(panel.x, head.y + head.h, panel.w, (panel.h - head.h - bot_pad).max(1.0));
             Some(TitleInfoFrame { panel, bar: None, head, close, refresh, body, hung: true })
         } else {
-            let ph = (self.height * 0.86).min(self.height - self.top_ins - 20.0 * d).max(320.0 * d);
+            let ph = (self.height * 0.88).min(self.height - self.top_ins - 16.0 * d).max(320.0 * d);
             let panel = Rect::new(x0, self.height - ph, ww, ph);
-            let bar = gp::sheet_bar(panel, d);
+            let mut bar = gp::sheet_bar(panel, d);
             let head = Rect::new(panel.x, panel.y, panel.w, gp::SHEET_BAR_DP * d);
             let close = bar.close;
-            let refresh = Rect::new(panel.x + panel.w - gp::SIDE_DP * d - 44.0 * d, bar.close.y, 44.0 * d, 44.0 * d);
-            let body = Rect::new(panel.x, head.y + head.h, panel.w, (panel.h - head.h - self.bot_ins).max(1.0));
+            let refresh = Rect::new(panel.x + panel.w - gp::SHEET_CONTENT_DP * d - 44.0 * d, bar.close.y, 44.0 * d, 44.0 * d);
+            bar.title_w = (refresh.x - 10.0 * d - bar.title_x).max(40.0);
+            let bot_pad = self.bot_ins.max(12.0 * d);
+            let body = Rect::new(panel.x, head.y + head.h, panel.w, (panel.h - head.h - bot_pad).max(1.0));
             Some(TitleInfoFrame { panel, bar: Some(bar), head, close, refresh, body, hung: false })
         }
     }
@@ -646,7 +649,8 @@ impl AppState {
     /// vertical wheel scrolls the modal body.
     pub fn title_info_wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
         let Some(f) = self.title_info_frame() else { return false };
-        let avail = (f.body.w - 2.0 * gp::SIDE_DP * self.density).max(40.0);
+        let side_pad = if f.hung { 24.0 } else { gp::SIDE_DP };
+        let avail = (f.body.w - 2.0 * side_pad * self.density).max(40.0);
         if dx.abs() > 0.1 && f.body.contains(x, y) {
             match self.title_info_carousel_at(x, y) {
                 1 => {
@@ -733,7 +737,8 @@ impl AppState {
                 tm.carousel_drag = mode;
             }
         }
-        let avail = (f.body.w - 2.0 * gp::SIDE_DP * self.density).max(40.0);
+        let side_pad = if f.hung { 24.0 } else { gp::SIDE_DP };
+        let avail = (f.body.w - 2.0 * side_pad * self.density).max(40.0);
         match mode {
             4 => {
                 let n = self.detail_meta.as_ref().map_or(0, |m| m.characters.len());

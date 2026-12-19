@@ -95,6 +95,48 @@ pub struct HostConfig {
     pub keep_stream_parts: bool,
 }
 
+/// Center-crops an RGBA image to `target_aspect` (width / height) and bilinear-samples it into a
+/// `size x size` atlas slot (used for wide `3:1` hero banners so they don't get portrait-cropped).
+fn fit_aspect_square(src: &[u8], sw: u32, sh: u32, size: u32, target_aspect: f32) -> Vec<u8> {
+    let mut dst = vec![0u8; (size * size * 4) as usize];
+    if sw == 0 || sh == 0 || src.len() < (sw * sh * 4) as usize {
+        return dst;
+    }
+    let src_aspect = sw as f32 / sh as f32;
+    let (crop_w, crop_h) = if src_aspect > target_aspect {
+        (sh as f32 * target_aspect, sh as f32)
+    } else {
+        (sw as f32, sw as f32 / target_aspect)
+    };
+    let ox = (sw as f32 - crop_w) * 0.5;
+    let oy = (sh as f32 - crop_h) * 0.5;
+    let max_x = (sw - 1) as f32;
+    let max_y = (sh - 1) as f32;
+    for y in 0..size {
+        let fy = (oy + ((y as f32 + 0.5) / size as f32) * crop_h - 0.5).clamp(0.0, max_y);
+        let y0 = fy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..size {
+            let fx = (ox + ((x as f32 + 0.5) / size as f32) * crop_w - 0.5).clamp(0.0, max_x);
+            let x0 = fx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let i00 = ((y0 * sw + x0) * 4) as usize;
+            let i10 = ((y0 * sw + x1) * 4) as usize;
+            let i01 = ((y1 * sw + x0) * 4) as usize;
+            let i11 = ((y1 * sw + x1) * 4) as usize;
+            let di = ((y * size + x) * 4) as usize;
+            for c in 0..4 {
+                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+                dst[di + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    dst
+}
+
 /// Shared `ureq::Agent` configured for picture/text requests with Secure DNS and manual redirects.
 pub fn pictures_agent() -> ureq::Agent {
     holo_securedns::with_lookup(
@@ -490,6 +532,7 @@ impl SharedCore {
                 }
             };
         }
+        let is_banner = key.starts_with("meta_banw:");
         let persistent = key.starts_with("cov:");
         let persistent_dir = self.cfg.paths.persistent_covers.as_deref();
         let dir = if persistent {
@@ -498,7 +541,8 @@ impl SharedCore {
             &self.cfg.paths.covers
         };
         let _ = std::fs::create_dir_all(dir);
-        let url_name = manga_core::disk_cache::cover_url_name(url);
+        let cache_key_url = if is_banner { format!("banw:{url}") } else { url.to_string() };
+        let url_name = manga_core::disk_cache::cover_url_name(&cache_key_url);
         let file = dir.join(&url_name);
         let legacy = (persistent && persistent_dir.is_some()).then(|| self.cfg.paths.covers.join(&url_name));
         let key_file = persistent.then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
@@ -518,7 +562,11 @@ impl SharedCore {
             });
         match bytes.and_then(|b| manga_core::avif::decode_rgba(&b)) {
             Ok((w, h, rgba)) if (w, h) != (cover_px, cover_px) || fresh => {
-                let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px);
+                let sq = if is_banner {
+                    fit_aspect_square(&rgba, w, h, cover_px, 3.0)
+                } else {
+                    manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px)
+                };
                 if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
                     let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
                     if let Some(kf) = key_file.as_ref() {

@@ -180,7 +180,14 @@ impl AppState {
                 return true;
             }
         }
-        self.jump_vel.abs() > 12.0 || self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.title_left_fling.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
+        self.jump_vel.abs() > 12.0
+            || self.lib_spring.is_some()
+            || self.fling_vel.abs() > 12.0
+            || self.title_left_fling.abs() > 12.0
+            || self.title_info_modal.as_ref().is_some_and(|m| m.scroll_vel.abs() > 12.0)
+            || self.motion.moving()
+            || self.motion_goals_pending()
+            || self.glass_press_goal() != self.motion.press[0].to
     }
 
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
@@ -268,6 +275,17 @@ impl AppState {
             }
             let _ = self.maybe_promote_webtoon_next_chapter();
             return;
+        }
+        if let Some(tm) = self.title_info_modal.as_mut() {
+            if tm.scroll_vel.abs() > 14.0 && !self.touch.active {
+                tm.scroll_y = (tm.scroll_y - glide_distance(tm.scroll_vel, dt)).clamp(0.0, tm.max_scroll.max(0.0));
+                tm.scroll_vel = glide_step(tm.scroll_vel, dt, self.density);
+                if tm.scroll_y <= 0.0 || tm.scroll_y >= tm.max_scroll {
+                    tm.scroll_vel = 0.0;
+                }
+            } else if !self.touch.active {
+                tm.scroll_vel = 0.0;
+            }
         }
         if self.title_left_fling.abs() > 14.0 && !self.touch.active {
             self.scroll_title_left(glide_distance(self.title_left_fling, dt));
@@ -598,6 +616,8 @@ impl AppState {
                     let hit = self.title_info_carousel_at(x, y);
                     if let Some(tm) = self.title_info_modal.as_mut() {
                         tm.carousel_drag = hit;
+                        self.touch.prev_fling_vel = tm.scroll_vel;
+                        tm.scroll_vel = 0.0;
                     }
                 }
                 self.media_swipe = None;
@@ -605,11 +625,13 @@ impl AppState {
                 self.touch.vel_x = 0.0;
                 self.touch.vel_y = 0.0;
                 // Preserve running momentum for rapid consecutive flicks in the same direction (like Android RecyclerView/Mihon!)
-                self.touch.prev_fling_vel = if self.screen == Screen::Reader {
-                    self.reader.as_ref().map(|r| r.strip_vel).unwrap_or(0.0)
-                } else {
-                    self.fling_vel
-                };
+                if self.title_info_modal.is_none() {
+                    self.touch.prev_fling_vel = if self.screen == Screen::Reader {
+                        self.reader.as_ref().map(|r| r.strip_vel).unwrap_or(0.0)
+                    } else {
+                        self.fling_vel
+                    };
+                }
                 self.fling_vel = 0.0;
                 // A finger on the wide title page's left pane scrolls that pane, and stops its glide.
                 self.left_gesture = self.in_title_left_pane(x);
@@ -681,15 +703,21 @@ impl AppState {
                     }
                     self.touch.last_y = y;
                 }
-                // On-demand Title Info modal: horizontal drag on carousels, vertical drag/wheel scrolls body.
+                // On-demand Title Info modal: horizontal drag on carousels, vertical drag/wheel scrolls body with 120Hz fling.
                 if self.touch.active && self.choice_menu.is_none() && self.title_info_modal.is_some() {
                     let dx = x - self.touch.last_x;
                     let dy = y - self.touch.last_y;
+                    let dt = ((now_ms.saturating_sub(self.touch.last_ms)) as f32 / 1000.0).max(0.004);
+                    self.touch.vel_x = self.touch.vel_x * 0.45 + (dx / dt) * 0.55;
+                    self.touch.vel_y = self.touch.vel_y * 0.45 + (dy / dt) * 0.55;
+                    self.touch.push_recent(y, now_ms);
                     if self.touch.moved {
                         self.title_info_drag(x, y, dx, dy);
                     }
                     self.touch.last_x = x;
                     self.touch.last_y = y;
+                    self.touch.last_ms = now_ms;
+                    self.last_frame = Instant::now();
                 }
                 // A long tracking sheet follows the finger.
                 if self.touch.active && self.choice_menu.is_none() && self.tracking_panel().is_some() {
@@ -819,9 +847,7 @@ impl AppState {
                 }
                 self.touch.active = false;
                 let strip_slid = self.cat_gesture == Some(true);
-                if let Some(tm) = self.title_info_modal.as_mut() {
-                    tm.carousel_drag = 0;
-                }
+                let modal_drag_mode = self.title_info_modal.as_mut().map(|tm| std::mem::take(&mut tm.carousel_drag)).unwrap_or(0);
                 self.cat_drag_start = None;
                 self.cat_gesture = None;
                 let nav_was_active = std::mem::take(&mut self.nav_drag_active);
@@ -884,7 +910,13 @@ impl AppState {
                     return;
                 }
                 if self.touch.moved && self.modal_open() {
-                    if self.choice_menu.is_none() && self.tracking_panel().is_some() {
+                    if self.choice_menu.is_none() && self.title_info_modal.is_some() && !matches!(modal_drag_mode, 4..=6) {
+                        let d = self.density;
+                        let v = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, d);
+                        if let Some(tm) = self.title_info_modal.as_mut() {
+                            tm.scroll_vel = v;
+                        }
+                    } else if self.choice_menu.is_none() && self.tracking_panel().is_some() {
                         self.tracking_settle();
                     }
                     return;

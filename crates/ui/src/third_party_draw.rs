@@ -8,7 +8,8 @@ use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_core::ui::{
     AiringRow, AppState, DETAIL_CAROUSEL_CARD_W_DP, DETAIL_CAROUSEL_COVER_H_DP,
-    DETAIL_CAROUSEL_GAP_DP, MODAL_CHAR_CARD_W_DP, MODAL_CHAR_GAP_DP, MODAL_CHAR_IMG_H_DP,
+    DETAIL_CAROUSEL_GAP_DP, DETAIL_CAROUSEL_TEXT_H_DP, MODAL_CHAR_CARD_W_DP, MODAL_CHAR_GAP_DP,
+    MODAL_CHAR_IMG_H_DP, MODAL_CHAR_TEXT_H_DP,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -433,7 +434,7 @@ pub(crate) fn draw_title_info_modal(
         batch.outline(f.panel, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
 
-    // 2. Modal header bar: title + Refresh button + Close (X) button.
+    // 2. Modal header bar: title + Refresh button + Close (X) button + crisp bottom divider.
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
     let accent = Rgba::hex(pal.accent);
@@ -441,11 +442,18 @@ pub(crate) fn draw_title_info_modal(
     crate::grow::flat_lenses(|| {
         if let Some(bar) = f.bar {
             crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, modal_title, fill, under);
+            if pal.round && !pal.square {
+                let dark = glass::is_dark(pal);
+                let disc = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.09) } else { Rgba::hex(0x000000).with_alpha(0.06) };
+                let rim = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.14) } else { Rgba::hex(0x000000).with_alpha(0.05) };
+                batch.rect(f.refresh, disc, f.refresh.h * 0.5);
+                batch.outline(f.refresh, rim, f.refresh.h * 0.5, d);
+            }
         } else {
             let hem = pal.px(Role::Heading, d);
             let hw = pal.weight(Role::Heading);
-            let tx = f.head.x + 20.0 * d;
-            let tw = (f.refresh.x - 10.0 * d - tx).max(40.0);
+            let tx = f.head.x + 24.0 * d;
+            let tw = (f.refresh.x - 12.0 * d - tx).max(40.0);
             r.text(gl, batch, modal_title, tx, label_baseline(f.head.y, f.head.h, hem), hem, tw, ink, hw);
             // Close (X) glyph
             let cx = f.close.x + f.close.w * 0.5;
@@ -453,16 +461,18 @@ pub(crate) fn draw_title_info_modal(
             let arm = 6.5 * d;
             batch.stroke(cx - arm, cy - arm, cx + arm, cy + arm, 1.8 * d, sub);
             batch.stroke(cx + arm, cy - arm, cx - arm, cy + arm, 1.8 * d, sub);
-            batch.rect(Rect::new(f.head.x, f.head.y + f.head.h - d, f.head.w, d), Rgba::hex(pal.div), 0.0);
         }
+        // Subtle full-width divider separating the header bar from the scrollable body.
+        batch.rect(Rect::new(f.head.x + d, f.head.y + f.head.h - d, (f.head.w - 2.0 * d).max(1.0), d), Rgba::hex(pal.div), 0.0);
         // Refresh button (spinning while fetching)
         let rcx = f.refresh.x + f.refresh.w * 0.5;
         let rcy = f.refresh.y + f.refresh.h * 0.5;
+        let refresh_col = if f.bar.is_some() && pal.round { glass::glass_ink(pal, false) } else { sub };
         if st.detail_meta_loading {
             let ph = st.spin_phase();
             draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rcx, rcy, 18.0 * d);
         } else {
-            glass::draw_line_icon(batch, LineIcon::Retry, rcx, rcy, 18.0 * d, sub);
+            glass::draw_line_icon(batch, LineIcon::Retry, rcx, rcy, 18.0 * d, refresh_col);
         }
     });
 
@@ -474,7 +484,8 @@ pub(crate) fn draw_title_info_modal(
     let mut retry_rect: Option<Rect> = None;
 
     let body = f.body;
-    let pad = gp::SIDE_DP * d;
+    let side_pad_dp = if f.hung { 24.0 } else { gp::SIDE_DP };
+    let pad = side_pad_dp * d;
     let x0 = body.x + pad;
     let inner_w = (body.w - 2.0 * pad).max(80.0);
     let body_from = batch.len();
@@ -529,64 +540,41 @@ pub(crate) fn draw_title_info_modal(
     let meta = meta_opt.unwrap();
     let mut asks: Vec<(i64, String, String)> = Vec::new();
     let clip = (body.y, body.y + body.h);
+    let vis_margin = 32.0 * d;
+    let in_view = |top: f32, bot: f32| bot >= clip.0 - vis_margin && top <= clip.1 + vis_margin;
     let panel_bg = if pal.round { pal.glass } else { pal.menu };
+    let sec_head_step = 30.0 * d; // 20 dp heading + 10 dp clean gap before section content
+    let sec_gap = 24.0 * d;
     let mut y = body.y - tm.scroll_y;
     let content_start_y = y;
 
     // ---- Section 1: Hero banner + cover + title summary ----
-    let banner_h = 148.0 * d;
-    if !meta.banner_url.is_empty() {
-        let bkey = format!("meta_ban:{}", meta.anilist_id);
+    let hero_top_pad = if f.hung { 20.0 * d } else { 18.0 * d };
+    let cov_w = 84.0 * d;
+    let cov_h = 126.0 * d;
+    let banner_h = hero_top_pad + cov_h + 20.0 * d;
+    if !meta.banner_url.is_empty() && in_view(y, y + banner_h) {
+        let bkey = format!("meta_banw:{}", meta.anilist_id);
         if let Some(uv) = r.icon_uv(&bkey) {
             let brect = Rect::new(body.x + d, y, (body.w - 2.0 * d).max(1.0), banner_h);
-            draw_clipped_image(batch, brect, uv, 0.0, 0.30, clip);
-            let base = Rgba::hex(panel_bg);
-            let steps = 24;
-            let step_h = banner_h / steps as f32;
-            for i in 0..steps {
-                let y0 = y + (i as f32 * step_h).floor();
-                let y1 = y + if i + 1 == steps { banner_h.ceil() } else { ((i + 1) as f32 * step_h).floor() };
-                if y1 <= clip.0 || y0 >= clip.1 {
-                    continue;
-                }
-                let t = (i as f32 + 0.5) / steps as f32;
-                let a = (0.22 + 0.78 * t * t).min(1.0);
-                batch.rect(Rect::new(brect.x, y0, brect.w, (y1 - y0).max(1.0)), base.with_alpha(a), 0.0);
-            }
+            // Wide 3:1 banner drawn with aspect-preserving object-fit: cover so faces/art never stretch.
+            draw_clipped_image_cover(batch, brect, uv, 3.0, 0.0, 0.34, clip);
+            // Single analytical GPU smoothstep fade into panel background (replaces 24 strips).
+            batch.rect(Rect::new(brect.x, y, brect.w, banner_h), Rgba::hex(panel_bg).with_alpha(0.24), 0.0);
+            batch.fade_y(Rect::new(brect.x, y + banner_h * 0.14, brect.w, banner_h * 0.86), Rgba::hex(panel_bg), false);
         } else {
             asks.push((TRACKER_COVERS_SOURCE_ID, bkey, meta.banner_url.clone()));
         }
     }
 
-    y += 14.0 * d;
-    let cov = Rect::new(x0, y, 76.0 * d, 114.0 * d);
-    let drawn_local = !tm.cover_key.is_empty() && draw_clipped_cover_thumb(r, batch, pal, cov, pal.r_cover * d, &tm.cover_key, clip);
-    if !drawn_local {
-        if !meta.cover_url.is_empty() {
-            let fkey = format!("meta_cov:{}", meta.anilist_id);
-            if !draw_clipped_cover_thumb(r, batch, pal, cov, pal.r_cover * d, &fkey, clip) {
-                asks.push((TRACKER_COVERS_SOURCE_ID, fkey, meta.cover_url.clone()));
-            }
-        } else if !tm.local_cover_url.is_empty() {
-            asks.push((tm.source_id, tm.cover_key.clone(), tm.local_cover_url.clone()));
-        }
-    }
-
-    let hx = cov.x + cov.w + 14.0 * d;
+    y += hero_top_pad;
+    let cov = Rect::new(x0, y, cov_w, cov_h);
+    let hx = cov.x + cov.w + 16.0 * d;
     let hw = (x0 + inner_w - hx).max(60.0);
     let display_title = if !meta.title.is_empty() { meta.title.as_str() } else { tm.title.as_str() };
     let (hem, hweight) = (pal.px(Role::Heading, d), pal.weight(Role::Heading));
     let title_lines = wrap_lines(r, display_title, hem, hw, 2, hweight);
-    let mut hy = cov.y + 4.0 * d;
-    for ln in &title_lines {
-        r.text(gl, batch, ln, hx, hy + 16.0 * d, hem, hw, ink, hweight);
-        hy += 22.0 * d;
-    }
-    if !meta.native_title.is_empty() && !meta.native_title.eq_ignore_ascii_case(display_title) {
-        let dem = pal.px(Role::RowDesc, d);
-        r.text(gl, batch, &meta.native_title, hx, hy + 12.0 * d, dem, hw, sub, pal.weight(Role::RowDesc));
-        hy += 19.0 * d;
-    }
+    let has_native = !meta.native_title.is_empty() && !meta.native_title.eq_ignore_ascii_case(display_title);
     let anime = tm.media == 1;
     let mut summary_parts: Vec<String> = Vec::new();
     if !meta.format.is_empty() {
@@ -603,73 +591,122 @@ pub(crate) fn draw_title_info_modal(
     } else if let Some(yr) = meta.start_year {
         summary_parts.push(yr.to_string());
     }
-    if !summary_parts.is_empty() {
-        let mem = pal.px(Role::Meta, d);
-        r.text(gl, batch, &summary_parts.join(" \u{b7} "), hx, hy + 13.0 * d, mem, hw, sub, pal.weight(Role::Meta));
-        hy += 20.0 * d;
+    let has_airing = anime && meta.next_airing_ep.is_some() && meta.next_airing_at.is_some();
+
+    let mut hy = cov.y + 4.0 * d;
+    let hero_visible = in_view(cov.y, cov.y + cov.h + 40.0 * d);
+    if hero_visible {
+        let drawn_local = !tm.cover_key.is_empty() && draw_clipped_cover_thumb(r, batch, pal, cov, pal.r_cover * d, &tm.cover_key, clip);
+        if !drawn_local {
+            if !meta.cover_url.is_empty() {
+                let fkey = format!("meta_cov:{}", meta.anilist_id);
+                if !draw_clipped_cover_thumb(r, batch, pal, cov, pal.r_cover * d, &fkey, clip) {
+                    asks.push((TRACKER_COVERS_SOURCE_ID, fkey, meta.cover_url.clone()));
+                }
+            } else if !tm.local_cover_url.is_empty() {
+                asks.push((tm.source_id, tm.cover_key.clone(), tm.local_cover_url.clone()));
+            }
+        }
     }
-    if anime {
-        if let (Some(ep), Some(at)) = (meta.next_airing_ep, meta.next_airing_at) {
+    for ln in &title_lines {
+        if hero_visible {
+            r.text(gl, batch, ln, hx, hy + 18.0 * d, hem, hw, ink, hweight);
+        }
+        hy += 24.0 * d;
+    }
+    if has_native {
+        hy += 3.0 * d;
+        if hero_visible {
+            let mem = pal.px(Role::Meta, d);
+            r.text(gl, batch, &meta.native_title, hx, hy + 13.0 * d, mem, hw, sub, pal.weight(Role::Meta));
+        }
+        hy += 19.0 * d;
+    }
+    if !summary_parts.is_empty() {
+        hy += 5.0 * d;
+        if hero_visible {
+            let mem = pal.px(Role::Meta, d);
+            r.text(gl, batch, &summary_parts.join(" \u{b7} "), hx, hy + 13.0 * d, mem, hw, sub, pal.weight(Role::Meta));
+        }
+        hy += 19.0 * d;
+    }
+    if has_airing {
+        let (ep, at) = (meta.next_airing_ep.unwrap(), meta.next_airing_at.unwrap());
+        hy += 8.0 * d;
+        let bh = 24.0 * d;
+        if hero_visible {
             let cd = st.airing_countdown(at);
             let badge_txt = format!("Ep {ep} \u{b7} {cd}");
             let bem = pal.px(Role::Badge, d);
             let bw_w = pal.weight(Role::Badge);
-            let bw_px = (r.measure(&badge_txt, bem, hw, bw_w) + 14.0 * d).min(hw);
-            let bh = 22.0 * d;
-            let pill = Rect::new(hx, hy + 4.0 * d, bw_px, bh);
+            let bw_px = (r.measure(&badge_txt, bem, hw, bw_w) + 18.0 * d).min(hw);
+            let pill = Rect::new(hx, hy, bw_px, bh);
             draw_modal_pill_clipped(batch, pal, d, pill, accent.with_alpha(0.16), None, clip);
-            r.text(gl, batch, &badge_txt, pill.x + 7.0 * d, label_baseline(pill.y, pill.h, bem), bem, bw_px - 10.0 * d, accent, bw_w);
-            hy = pill.y + pill.h;
+            r.text(gl, batch, &badge_txt, pill.x + 9.0 * d, label_baseline(pill.y, pill.h, bem), bem, bw_px - 14.0 * d, accent, bw_w);
         }
+        hy += bh;
     }
-    y = (cov.y + cov.h).max(hy) + 20.0 * d;
+    y = (cov.y + cov.h).max(hy) + sec_gap;
 
     // ---- Section 2: Multi-Site Ratings ----
-    let ratings_lbl = st.tr("Ratings");
-    draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, ratings_lbl, !meta.scores_complete, clip);
-    y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+    if in_view(y, y + sec_head_step) {
+        draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Ratings"), !meta.scores_complete, clip);
+    }
+    y += sec_head_step;
 
     if meta.scores.is_empty() {
-        let card = Rect::new(x0, y, inner_w, 48.0 * d);
-        draw_modal_card_clipped(batch, pal, d, card, clip);
-        let msg = if meta.scores_complete { st.tr("No ratings yet") } else { st.tr("Loading ratings\u{2026}") };
-        let dem = pal.px(Role::RowDesc, d);
-        r.text(gl, batch, msg, card.x + 14.0 * d, label_baseline(card.y, card.h, dem), dem, card.w - 28.0 * d, sub, pal.weight(Role::RowDesc));
-        y += card.h + 20.0 * d;
+        let card = Rect::new(x0, y, inner_w, 54.0 * d);
+        if in_view(card.y, card.y + card.h) {
+            draw_modal_card_clipped(batch, pal, d, card, clip);
+            let msg = if meta.scores_complete { st.tr("No ratings yet") } else { st.tr("Loading ratings\u{2026}") };
+            let dem = pal.px(Role::RowDesc, d);
+            r.text(gl, batch, msg, card.x + 16.0 * d, label_baseline(card.y, card.h, dem), dem, card.w - 32.0 * d, sub, pal.weight(Role::RowDesc));
+        }
+        y += card.h + sec_gap;
     } else {
-        let cols: usize = if inner_w / d >= 560.0 {
+        let cols: usize = if inner_w / d >= 540.0 {
             4
-        } else if inner_w / d >= 400.0 {
+        } else if inner_w / d >= 390.0 {
             3
         } else {
             2
         };
-        let gap = 10.0 * d;
+        let gap = if f.hung { 12.0 * d } else { 10.0 * d };
         let tile_w = (inner_w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let tile_h = 68.0 * d;
+        let tile_h = 78.0 * d;
         let rows = meta.scores.len().div_ceil(cols);
-        let (sem, score_em, mem) = (pal.px(Role::Meta, d), pal.px(Role::Heading, d), pal.px(Role::Badge, d));
-        let (sw, scw, mw) = (pal.weight(Role::Meta), pal.weight(Role::Heading), pal.weight(Role::Badge));
-        for (i, sc) in meta.scores.iter().enumerate() {
-            let (col, row) = (i % cols, i / cols);
-            let tile = Rect::new(x0 + col as f32 * (tile_w + gap), y + row as f32 * (tile_h + gap), tile_w, tile_h);
-            draw_modal_card_clipped(batch, pal, d, tile, clip);
-            let tx = tile.x + 12.0 * d;
-            let tw = (tile.w - 24.0 * d).max(20.0);
-            r.text(gl, batch, &sc.site, tx, tile.y + 18.0 * d, sem, tw, sub, sw);
-            let score_txt = format!("\u{2605} {}", sc.display_score());
-            r.text(gl, batch, &score_txt, tx, tile.y + 42.0 * d, score_em, tw, accent, scw);
-            let meta_sub = match (sc.rank, sc.votes) {
-                (Some(rk), Some(v)) => format!("#{rk} \u{b7} {}", AppState::fmt_compact_count(v)),
-                (Some(rk), None) => format!("#{rk}"),
-                (None, Some(v)) => AppState::fmt_compact_count(v),
-                (None, None) => String::new(),
-            };
-            if !meta_sub.is_empty() {
-                r.text(gl, batch, &meta_sub, tx, tile.y + 59.0 * d, mem, tw, sub, mw);
+        let grid_h = rows as f32 * (tile_h + gap) - gap;
+        if in_view(y, y + grid_h) {
+            let (sem, score_em, mem) = (pal.px(Role::Meta, d), pal.px(Role::Heading, d), pal.px(Role::Badge, d));
+            let (sw, scw, mw) = (pal.weight(Role::Meta), pal.weight(Role::Heading), pal.weight(Role::Badge));
+            for (i, sc) in meta.scores.iter().enumerate() {
+                let (col, row) = (i % cols, i / cols);
+                let tile = Rect::new(x0 + col as f32 * (tile_w + gap), y + row as f32 * (tile_h + gap), tile_w, tile_h);
+                if !in_view(tile.y, tile.y + tile.h) {
+                    continue;
+                }
+                draw_modal_card_clipped(batch, pal, d, tile, clip);
+                let tx = tile.x + 14.0 * d;
+                let tw = (tile.w - 28.0 * d).max(20.0);
+                let meta_sub = match (sc.rank, sc.votes) {
+                    (Some(rk), Some(v)) => format!("#{rk} \u{b7} {}", AppState::fmt_compact_count(v)),
+                    (Some(rk), None) => format!("#{rk}"),
+                    (None, Some(v)) => AppState::fmt_compact_count(v),
+                    (None, None) => String::new(),
+                };
+                let score_txt = format!("\u{2605} {}", sc.display_score());
+                if meta_sub.is_empty() {
+                    // Vertically center 2-line score tiles so they never look bottom-empty next to 3-line tiles.
+                    r.text(gl, batch, &sc.site, tx, tile.y + 27.0 * d, sem, tw, sub, sw);
+                    r.text(gl, batch, &score_txt, tx, tile.y + 54.0 * d, score_em, tw, accent, scw);
+                } else {
+                    r.text(gl, batch, &sc.site, tx, tile.y + 21.0 * d, sem, tw, sub, sw);
+                    r.text(gl, batch, &score_txt, tx, tile.y + 46.0 * d, score_em, tw, accent, scw);
+                    r.text(gl, batch, &meta_sub, tx, tile.y + 65.0 * d, mem, tw, sub, mw);
+                }
             }
         }
-        y += rows as f32 * (tile_h + gap) - gap + 20.0 * d;
+        y += grid_h + sec_gap;
     }
 
     // ---- Section 3: Details (facts grid + genres + synopsis) ----
@@ -715,211 +752,241 @@ pub(crate) fn draw_title_info_modal(
             .unwrap_or_default()
     };
     if !facts.is_empty() || !meta.genres.is_empty() || !desc_text.trim().is_empty() {
-        draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Details"), false, clip);
-        y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+        if in_view(y, y + sec_head_step) {
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Details"), false, clip);
+        }
+        y += sec_head_step;
 
         if !facts.is_empty() {
-            let fcols: usize = if inner_w / d >= 520.0 { 3 } else { 2 };
+            let fcols: usize = if inner_w / d >= 500.0 { 3 } else { 2 };
             let frows = facts.len().div_ceil(fcols);
-            let cell_h = 46.0 * d;
-            let card_h = 12.0 * d + frows as f32 * cell_h + 6.0 * d;
+            let pad_x = 16.0 * d;
+            let pad_y = 14.0 * d;
+            let col_gap = 16.0 * d;
+            let row_pitch = 52.0 * d;
+            let card_h = pad_y * 2.0 + (frows as f32 - 1.0) * row_pitch + 40.0 * d;
             let card = Rect::new(x0, y, inner_w, card_h);
-            draw_modal_card_clipped(batch, pal, d, card, clip);
-            let col_w = (inner_w - 28.0 * d) / fcols as f32;
-            let (lem, vem) = (pal.px(Role::Meta, d), pal.px(Role::RowTitle, d));
-            let (lw, vw) = (pal.weight(Role::Meta), pal.weight(Role::RowTitle));
-            for (i, (lbl, val)) in facts.iter().enumerate() {
-                let (c, rw) = (i % fcols, i / fcols);
-                let fx = card.x + 14.0 * d + c as f32 * col_w;
-                let fy = card.y + 10.0 * d + rw as f32 * cell_h;
-                let fw = (col_w - 10.0 * d).max(20.0);
-                r.text(gl, batch, lbl, fx, fy + 12.0 * d, lem, fw, sub, lw);
-                r.text(gl, batch, val, fx, fy + 32.0 * d, vem, fw, ink, vw);
+            if in_view(card.y, card.y + card.h) {
+                draw_modal_card_clipped(batch, pal, d, card, clip);
+                let col_w = (inner_w - pad_x * 2.0 - col_gap * (fcols as f32 - 1.0)) / fcols as f32;
+                let (lem, vem) = (pal.px(Role::Meta, d), pal.px(Role::RowTitle, d));
+                let (lw, vw) = (pal.weight(Role::Meta), pal.weight(Role::RowTitle));
+                for (i, (lbl, val)) in facts.iter().enumerate() {
+                    let (c, rw) = (i % fcols, i / fcols);
+                    let fx = card.x + pad_x + c as f32 * (col_w + col_gap);
+                    let fy = card.y + pad_y + rw as f32 * row_pitch;
+                    if !in_view(fy, fy + 44.0 * d) {
+                        continue;
+                    }
+                    r.text(gl, batch, lbl, fx, fy + 13.0 * d, lem, col_w, sub, lw);
+                    r.text(gl, batch, val, fx, fy + 35.0 * d, vem, col_w, ink, vw);
+                }
             }
-            y += card_h + 12.0 * d;
+            y += card_h + 14.0 * d;
         }
 
         // Genre chips
         if !meta.genres.is_empty() {
             let (cem, cw_w) = (pal.px(Role::Chip, d), pal.weight(Role::Chip));
-            let chip_h = 26.0 * d;
+            let chip_h = 30.0 * d;
             let chip_gap = 8.0 * d;
             let mut cx = x0;
             let mut cy = y;
             for g in &meta.genres {
-                let gw = (r.measure(g, cem, inner_w, cw_w) + 18.0 * d).min(inner_w);
+                let gw = (r.measure(g, cem, inner_w, cw_w) + 24.0 * d).min(inner_w);
                 if cx > x0 && cx + gw > x0 + inner_w + 0.5 {
                     cx = x0;
-                    cy += chip_h + 8.0 * d;
+                    cy += chip_h + chip_gap;
                 }
                 let chip = Rect::new(cx, cy, gw, chip_h);
-                draw_modal_pill_clipped(batch, pal, d, chip, Rgba::hex(pal.card), Some(Rgba::hex(pal.div)), clip);
-                r.text(gl, batch, g, chip.x + 9.0 * d, label_baseline(chip.y, chip.h, cem), cem, gw - 14.0 * d, ink, cw_w);
+                if in_view(chip.y, chip.y + chip.h) {
+                    draw_modal_pill_clipped(batch, pal, d, chip, Rgba::hex(pal.card), Some(Rgba::hex(pal.div)), clip);
+                    r.text(gl, batch, g, chip.x + 12.0 * d, label_baseline(chip.y, chip.h, cem), cem, gw - 20.0 * d, ink, cw_w);
+                }
                 cx += gw + chip_gap;
             }
-            y = cy + chip_h + 12.0 * d;
+            y = cy + chip_h + 14.0 * d;
         }
 
         // Synopsis / description (tap to expand/collapse)
         let clean_desc = desc_text.trim().replace('\n', " ");
         if !clean_desc.is_empty() {
             let (bem, bweight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
-            let all_lines = wrap_lines(r, &clean_desc, bem, inner_w - 28.0 * d, 30, bweight);
+            let all_lines = wrap_lines(r, &clean_desc, bem, inner_w - 32.0 * d, 30, bweight);
             let max_show = if tm.desc_expanded { all_lines.len() } else { all_lines.len().min(5) };
             let folds = all_lines.len() > 5;
-            let lh = 20.0 * d;
-            let extra_hint = if folds { 22.0 * d } else { 0.0 };
-            let card_h = 24.0 * d + max_show as f32 * lh + extra_hint;
+            let lh = 21.0 * d;
+            let pad_y = 16.0 * d;
+            let extra_hint = if folds { 28.0 * d } else { 0.0 };
+            let card_h = pad_y * 2.0 + max_show as f32 * lh + extra_hint;
             let card = Rect::new(x0, y, inner_w, card_h);
-            draw_modal_card_clipped(batch, pal, d, card, clip);
-            for (li, ln) in all_lines.iter().take(max_show).enumerate() {
-                r.text(gl, batch, ln, card.x + 14.0 * d, card.y + 12.0 * d + (li as f32 + 0.82) * lh, bem, card.w - 28.0 * d, sub, bweight);
+            if in_view(card.y, card.y + card.h) {
+                draw_modal_card_clipped(batch, pal, d, card, clip);
+                for (li, ln) in all_lines.iter().take(max_show).enumerate() {
+                    let ly = card.y + pad_y + (li as f32 + 0.80) * lh;
+                    if in_view(ly - lh, ly + 8.0 * d) {
+                        r.text(gl, batch, ln, card.x + 16.0 * d, ly, bem, card.w - 32.0 * d, sub, bweight);
+                    }
+                }
+                if folds {
+                    let lbl = if tm.desc_expanded { st.tr("Show less") } else { st.tr("Show more") };
+                    let mem = pal.px(Role::Meta, d);
+                    r.text(gl, batch, lbl, card.x + 16.0 * d, card.y + card.h - 15.0 * d, mem, card.w - 32.0 * d, accent, pal.weight(Role::SectionLabel));
+                }
             }
             if folds {
-                let lbl = if tm.desc_expanded { st.tr("Show less") } else { st.tr("Show more") };
-                let mem = pal.px(Role::Meta, d);
-                r.text(gl, batch, lbl, card.x + 14.0 * d, card.y + card.h - 10.0 * d, mem, card.w - 28.0 * d, accent, pal.weight(Role::SectionLabel));
                 desc_rect = Some(card);
             }
-            y += card_h + 20.0 * d;
+            y += card_h + sec_gap;
         } else {
-            y += 8.0 * d;
+            y += 10.0 * d;
         }
     }
 
     // ---- Section 4: Characters carousel ----
     if !meta.characters.is_empty() {
-        draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Characters"), false, clip);
-        y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
-        let strip_h = (MODAL_CHAR_IMG_H_DP + 42.0) * d;
+        if in_view(y, y + sec_head_step) {
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Characters"), false, clip);
+        }
+        y += sec_head_step;
+        let strip_h = (MODAL_CHAR_IMG_H_DP + MODAL_CHAR_TEXT_H_DP) * d;
         let strip = Rect::new(x0, y, inner_w, strip_h);
         char_rect = Some(strip);
-        let cards: Vec<ModalCarouselCard> = meta
-            .characters
-            .iter()
-            .map(|c| {
-                let role_lbl = match c.role.as_str() {
-                    "Main" => st.tr("Main"),
-                    "Supporting" => st.tr("Supporting"),
-                    other => other,
-                };
-                // Anime characters show the role as a clean portrait corner badge and the Japanese VA full-width below;
-                // manga characters (no VA) show the role directly below the name without a redundant badge.
-                let (badge, note) = if !c.voice_actor.is_empty() {
-                    (if role_lbl.is_empty() { None } else { Some(role_lbl.to_string()) }, c.voice_actor.clone())
-                } else {
-                    (None, role_lbl.to_string())
-                };
-                ModalCarouselCard {
-                    key: format!("char:{}", c.anilist_id),
-                    url: c.image_url.clone(),
-                    title: c.name.clone(),
-                    note,
-                    badge,
-                }
-            })
-            .collect();
-        draw_modal_carousel(
-            gl,
-            r,
-            batch,
-            pal,
-            d,
-            strip,
-            clip,
-            f.hung,
-            MODAL_CHAR_CARD_W_DP,
-            MODAL_CHAR_IMG_H_DP,
-            MODAL_CHAR_GAP_DP,
-            &cards,
-            tm.char_scroll,
-            &mut asks,
-        );
-        y += strip_h + 18.0 * d;
+        if in_view(strip.y, strip.y + strip.h) {
+            let cards: Vec<ModalCarouselCard> = meta
+                .characters
+                .iter()
+                .map(|c| {
+                    let role_lbl = match c.role.as_str() {
+                        "Main" => st.tr("Main"),
+                        "Supporting" => st.tr("Supporting"),
+                        other => other,
+                    };
+                    let (badge, note) = if !c.voice_actor.is_empty() {
+                        (if role_lbl.is_empty() { None } else { Some(role_lbl.to_string()) }, c.voice_actor.clone())
+                    } else {
+                        (None, role_lbl.to_string())
+                    };
+                    ModalCarouselCard {
+                        key: format!("char:{}", c.anilist_id),
+                        url: c.image_url.clone(),
+                        title: c.name.clone(),
+                        note,
+                        badge,
+                    }
+                })
+                .collect();
+            draw_modal_carousel(
+                gl,
+                r,
+                batch,
+                pal,
+                d,
+                strip,
+                clip,
+                f.hung,
+                MODAL_CHAR_CARD_W_DP,
+                MODAL_CHAR_IMG_H_DP,
+                MODAL_CHAR_GAP_DP,
+                &cards,
+                tm.char_scroll,
+                &mut asks,
+            );
+        }
+        y += strip_h + sec_gap;
     }
 
     // ---- Section 5: Related carousel ----
     if !meta.relations.is_empty() {
-        draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Related"), false, clip);
-        y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
-        let strip_h = (DETAIL_CAROUSEL_COVER_H_DP + 44.0) * d;
+        if in_view(y, y + sec_head_step) {
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Related"), false, clip);
+        }
+        y += sec_head_step;
+        let strip_h = (DETAIL_CAROUSEL_COVER_H_DP + DETAIL_CAROUSEL_TEXT_H_DP) * d;
         let strip = Rect::new(x0, y, inner_w, strip_h);
         rel_rect = Some(strip);
-        let cards: Vec<ModalCarouselCard> = meta
-            .relations
-            .iter()
-            .map(|rel| ModalCarouselCard {
-                key: format!("rel:{}", rel.anilist_id),
-                url: rel.cover_url.clone(),
-                title: rel.title.clone(),
-                note: rel.relation.clone(),
-                badge: None,
-            })
-            .collect();
-        draw_modal_carousel(
-            gl,
-            r,
-            batch,
-            pal,
-            d,
-            strip,
-            clip,
-            f.hung,
-            DETAIL_CAROUSEL_CARD_W_DP,
-            DETAIL_CAROUSEL_COVER_H_DP,
-            DETAIL_CAROUSEL_GAP_DP,
-            &cards,
-            tm.rel_scroll,
-            &mut asks,
-        );
-        y += strip_h + 18.0 * d;
+        if in_view(strip.y, strip.y + strip.h) {
+            let cards: Vec<ModalCarouselCard> = meta
+                .relations
+                .iter()
+                .map(|rel| ModalCarouselCard {
+                    key: format!("rel:{}", rel.anilist_id),
+                    url: rel.cover_url.clone(),
+                    title: rel.title.clone(),
+                    note: rel.relation.clone(),
+                    badge: None,
+                })
+                .collect();
+            draw_modal_carousel(
+                gl,
+                r,
+                batch,
+                pal,
+                d,
+                strip,
+                clip,
+                f.hung,
+                DETAIL_CAROUSEL_CARD_W_DP,
+                DETAIL_CAROUSEL_COVER_H_DP,
+                DETAIL_CAROUSEL_GAP_DP,
+                &cards,
+                tm.rel_scroll,
+                &mut asks,
+            );
+        }
+        y += strip_h + sec_gap;
     }
 
     // ---- Section 6: Recommendations carousel ----
     if !meta.recommendations.is_empty() {
-        draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Recommendations"), false, clip);
-        y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
-        let strip_h = (DETAIL_CAROUSEL_COVER_H_DP + 44.0) * d;
+        if in_view(y, y + sec_head_step) {
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Recommendations"), false, clip);
+        }
+        y += sec_head_step;
+        let strip_h = (DETAIL_CAROUSEL_COVER_H_DP + DETAIL_CAROUSEL_TEXT_H_DP) * d;
         let strip = Rect::new(x0, y, inner_w, strip_h);
         rec_rect = Some(strip);
-        let cards: Vec<ModalCarouselCard> = meta
-            .recommendations
-            .iter()
-            .map(|rec| {
-                let sub_txt = rec
-                    .score
-                    .filter(|s| *s > 0)
-                    .map(|s| format!("\u{2605} {:.1}", s as f32 / 10.0))
-                    .unwrap_or_default();
-                ModalCarouselCard {
-                    key: format!("rec:{}", rec.anilist_id),
-                    url: rec.cover_url.clone(),
-                    title: rec.title.clone(),
-                    note: sub_txt,
-                    badge: None,
-                }
-            })
-            .collect();
-        draw_modal_carousel(
-            gl,
-            r,
-            batch,
-            pal,
-            d,
-            strip,
-            clip,
-            f.hung,
-            DETAIL_CAROUSEL_CARD_W_DP,
-            DETAIL_CAROUSEL_COVER_H_DP,
-            DETAIL_CAROUSEL_GAP_DP,
-            &cards,
-            tm.rec_scroll,
-            &mut asks,
-        );
-        y += strip_h + 18.0 * d;
+        if in_view(strip.y, strip.y + strip.h) {
+            let cards: Vec<ModalCarouselCard> = meta
+                .recommendations
+                .iter()
+                .map(|rec| {
+                    let sub_txt = rec
+                        .score
+                        .filter(|s| *s > 0)
+                        .map(|s| format!("\u{2605} {:.1}", s as f32 / 10.0))
+                        .unwrap_or_default();
+                    ModalCarouselCard {
+                        key: format!("rec:{}", rec.anilist_id),
+                        url: rec.cover_url.clone(),
+                        title: rec.title.clone(),
+                        note: sub_txt,
+                        badge: None,
+                    }
+                })
+                .collect();
+            draw_modal_carousel(
+                gl,
+                r,
+                batch,
+                pal,
+                d,
+                strip,
+                clip,
+                f.hung,
+                DETAIL_CAROUSEL_CARD_W_DP,
+                DETAIL_CAROUSEL_COVER_H_DP,
+                DETAIL_CAROUSEL_GAP_DP,
+                &cards,
+                tm.rec_scroll,
+                &mut asks,
+            );
+        }
+        y += strip_h + sec_gap;
     }
 
-    let total_h = (y - content_start_y) + 12.0 * d;
+    // Generous bottom breathing padding so the final carousel captions never touch the screen bottom.
+    let total_h = (y - content_start_y) + 20.0 * d;
     let max_scroll = (total_h - body.h).max(0.0);
 
     batch.clip_y(body_from, clip.0, clip.1);
@@ -957,6 +1024,10 @@ fn translate_status<'a>(st: &'a AppState, s: &'a str) -> &'a str {
     }
 }
 
+/// Inner card radius inside the Title Info modal (concentric with the 28 dp sheet/dialog rim,
+/// preventing bulbous 26 dp outer-card curves from colliding with tile labels).
+const MODAL_CARD_R_DP: f32 = 14.0;
+
 /// Draws a card strictly inside vertical bounds `clip = (top, bottom)` so rounded corners never bleed past modal borders.
 fn draw_modal_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, clip: (f32, f32)) {
     let vis_top = rect.y.max(clip.0);
@@ -970,7 +1041,7 @@ fn draw_modal_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect,
     let fill = Rgba::hex(if pal.round { pal.card } else { pal.surface_lo });
     let div = Rgba::hex(pal.div);
     if pal.round {
-        let r = (pal.r_card * d).min(vis.w * 0.5).min(vis.h * 0.5);
+        let r = (MODAL_CARD_R_DP * d).min(vis.w * 0.5).min(vis.h * 0.5);
         let rt = if clip_top { 0.0 } else { r };
         let rb = if clip_bot { 0.0 } else { r };
         batch.rect_tb(vis, fill, rt, rb);
@@ -1044,7 +1115,38 @@ fn draw_clipped_image(batch: &mut Batch, rect: Rect, uv: [f32; 4], rad: f32, opa
     batch.image(vis, [uv[0], nv0, uv[2], nv1], r, opacity);
 }
 
-/// Draws a cover/portrait thumbnail strictly clipped to vertical bounds `clip = (top, bottom)`.
+/// Like `draw_clipped_image`, but applies exact CSS `object-fit: cover` UV cropping from a packed
+/// atlas tile whose natural aspect ratio is `src_aspect` (`width / height`) to `rect`'s aspect ratio.
+fn draw_clipped_image_cover(
+    batch: &mut Batch,
+    rect: Rect,
+    uv: [f32; 4],
+    src_aspect: f32,
+    rad: f32,
+    opacity: f32,
+    clip: (f32, f32),
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 || src_aspect <= 0.0 {
+        return;
+    }
+    let dst_aspect = rect.w / rect.h;
+    let (mut u0, mut v0, mut u1, mut v1) = (uv[0], uv[1], uv[2], uv[3]);
+    if src_aspect > dst_aspect {
+        let keep = (dst_aspect / src_aspect).clamp(0.05, 1.0);
+        let du = (u1 - u0) * (1.0 - keep) * 0.5;
+        u0 += du;
+        u1 -= du;
+    } else if dst_aspect > src_aspect {
+        let keep = (src_aspect / dst_aspect).clamp(0.05, 1.0);
+        let dv = (v1 - v0) * (1.0 - keep) * 0.5;
+        v0 += dv;
+        v1 -= dv;
+    }
+    draw_clipped_image(batch, rect, [u0, v0, u1, v1], rad, opacity, clip);
+}
+
+/// Draws a cover/portrait thumbnail strictly clipped to vertical bounds `clip = (top, bottom)`,
+/// preserving natural `1 : 1.48` cover proportions via center-crop when `rect` has a different aspect.
 fn draw_clipped_cover_thumb(
     r: &mut Renderer,
     batch: &mut Batch,
@@ -1059,7 +1161,7 @@ fn draw_clipped_cover_thumb(
     let rad = if pal.square || !pal.round { 0.0 } else { rad };
     if let Some(uv) = r.icon_uv(key) {
         if vis_bot > vis_top {
-            draw_clipped_image(batch, rect, uv, rad, 1.0, clip);
+            draw_clipped_image_cover(batch, rect, uv, 1.0 / 1.48, rad, 1.0, clip);
         }
         return true;
     }
@@ -1152,17 +1254,17 @@ fn draw_modal_carousel(
             asks.push((TRACKER_COVERS_SOURCE_ID, card.key.clone(), card.url.clone()));
         }
         if let Some(badge) = card.badge.as_deref() {
-            let max_bw = (card_w - 10.0 * d).max(20.0);
-            let pill_w = (r.measure(badge, bem, max_bw, bw) + 10.0 * d).min(max_bw);
-            let pill_h = 17.0 * d;
-            let pill = Rect::new(cov.x + 5.0 * d, cov.y + cov.h - pill_h - 5.0 * d, pill_w, pill_h);
-            draw_modal_pill_clipped(batch, pal, d, pill, Rgba::hex(0x000000).with_alpha(0.68), None, clip);
-            r.text(gl, batch, badge, pill.x + 5.0 * d, label_baseline(pill.y, pill.h, bem), bem, pill_w - 8.0 * d, Rgba::hex(0xFFFFFF), bw);
+            let max_bw = (card_w - 12.0 * d).max(20.0);
+            let pill_w = (r.measure(badge, bem, max_bw, bw) + 12.0 * d).min(max_bw);
+            let pill_h = 18.0 * d;
+            let pill = Rect::new(cov.x + 6.0 * d, cov.y + cov.h - pill_h - 6.0 * d, pill_w, pill_h);
+            draw_modal_pill_clipped(batch, pal, d, pill, Rgba::hex(0x000000).with_alpha(0.70), None, clip);
+            r.text(gl, batch, badge, pill.x + 6.0 * d, label_baseline(pill.y, pill.h, bem), bem, pill_w - 10.0 * d, Rgba::hex(0xFFFFFF), bw);
         }
-        let ty = rect.y + cover_h + 6.0 * d;
-        r.text(gl, batch, &card.title, cx, ty + 11.0 * d, tem, card_w, ink, tw);
+        let ty = rect.y + cover_h + 8.0 * d;
+        r.text(gl, batch, &card.title, cx, ty + 13.0 * d, tem, card_w, ink, tw);
         if !card.note.is_empty() {
-            r.text(gl, batch, &card.note, cx, ty + 27.0 * d, mem, card_w, sub, mw);
+            r.text(gl, batch, &card.note, cx, ty + 31.0 * d, mem, card_w, sub, mw);
         }
     }
 }

@@ -1018,19 +1018,21 @@ class ExtensionHost(private val context: Context) {
 
     fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
+        val isBanner = coverKey.startsWith("meta_banw:")
         val persistent = coverKey.startsWith("cov:")
         val primaryDir = if (persistent) coverPersistentDir() else coverCacheDir()
-        val urlName = DiskImageCache.coverUrlName(coverUrl)
+        val cacheUrl = if (isBanner) "banw:$coverUrl" else coverUrl
+        val urlName = DiskImageCache.coverUrlName(cacheUrl)
         val file = File(primaryDir, urlName)
         val legacyDirFile = File(coverCacheDir(), urlName)
-        val oldHashFile = File(coverCacheDir(), DiskImageCache.legacyCoverName(coverUrl))
+        val oldHashFile = if (isBanner) null else File(coverCacheDir(), DiskImageCache.legacyCoverName(coverUrl))
         val keyFile = if (persistent) File(coverPersistentDir(), DiskImageCache.coverKeyName(coverKey)) else null
         val http = resolveSource(sourceId)?.source as? HttpSource
         val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {
             val cached = DiskImageCache.readHit(file)
                 ?: (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
-                ?: DiskImageCache.readHit(oldHashFile)
+                ?: oldHashFile?.let { DiskImageCache.readHit(it) }
             val fresh = cached == null
             val bytes = cached ?: run {
                 val downloaded = if (coverUrl.startsWith("http")) {
@@ -1051,7 +1053,8 @@ class ExtensionHost(private val context: Context) {
                 }
                 downloaded ?: keyFile?.let { DiskImageCache.readHit(it) } ?: return null
             }
-            decodeAndCacheCover192(bytes, file, keyFile, fresh)
+            val targetAspect = if (isBanner) 3.0f else (1f / 1.48f)
+            decodeAndCacheCover192(bytes, file, keyFile, fresh, targetAspect)
         } catch (t: Throwable) {
             Log.w(TAG, "fetchCoverRgba failed ($coverUrl): ${t.message}")
             null
@@ -1513,6 +1516,7 @@ class ExtensionHost(private val context: Context) {
         file: File,
         keyFile: File?,
         fresh: Boolean,
+        targetAspect: Float = 1f / 1.48f,
     ): Triple<Int, Int, ByteArray>? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -1530,7 +1534,6 @@ class ExtensionHost(private val context: Context) {
         val outBmp = if (decoded.width == targetPx && decoded.height == targetPx) {
             if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
         } else {
-            val targetAspect = 1f / 1.48f
             val srcAspect = decoded.width.toFloat() / decoded.height.toFloat()
             val (cropW, cropH) = if (srcAspect > targetAspect) {
                 (decoded.height * targetAspect) to decoded.height.toFloat()
