@@ -7,6 +7,8 @@ pub struct HttpRequest {
     /// The extension source a self-hosted site's request must go through (sent by the source gate,
     /// never by `UreqNet`).
     pub via_source: Option<i64>,
+    /// Optional short timeout override in seconds (e.g. 6 s for best-effort secondary rating lookups).
+    pub timeout_s: Option<u64>,
 }
 
 /// Whether a header can carry a secret: Authorization, `auth`, anything named for a token or key.
@@ -94,17 +96,32 @@ fn send_with(agent: &ureq::Agent, url: &str, r: &HttpRequest) -> Result<HttpRepl
     Ok(HttpReply { status, retry_after_s, body })
 }
 
-fn agent() -> ureq::Agent {
+fn build_agent(timeout_s: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_s)))
         .build()
         .into()
 }
 
+/// Shared pooled HTTP agent (30 s timeout): reuses TLS config, root certs, and keep-alive pools
+/// across tracker requests instead of rebuilding rustls state on every call.
+fn shared_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| build_agent(30))
+}
+
+/// Short-timeout pooled HTTP agent (6 s) for best-effort secondary metadata/score lookups so a slow
+/// or region-blocked site never stalls the tracker worker or keeps spinners alive for 30 s.
+fn fast_agent() -> &'static ureq::Agent {
+    static FAST: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    FAST.get_or_init(|| build_agent(6))
+}
+
 impl Net for UreqNet {
     fn send(&self, r: &HttpRequest) -> Result<HttpReply, String> {
-        send_with(&agent(), &r.url, r)
+        let a = if r.timeout_s.is_some_and(|s| s <= 10) { fast_agent() } else { shared_agent() };
+        send_with(a, &r.url, r)
     }
 }
 
@@ -142,7 +159,7 @@ impl Net for RedirectNet {
         let rest = r.url.split_once("://").map_or(r.url.as_str(), |(_, rest)| rest);
         let path = rest.find(['/', '?']).map_or("/", |i| &rest[i..]);
         let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
-        send_with(&agent(), &format!("http://{}{}", self.to, path), r)
+        send_with(shared_agent(), &format!("http://{}{}", self.to, path), r)
     }
 }
 
@@ -222,7 +239,7 @@ mod tests {
     #[test]
     fn the_counting_net_counts_and_answers_nothing_useful() {
         let n = CountingNet::default();
-        let r = HttpRequest { method: "GET", url: "https://example.test/".into(), headers: vec![], body: None, via_source: None };
+        let r = HttpRequest { method: "GET", url: "https://example.test/".into(), headers: vec![], body: None, via_source: None, timeout_s: None };
         assert_eq!(n.send(&r).unwrap().status, 599);
         assert_eq!(n.send(&r).unwrap().status, 599);
         assert_eq!(n.count(), 2);
@@ -243,7 +260,7 @@ mod tests {
             s.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 42\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").unwrap();
             seen
         });
-        let r = HttpRequest { method: "GET", url: format!("http://{addr}/a?b=1"), headers: vec![], body: None, via_source: None };
+        let r = HttpRequest { method: "GET", url: format!("http://{addr}/a?b=1"), headers: vec![], body: None, via_source: None, timeout_s: None };
         let reply = UreqNet.send(&r).unwrap();
         assert_eq!((reply.status, reply.retry_after_s, reply.body.as_str()), (429, Some(42), "hi"));
         let seen = h.join().unwrap().to_lowercase();
@@ -304,7 +321,7 @@ mod tests {
     #[test]
     fn patch_is_sent() {
         let (url, h) = once();
-        let r = HttpRequest { method: "PATCH", url, headers: vec![("Content-Type".into(), "application/json".into())], body: Some("{\"a\":1}".into()), via_source: None };
+        let r = HttpRequest { method: "PATCH", url, headers: vec![("Content-Type".into(), "application/json".into())], body: Some("{\"a\":1}".into()), via_source: None, timeout_s: None };
         let reply = UreqNet.send(&r).unwrap();
         assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
         let seen = h.join().unwrap();
@@ -321,6 +338,7 @@ mod tests {
             headers: vec![("User-Agent".into(), "holo-collab/HoloManga/0.6.1 (Linux) (x)".into())],
             body: None,
             via_source: None,
+            timeout_s: None,
         };
         UreqNet.send(&r).unwrap();
         let seen = h.join().unwrap().to_lowercase();
@@ -340,7 +358,7 @@ mod tests {
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
             String::from_utf8_lossy(&buf[..n]).to_string()
         });
-        let r = HttpRequest { method: "PUT", url: "https://api.myanimelist.net/v2/manga/1/my_list_status?x=1".into(), headers: vec![], body: Some("a=b".into()), via_source: None };
+        let r = HttpRequest { method: "PUT", url: "https://api.myanimelist.net/v2/manga/1/my_list_status?x=1".into(), headers: vec![], body: Some("a=b".into()), via_source: None, timeout_s: None };
         let reply = RedirectNet { to: addr }.send(&r).unwrap();
         assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
         let seen = h.join().unwrap();

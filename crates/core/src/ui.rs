@@ -415,8 +415,8 @@ pub struct AppState {
     pub detail_genre_chips: Vec<(Rect, String)>,
     pub detail_loading: bool,
     pub detail_error: Option<String>,
-    /// Cached third-party metadata (loaded on demand when the user taps Info).
-    pub detail_meta: Option<holo_track::TitleMetadata>,
+    /// Cached third-party metadata (loaded on demand when the user taps Info; Arc-shared for zero-clone 120Hz draws).
+    pub detail_meta: Option<std::sync::Arc<holo_track::TitleMetadata>>,
     /// Key `(source_id, url)` of the title `detail_meta` belongs to (works even for Browse previews with `id == 0`).
     pub detail_meta_key: Option<(i64, String)>,
     pub detail_meta_loading: bool,
@@ -425,6 +425,9 @@ pub struct AppState {
     pub title_info_modal: Option<crate::ui::TitleInfoModal>,
     /// Opt-in weekly anime airing schedule state.
     pub airing_schedule: Option<Result<Vec<holo_track::AiringEntry>, String>>,
+    /// Cached library-match IDs per airing entry, keyed by `(airing_ticket, anime_library_hash)`,
+    /// avoiding O(N_airing * N_library) string similarity matching on every 120 Hz frame.
+    pub airing_matches_cache: std::cell::RefCell<Option<(u64, Vec<Option<i64>>)>>,
     pub airing_fetched_at: i64,
     pub airing_ticket: u64,
     pub airing_loading: bool,
@@ -1141,6 +1144,7 @@ impl AppState {
             detail_meta_ticket: 0,
             title_info_modal: None,
             airing_schedule: None,
+            airing_matches_cache: std::cell::RefCell::new(None),
             airing_fetched_at: 0,
             airing_ticket: 0,
             airing_loading: false,

@@ -150,13 +150,16 @@ pub(crate) fn draw_airing_schedule(
 
     st.max_scroll = (content_h + st.scroll_bottom_gap() - view_h).max(0.0);
 
-    let entries = match st.airing_schedule.as_ref() {
-        Some(Ok(v)) => v.clone(),
-        _ => return,
-    };
     let wide = st.airing_columns().0 > 1;
     let top = hb - st.scroll_y;
     let from = batch.len();
+    let page_bg = bg(st);
+    let in_lib_lbl = st.tr("In library").to_string();
+    let row_dp = st.airing_row_h_dp();
+    let entries = match st.airing_schedule.as_ref() {
+        Some(Ok(v)) => v.as_slice(),
+        _ => return,
+    };
 
     // Card backs matching Updates: grouped per-day card on 1-col Modern, individual rounded cards on wide Modern.
     if pal.round {
@@ -196,8 +199,6 @@ pub(crate) fn draw_airing_schedule(
     let mut asks: Vec<(String, String)> = Vec::new();
     let (tem, dem, bem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d), pal.px(Role::Badge, d));
     let (tw, dw, bw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc), pal.weight(Role::Badge));
-    let in_lib_lbl = st.tr("In library");
-    let row_dp = st.airing_row_h_dp();
     let (thumb_w, thumb_h, thumb_inset, text_gap) = if !pal.round {
         (40.0 * d, 56.0 * d, 16.0 * d, 14.0 * d)
     } else if st.desktop {
@@ -235,7 +236,7 @@ pub(crate) fn draw_airing_schedule(
                 let text_x = thumb.x + thumb.w + text_gap;
 
                 if !pal.round {
-                    batch.rect(row_rect, Rgba::hex(bg(st)), 0.0);
+                    batch.rect(row_rect, Rgba::hex(page_bg), 0.0);
                     batch.rect(Rect::new(row_rect.x, row_rect.y + row_rect.h - d, row_rect.w, d), Rgba::hex(pal.div), 0.0);
                 } else if is_after && !wide {
                     crate::parts::draw_card_divider_from(batch, pal, d, row_rect, y, text_x);
@@ -255,11 +256,11 @@ pub(crate) fn draw_airing_schedule(
 
                 let mut right_limit = end.x - 8.0 * d;
                 if in_library.is_some() {
-                    let bw_px = r.measure(in_lib_lbl, bem, 120.0 * d, bw) + 14.0 * d;
+                    let bw_px = r.measure(&in_lib_lbl, bem, 120.0 * d, bw) + 14.0 * d;
                     let bh = 22.0 * d;
                     let badge = Rect::new(right_limit - bw_px, y + (cell.h - bh) * 0.5, bw_px, bh);
                     draw_modal_pill_clipped(batch, pal, d, badge, Rgba::hex(pal.accent).with_alpha(0.18), None, clip);
-                    r.text(gl, batch, in_lib_lbl, badge.x + 7.0 * d, label_baseline(badge.y, badge.h, bem), bem, bw_px, Rgba::hex(pal.accent), bw);
+                    r.text(gl, batch, &in_lib_lbl, badge.x + 7.0 * d, label_baseline(badge.y, badge.h, bem), bem, bw_px, Rgba::hex(pal.accent), bw);
                     right_limit = badge.x - 8.0 * d;
                 }
                 let text_w = (right_limit - text_x).max(40.0);
@@ -293,7 +294,6 @@ pub(crate) fn draw_discover(
 ) {
     let pal = palette(st);
     let d = st.density;
-    let (seg_rect, media_rect) = st.discover_controls_rect();
     let grid_top = st.discover_grid_top();
     let bottom = st.page_bottom();
     let draw_bot = if pal.round && !st.desktop && !st.rail_on() { st.height } else { bottom };
@@ -302,11 +302,11 @@ pub(crate) fn draw_discover(
     let left = st.content_left();
     let cw = st.content_width();
 
-    let items = st.discover.items.clone();
+    let item_count = st.discover.items.len();
     let cols = st.grid_cols();
     let g = st.grid_metrics(true);
     let cell_h = g.cover_h + g.below;
-    let rows = items.len().div_ceil(cols);
+    let rows = item_count.div_ceil(cols);
     let footer = st.discover.loading || st.discover.has_more;
     let content_h = if rows == 0 {
         0.0
@@ -317,16 +317,18 @@ pub(crate) fn draw_discover(
     st.max_scroll = (content_h + extra_bot - view_h).max(0.0);
 
     let from = batch.len();
-    if st.discover.loading && items.is_empty() {
+    if st.discover.loading && item_count == 0 {
         let ph = st.spin_phase();
         draw_spinner(batch, pal, &mut st.indicator_drawn, ph, left + cw * 0.5, grid_top + view_h * 0.35, 28.0 * d);
-    } else if let Some(err) = st.discover.error.clone().filter(|_| items.is_empty()) {
+    } else if let Some(err) = st.discover.error.clone().filter(|_| item_count == 0) {
         let area = Rect::new(left, grid_top, cw, view_h);
         crate::parts::draw_empty_message(gl, r, batch, pal, d, area, st.tr("Couldn't load discovery charts"), &err);
-    } else if items.is_empty() {
+    } else if item_count == 0 {
         let area = Rect::new(left, grid_top, cw, view_h);
         crate::parts::draw_empty_message(gl, r, batch, pal, d, area, st.tr("Nothing here yet"), "");
     } else {
+        // Move the Vec out temporarily (zero clone per frame) so we can read `items` while updating `st`'s wrap cache.
+        let items = std::mem::take(&mut st.discover.items);
         let cov_r = pal.r_cover * d;
         let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(24);
         for i in 0..items.len() {
@@ -389,11 +391,25 @@ pub(crate) fn draw_discover(
             if ty > clip.1 + 4.0 * d || ty + line_h * 2.0 < clip.0 - 4.0 * d {
                 continue;
             }
-            let lines = wrap_lines(r, &it.title, tem, rect.w, 2, tw);
+            let wrap_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                0x4449_5343u64.hash(&mut h);
+                it.anilist_id.hash(&mut h);
+                it.title.hash(&mut h);
+                rect.w.to_bits().hash(&mut h);
+                tem.to_bits().hash(&mut h);
+                h.finish()
+            };
+            let lines = match st.wrap_get(wrap_key) {
+                Some(cached) => cached,
+                None => st.wrap_put(wrap_key, wrap_lines(r, &it.title, tem, rect.w, 2, tw)),
+            };
             for (li, ln) in lines.iter().enumerate() {
                 r.text(gl, batch, ln, rect.x, ty + (li as f32 + 0.85) * line_h, tem, rect.w, ink, tw);
             }
         }
+        st.discover.items = items;
         if st.discover.loading {
             let spin_y = grid_top + content_h - st.scroll_y + 26.0 * d;
             if spin_y <= clip.1 + 24.0 * d {
@@ -407,23 +423,80 @@ pub(crate) fn draw_discover(
             st.request_cover_if_needed(TRACKER_COVERS_SOURCE_ID, &k, &u);
         }
     }
+}
 
-    // Top controls painted cleanly over the scrolled grid: `[Manga | Anime]` + `[Trending | This Season | Top Rated]`.
-    batch.rect(Rect::new(left, st.header_bottom(), cw, grid_top - st.header_bottom()), Rgba::hex(bg(st)), 0.0);
+/// Sticky top control strip for `Screen::Discover`: `[Manga | Anime]` + `[Trending | This Season | Top Rated]`.
+/// Drawn AFTER `draw_sub_header` (inside the controls layer, matching `draw_source_browse_bar`) using
+/// scroll-independent `draw_segmented_sticky` so scrolling never thrashes spring/lift keys or flickers.
+pub(crate) fn draw_discover_bar(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+) {
+    let pal = palette(st);
+    let d = st.density;
+    let left = st.content_left();
+    let cw = st.content_width();
+    let hb = st.header_bottom();
+    let grid_top = st.discover_grid_top();
+    let (seg_rect, media_rect) = st.discover_controls_rect();
+
+    // Solid page backing over the sticky bar band (covers any header edge-fade under the controls).
+    batch.rect(Rect::new(left, hb, cw, (grid_top - hb).max(0.0)), Rgba::hex(bg(st)), 0.0);
+
     let media_active = usize::from(st.discover_is_anime());
-    let media_opts = [
-        Rect::new(media_rect.x, media_rect.y, media_rect.w * 0.5, media_rect.h),
-        Rect::new(media_rect.x + media_rect.w * 0.5, media_rect.y, media_rect.w * 0.5, media_rect.h),
-    ];
-    crate::parts::draw_segmented(gl, r, batch, pal, d, &media_opts, &[st.tr("Manga"), st.tr("Anime")], media_active);
-
     let tabs = st.discover_tabs();
     let active = tabs.iter().position(|(k, _)| *k == st.discover.kind).unwrap_or(0);
     let labels: Vec<&str> = tabs.iter().map(|(_, lbl)| *lbl).collect();
     let n = tabs.len().max(1);
-    let seg_w = seg_rect.w / n as f32;
-    let opts: Vec<Rect> = (0..n).map(|i| Rect::new(seg_rect.x + i as f32 * seg_w, seg_rect.y, seg_w, seg_rect.h)).collect();
-    crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &labels, active);
+
+    if pal.round {
+        let bar_fill = Some((crate::draw_ui::bar_glass(st), bg(st)));
+        let media_seg = gp::segmented(media_rect.x, media_rect.y, media_rect.w, 2, d);
+        let (media_drag, media_held) = st.seg_drag_state(manga_core::ui::SegDragKind::DiscoverMedia);
+        glass::draw_segmented_sticky(
+            gl,
+            r,
+            batch,
+            pal,
+            d,
+            &media_seg,
+            &[st.tr("Manga"), st.tr("Anime")],
+            media_drag.or(Some(media_active as f32)),
+            1.0,
+            media_held,
+            bar_fill,
+            media_seg.track,
+        );
+
+        let kind_seg = gp::segmented(seg_rect.x, seg_rect.y, seg_rect.w, n, d);
+        let (kind_drag, kind_held) = st.seg_drag_state(manga_core::ui::SegDragKind::DiscoverKind);
+        glass::draw_segmented_sticky(
+            gl,
+            r,
+            batch,
+            pal,
+            d,
+            &kind_seg,
+            &labels,
+            kind_drag.or(Some(active as f32)),
+            1.0,
+            kind_held,
+            bar_fill,
+            kind_seg.track,
+        );
+    } else {
+        let media_opts = [
+            Rect::new(media_rect.x, media_rect.y, media_rect.w * 0.5, media_rect.h),
+            Rect::new(media_rect.x + media_rect.w * 0.5, media_rect.y, media_rect.w * 0.5, media_rect.h),
+        ];
+        crate::parts::draw_segmented(gl, r, batch, pal, d, &media_opts, &[st.tr("Manga"), st.tr("Anime")], media_active);
+
+        let seg_w = seg_rect.w / n as f32;
+        let opts: Vec<Rect> = (0..n).map(|i| Rect::new(seg_rect.x + i as f32 * seg_w, seg_rect.y, seg_w, seg_rect.h)).collect();
+        crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &labels, active);
+    }
 }
 
 // =========================================================================
@@ -602,7 +675,20 @@ pub(crate) fn draw_title_info_modal(
     let hw = (x0 + inner_w - hx).max(60.0);
     let display_title = if !meta.title.is_empty() { meta.title.as_str() } else { tm.title.as_str() };
     let (hem, hweight) = (pal.px(Role::Heading, d), pal.weight(Role::Heading));
-    let title_lines = wrap_lines(r, display_title, hem, hw, 2, hweight);
+    let title_wrap_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0x4D4F_4454u64.hash(&mut h);
+        meta.anilist_id.hash(&mut h);
+        display_title.hash(&mut h);
+        hw.to_bits().hash(&mut h);
+        hem.to_bits().hash(&mut h);
+        h.finish()
+    };
+    let title_lines = match st.wrap_get(title_wrap_key) {
+        Some(cached) => cached,
+        None => st.wrap_put(title_wrap_key, wrap_lines(r, display_title, hem, hw, 2, hweight)),
+    };
     let has_native = !meta.native_title.is_empty() && !meta.native_title.eq_ignore_ascii_case(display_title);
     let anime = tm.media == 1;
     let mut summary_parts: Vec<String> = Vec::new();
@@ -637,7 +723,7 @@ pub(crate) fn draw_title_info_modal(
             }
         }
     }
-    for ln in &title_lines {
+    for ln in title_lines.iter() {
         if hero_visible {
             r.text(gl, batch, ln, hx, hy + 18.0 * d, hem, hw, ink, hweight);
         }

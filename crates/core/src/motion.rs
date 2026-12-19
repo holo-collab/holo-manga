@@ -202,10 +202,12 @@ struct Lift {
     spring: Spring,
     held: bool,
     follow: Option<u64>,
+    seen_gen: u64,
 }
 
 thread_local! {
     static FRAME: std::cell::Cell<Frame> = const { std::cell::Cell::new(Frame { reduced: false, page: 0, scroll: 0.0 }) };
+    static FRAME_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static KNOBS: std::cell::RefCell<Vec<Knob>> = const { std::cell::RefCell::new(Vec::new()) };
     /// How far each switch and segmented control is lifted into glass (0 plain, 1 glass).
     static LIFTS: std::cell::RefCell<Vec<Lift>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -220,6 +222,7 @@ const MAX_KNOBS: usize = 48;
 /// Called at the start of each frame's drawing.
 pub fn set_frame(reduced: bool, page: u64, scroll: f32) {
     FRAME.with(|f| f.set(Frame { reduced, page, scroll }));
+    FRAME_GEN.with(|g| g.set(g.get().wrapping_add(1)));
 }
 
 /// Where a control that has `target` (0 or 1 for a switch, a place for a mark) is now. The
@@ -331,6 +334,7 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
 
 fn lift_spring_key(key: u64, r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool, spring: (f32, f32)) -> f32 {
     let f = FRAME.with(|f| f.get());
+    let frame_gen = FRAME_GEN.with(|g| g.get());
     if f.reduced {
         return 0.0;
     }
@@ -348,13 +352,14 @@ fn lift_spring_key(key: u64, r: (f32, f32, f32, f32), follow: Option<(f32, f32)>
                     let at = k.iter().position(|n| !n.spring.is_moving()).unwrap_or(0);
                     k.remove(at);
                 }
-                k.push(Lift { key, spring: Spring::new(0.0, wanted), held, follow });
+                k.push(Lift { key, spring: Spring::new(0.0, wanted), held, follow, seen_gen: frame_gen });
                 k.len() - 1
             }
         };
         let n = &mut k[i];
         n.held = held;
         n.follow = follow;
+        n.seen_gen = frame_gen;
         if n.spring.to != target {
             let mut s = Spring::new(n.spring.x, wanted);
             s.v = n.spring.v;
@@ -379,8 +384,20 @@ pub fn knob_motion(x: f32, y: f32, target: f32) -> (f32, f32, bool) {
 
 /// `knob_motion` for a sticky control whose screen `(x, y)` stays fixed when the page scrolls.
 pub fn knob_motion_sticky(x: f32, y: f32, target: f32) -> (f32, f32, bool) {
+    knob_motion_sticky_slots(x, y, 0, target)
+}
+
+/// `knob_motion_sticky` keyed by segment count `slots` so switching between a 2-tab and 3-tab
+/// sticky control at the same screen rect (e.g. Discover Manga vs Anime) never overshoots or flickers.
+pub fn knob_motion_sticky_slots(x: f32, y: f32, slots: usize, target: f32) -> (f32, f32, bool) {
     let f = FRAME.with(|f| f.get());
-    knob_motion_key(knob_key(f.page, x, y, 0.0), target, f.reduced)
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (f.page, 0x7374_696bu32, x.round() as i32, y.round() as i32, slots as u32).hash(&mut h);
+        h.finish()
+    };
+    knob_motion_key(key, target, f.reduced)
 }
 
 fn knob_motion_key(key: u64, target: f32, reduced: bool) -> (f32, f32, bool) {
@@ -419,9 +436,23 @@ pub fn step_knobs(dt: f32, reduced: bool) -> bool {
             }
         }
     });
-    let settled: Vec<(u64, bool)> = LIFTS.with(|k| k.borrow().iter().map(|n| (n.key, n.held || n.follow.is_some_and(knob_moving_now))).collect());
+    let cur_gen = FRAME_GEN.with(|g| g.get());
+    let settled: Vec<(u64, bool)> = LIFTS.with(|k| {
+        k.borrow()
+            .iter()
+            .map(|n| {
+                // Any Lift not drawn on the latest frame (e.g. scrolled away or page changed)
+                // releases its hold immediately so stale lenses can never stay stuck at 1.0.
+                let held_now = n.held && n.seen_gen == cur_gen;
+                (n.key, held_now || n.follow.is_some_and(knob_moving_now))
+            })
+            .collect()
+    });
     LIFTS.with(|k| {
         for (n, (_, keep)) in k.borrow_mut().iter_mut().zip(settled) {
+            if n.seen_gen != cur_gen {
+                n.held = false;
+            }
             let target = if keep { 1.0 } else { 0.0 };
             if n.spring.to != target {
                 n.spring.go(target);

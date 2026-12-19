@@ -1151,8 +1151,11 @@ impl App {
     /// Answers from the web and the extensions.
     fn deliver(&mut self) {
         for ev in crate::tracking::reports() {
+            let no_redraw = matches!(ev, holo_track::Event::Idle);
             self.state.on_tracking_event(ev, &self.db);
-            self.dirty = true;
+            if !no_redraw {
+                self.dirty = true;
+            }
         }
         for ev in crate::sync::reports() {
             self.state.on_sync_event(ev, &self.db);
@@ -1685,7 +1688,7 @@ impl App {
         self.follow_status_bar(ui);
         self.deliver();
         self.poll_video();
-        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending() || self.state.active_toast().is_some();
+        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending();
         if self.dirty || animating {
             self.draw();
             self.stepped = false;

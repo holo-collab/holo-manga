@@ -2057,3 +2057,33 @@ fn an_unmarked_sign_in_on_the_computer_that_made_it_renews_with_one_ask() {
     assert!(h.bodies()[0].contains("client_id=test-client"));
     assert!(!load_accounts(&h.dir)[0].expired);
 }
+
+#[test]
+fn superseded_discover_and_meta_tickets_skip_stale_http_work() {
+    let disc_ok = r#"{"data":{"Page":{"pageInfo":{"hasNextPage":false},"media":[{"id":101,"title":{"userPreferred":"Frieren","romaji":"Frieren","english":"Frieren"},"coverImage":{"large":"https://img/1.jpg"},"averageScore":91,"format":"TV","episodes":28,"chapters":null}]}}}"#;
+    let h = H::new(clk!(), vec![FakeAnswer::Json(200, disc_ok), FakeAnswer::Same]);
+    while h.rx.try_recv().is_ok() {}
+    // Send 4 rapid Discover switches; tickets 1..=3 are superseded by ticket 4 immediately.
+    for ticket in 1..=4u64 {
+        h.w.as_ref().unwrap().send(Job::FetchDiscover {
+            kind: crate::extras::DiscoverKind::Trending,
+            media: Media::Anime,
+            page: 1,
+            season: None,
+            ticket,
+        });
+    }
+    let ev = h.wait_for("latest discover ticket", |e| matches!(e, Event::Discover { ticket: 4, .. }));
+    assert!(matches!(ev, Event::Discover { ticket: 4, result: Ok((ref items, false)), .. } if items.len() == 1), "{ev:?}");
+    // Superseded tickets must never all run through HTTP; ticket 4 completes cleanly.
+    assert!(h.site.count() <= 2, "expected stale discover tickets to be skipped, saw {} HTTP calls", h.site.count());
+
+    // An idle worker with nothing due must not emit spurious Waiting/Idle wakeups.
+    let mut spurious = Vec::new();
+    while let Ok(e) = h.rx.recv_timeout(Duration::from_millis(120)) {
+        if matches!(e, Event::Waiting { .. } | Event::Idle) {
+            spurious.push(e);
+        }
+    }
+    assert!(spurious.is_empty(), "idle worker emitted spurious events: {spurious:?}");
+}

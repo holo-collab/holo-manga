@@ -417,7 +417,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.detail_loading = false;
             st.open_title_info_modal(&db);
             st.detail_meta_loading = false;
-            st.detail_meta = Some(holo_track::TitleMetadata {
+            st.detail_meta = Some(std::sync::Arc::new(holo_track::TitleMetadata {
                 anilist_id: 154587,
                 mal_id: Some(52991),
                 title: "Sousou no Frieren".into(),
@@ -449,7 +449,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
                 }],
                 fetched_at: 1000,
                 ..Default::default()
-            });
+            }));
             (db, st)
         }
         ModalKind::LanQr => {

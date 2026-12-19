@@ -31,6 +31,7 @@ fn graphql(r: &Remote, query: &str, vars: Value) -> HttpRequest {
         headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
         body: Some(json!({ "query": query, "variables": vars }).to_string()),
         via_source: Some(r.source),
+        timeout_s: None,
     }
 }
 

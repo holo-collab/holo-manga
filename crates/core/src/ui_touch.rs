@@ -108,8 +108,9 @@ impl AppState {
         self.spin_t
     }
 
-    /// When the host should next wake for an indicator or a reader request deadline.
-    /// Reader retries also wake while the screen has no activity indicator.
+    /// When the host should next wake for an indicator, toast expiry, or a reader request deadline.
+    /// Reader retries and toast dismissal also wake while the screen has no activity indicator,
+    /// avoiding 120 Hz busy redraws while a static toast sits on screen.
     pub fn indicator_wake_ms(&self) -> Option<u64> {
         let pages = self.reader.as_ref().and_then(|r| {
             r.page_pending.values().map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))
@@ -119,13 +120,21 @@ impl AppState {
         });
         let spin = (self.indicator_drawn && !self.needs_scroll_frame())
             .then_some(self.spin_next_ms.unwrap_or(0));
-        spin.into_iter().chain(pages).min()
+        let toast = self.toast_until.and_then(|until| {
+            if self.needs_scroll_frame() {
+                return None;
+            }
+            let now = Instant::now();
+            let base = if self.clock_ms > 0 { self.clock_ms } else { crate::time::now_ms_u64() };
+            let rem_ms = until.saturating_duration_since(now).as_millis() as u64;
+            Some(base.saturating_add(rem_ms.max(1)))
+        });
+        spin.into_iter().chain(pages).chain(toast).min()
     }
 
     /// Turns a shown indicator by one whole step when its time has come and nothing else moves;
-    /// true when it moved (draw the page again). Its own clock moves by exactly one step, so it
-    /// turns at the same speed as when frames step it, and the whole page is drawn eight times a
-    /// second (two under Reduce motion) instead of at every refresh.
+    /// true when it moved (draw the page again). Also expires timed toasts cleanly on their
+    /// deadline so hosts can stay at 0 FPS while a toast rests on screen.
     pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
         if self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions {
             self.refresh_repo_lists(Self::repo_now(), false);
@@ -134,8 +143,14 @@ impl AppState {
             self.clock_ms = now_ms;
             self.flush_dirty_updates();
         }
-        let pages_changed = self.reader_page_watch(now_ms);
-        if pages_changed {
+        let mut changed = self.reader_page_watch(now_ms);
+        if let Some(until) = self.toast_until {
+            if Instant::now() >= until {
+                self.toast_until = None;
+                changed = true;
+            }
+        }
+        if changed {
             return true;
         }
         if !self.indicator_drawn || self.needs_scroll_frame() {
@@ -1133,6 +1148,15 @@ impl AppState {
                 return Some(SegDragKind::SourceFeed);
             }
         }
+        if self.screen == Screen::Discover {
+            let (seg, media_btn) = self.discover_controls_rect();
+            if media_btn.contains(x, y) {
+                return Some(SegDragKind::DiscoverMedia);
+            }
+            if seg.contains(x, y) {
+                return Some(SegDragKind::DiscoverKind);
+            }
+        }
         if y >= hb {
             if self.ext_kind_tabs_rect().is_some_and(|r| r.contains(x, y)) {
                 return Some(SegDragKind::ExtKindTabs);
@@ -1165,6 +1189,20 @@ impl AppState {
                     return None;
                 }
                 Some((pop.x + pop.w * 0.5, pop.w, 2))
+            }
+            SegDragKind::DiscoverMedia => {
+                let (_, media_btn) = self.discover_controls_rect();
+                let step = media_btn.w * 0.5;
+                Some((media_btn.x + step * 0.5, step, 2))
+            }
+            SegDragKind::DiscoverKind => {
+                let (seg, _) = self.discover_controls_rect();
+                let n = self.discover_tabs().len();
+                if n < 2 {
+                    return None;
+                }
+                let step = seg.w / n as f32;
+                Some((seg.x + step * 0.5, step, n))
             }
             SegDragKind::ThemeMode => {
                 let p = self.theme_track_rect()?;
@@ -1211,6 +1249,16 @@ impl AppState {
                 let feed = if idx == 0 { BrowseFeed::Popular } else { BrowseFeed::Latest };
                 if !self.browse_feed_selected(feed) {
                     self.set_browse_feed(feed, String::new());
+                }
+            }
+            SegDragKind::DiscoverMedia => {
+                let next = if idx == 0 { holo_track::Media::Manga } else { holo_track::Media::Anime };
+                self.discover_switch_media(next);
+            }
+            SegDragKind::DiscoverKind => {
+                let tabs = self.discover_tabs();
+                if let Some(&(kind, _)) = tabs.get(idx) {
+                    self.discover_switch_kind(kind);
                 }
             }
             SegDragKind::ThemeMode => {

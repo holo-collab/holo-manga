@@ -529,6 +529,7 @@ fn draw_screen_body(
         Screen::Discover => {
             crate::third_party_draw::draw_discover(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, st.tr("Discover"), &[]);
+            crate::third_party_draw::draw_discover_bar(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::TranslationLog => {

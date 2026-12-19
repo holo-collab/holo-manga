@@ -9,7 +9,7 @@
 //! stay untouched.
 
 use super::glass_parts as gp;
-use super::ui_bulk_migrate::title_match;
+use super::ui_bulk_migrate::{normalise, title_match};
 use super::ui_tracking::{media_of, tracker_name_or_empty};
 use super::*;
 use holo_track::extras::{self, AiringEntry, DiscoverItem, DiscoverKind, RemoteListItem, TitleMetadata};
@@ -133,6 +133,9 @@ pub struct DiscoverState {
     pub loading: bool,
     pub error: Option<String>,
     pub ticket: u64,
+    /// Cooldown deadline (ms) after a failed pagination fetch so scrolling near the bottom
+    /// never hammers AniList on every scroll frame.
+    pub retry_after_ms: u64,
     pub items: Vec<DiscoverItem>,
 }
 
@@ -146,6 +149,7 @@ impl Default for DiscoverState {
             loading: false,
             error: None,
             ticket: 0,
+            retry_after_ms: 0,
             items: Vec::new(),
         }
     }
@@ -494,7 +498,7 @@ impl AppState {
         if m.id > 0 {
             if let Some(cached) = db.get_third_party_meta(m.id) {
                 let fresh = now.saturating_sub(cached.fetched_at) < TITLE_META_TTL_MS && cached.scores_complete;
-                self.detail_meta = Some(cached);
+                self.detail_meta = Some(std::sync::Arc::new(cached));
                 self.detail_meta_key = Some(key.clone());
                 if fresh {
                     self.detail_meta_loading = false;
@@ -579,7 +583,7 @@ impl AppState {
                         || (manga_id == 0 && self.title_info_modal.as_ref().is_some_and(|tm| tm.source_id == m.source_id && tm.manga_url == m.url));
                     if matches_open {
                         self.detail_meta_key = Some((m.source_id, m.url.clone()));
-                        self.detail_meta = Some(meta);
+                        self.detail_meta = Some(std::sync::Arc::new(meta));
                     }
                 }
                 if let Some(tm) = self.title_info_modal.as_mut() {
@@ -901,20 +905,83 @@ impl AppState {
         self.airing_loading = false;
         self.airing_fetched_at = self.tracking_now();
         self.airing_schedule = Some(result);
+        self.airing_matches_cache.borrow_mut().take();
+    }
+
+    /// Resolves and caches which airing entries match titles in the user's anime library.
+    /// Uses an O(1) normalized exact-title HashMap first and caches the full result by
+    /// `(airing_ticket, anime_library_fingerprint)` so 120 Hz redraws do zero string matching.
+    fn airing_library_matches(&self, entries: &[AiringEntry]) -> Vec<Option<i64>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.airing_ticket.hash(&mut h);
+        entries.len().hash(&mut h);
+        let mut anime_count = 0usize;
+        for m in &self.library {
+            if m.kind == 1 {
+                anime_count += 1;
+                m.id.hash(&mut h);
+                m.title.hash(&mut h);
+            }
+        }
+        anime_count.hash(&mut h);
+        let sig = h.finish();
+        if let Some((cached_sig, cached)) = self.airing_matches_cache.borrow().as_ref() {
+            if *cached_sig == sig && cached.len() == entries.len() {
+                return cached.clone();
+            }
+        }
+        let mut exact: HashMap<String, i64> = HashMap::with_capacity(anime_count);
+        let mut anime_lib: Vec<(i64, &str)> = Vec::with_capacity(anime_count);
+        for m in &self.library {
+            if m.kind == 1 {
+                let norm = normalise(&m.title);
+                if !norm.is_empty() {
+                    exact.entry(norm).or_insert(m.id);
+                }
+                anime_lib.push((m.id, m.title.as_str()));
+            }
+        }
+        let out: Vec<Option<i64>> = entries
+            .iter()
+            .map(|e| {
+                if anime_lib.is_empty() {
+                    return None;
+                }
+                if let Some(&id) = exact.get(&normalise(&e.title)) {
+                    return Some(id);
+                }
+                for a in &e.alt_titles {
+                    if let Some(&id) = exact.get(&normalise(a)) {
+                        return Some(id);
+                    }
+                }
+                anime_lib
+                    .iter()
+                    .find(|(_, mt)| {
+                        title_match(&e.title, mt) >= 0.90
+                            || e.alt_titles.iter().any(|a| title_match(a, mt) >= 0.90)
+                    })
+                    .map(|(id, _)| *id)
+            })
+            .collect();
+        *self.airing_matches_cache.borrow_mut() = Some((sig, out.clone()));
+        out
     }
 
     /// Groups upcoming anime episodes by local day (`Today`, `Tomorrow`, weekday) for `Screen::AiringSchedule`.
     pub fn airing_rows(&self) -> Vec<AiringRow> {
         let Some(Ok(entries)) = self.airing_schedule.as_ref() else { return Vec::new() };
+        let matches = self.airing_library_matches(entries);
         let now_ms = self.tracking_now();
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(entries.len() + 8);
         let mut last_day: Option<i64> = None;
+        let today = (now_ms + self.tz_offset_ms).div_euclid(86_400_000);
         for (idx, e) in entries.iter().enumerate() {
             let ms = e.airing_at * 1000;
             let day = (ms + self.tz_offset_ms).div_euclid(86_400_000);
             if last_day != Some(day) {
                 last_day = Some(day);
-                let today = (now_ms + self.tz_offset_ms).div_euclid(86_400_000);
                 let heading = if day <= today {
                     self.tr("Today").to_string()
                 } else if day == today + 1 {
@@ -924,15 +991,7 @@ impl AppState {
                 };
                 out.push(AiringRow::Header(heading));
             }
-            let in_lib = self
-                .library
-                .iter()
-                .find(|m| {
-                    m.kind == 1
-                        && (title_match(&e.title, &m.title) >= 0.90
-                            || e.alt_titles.iter().any(|a| title_match(a, &m.title) >= 0.90))
-                })
-                .map(|m| m.id);
+            let in_lib = matches.get(idx).copied().flatten();
             out.push(AiringRow::Item { idx, in_library: in_lib });
         }
         out
@@ -1141,6 +1200,7 @@ impl AppState {
         let ticket = self.discover.ticket;
         self.discover.loading = true;
         self.discover.error = None;
+        self.discover.retry_after_ms = 0;
         if page <= 1 {
             self.discover.items.clear();
             self.discover.page = 0;
@@ -1161,6 +1221,9 @@ impl AppState {
 
     pub fn discover_maybe_load_more(&mut self) {
         if self.screen != Screen::Discover || self.discover.loading || !self.discover.has_more {
+            return;
+        }
+        if self.discover.retry_after_ms > 0 && self.tracking_now() < self.discover.retry_after_ms as i64 {
             return;
         }
         if self.max_scroll > 0.0 && self.scroll_y >= self.max_scroll - 260.0 * self.density {
@@ -1193,9 +1256,15 @@ impl AppState {
                 self.discover.page = page;
                 self.discover.has_more = has_more;
                 self.discover.error = None;
+                self.discover.retry_after_ms = 0;
             }
             Err(why) => {
                 self.discover.error = Some(why);
+                if page > 1 {
+                    // Back off for 10 s after a pagination error (e.g. 429 or offline) so
+                    // scrolling near the bottom never retries in a tight loop.
+                    self.discover.retry_after_ms = (self.tracking_now().max(0) as u64).saturating_add(10_000);
+                }
             }
         }
     }

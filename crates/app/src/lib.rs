@@ -686,13 +686,19 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 // every refresh: drawing the whole page 120 times a second for it while a library
                 // check ran is what made lists judder then.
                 let spin_wake = state.indicator_wake_ms();
-                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && state.active_toast().is_none() {
+                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() {
                     q = cvar.wait(q).unwrap();
                 }
                 if q.is_empty() && !dirty && !moving {
-                    let mut wait = if animating { 33 } else { 120 };
+                    let mut wait = if animating {
+                        33
+                    } else if let Some(at) = spin_wake {
+                        at.saturating_sub(now_ms().max(0) as u64).clamp(1, 5000)
+                    } else {
+                        120
+                    };
                     if let Some(at) = spin_wake {
-                        wait = wait.min(at.saturating_sub(now_ms().max(0) as u64));
+                        wait = wait.min(at.saturating_sub(now_ms().max(0) as u64).max(1));
                     }
                     let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
                     q = q2;
@@ -819,7 +825,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if idle && let Some(act) = activity.as_ref() {
                         tracking::report_idle(act, state.tracking.waiting > 0);
                     }
-                    dirty = true;
+                    if !idle {
+                        dirty = true;
+                    }
                 }
                 Msg::Sync(ev) => {
                     if let Some(d) = db.as_ref() {

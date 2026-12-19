@@ -511,3 +511,140 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
     st.open_title_info_modal(&db);
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { manga_id: 0, .. }))));
 }
+
+#[test]
+fn airing_rows_caches_library_matches_and_invalidates_on_change() {
+    let (_db, mut st) = phone();
+    st.settings.third_party_airing = true;
+    st.library.push(MangaItem {
+        id: 42,
+        source_id: 1,
+        url: "/a/frieren".into(),
+        title: "Sousou no Frieren".into(),
+        in_library: true,
+        kind: 1,
+        ..Default::default()
+    });
+    let entries = vec![
+        AiringEntry {
+            anilist_id: 1001,
+            episode: 12,
+            airing_at: (st.tracking_now() / 1000) + 3600,
+            title: "Frieren: Beyond Journey's End".into(),
+            alt_titles: vec!["Sousou no Frieren".into()],
+            ..Default::default()
+        },
+        AiringEntry {
+            anilist_id: 1002,
+            episode: 3,
+            airing_at: (st.tracking_now() / 1000) + 7200,
+            title: "Dandadan".into(),
+            alt_titles: vec![],
+            ..Default::default()
+        },
+    ];
+    st.airing_schedule = Some(Ok(entries));
+
+    let r1 = st.airing_rows();
+    assert!(r1.iter().any(|r| matches!(r, AiringRow::Item { idx: 0, in_library: Some(42) })));
+    assert!(r1.iter().any(|r| matches!(r, AiringRow::Item { idx: 1, in_library: None })));
+    let fp1 = st.airing_matches_cache.borrow().as_ref().map(|(fp, _)| *fp).expect("cache populated");
+
+    // Repeated call reuses the exact cached fingerprint.
+    let _ = st.airing_rows();
+    let fp2 = st.airing_matches_cache.borrow().as_ref().map(|(fp, _)| *fp).unwrap();
+    assert_eq!(fp1, fp2);
+
+    // Adding a matching title to the library invalidates the cache immediately.
+    st.library.push(MangaItem {
+        id: 77,
+        source_id: 1,
+        url: "/a/dandadan".into(),
+        title: "Dandadan".into(),
+        in_library: true,
+        kind: 1,
+        ..Default::default()
+    });
+    let r2 = st.airing_rows();
+    assert!(r2.iter().any(|r| matches!(r, AiringRow::Item { idx: 1, in_library: Some(77) })));
+}
+
+#[test]
+fn discover_pagination_error_backs_off_for_ten_seconds() {
+    let (db, mut st) = phone();
+    st.settings.third_party_discovery = true;
+    st.clock_ms = 1_700_000_000_000;
+    st.open_discover();
+    let t1 = st.discover.ticket;
+    st.cmds.clear();
+    st.on_tracking_event(
+        Event::Discover {
+            ticket: t1,
+            kind: DiscoverKind::Trending,
+            media: Media::Manga,
+            page: 1,
+            result: Ok((
+                vec![DiscoverItem { anilist_id: 1, title: "Berserk".into(), media: 0, ..Default::default() }],
+                true,
+            )),
+        },
+        &db,
+    );
+    st.max_scroll = 1000.0;
+    st.scroll_y = 950.0;
+    st.discover_maybe_load_more();
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchDiscover { page: 2, .. }))));
+    let t2 = st.discover.ticket;
+
+    // Simulate HTTP 429 on page 2.
+    st.on_tracking_event(
+        Event::Discover {
+            ticket: t2,
+            kind: DiscoverKind::Trending,
+            media: Media::Manga,
+            page: 2,
+            result: Err("HTTP 429".into()),
+        },
+        &db,
+    );
+    assert!(st.discover.retry_after_ms > st.clock_ms);
+
+    // Scrolling repeatedly within 10s emits ZERO retry requests.
+    st.clock_ms += 5_000;
+    for _ in 0..5 {
+        st.discover_maybe_load_more();
+    }
+    assert!(st.take_cmds().is_empty(), "must not hammer AniList during pagination backoff");
+
+    // Once the 10s cooldown passes, scrolling retries page 2 cleanly.
+    st.clock_ms += 6_000;
+    st.discover_maybe_load_more();
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchDiscover { page: 2, .. }))));
+}
+
+#[test]
+fn static_toast_idles_at_zero_fps_and_wakes_only_to_expire() {
+    for look in [crate::model::Look::Modern, crate::model::Look::Classic] {
+        let (_db, mut st) = phone();
+        st.settings.look = look;
+        st.clock_ms = 10_000;
+        st.toast("Added to library");
+        // Entrance spring animates (Modern), then settles completely.
+        st.motion.toast.go(1.0);
+        st.motion.advance(1000.0);
+        assert!(!st.needs_scroll_frame(), "resting toast must not ask for 120Hz frames ({look:?})");
+        let wake = st.indicator_wake_ms();
+        assert!(wake.is_some_and(|w| w > st.clock_ms), "must schedule one wake at toast expiry ({look:?}): {wake:?}");
+        assert!(!st.tick_indicator(st.clock_ms + 100), "no redraw before expiry ({look:?})");
+
+        // Once expired, tick_indicator clears toast_until and returns true; Modern runs fade-out spring.
+        st.toast_until = Some(std::time::Instant::now() - std::time::Duration::from_millis(5));
+        assert!(st.tick_indicator(st.clock_ms + 4000));
+        assert!(st.active_toast().is_none());
+        if look == crate::model::Look::Modern {
+            assert!(st.needs_scroll_frame(), "Modern fade-out spring takes over cleanly");
+        } else {
+            assert!(!st.needs_scroll_frame(), "Classic disappears cleanly in one redraw");
+        }
+    }
+}

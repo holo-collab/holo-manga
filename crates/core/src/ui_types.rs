@@ -57,6 +57,8 @@ pub enum SegDragKind {
     MediaSwitch,
     ExtKindTabs,
     SourceFeed,
+    DiscoverMedia,
+    DiscoverKind,
     ThemeMode,
     StatsMedia,
     LibPanelTab,

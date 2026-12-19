@@ -158,11 +158,12 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let (place, vel) = target.map(|goal| {
         if pal.round && !pal.square {
             let (p, v, _) = if sticky {
-                manga_core::motion::knob_motion_sticky(seg.track.x, seg.track.y, goal)
+                manga_core::motion::knob_motion_sticky_slots(seg.track.x, seg.track.y, seg.n, goal)
             } else {
                 manga_core::motion::knob_motion(seg.track.x, seg.track.y, goal)
             };
-            (p, v)
+            let max_slot = seg.n.saturating_sub(1) as f32;
+            (p.clamp(0.0, max_slot), v)
         } else {
             (goal, 0.0)
         }

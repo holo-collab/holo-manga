@@ -115,7 +115,7 @@ impl BulkMigrate {
 }
 
 /// Lowercase letters and digits only, words split by single spaces.
-fn normalise(t: &str) -> String {
+pub(super) fn normalise(t: &str) -> String {
     let mapped: String = t.chars().map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { ' ' }).collect();
     mapped.split_whitespace().collect::<Vec<_>>().join(" ")
 }

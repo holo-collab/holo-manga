@@ -1900,7 +1900,13 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Msg::Tracking(ev) => st.on_tracking_event(ev, db),
+            Msg::Tracking(ev) => {
+                let no_redraw = matches!(ev, holo_track::Event::Idle);
+                st.on_tracking_event(ev, db);
+                if no_redraw {
+                    return;
+                }
+            }
             Msg::Sync(ev) => st.on_sync_event(ev, db),
             Msg::Ble(ev) => match ev {
                 ble::BleEvent::PeerFound { id, name, rssi } => st.on_ble_peer_found(id, name, rssi),
@@ -3066,8 +3072,7 @@ impl ApplicationHandler<Msg> for App {
         }
         let animating = self.state.spinner_drawn
             || self.state.pending_center_tap.is_some()
-            || self.state.long_press_pending()
-            || self.state.active_toast().is_some();
+            || self.state.long_press_pending();
         if let Some(at) = self.redraw_after {
             // The window was hidden at the last try: wait, then try again.
             if Instant::now() < at {

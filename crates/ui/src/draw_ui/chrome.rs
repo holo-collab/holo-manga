@@ -499,7 +499,12 @@ pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, ba
             (None, false)
         };
         let target = drag_place.unwrap_or(anime as usize as f32);
-        glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))));
+        let sticky_bar = same_rect(st.media_switch_rect(), p) && !st.media_switch_below();
+        if sticky_bar {
+            glass::draw_segmented_sticky(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))), seg.track);
+        } else {
+            glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))));
+        }
         return;
     }
     let half = p.w * 0.5;

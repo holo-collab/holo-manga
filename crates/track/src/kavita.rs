@@ -15,7 +15,7 @@ fn request(method: &'static str, url: String, body: Option<&str>, t: &Token) -> 
     if body.is_some() {
         headers.push(("Content-Type".into(), "application/json".into()));
     }
-    HttpRequest { method, url, headers, body: body.map(str::to_string), via_source: None }
+    HttpRequest { method, url, headers, body: body.map(str::to_string), via_source: None, timeout_s: None }
 }
 
 /// The request that swaps the extension's saved key for a token. The key rides in the address,
@@ -27,6 +27,7 @@ pub fn authenticate(api_url: &str, key: &Token) -> HttpRequest {
         headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
         body: Some("{}".into()),
         via_source: None,
+        timeout_s: None,
     }
 }
 

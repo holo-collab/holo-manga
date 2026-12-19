@@ -428,3 +428,108 @@ fn discover_covers_and_badges_clip_together_without_orphans() {
         }
     }
 }
+
+#[test]
+fn discover_sticky_bar_never_flickers_on_scroll_or_media_switch() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut page_pass = manga_platform::page_pass::PagePass::new(&gl);
+
+    for (desktop, w, h, d) in [(false, 1206.0, 2622.0, 3.0), (true, 1280.0, 800.0, 1.0)] {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(d);
+        st.desktop = desktop;
+        st.width = w;
+        st.height = h;
+        st.settings.look = Look::Modern;
+        st.settings.frosted_glass = true;
+        st.settings.third_party_discovery = true;
+        st.set_media_kind(MediaKind::Anime, &db);
+        st.open_discover();
+        let load_items = |st: &mut AppState, media: Media| {
+            let ticket = st.discover.ticket;
+            let kind = st.discover.kind;
+            st.on_tracking_event(
+                Event::Discover {
+                    ticket,
+                    kind,
+                    media,
+                    page: 1,
+                    result: Ok((
+                        (1..=24)
+                            .map(|i| DiscoverItem {
+                                anilist_id: 5000 + i,
+                                title: format!("Discover Item #{i} With Long Title"),
+                                media: if media == Media::Anime { 1 } else { 0 },
+                                score: Some(88),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        true,
+                    )),
+                },
+                &db,
+            );
+        };
+        load_items(&mut st, Media::Anime);
+        // Switch Anime chart to index 2 ("Top Rated") and settle all springs.
+        st.discover_switch_kind(DiscoverKind::TopRated);
+        load_items(&mut st, Media::Anime);
+        let mut batch = Batch::new();
+        crate::draw_ui::draw_app(&gl, &mut r, &mut page_pass, &mut batch, &mut st);
+        st.advance_motion_ms(1500.0);
+        crate::draw_ui::draw_app(&gl, &mut r, &mut page_pass, &mut batch, &mut st);
+        assert!(!st.needs_scroll_frame(), "settled discover page must be idle (desktop={desktop})");
+        assert!(!manga_core::motion::knobs_moving(), "knobs must be settled (desktop={desktop})");
+
+        // Scrolling back and forth across arbitrary offsets must NEVER trigger sticky segmented knobs/lifts.
+        for scroll_y in [0.0f32, 120.0, 360.0, 540.0, 210.0, 48.0, 0.0] {
+            st.scroll_y = scroll_y;
+            crate::draw_ui::draw_app(&gl, &mut r, &mut page_pass, &mut batch, &mut st);
+            assert!(
+                !manga_core::motion::knobs_moving(),
+                "sticky Discover controls woke up on scroll_y={scroll_y} (desktop={desktop})"
+            );
+        }
+
+        // Switching Anime (3 tabs, index 2) -> Manga (2 tabs, index 1) must keep every thumb inside seg_rect.
+        st.discover_switch_media(Media::Manga);
+        load_items(&mut st, Media::Manga);
+        let (seg_rect, media_rect) = st.discover_controls_rect();
+        crate::draw_ui::draw_app(&gl, &mut r, &mut page_pass, &mut batch, &mut st);
+        let shift = st.frame_shift();
+        let seg_x0 = seg_rect.x + shift;
+        let seg_x1 = seg_x0 + seg_rect.w;
+        let med_x0 = media_rect.x + shift;
+        let med_x1 = med_x0 + media_rect.w;
+        for inst in batch.instances() {
+            let cy = inst.rect[1] + inst.rect[3] * 0.5;
+            if inst.rect[2] > 0.0
+                && cy >= seg_rect.y
+                && cy <= seg_rect.y + seg_rect.h
+                && inst.rect[3] <= seg_rect.h + 2.0
+                && inst.rect[0] >= shift - 1.0
+            {
+                let in_seg = inst.rect[0] >= seg_x0 - 4.0 * d && inst.rect[0] + inst.rect[2] <= seg_x1 + 4.0 * d;
+                let in_med = inst.rect[0] >= med_x0 - 4.0 * d && inst.rect[0] + inst.rect[2] <= med_x1 + 4.0 * d;
+                assert!(
+                    in_seg || in_med,
+                    "Discover segment overshot track on 3->2 tab switch (desktop={desktop}): inst={:?} seg=({seg_x0}..{seg_x1}) med=({med_x0}..{med_x1})",
+                    inst.rect
+                );
+            }
+        }
+        for _ in 0..90 {
+            st.advance_motion_ms(16.7);
+            crate::draw_ui::draw_app(&gl, &mut r, &mut page_pass, &mut batch, &mut st);
+        }
+        assert!(
+            !st.needs_scroll_frame() && !st.indicator_drawn && !st.spinner_drawn,
+            "Discover must rest at 0 FPS after settling (desktop={desktop}, needs={}, ind={}, spin={})",
+            st.needs_scroll_frame(),
+            st.indicator_drawn,
+            st.spinner_drawn
+        );
+    }
+}

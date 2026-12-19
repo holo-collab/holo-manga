@@ -17,7 +17,7 @@ fn request(method: &'static str, url: String, source: i64, body: Option<String>)
     if body.is_some() {
         headers.push(("Content-Type".into(), "application/json".into()));
     }
-    HttpRequest { method, url, headers, body, via_source: Some(source) }
+    HttpRequest { method, url, headers, body, via_source: Some(source), timeout_s: None }
 }
 
 /// Series have the newer progress address; read lists keep the older one under their own.

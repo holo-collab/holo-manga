@@ -19,6 +19,8 @@ use zeroize::Zeroize;
 use crate::trackers::{ANILIST, BANGUMI, HIKKA, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -103,25 +105,41 @@ pub struct WorkerConfig {
     pub gate: Option<std::sync::Arc<dyn crate::http::SourceGate>>,
 }
 
+#[derive(Default)]
+struct LatestTickets {
+    meta: AtomicU64,
+    discover: AtomicU64,
+    airing: AtomicU64,
+}
+
 pub struct Worker {
     tx: Sender<Job>,
+    latest: Arc<LatestTickets>,
 }
 
 impl Worker {
     pub fn spawn(cfg: WorkerConfig, events: impl Fn(Event) + Send + 'static) -> Worker {
         let (tx, rx) = channel();
         let own = tx.clone();
+        let latest = Arc::new(LatestTickets::default());
+        let latest_bg = latest.clone();
         let started = std::thread::Builder::new().name("tracker-worker".into()).spawn(move || {
-            let mut core = Core::new(cfg, Box::new(events), own);
+            let mut core = Core::new(cfg, Box::new(events), own, latest_bg);
             core.run(rx);
         });
         if started.is_err() {
             log::warn!("the tracker worker could not start");
         }
-        Worker { tx }
+        Worker { tx, latest }
     }
 
     pub fn send(&self, job: Job) {
+        match &job {
+            Job::FetchTitleMeta { ticket, .. } => self.latest.meta.store(*ticket, Ordering::Relaxed),
+            Job::FetchDiscover { ticket, .. } => self.latest.discover.store(*ticket, Ordering::Relaxed),
+            Job::FetchAiringSchedule { ticket, .. } => self.latest.airing.store(*ticket, Ordering::Relaxed),
+            _ => {}
+        }
         let _ = self.tx.send(job);
     }
 }
@@ -175,6 +193,10 @@ struct Core {
     kavita_tokens: HashMap<i64, Token>,
     /// Jobs that arrived while a sign-in waited for its reply, to be heard next and in order.
     deferred: VecDeque<Job>,
+    /// Latest enqueued tickets for cancellable third-party fetches so superseded jobs skip fast.
+    latest: Arc<LatestTickets>,
+    /// Per-tracker minimum backoff timestamp when a due queue item could not advance, preventing busy-spins.
+    halted_until: HashMap<i32, i64>,
 }
 
 /// A look that waits for a place in the site's pace.
@@ -229,8 +251,24 @@ pub fn describe(w: &Wish) -> String {
 }
 
 impl Core {
-    fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>) -> Core {
-        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None, looks: VecDeque::new(), kavita_tokens: HashMap::new(), deferred: VecDeque::new() };
+    fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>, latest: Arc<LatestTickets>) -> Core {
+        let mut c = Core {
+            cfg,
+            conn: None,
+            events,
+            own,
+            loopback: None,
+            listener_port: LOOPBACK_PORT,
+            signing_in: None,
+            window: HashMap::new(),
+            cool_until: 0,
+            matching: None,
+            looks: VecDeque::new(),
+            kavita_tokens: HashMap::new(),
+            deferred: VecDeque::new(),
+            latest,
+            halted_until: HashMap::new(),
+        };
         c.open();
         c
     }
@@ -254,7 +292,7 @@ impl Core {
     }
 
     fn run(&mut self, rx: Receiver<Job>) {
-        self.round();
+        self.round(true);
         loop {
             self.match_step();
             let now = self.now();
@@ -263,9 +301,19 @@ impl Core {
                 Some(j) => Ok(j),
                 None => rx.recv_timeout(Duration::from_millis(wait_ms.max(20) as u64)),
             };
-            match next {
+            let notify_round = match next {
                 Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(job) => {
+                    let is_extra = |j: &Job| {
+                        matches!(
+                            j,
+                            Job::FetchDiscover { .. }
+                                | Job::FetchTitleMeta { .. }
+                                | Job::FetchAiringSchedule { .. }
+                                | Job::FetchUserList { .. }
+                        )
+                    };
+                    let mut wants_round = !is_extra(&job);
                     let mut stop = self.handle(job, &rx);
                     while !stop {
                         let more = match self.deferred.pop_front() {
@@ -273,17 +321,21 @@ impl Core {
                             None => rx.try_recv(),
                         };
                         match more {
-                            Ok(j) => stop = self.handle(j, &rx),
+                            Ok(j) => {
+                                wants_round |= !is_extra(&j);
+                                stop = self.handle(j, &rx);
+                            }
                             Err(_) => break,
                         }
                     }
                     if stop {
                         break;
                     }
+                    wants_round
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            self.round();
+                Err(RecvTimeoutError::Timeout) => false,
+            };
+            self.round(notify_round);
         }
         self.loopback = None;
     }
@@ -339,10 +391,20 @@ impl Core {
             Job::RefreshLinks { manga_id, media } => self.refresh_links(manga_id, media),
             Job::FetchUserList { tracker, media, ticket } => self.fetch_user_list(tracker, media, ticket),
             Job::FetchTitleMeta { manga_id, media, anilist_id, mal_id, title, ticket } => {
-                self.fetch_title_meta(manga_id, media, anilist_id, mal_id, &title, ticket)
+                if self.latest.meta.load(Ordering::Relaxed) == ticket {
+                    self.fetch_title_meta(manga_id, media, anilist_id, mal_id, &title, ticket);
+                }
             }
-            Job::FetchAiringSchedule { from_s, to_s, ticket } => self.fetch_airing_schedule(from_s, to_s, ticket),
-            Job::FetchDiscover { kind, media, page, season, ticket } => self.fetch_discover(kind, media, page, season, ticket),
+            Job::FetchAiringSchedule { from_s, to_s, ticket } => {
+                if self.latest.airing.load(Ordering::Relaxed) == ticket {
+                    self.fetch_airing_schedule(from_s, to_s, ticket);
+                }
+            }
+            Job::FetchDiscover { kind, media, page, season, ticket } => {
+                if self.latest.discover.load(Ordering::Relaxed) == ticket {
+                    self.fetch_discover(kind, media, page, season, ticket);
+                }
+            }
         }
         false
     }
@@ -580,29 +642,34 @@ impl Core {
 
     // ---- the waiting list ----
 
-    fn round(&mut self) {
+    fn round(&mut self, notify_if_empty: bool) {
         self.open();
         let Some(conn) = self.conn.take() else {
-            self.say(Event::Idle);
+            if notify_if_empty {
+                self.say(Event::Idle);
+            }
             return;
         };
         let now = self.now();
-        let ok = self.send_due(&conn, now);
+        let (ok, ran_due) = self.send_due(&conn, now);
         if !ok {
             self.cool_until = now + 5_000;
         }
-        if let Ok(n) = store::waiting(&conn) {
-            self.say(Event::Waiting { count: n });
+        if notify_if_empty || ran_due || !ok {
+            if let Ok(n) = store::waiting(&conn) {
+                self.say(Event::Waiting { count: n });
+            }
+            self.say(Event::Idle);
         }
         self.conn = Some(conn);
-        self.say(Event::Idle);
     }
 
-    /// Sends what is due. False when the database misbehaved.
-    fn send_due(&mut self, conn: &Connection, now: i64) -> bool {
-        let Ok(due) = store::due(conn, now) else { return false };
+    /// Sends what is due. Returns `(db_ok, ran_any_due)`.
+    fn send_due(&mut self, conn: &Connection, now: i64) -> (bool, bool) {
+        let Ok(due) = store::due(conn, now) else { return (false, false) };
         if due.is_empty() {
-            return true;
+            self.halted_until.clear();
+            return (true, false);
         }
         let mut accounts = load_accounts(&self.cfg.data_dir);
         // One group per title per site, in the order of the oldest wish in it.
@@ -615,29 +682,41 @@ impl Core {
             }
         }
         let mut halted: Vec<i32> = Vec::new();
+        let mut ran_any = false;
         for ((tracker, _), items) in groups {
             if halted.contains(&tracker) {
                 continue;
             }
             let Some(acct) = accounts.iter_mut().find(|a| a.tracker == tracker && !a.expired) else { continue };
+            ran_any = true;
             match self.send_group(conn, acct, &items, now) {
-                Ok(Outcome::Done) => {}
-                Ok(Outcome::Rate | Outcome::SignedOut) => halted.push(tracker),
-                Err(_) => return false,
+                Ok(Outcome::Done) => {
+                    self.halted_until.remove(&tracker);
+                }
+                Ok(Outcome::Rate) => {
+                    let until = self.release(tracker).filter(|&t| t > now).unwrap_or(now + 5_000);
+                    self.halted_until.insert(tracker, until);
+                    halted.push(tracker);
+                }
+                Ok(Outcome::SignedOut) => {
+                    self.halted_until.remove(&tracker);
+                    halted.push(tracker);
+                }
+                Err(_) => return (false, ran_any),
             }
         }
-        true
+        (true, ran_any)
     }
 
     /// When the worker should next wake by itself, or None for no hurry. Sites with no usable
     /// sign-in and items that are stuck or paused never wake it.
     fn next_wake(&self, now: i64) -> Option<i64> {
         if let Some(tracker) = self.looks.front().map(LookJob::tracker) {
-            return Some(if self.pace_has_room(tracker, now) { now } else { self.release(tracker).unwrap_or(now) });
+            return Some(if self.pace_has_room(tracker, now) { now } else { self.release(tracker).unwrap_or(now + 1_000) });
         }
         if let Some(m) = &self.matching {
             // A title waits for a place in the site's pace.
-            let at = if self.pace_has_room(m.tracker, now) { now } else { self.release(m.tracker).unwrap_or(now) };
+            let at = if self.pace_has_room(m.tracker, now) { now } else { self.release(m.tracker).unwrap_or(now + 1_000) };
             return Some(at);
         }
         if now < self.cool_until {
@@ -652,7 +731,15 @@ impl Core {
         wakes
             .into_iter()
             .filter(|(t, _)| accounts.iter().any(|a| a.tracker == *t && !a.expired))
-            .map(|(t, at)| if at <= now { self.release(t).filter(|_| self.pace_full(t, now)).unwrap_or(at) } else { at })
+            .map(|(t, at)| {
+                if at <= now {
+                    let pace_wait = self.release(t).filter(|&r| r > now && self.pace_full(t, now));
+                    let halt_wait = self.halted_until.get(&t).copied().filter(|&h| h > now);
+                    pace_wait.or(halt_wait).unwrap_or(at)
+                } else {
+                    at
+                }
+            })
             .min()
     }
 
@@ -1471,6 +1558,9 @@ impl Core {
         // Emit immediately after AniList returns so the modal renders details, characters,
         // related, and recommendations in ~250ms while secondary site scores stream in parallel.
         self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(meta.clone())) });
+        if self.latest.meta.load(Ordering::Relaxed) != ticket {
+            return;
+        }
 
         let net = &*self.cfg.net;
         let mal_client_id = (self.cfg.clients)(MYANIMELIST, self.cfg.on).map(|c| c.id).unwrap_or("");
@@ -1479,24 +1569,30 @@ impl Core {
         let title_owned = if !meta.title.is_empty() { meta.title.clone() } else { title.to_string() };
         let native_owned = meta.native_title.clone();
         let bgm_query = if !native_owned.is_empty() { native_owned.clone() } else { title_owned.clone() };
+        // Best-effort secondary score lookups share the 6 s fast agent so a blocked/slow site
+        // never stalls the tracker worker or keeps spinners animating for 30 s.
+        let fast = |mut req: HttpRequest| -> HttpRequest {
+            req.timeout_s = Some(6);
+            req
+        };
 
         let mut extra_scores: Vec<extras::SiteScore> = Vec::new();
         std::thread::scope(|scope| {
             let h_mal = m_id.filter(|_| !mal_client_id.is_empty()).map(|mid| {
                 scope.spawn(move || {
-                    let req = extras::mal_score_req(media, mid, mal_client_id);
+                    let req = fast(extras::mal_score_req(media, mid, mal_client_id));
                     net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_mal_score(&r.body))
                 })
             });
             let h_kitsu = (al_id > 0).then(|| {
                 scope.spawn(move || {
-                    let req = extras::kitsu_score_req(media, al_id);
+                    let req = fast(extras::kitsu_score_req(media, al_id));
                     net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_kitsu_score(&r.body))
                 })
             });
             let h_shiki = m_id.map(|mid| {
                 scope.spawn(move || {
-                    let req = extras::shikimori_score_req(media, mid);
+                    let req = fast(extras::shikimori_score_req(media, mid));
                     net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_shikimori_score(media, &r.body))
                 })
             });
@@ -1505,13 +1601,13 @@ impl Core {
                 let nat = native_owned.clone();
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
-                    let req = extras::bangumi_score_req(media, &q);
+                    let req = fast(extras::bangumi_score_req(media, &q));
                     net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_bangumi_score(&r.body, &nat, &ttl))
                 })
             });
             let h_mb = (media == Media::Manga && al_id > 0).then(|| {
                 scope.spawn(move || {
-                    let req = extras::mangabaka_scores_req(al_id);
+                    let req = fast(extras::mangabaka_scores_req(al_id));
                     net.send(&req)
                         .ok()
                         .filter(|r| r.status == 200)
@@ -1522,14 +1618,14 @@ impl Core {
             let h_mu = (media == Media::Manga && !title_owned.is_empty()).then(|| {
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
-                    let req = extras::mangaupdates_score_req(&ttl);
+                    let req = fast(extras::mangaupdates_score_req(&ttl));
                     net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_mangaupdates_score(&r.body, &ttl))
                 })
             });
             let h_hikka = m_id.filter(|_| !title_owned.is_empty()).map(|mid| {
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
-                    let req = extras::hikka_score_req(media, &ttl);
+                    let req = fast(extras::hikka_score_req(media, &ttl));
                     net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_hikka_score(&r.body, mid))
                 })
             });
