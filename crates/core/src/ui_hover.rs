@@ -26,7 +26,7 @@ impl AppState {
     pub fn hover_spot_at(&self, x: f32, y: f32) -> Option<HoverSpot> {
         let d = self.density;
         let side = self.side_frame();
-        if side > 0.0 && x < side {
+        if side > 0.0 && x < side && self.title_info_modal.is_none() {
             if self.rail_on() {
                 // The upright bar has no words, so a hover names the tab it is over.
                 let tab = self.rail_tab_at(x, y)?;
@@ -276,6 +276,11 @@ impl AppState {
     /// one is open (the page behind then has no spots at all).
     fn overlay_spots(&self, out: &mut Vec<HoverSpot>) -> bool {
         let d = self.density;
+        if let Some(f) = self.title_info_frame() {
+            out.push(HoverSpot { rect: f.close, tip: "Close (Esc)" });
+            out.push(HoverSpot { rect: f.refresh, tip: "Refresh" });
+            return true;
+        }
         if let Some((_, [cancel, clear])) = self.history_dialog_rects() {
             out.push(HoverSpot { rect: cancel, tip: "" });
             out.push(HoverSpot { rect: clear, tip: "" });

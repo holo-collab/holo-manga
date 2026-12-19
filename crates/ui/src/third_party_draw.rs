@@ -121,6 +121,8 @@ pub(crate) fn draw_airing_schedule(
     let d = st.density;
     let hb = st.header_bottom();
     let bottom = st.page_bottom();
+    let draw_bot = if pal.round && !st.desktop && !st.rail_on() { st.height } else { bottom };
+    let clip = (hb, draw_bot);
     let view_h = (bottom - hb).max(1.0);
     let left = st.content_left();
     let cw = st.content_width();
@@ -161,8 +163,8 @@ pub(crate) fn draw_airing_schedule(
             for cell in &cells {
                 if matches!(cell.row, AiringRow::Item { .. }) {
                     let y = top + cell.y;
-                    if y + cell.h >= hb && y <= bottom {
-                        crate::parts::draw_card(batch, pal, d, Rect::new(cell.x, y, cell.w, cell.h));
+                    if y + cell.h >= clip.0 && y <= clip.1 {
+                        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cell.x, y, cell.w, cell.h), clip);
                     }
                 }
             }
@@ -176,14 +178,14 @@ pub(crate) fn draw_airing_schedule(
                         None => (cell.x, cell.w, y, y + cell.h),
                     });
                 } else if let Some((cx, cw_c, a, b)) = open.take() {
-                    if b >= hb && a <= bottom {
-                        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx, a, cw_c, b - a), (hb, bottom));
+                    if b >= clip.0 && a <= clip.1 {
+                        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx, a, cw_c, b - a), clip);
                     }
                 }
             }
             if let Some((cx, cw_c, a, b)) = open {
-                if b >= hb && a <= bottom {
-                    crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx, a, cw_c, b - a), (hb, bottom));
+                if b >= clip.0 && a <= clip.1 {
+                    crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx, a, cw_c, b - a), clip);
                 }
             }
         }
@@ -207,7 +209,7 @@ pub(crate) fn draw_airing_schedule(
 
     for cell in &cells {
         let y = top + cell.y;
-        let visible = y + cell.h >= hb && y <= bottom;
+        let visible = y + cell.h >= clip.0 && y <= clip.1;
         match &cell.row {
             AiringRow::Header(label) => {
                 prev_item = false;
@@ -239,7 +241,7 @@ pub(crate) fn draw_airing_schedule(
                 }
 
                 let key = format!("air:{}", e.anilist_id);
-                if !crate::parts::draw_cover_thumb(r, batch, pal, thumb, gp::INNER_R_DP * d, &key) && !e.cover_url.is_empty() {
+                if !draw_clipped_cover_thumb(r, batch, pal, thumb, gp::INNER_R_DP * d, &key, clip) && !e.cover_url.is_empty() {
                     asks.push((key, e.cover_url.clone()));
                 }
                 let end = Rect::new(
@@ -255,7 +257,7 @@ pub(crate) fn draw_airing_schedule(
                     let bw_px = r.measure(in_lib_lbl, bem, 120.0 * d, bw) + 14.0 * d;
                     let bh = 22.0 * d;
                     let badge = Rect::new(right_limit - bw_px, y + (cell.h - bh) * 0.5, bw_px, bh);
-                    batch.rect(badge, Rgba::hex(pal.accent).with_alpha(0.18), if pal.round { bh * 0.5 } else { 0.0 });
+                    draw_modal_pill_clipped(batch, pal, d, badge, Rgba::hex(pal.accent).with_alpha(0.18), None, clip);
                     r.text(gl, batch, in_lib_lbl, badge.x + 7.0 * d, label_baseline(badge.y, badge.h, bem), bem, bw_px, Rgba::hex(pal.accent), bw);
                     right_limit = badge.x - 8.0 * d;
                 }
@@ -272,7 +274,7 @@ pub(crate) fn draw_airing_schedule(
         }
     }
 
-    batch.clip_y(from, hb, bottom);
+    batch.clip_y(from, clip.0, clip.1);
     for (k, u) in asks {
         st.request_cover_if_needed(TRACKER_COVERS_SOURCE_ID, &k, &u);
     }
@@ -293,6 +295,8 @@ pub(crate) fn draw_discover(
     let (seg_rect, media_rect) = st.discover_controls_rect();
     let grid_top = st.discover_grid_top();
     let bottom = st.page_bottom();
+    let draw_bot = if pal.round && !st.desktop && !st.rail_on() { st.height } else { bottom };
+    let clip = (grid_top, draw_bot);
     let view_h = (bottom - grid_top).max(1.0);
     let left = st.content_left();
     let cw = st.content_width();
@@ -326,7 +330,7 @@ pub(crate) fn draw_discover(
         let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(24);
         for i in 0..items.len() {
             let rect = st.grid_card_rect(i, grid_top, true);
-            if rect.y + cell_h < grid_top || rect.y > bottom {
+            if rect.y + cell_h < clip.0 || rect.y > clip.1 {
                 continue;
             }
             visible.push((i, rect));
@@ -336,7 +340,7 @@ pub(crate) fn draw_discover(
         for &(i, rect) in &visible {
             let it = &items[i];
             let key = format!("disc:{}", it.anilist_id);
-            if !crate::parts::draw_cover_thumb(r, batch, pal, rect, cov_r, &key) && !it.cover_url.is_empty() {
+            if !draw_clipped_cover_thumb(r, batch, pal, rect, cov_r, &key, clip) && !it.cover_url.is_empty() {
                 asks.push((key, it.cover_url.clone()));
             }
         }
@@ -353,8 +357,13 @@ pub(crate) fn draw_discover(
                 let bh = 18.0 * d;
                 let bx = rect.x + rect.w - bw_px - 6.0 * d;
                 let by = rect.y + 6.0 * d;
-                batch.rect(Rect::new(bx, by, bw_px, bh), Rgba::hex(0x000000).with_alpha(0.72), if pal.round { 5.0 * d } else { 0.0 });
-                r.text(gl, batch, &badge_txt, bx + 5.0 * d, label_baseline(by, bh, bem), bem, bw_px, Rgba::hex(0xFFFFFF), bw);
+                let badge_rect = Rect::new(bx, by, bw_px, bh);
+                // Clip score badge cleanly to the same vertical bounds as its cover so a badge can never float orphaned.
+                let cov_vis = rect.y.max(clip.0) < (rect.y + rect.h).min(clip.1);
+                if cov_vis && by + bh > clip.0 && by < clip.1 {
+                    draw_modal_pill_clipped(batch, pal, d, badge_rect, Rgba::hex(0x000000).with_alpha(0.72), None, clip);
+                    r.text(gl, batch, &badge_txt, bx + 5.0 * d, label_baseline(by, bh, bem), bem, bw_px, Rgba::hex(0xFFFFFF), bw);
+                }
             }
             let lines = wrap_lines(r, &it.title, tem, rect.w, 2, tw);
             let ty = rect.y + rect.h + 6.0 * d;
@@ -364,12 +373,12 @@ pub(crate) fn draw_discover(
         }
         if st.discover.loading {
             let spin_y = grid_top + content_h - st.scroll_y + 26.0 * d;
-            if spin_y <= bottom + 24.0 * d {
+            if spin_y <= clip.1 + 24.0 * d {
                 let ph = st.spin_phase();
                 draw_spinner(batch, pal, &mut st.indicator_drawn, ph, left + cw * 0.5, spin_y, 22.0 * d);
             }
         }
-        batch.clip_y(from, grid_top, bottom);
+        batch.clip_y(from, clip.0, clip.1);
         for (k, u) in asks {
             st.request_cover_if_needed(TRACKER_COVERS_SOURCE_ID, &k, &u);
         }

@@ -314,3 +314,79 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
         }
     }
 }
+
+#[test]
+fn discover_covers_and_badges_clip_together_without_orphans() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+
+    // iPhone 18 Pro portrait (`1206x2622` @ 3x) where row 3 sits partially behind the bottom tab bar,
+    // plus desktop scrolled so row 1 is partially above grid_top.
+    for (desktop, w, h, d, scroll_y) in [
+        (false, 1206.0, 2622.0, 3.0, 0.0),
+        (true, 1280.0, 800.0, 1.0, 160.0),
+    ] {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(d);
+        st.desktop = desktop;
+        st.width = w;
+        st.height = h;
+        st.settings.look = Look::Modern;
+        st.settings.theme_mode = ThemeMode::Light;
+        st.settings.third_party_discovery = true;
+        st.set_media_kind(MediaKind::Anime, &db);
+        st.open_discover();
+        let ticket = st.discover.ticket;
+        st.on_tracking_event(
+            Event::Discover {
+                ticket,
+                kind: DiscoverKind::Trending,
+                media: Media::Anime,
+                page: 1,
+                result: Ok((
+                    (1..=15)
+                        .map(|i| DiscoverItem {
+                            anilist_id: 2000 + i,
+                            title: format!("Anime Title #{i}"),
+                            media: 1,
+                            score: Some(85),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    true,
+                )),
+            },
+            &db,
+        );
+        st.scroll_y = scroll_y;
+        let mut batch = Batch::new();
+        crate::third_party_draw::draw_discover(&gl, &mut r, &mut batch, &mut st);
+        let grid_top = st.discover_grid_top();
+        let draw_bot = if !desktop { st.height } else { st.page_bottom() };
+        // Every dark translucent score pill (alpha ~0.72, h ~18*d) must sit strictly inside a visible
+        // cover rectangle drawn at the same (x, y) range, never floating orphaned over empty space.
+        let visible_covers: Vec<[f32; 4]> = batch
+            .instances()
+            .iter()
+            .filter(|i| i.color[3] > 0.9 && i.rect[2] >= 70.0 * d && i.rect[3] >= 5.0 * d && i.rect[1] >= grid_top - 0.5 && i.rect[1] + i.rect[3] <= draw_bot + 0.5)
+            .map(|i| i.rect)
+            .collect();
+        let score_pills: Vec<[f32; 4]> = batch
+            .instances()
+            .iter()
+            .filter(|i| (i.color[3] - 0.72).abs() < 0.05 && i.rect[3] <= 20.0 * d && i.rect[2] <= 80.0 * d)
+            .map(|i| i.rect)
+            .collect();
+        assert!(!score_pills.is_empty(), "expected score pills on discover grid");
+        for pill in &score_pills {
+            let covered = visible_covers.iter().any(|c| {
+                pill[0] >= c[0] - 1.0
+                    && pill[0] + pill[2] <= c[0] + c[2] + 1.0
+                    && pill[1] >= c[1] - 1.0
+                    && pill[1] + pill[3] <= c[1] + c[3] + 1.0
+            });
+            assert!(covered, "orphaned score pill {pill:?} with no backing visible cover (desktop={desktop}, scroll_y={scroll_y})");
+        }
+    }
+}
