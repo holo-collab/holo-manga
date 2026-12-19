@@ -277,20 +277,33 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
         assert!(max_s > 50.0, "modal should be scrollable for rich metadata");
 
         for frac in [0.0_f32, 0.12, 0.35, 0.68, 1.0] {
-            st.title_info_modal.as_mut().unwrap().scroll_y = max_s * frac;
+            let tm = st.title_info_modal.as_mut().unwrap();
+            tm.scroll_y = max_s * frac;
+            tm.char_scroll = 64.0 * d;
+            tm.rel_scroll = 52.0 * d;
+            tm.rec_scroll = 78.0 * d;
             let mut batch = Batch::new();
             crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch, &mut st);
+            let side_pad = if f.hung { 24.0 } else { manga_core::ui::glass_parts::SIDE_DP } * d;
+            let box_x0 = f.body.x + side_pad;
+            let box_x1 = f.body.x + f.body.w - side_pad;
+            let car_rects: Vec<manga_draw::Rect> = {
+                let m = st.title_info_modal.as_ref().unwrap();
+                [m.char_rect, m.rel_rect, m.rec_rect].into_iter().flatten().collect()
+            };
             for inst in batch.instances() {
-                if inst.color[3] <= 0.0001 {
-                    continue; // hidden by clip_y
+                if inst.color[3] <= 0.0001 || inst.rect[2] <= 0.0 || inst.rect[3] <= 0.0 {
+                    continue; // hidden / collapsed
                 }
-                // Skip full-screen dim backdrop and panel drop shadow (params[2] > 0 is glow spread).
-                if inst.rect[2] >= w - 1.0 && inst.rect[3] >= h - 1.0 {
+                // Skip full-width dim scrim and panel drop shadow (params[2] > 0 is glow spread).
+                if inst.rect[2] >= w - 1.0 && inst.rect[1] <= 0.5 {
                     continue;
                 }
                 if inst.params[2] > 0.0 {
                     continue;
                 }
+                let left = inst.rect[0];
+                let right = inst.rect[0] + inst.rect[2];
                 let top = inst.rect[1];
                 let bot = inst.rect[1] + inst.rect[3];
                 assert!(
@@ -299,9 +312,9 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
                     inst.rect,
                     f.panel
                 );
-                // Any body content (anything whose rect doesn't match the panel chrome itself and starts below header)
-                // must never protrude past f.body bottom.
-                let is_panel_chrome = (inst.rect[1] - f.panel.y).abs() < 2.0 && (inst.rect[3] - f.panel.h).abs() < 2.0;
+                // Panel chrome slices (full sheet width or 1 dp left/right sheet rim) span panel height.
+                let is_panel_chrome = ((left - f.panel.x).abs() <= d + 1.0 && (right - (f.panel.x + f.panel.w)).abs() <= d + 1.0)
+                    || (inst.rect[2] <= d + 0.5 && ((left - f.panel.x).abs() <= 0.5 || (right - (f.panel.x + f.panel.w)).abs() <= 0.5));
                 if !is_panel_chrome && top >= f.head.y + f.head.h - 0.5 {
                     assert!(
                         bot <= f.body.y + f.body.h + 0.5,
@@ -309,8 +322,33 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
                         inst.rect,
                         f.body
                     );
+                    // Any carousel item intersecting a carousel strip must stay strictly inside [box_x0, box_x1].
+                    let in_carousel = car_rects.iter().any(|cr| top >= cr.y - 1.0 && bot <= cr.y + cr.h + 1.0);
+                    if in_carousel {
+                        assert!(
+                            left >= box_x0 - 0.5 && right <= box_x1 + 0.5,
+                            "carousel item leaked outside horizontal box [{box_x0}, {box_x1}] at scroll frac={frac} ({look:?} desktop={desktop}): rect={:?}",
+                            inst.rect
+                        );
+                    }
                 }
             }
+        }
+        // Verify partially-clipped cards (top visible, bottom clipped; and top clipped, bottom visible)
+        // preserve their unclipped horizontal rounded border instead of dropping it.
+        if look == Look::Modern {
+            let div_col = manga_draw::Rgba::hex(crate::palette::palette(&st).div).premul();
+            st.title_info_modal.as_mut().unwrap().scroll_y = max_s * 0.25;
+            let mut batch = Batch::new();
+            crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch, &mut st);
+            let has_div_cap = batch.instances().iter().any(|i| {
+                (i.color[0] - div_col[0]).abs() < 0.02
+                    && (i.color[1] - div_col[1]).abs() < 0.02
+                    && (i.color[2] - div_col[2]).abs() < 0.02
+                    && i.rect[2] >= 100.0 * d
+                    && i.rect[3] >= 10.0 * d
+            });
+            assert!(has_div_cap, "expected intact rounded card border caps in Modern modal ({desktop})");
         }
     }
 }

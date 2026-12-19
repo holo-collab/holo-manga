@@ -90,7 +90,7 @@ fn draw_feature_banner(
     let tile_x = rect.x + 16.0 * d;
     let tile = Rect::new(tile_x, rect.y + (rect.h - tile_s) * 0.5, tile_s, tile_s);
     batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.16), if pal.round { gp::INNER_R_DP * d } else { 0.0 });
-    glass::draw_line_icon(batch, icon, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 22.0 * d, Rgba::hex(pal.accent));
+    glass::draw_line_icon_cached(gl, r, batch, icon, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 22.0 * d, Rgba::hex(pal.accent));
 
     let end = Rect::new(
         rect.x + rect.w - gp::END_BOX_DP * d - 4.0 * d,
@@ -337,6 +337,7 @@ pub(crate) fn draw_discover(
             visible.push((i, rect));
         }
 
+        // Layer 1: All visible covers/placeholders together so rounded covers batch into one GPU draw call.
         let mut asks: Vec<(String, String)> = Vec::new();
         for &(i, rect) in &visible {
             let it = &items[i];
@@ -350,24 +351,45 @@ pub(crate) fn draw_discover(
         let (tw, bw) = (pal.weight(title_role), pal.weight(Role::Badge));
         let ink = Rgba::hex(pal.text);
         let line_h = 17.0 * d;
+        // Layer 2: All visible score badge pills together (1 contiguous UiShape draw call instead of 24+ switches).
+        let mut badges: Vec<(Rect, String)> = Vec::with_capacity(visible.len());
         for &(i, rect) in &visible {
             let it = &items[i];
             if let Some(score) = it.score.filter(|s| *s > 0) {
-                let badge_txt = format!("\u{2605} {:.1}", score as f32 / 10.0);
-                let bw_px = r.measure(&badge_txt, bem, 64.0 * d, bw) + 10.0 * d;
-                let bh = 18.0 * d;
-                let bx = rect.x + rect.w - bw_px - 6.0 * d;
-                let by = rect.y + 6.0 * d;
-                let badge_rect = Rect::new(bx, by, bw_px, bh);
-                // Clip score badge cleanly to the same vertical bounds as its cover so a badge can never float orphaned.
                 let cov_vis = rect.y.max(clip.0) < (rect.y + rect.h).min(clip.1);
+                let bh = 18.0 * d;
+                let by = rect.y + 6.0 * d;
                 if cov_vis && by + bh > clip.0 && by < clip.1 {
+                    let badge_txt = format!("\u{2605} {:.1}", score as f32 / 10.0);
+                    let bw_px = r.measure(&badge_txt, bem, 64.0 * d, bw) + 10.0 * d;
+                    let bx = rect.x + rect.w - bw_px - 6.0 * d;
+                    let badge_rect = Rect::new(bx, by, bw_px, bh);
                     draw_modal_pill_clipped(batch, pal, d, badge_rect, Rgba::hex(0x000000).with_alpha(0.72), None, clip);
-                    r.text(gl, batch, &badge_txt, bx + 5.0 * d, label_baseline(by, bh, bem), bem, bw_px, Rgba::hex(0xFFFFFF), bw);
+                    badges.push((badge_rect, badge_txt));
                 }
             }
-            let lines = wrap_lines(r, &it.title, tem, rect.w, 2, tw);
+        }
+        // Layer 3: All badge labels + cover titles together in a single UI_FAST_WGSL glyph draw call.
+        for (badge_rect, badge_txt) in &badges {
+            r.text(
+                gl,
+                batch,
+                badge_txt,
+                badge_rect.x + 5.0 * d,
+                label_baseline(badge_rect.y, badge_rect.h, bem),
+                bem,
+                badge_rect.w,
+                Rgba::hex(0xFFFFFF),
+                bw,
+            );
+        }
+        for &(i, rect) in &visible {
+            let it = &items[i];
             let ty = rect.y + rect.h + 6.0 * d;
+            if ty > clip.1 + 4.0 * d || ty + line_h * 2.0 < clip.0 - 4.0 * d {
+                continue;
+            }
+            let lines = wrap_lines(r, &it.title, tem, rect.w, 2, tw);
             for (li, ln) in lines.iter().enumerate() {
                 r.text(gl, batch, ln, rect.x, ty + (li as f32 + 0.85) * line_h, tem, rect.w, ink, tw);
             }
@@ -380,6 +402,7 @@ pub(crate) fn draw_discover(
             }
         }
         batch.clip_y(from, clip.0, clip.1);
+        collapse_hidden(batch, from);
         for (k, u) in asks {
             st.request_cover_if_needed(TRACKER_COVERS_SOURCE_ID, &k, &u);
         }
@@ -419,17 +442,21 @@ pub(crate) fn draw_title_info_modal(
     let d = st.density;
     let (wx0, ww) = st.question_window();
 
-    // 1. Scrim & modal frame (bottom sheet on phone, centered dialog on wide/desktop).
-    glass::draw_scrim(batch, pal, Rect::new(wx0, 0.0, ww, st.height));
+    // 1. Scrim & modal frame (fast split-cap bottom sheet on phone, centered dialog on wide/desktop).
     let fill = if pal.round { control_glass(st) } else { Fill::Solid };
     let under = bg(st);
     if pal.round {
         if f.hung {
+            glass::draw_scrim(batch, pal, Rect::new(wx0, 0.0, ww, st.height));
             crate::parts::draw_dialog_frame(batch, pal, d, f.panel, fill, under);
         } else {
-            crate::parts::draw_sheet_frame(batch, pal, d, f.panel, fill, under);
+            // Only scrim the visible strip above the opaque phone sheet (avoids 1.8M hidden scrim pixels).
+            let scrim_h = (f.panel.y + gp::SHEET_R_DP * d + 2.0 * d).min(st.height);
+            glass::draw_scrim(batch, pal, Rect::new(wx0, 0.0, ww, scrim_h));
+            draw_fast_sheet_frame(batch, pal, d, f.panel);
         }
     } else {
+        glass::draw_scrim(batch, pal, Rect::new(wx0, 0.0, ww, st.height));
         batch.rect(f.panel, Rgba::hex(pal.menu), 0.0);
         batch.outline(f.panel, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
@@ -441,30 +468,33 @@ pub(crate) fn draw_title_info_modal(
     let modal_title = st.tr("More info");
     crate::grow::flat_lenses(|| {
         if let Some(bar) = f.bar {
-            crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, modal_title, fill, under);
+            // Lightweight symmetric Close (X) and Refresh circular buttons (no glass_flat/shadow_a/stroke dots).
             if pal.round && !pal.square {
                 let dark = glass::is_dark(pal);
                 let disc = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.09) } else { Rgba::hex(0x000000).with_alpha(0.06) };
                 let rim = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.14) } else { Rgba::hex(0x000000).with_alpha(0.05) };
+                let r_btn = bar.close.h * 0.5;
+                batch.rect(bar.close, disc, r_btn);
+                batch.outline(bar.close, rim, r_btn, d);
                 batch.rect(f.refresh, disc, f.refresh.h * 0.5);
                 batch.outline(f.refresh, rim, f.refresh.h * 0.5, d);
             }
+            let close_col = if pal.round { glass::glass_ink(pal, false) } else { sub };
+            draw_cached_cross(gl, r, batch, bar.close.x + bar.close.w * 0.5, bar.close.y + bar.close.h * 0.5, d, close_col);
+            let em = pal.px(Role::Heading, d);
+            let w = pal.weight(Role::Heading);
+            r.text(gl, batch, modal_title, bar.title_x, label_baseline(bar.close.y, bar.close.h, em), em, bar.title_w, ink, w);
         } else {
             let hem = pal.px(Role::Heading, d);
             let hw = pal.weight(Role::Heading);
             let tx = f.head.x + 24.0 * d;
             let tw = (f.refresh.x - 12.0 * d - tx).max(40.0);
             r.text(gl, batch, modal_title, tx, label_baseline(f.head.y, f.head.h, hem), hem, tw, ink, hw);
-            // Close (X) glyph
-            let cx = f.close.x + f.close.w * 0.5;
-            let cy = f.close.y + f.close.h * 0.5;
-            let arm = 6.5 * d;
-            batch.stroke(cx - arm, cy - arm, cx + arm, cy + arm, 1.8 * d, sub);
-            batch.stroke(cx + arm, cy - arm, cx - arm, cy + arm, 1.8 * d, sub);
+            draw_cached_cross(gl, r, batch, f.close.x + f.close.w * 0.5, f.close.y + f.close.h * 0.5, d, sub);
         }
         // Subtle full-width divider separating the header bar from the scrollable body.
         batch.rect(Rect::new(f.head.x + d, f.head.y + f.head.h - d, (f.head.w - 2.0 * d).max(1.0), d), Rgba::hex(pal.div), 0.0);
-        // Refresh button (spinning while fetching)
+        // Refresh button (spinning while fetching, cached R8 glyph at rest)
         let rcx = f.refresh.x + f.refresh.w * 0.5;
         let rcy = f.refresh.y + f.refresh.h * 0.5;
         let refresh_col = if f.bar.is_some() && pal.round { glass::glass_ink(pal, false) } else { sub };
@@ -472,7 +502,7 @@ pub(crate) fn draw_title_info_modal(
             let ph = st.spin_phase();
             draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rcx, rcy, 18.0 * d);
         } else {
-            glass::draw_line_icon(batch, LineIcon::Retry, rcx, rcy, 18.0 * d, refresh_col);
+            glass::draw_line_icon_cached(gl, r, batch, LineIcon::Retry, rcx, rcy, 18.0 * d, refresh_col);
         }
     });
 
@@ -558,10 +588,9 @@ pub(crate) fn draw_title_info_modal(
         if let Some(uv) = r.icon_uv(&bkey) {
             let brect = Rect::new(body.x + d, y, (body.w - 2.0 * d).max(1.0), banner_h);
             // Wide 3:1 banner drawn with aspect-preserving object-fit: cover so faces/art never stretch.
-            draw_clipped_image_cover(batch, brect, uv, 3.0, 0.0, 0.34, clip);
-            // Single analytical GPU smoothstep fade into panel background (replaces 24 strips).
-            batch.rect(Rect::new(brect.x, y, brect.w, banner_h), Rgba::hex(panel_bg).with_alpha(0.24), 0.0);
-            batch.fade_y(Rect::new(brect.x, y + banner_h * 0.14, brect.w, banner_h * 0.86), Rgba::hex(panel_bg), false);
+            draw_clipped_image_cover(batch, brect, uv, 3.0, 0.0, 0.26, clip);
+            // Single analytical GPU smoothstep fade into panel background over the lower 62% of the banner.
+            batch.fade_y(Rect::new(brect.x, y + banner_h * 0.38, brect.w, banner_h * 0.62), Rgba::hex(panel_bg), false);
         } else {
             asks.push((TRACKER_COVERS_SOURCE_ID, bkey, meta.banner_url.clone()));
         }
@@ -679,13 +708,20 @@ pub(crate) fn draw_title_info_modal(
         if in_view(y, y + grid_h) {
             let (sem, score_em, mem) = (pal.px(Role::Meta, d), pal.px(Role::Heading, d), pal.px(Role::Badge, d));
             let (sw, scw, mw) = (pal.weight(Role::Meta), pal.weight(Role::Heading), pal.weight(Role::Badge));
-            for (i, sc) in meta.scores.iter().enumerate() {
+            // Layer 1: All visible rating tile cards together (1 contiguous shape batch).
+            let mut vis_tiles: Vec<(usize, Rect)> = Vec::with_capacity(meta.scores.len());
+            for i in 0..meta.scores.len() {
                 let (col, row) = (i % cols, i / cols);
                 let tile = Rect::new(x0 + col as f32 * (tile_w + gap), y + row as f32 * (tile_h + gap), tile_w, tile_h);
                 if !in_view(tile.y, tile.y + tile.h) {
                     continue;
                 }
                 draw_modal_card_clipped(batch, pal, d, tile, clip);
+                vis_tiles.push((i, tile));
+            }
+            // Layer 2: All rating tile labels together (1 contiguous UI_FAST_WGSL glyph batch).
+            for (i, tile) in vis_tiles {
+                let sc = &meta.scores[i];
                 let tx = tile.x + 14.0 * d;
                 let tw = (tile.w - 28.0 * d).max(20.0);
                 let meta_sub = match (sc.rank, sc.votes) {
@@ -785,13 +821,14 @@ pub(crate) fn draw_title_info_modal(
             y += card_h + 14.0 * d;
         }
 
-        // Genre chips
+        // Genre chips (batched: all pill shapes first, then all text glyphs in one UI_FAST_WGSL draw).
         if !meta.genres.is_empty() {
             let (cem, cw_w) = (pal.px(Role::Chip, d), pal.weight(Role::Chip));
             let chip_h = 30.0 * d;
             let chip_gap = 8.0 * d;
             let mut cx = x0;
             let mut cy = y;
+            let mut vis_chips: Vec<(Rect, &str)> = Vec::with_capacity(meta.genres.len());
             for g in &meta.genres {
                 let gw = (r.measure(g, cem, inner_w, cw_w) + 24.0 * d).min(inner_w);
                 if cx > x0 && cx + gw > x0 + inner_w + 0.5 {
@@ -801,18 +838,34 @@ pub(crate) fn draw_title_info_modal(
                 let chip = Rect::new(cx, cy, gw, chip_h);
                 if in_view(chip.y, chip.y + chip.h) {
                     draw_modal_pill_clipped(batch, pal, d, chip, Rgba::hex(pal.card), Some(Rgba::hex(pal.div)), clip);
-                    r.text(gl, batch, g, chip.x + 12.0 * d, label_baseline(chip.y, chip.h, cem), cem, gw - 20.0 * d, ink, cw_w);
+                    vis_chips.push((chip, g.as_str()));
                 }
                 cx += gw + chip_gap;
+            }
+            for (chip, g) in vis_chips {
+                r.text(gl, batch, g, chip.x + 12.0 * d, label_baseline(chip.y, chip.h, cem), cem, chip.w - 20.0 * d, ink, cw_w);
             }
             y = cy + chip_h + 14.0 * d;
         }
 
-        // Synopsis / description (tap to expand/collapse)
+        // Synopsis / description (tap to expand/collapse; wrapped lines cached in AppState for 120Hz scrolling)
         let clean_desc = desc_text.trim().replace('\n', " ");
         if !clean_desc.is_empty() {
             let (bem, bweight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
-            let all_lines = wrap_lines(r, &clean_desc, bem, inner_w - 32.0 * d, 30, bweight);
+            let wrap_w = inner_w - 32.0 * d;
+            let wrap_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                0x4D4F_4441_4C44u64.hash(&mut h);
+                clean_desc.hash(&mut h);
+                wrap_w.to_bits().hash(&mut h);
+                bem.to_bits().hash(&mut h);
+                h.finish()
+            };
+            let all_lines = match st.wrap_get(wrap_key) {
+                Some(lines) => lines,
+                None => st.wrap_put(wrap_key, wrap_lines(r, &clean_desc, bem, wrap_w, 30, bweight)),
+            };
             let max_show = if tm.desc_expanded { all_lines.len() } else { all_lines.len().min(5) };
             let folds = all_lines.len() > 5;
             let lh = 21.0 * d;
@@ -884,7 +937,6 @@ pub(crate) fn draw_title_info_modal(
                 d,
                 strip,
                 clip,
-                f.hung,
                 MODAL_CHAR_CARD_W_DP,
                 MODAL_CHAR_IMG_H_DP,
                 MODAL_CHAR_GAP_DP,
@@ -925,7 +977,6 @@ pub(crate) fn draw_title_info_modal(
                 d,
                 strip,
                 clip,
-                f.hung,
                 DETAIL_CAROUSEL_CARD_W_DP,
                 DETAIL_CAROUSEL_COVER_H_DP,
                 DETAIL_CAROUSEL_GAP_DP,
@@ -973,7 +1024,6 @@ pub(crate) fn draw_title_info_modal(
                 d,
                 strip,
                 clip,
-                f.hung,
                 DETAIL_CAROUSEL_CARD_W_DP,
                 DETAIL_CAROUSEL_COVER_H_DP,
                 DETAIL_CAROUSEL_GAP_DP,
@@ -990,6 +1040,7 @@ pub(crate) fn draw_title_info_modal(
     let max_scroll = (total_h - body.h).max(0.0);
 
     batch.clip_y(body_from, clip.0, clip.1);
+    collapse_hidden(batch, body_from);
 
     // Subtle bottom fade when more content lies below, softening the clipped edge cleanly into the modal frame.
     if max_scroll > 1.0 && tm.scroll_y < max_scroll - 1.0 {
@@ -1028,7 +1079,154 @@ fn translate_status<'a>(st: &'a AppState, s: &'a str) -> &'a str {
 /// preventing bulbous 26 dp outer-card curves from colliding with tile labels).
 const MODAL_CARD_R_DP: f32 = 14.0;
 
-/// Draws a card strictly inside vertical bounds `clip = (top, bottom)` so rounded corners never bleed past modal borders.
+/// Pre-blends `over` at `alpha` onto opaque `base`, returning an opaque sRGB colour.
+fn blend_rgb(base: u32, over: u32, alpha: f32) -> Rgba {
+    let a = alpha.clamp(0.0, 1.0);
+    let mix = |sh: u32| {
+        let b = ((base >> sh) & 0xFF) as f32 / 255.0;
+        let o = ((over >> sh) & 0xFF) as f32 / 255.0;
+        b * (1.0 - a) + o * a
+    };
+    Rgba([mix(16), mix(8), mix(0), 1.0])
+}
+
+/// Fast split-cap opaque bottom sheet frame for mobile Modern: only the 56 dp top & bottom rounded
+/// corner caps run `UI_SHAPE_WGSL`; the huge interior runs as a flat `radius = 0` `UI_FAST_WGSL`
+/// quad instead of 5M+ pixels of `UI_GLASS_FLAT_WGSL` + `batch.glow` + full-area `batch.outline`.
+fn draw_fast_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, panel: Rect) {
+    let dark = glass::is_dark(pal);
+    let fill = Rgba::hex(pal.glass);
+    let rim = if dark {
+        blend_rgb(pal.glass, 0xFFFFFF, 0.16)
+    } else {
+        blend_rgb(pal.glass, 0x000000, 0.06)
+    };
+    let r = (gp::SHEET_R_DP * d).min(panel.w * 0.5).min(panel.h * 0.5);
+    let cap_h = (r * 2.0).ceil();
+    if panel.h <= cap_h * 2.0 + 2.0 || r <= 0.5 {
+        batch.rect(panel, rim, r);
+        if panel.w > 2.0 * d && panel.h > 2.0 * d {
+            batch.rect(
+                Rect::new(panel.x + d, panel.y + d, panel.w - 2.0 * d, panel.h - 2.0 * d),
+                fill,
+                (r - d).max(0.0),
+            );
+        }
+    } else {
+        let mid_y0 = (panel.y + cap_h).round();
+        let mid_y1 = (panel.y + panel.h - cap_h).round();
+        let top_h = mid_y0 - panel.y;
+        batch.rect_tb(Rect::new(panel.x, panel.y, panel.w, top_h), rim, r, 0.0);
+        batch.rect_tb(
+            Rect::new(panel.x + d, panel.y + d, (panel.w - 2.0 * d).max(1.0), (top_h - d).max(1.0)),
+            fill,
+            (r - d).max(0.0),
+            0.0,
+        );
+        let mid_h = mid_y1 - mid_y0;
+        if mid_h > 0.0 {
+            batch.rect(Rect::new(panel.x + d, mid_y0, (panel.w - 2.0 * d).max(1.0), mid_h), fill, 0.0);
+            batch.rect(Rect::new(panel.x, mid_y0, d, mid_h), rim, 0.0);
+            batch.rect(Rect::new(panel.x + panel.w - d, mid_y0, d, mid_h), rim, 0.0);
+        }
+        let bot_h = panel.y + panel.h - mid_y1;
+        batch.rect_tb(Rect::new(panel.x, mid_y1, panel.w, bot_h), rim, 0.0, r);
+        batch.rect_tb(
+            Rect::new(panel.x + d, mid_y1, (panel.w - 2.0 * d).max(1.0), (bot_h - d).max(1.0)),
+            fill,
+            0.0,
+            (r - d).max(0.0),
+        );
+    }
+    batch.rect(gp::sheet_grab(panel, d), Rgba::hex(pal.off).with_alpha(pal.off_alpha), 2.5 * d);
+}
+
+/// Cached 1-quad close (X) icon in the R8 glyph atlas (replaces ~40 overlapping SDF stroke circles).
+fn draw_cached_cross(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    let s_px = (20.0 * d).round().max(8.0) as u32;
+    let box_px = s_px + 4;
+    let key = 0x4D4F_4441_4C58_0001u64;
+    let x = (cx - box_px as f32 * 0.5).round();
+    let y = (cy - box_px as f32 * 0.5).round();
+    if !r.mask(gl, batch, key, box_px, box_px, x, y, col, || {
+        let half = box_px as f32 * 0.5;
+        let k = s_px as f32 / 24.0;
+        let arm = 6.0 * k;
+        let rad = (1.9 * k) * 0.5;
+        let mut out = vec![0u8; (box_px * box_px) as usize];
+        let seg_dist = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
+            let (vx, vy) = (bx - ax, by - ay);
+            let t = (((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy).max(1e-6)).clamp(0.0, 1.0);
+            ((px - (ax + vx * t)).powi(2) + (py - (ay + vy * t)).powi(2)).sqrt()
+        };
+        for py in 0..box_px {
+            let fy = py as f32 + 0.5;
+            for px in 0..box_px {
+                let fx = px as f32 + 0.5;
+                let d1 = seg_dist(fx, fy, half - arm, half - arm, half + arm, half + arm);
+                let d2 = seg_dist(fx, fy, half + arm, half - arm, half - arm, half + arm);
+                let cov = (0.5 + rad - d1.min(d2)).clamp(0.0, 1.0);
+                out[(py * box_px + px) as usize] = (cov * 255.0 + 0.5) as u8;
+            }
+        }
+        out
+    }) {
+        let arm = 6.0 * (20.0 * d / 24.0);
+        let w = 1.9 * (20.0 * d / 24.0);
+        batch.stroke(cx - arm, cy - arm, cx + arm, cy + arm, w, col);
+        batch.stroke(cx + arm, cy - arm, cx - arm, cy + arm, w, col);
+    }
+}
+
+/// Collapses zero-alpha clipped instances to 0x0 quads so the GPU drops them in vertex shading.
+fn collapse_hidden(batch: &mut Batch, from: usize) {
+    let to = batch.len();
+    batch.map_range(from, to, |mut i| {
+        if i.color[3] <= 0.0001 {
+            i.rect = [0.0; 4];
+        }
+        i
+    });
+}
+
+/// Clips flat shapes and glyphs drawn since `from` strictly to horizontal bounds `[x0, x1]`.
+fn clip_batch_x(batch: &mut Batch, from: usize, x0: f32, x1: f32) {
+    let to = batch.len();
+    batch.map_range(from, to, |mut i| {
+        let (left, w) = (i.rect[0], i.rect[2]);
+        if w <= 0.0 {
+            return i;
+        }
+        let a = left.max(x0);
+        let b = (left + w).min(x1);
+        if b - a <= 0.0 {
+            i.color = [0.0; 4];
+            i.rect = [0.0; 4];
+            return i;
+        }
+        if (b - a - w).abs() < 0.001 {
+            return i;
+        }
+        if i.params[3] == manga_draw::batch::KIND_GLYPH {
+            let (u0, u1) = (i.uv[0], i.uv[2]);
+            i.uv[0] = u0 + (u1 - u0) * (a - left) / w;
+            i.uv[2] = u0 + (u1 - u0) * (b - left) / w;
+            i.rect[0] = a;
+            i.rect[2] = b - a;
+        } else if i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[0] <= 0.5 {
+            i.rect[0] = a;
+            i.rect[2] = b - a;
+        } else if b - a < w * 0.5 {
+            i.color = [0.0; 4];
+            i.rect = [0.0; 4];
+        }
+        i
+    });
+}
+
+/// Draws a card strictly inside vertical bounds `clip = (top, bottom)` with intact borders on every
+/// unclipped edge (never dropping top/bottom borders when the opposite end scrolls offscreen), and
+/// splits tall cards into narrow SDF corner caps + a flat `UI_FAST_WGSL` middle.
 fn draw_modal_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, clip: (f32, f32)) {
     let vis_top = rect.y.max(clip.0);
     let vis_bot = (rect.y + rect.h).min(clip.1);
@@ -1040,21 +1238,7 @@ fn draw_modal_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect,
     let vis = Rect::new(rect.x, vis_top, rect.w, vis_bot - vis_top);
     let fill = Rgba::hex(if pal.round { pal.card } else { pal.surface_lo });
     let div = Rgba::hex(pal.div);
-    if pal.round {
-        let r = (MODAL_CARD_R_DP * d).min(vis.w * 0.5).min(vis.h * 0.5);
-        let rt = if clip_top { 0.0 } else { r };
-        let rb = if clip_bot { 0.0 } else { r };
-        batch.rect_tb(vis, fill, rt, rb);
-        if !clip_top && !clip_bot {
-            batch.outline(vis, div, r, d);
-        } else {
-            let side_h = (vis.h - rt - rb).max(0.0);
-            if side_h > 0.0 {
-                batch.rect(Rect::new(vis.x, vis.y + rt, d, side_h), div, 0.0);
-                batch.rect(Rect::new(vis.x + vis.w - d, vis.y + rt, d, side_h), div, 0.0);
-            }
-        }
-    } else {
+    if !pal.round {
         batch.rect(vis, fill, 0.0);
         batch.rect(Rect::new(vis.x, vis.y, d, vis.h), div, 0.0);
         batch.rect(Rect::new(vis.x + vis.w - d, vis.y, d, vis.h), div, 0.0);
@@ -1064,10 +1248,87 @@ fn draw_modal_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect,
         if !clip_bot {
             batch.rect(Rect::new(vis.x, vis.y + vis.h - d, vis.w, d), div, 0.0);
         }
+        return;
+    }
+
+    let r = (MODAL_CARD_R_DP * d).min(rect.w * 0.5).min(rect.h * 0.5);
+    let cap_h = (r * 2.0).ceil();
+    let in_w = (rect.w - 2.0 * d).max(0.0);
+    // In Modern, modal cards sit on the opaque `pal.glass` sheet; matching the cap interior to
+    // `pal.glass` lets tall card middles skip the huge interior fill completely (drawing only 1 dp
+    // left/right hairline borders) and unclipped compact tiles use a single outline pass.
+    let sheet_fill = Rgba::hex(pal.glass);
+
+    // Both top and bottom clipped: zero interior overdraw, only 1 dp left/right borders on UI_FAST_WGSL.
+    if clip_top && clip_bot {
+        batch.rect(Rect::new(vis.x, vis.y, d, vis.h), div, 0.0);
+        batch.rect(Rect::new(vis.x + vis.w - d, vis.y, d, vis.h), div, 0.0);
+        return;
+    }
+
+    // Compact fully-visible card (e.g. 78 dp rating tiles): single outline pass (50% less SDF work).
+    if !clip_top && !clip_bot && rect.h <= 110.0 * d {
+        batch.outline(vis, div, r, d);
+        return;
+    }
+
+    // Compact partially-clipped card (e.g. half-visible rating tile): keep the unclipped rounded border intact.
+    if vis.h <= cap_h + 2.0 {
+        let rt = if clip_top { 0.0 } else { r.min(vis.h * 0.5) };
+        let rb = if clip_bot { 0.0 } else { r.min(vis.h * 0.5) };
+        batch.rect_tb(vis, div, rt, rb);
+        let top_in = if clip_top { 0.0 } else { d };
+        let bot_in = if clip_bot { 0.0 } else { d };
+        let in_h = vis.h - top_in - bot_in;
+        if in_w > 0.0 && in_h > 0.5 {
+            batch.rect_tb(
+                Rect::new(vis.x + d, vis.y + top_in, in_w, in_h),
+                sheet_fill,
+                (rt - d).max(0.0),
+                (rb - d).max(0.0),
+            );
+        }
+        return;
+    }
+
+    // Tall card (Details, Synopsis) or tall partially-clipped card:
+    // Top cap (if !clip_top) + border-only UI_FAST_WGSL middle + bottom cap (if !clip_bot).
+    let mid_y0 = if !clip_top {
+        let cap_end = (rect.y + cap_h).round().min(vis_bot);
+        let ch = cap_end - rect.y;
+        let rt = r.min(ch * 0.5);
+        batch.rect_tb(Rect::new(rect.x, rect.y, rect.w, ch), div, rt, 0.0);
+        if in_w > 0.0 && ch > d {
+            batch.rect_tb(Rect::new(rect.x + d, rect.y + d, in_w, ch - d), sheet_fill, (rt - d).max(0.0), 0.0);
+        }
+        cap_end
+    } else {
+        vis_top
+    };
+
+    let mid_y1 = if !clip_bot {
+        (rect.y + rect.h - cap_h).round().max(mid_y0)
+    } else {
+        vis_bot
+    };
+
+    if mid_y1 > mid_y0 + 0.1 {
+        let mh = mid_y1 - mid_y0;
+        batch.rect(Rect::new(rect.x, mid_y0, d, mh), div, 0.0);
+        batch.rect(Rect::new(rect.x + rect.w - d, mid_y0, d, mh), div, 0.0);
+    }
+
+    if !clip_bot && vis_bot > mid_y1 + 0.1 {
+        let ch = vis_bot - mid_y1;
+        let rb = r.min(ch * 0.5);
+        batch.rect_tb(Rect::new(rect.x, mid_y1, rect.w, ch), div, 0.0, rb);
+        if in_w > 0.0 && ch > d {
+            batch.rect_tb(Rect::new(rect.x + d, mid_y1, in_w, ch - d), sheet_fill, 0.0, (rb - d).max(0.0));
+        }
     }
 }
 
-/// Draws a pill/chip strictly inside vertical bounds `clip = (top, bottom)`.
+/// Draws a pill/chip strictly inside vertical bounds `clip = (top, bottom)` with intact borders.
 fn draw_modal_pill_clipped(
     batch: &mut Batch,
     pal: &Palette,
@@ -1077,54 +1338,127 @@ fn draw_modal_pill_clipped(
     border: Option<Rgba>,
     clip: (f32, f32),
 ) {
-    let vis_top = rect.y.max(clip.0);
-    let vis_bot = (rect.y + rect.h).min(clip.1);
-    if vis_bot <= vis_top {
+    draw_modal_pill_clipped_2d(batch, pal, d, rect, fill, border, None, clip);
+}
+
+/// Draws a pill/chip strictly inside optional horizontal bounds `clip_x` and vertical bounds `clip_y`.
+#[allow(clippy::too_many_arguments)]
+fn draw_modal_pill_clipped_2d(
+    batch: &mut Batch,
+    pal: &Palette,
+    d: f32,
+    rect: Rect,
+    fill: Rgba,
+    border: Option<Rgba>,
+    clip_x: Option<(f32, f32)>,
+    clip_y: (f32, f32),
+) {
+    let (vis_left, vis_right, clip_x_any) = match clip_x {
+        Some((x0, x1)) => {
+            let l = rect.x.max(x0);
+            let r = (rect.x + rect.w).min(x1);
+            (l, r, rect.x < x0 - 0.1 || rect.x + rect.w > x1 + 0.1)
+        }
+        None => (rect.x, rect.x + rect.w, false),
+    };
+    let vis_top = rect.y.max(clip_y.0);
+    let vis_bot = (rect.y + rect.h).min(clip_y.1);
+    if vis_right <= vis_left || vis_bot <= vis_top {
         return;
     }
-    let clip_top = rect.y < clip.0 - 0.1;
-    let clip_bot = rect.y + rect.h > clip.1 + 0.1;
-    let vis = Rect::new(rect.x, vis_top, rect.w, vis_bot - vis_top);
-    let r = if pal.round { (rect.h * 0.5).min(vis.w * 0.5).min(vis.h * 0.5) } else { 0.0 };
+    let clip_top = rect.y < clip_y.0 - 0.1;
+    let clip_bot = rect.y + rect.h > clip_y.1 + 0.1;
+    let vis = Rect::new(vis_left, vis_top, vis_right - vis_left, vis_bot - vis_top);
+    if clip_x_any || !pal.round {
+        if let Some(bc) = border {
+            batch.rect(vis, bc, 0.0);
+            let top_in = if clip_top { 0.0 } else { d };
+            let bot_in = if clip_bot { 0.0 } else { d };
+            let left_in = if clip_x.is_some_and(|(x0, _)| rect.x < x0 - 0.1) { 0.0 } else { d };
+            let right_in = if clip_x.is_some_and(|(_, x1)| rect.x + rect.w > x1 + 0.1) { 0.0 } else { d };
+            let (iw, ih) = (vis.w - left_in - right_in, vis.h - top_in - bot_in);
+            if iw > 0.5 && ih > 0.5 {
+                batch.rect(Rect::new(vis.x + left_in, vis.y + top_in, iw, ih), fill, 0.0);
+            }
+        } else {
+            batch.rect(vis, fill, 0.0);
+        }
+        return;
+    }
+    let r = (rect.h * 0.5).min(vis.w * 0.5).min(vis.h * 0.5);
     let rt = if clip_top { 0.0 } else { r };
     let rb = if clip_bot { 0.0 } else { r };
-    batch.rect_tb(vis, fill, rt, rb);
     if let Some(bc) = border {
         if !clip_top && !clip_bot {
+            // Single outline pass when resting on the modal sheet (50% less SDF work on genre chips).
             batch.outline(vis, bc, r, d);
+        } else {
+            batch.rect_tb(vis, bc, rt, rb);
+            let top_in = if clip_top { 0.0 } else { d };
+            let bot_in = if clip_bot { 0.0 } else { d };
+            let (iw, ih) = (vis.w - 2.0 * d, vis.h - top_in - bot_in);
+            if iw > 0.5 && ih > 0.5 {
+                batch.rect_tb(Rect::new(vis.x + d, vis.y + top_in, iw, ih), Rgba::hex(pal.glass), (rt - d).max(0.0), (rb - d).max(0.0));
+            }
         }
+    } else if !clip_top && !clip_bot {
+        batch.rect(vis, fill, r);
+    } else {
+        batch.rect_tb(vis, fill, rt, rb);
     }
 }
 
-/// Draws an atlas image vertically clipped to `clip = (top, bottom)` with proportional UV cropping.
-fn draw_clipped_image(batch: &mut Batch, rect: Rect, uv: [f32; 4], rad: f32, opacity: f32, clip: (f32, f32)) {
-    if rect.h <= 0.0 {
+/// Draws an atlas image clipped to optional horizontal bounds `clip_x` and vertical bounds `clip_y`
+/// with proportional UV cropping on both axes.
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped_image_2d(
+    batch: &mut Batch,
+    rect: Rect,
+    uv: [f32; 4],
+    rad: f32,
+    opacity: f32,
+    clip_x: Option<(f32, f32)>,
+    clip_y: (f32, f32),
+) {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
         return;
     }
-    let vis_top = rect.y.max(clip.0);
-    let vis_bot = (rect.y + rect.h).min(clip.1);
-    if vis_bot <= vis_top {
+    let (vis_left, vis_right, clipped_x) = match clip_x {
+        Some((x0, x1)) => {
+            let l = rect.x.max(x0);
+            let r = (rect.x + rect.w).min(x1);
+            (l, r, rect.x < x0 - 0.1 || rect.x + rect.w > x1 + 0.1)
+        }
+        None => (rect.x, rect.x + rect.w, false),
+    };
+    let vis_top = rect.y.max(clip_y.0);
+    let vis_bot = (rect.y + rect.h).min(clip_y.1);
+    if vis_right <= vis_left || vis_bot <= vis_top {
         return;
     }
-    let clipped = rect.y < clip.0 - 0.1 || rect.y + rect.h > clip.1 + 0.1;
-    let (v0, v1) = (uv[1], uv[3]);
+    let clipped_y = rect.y < clip_y.0 - 0.1 || rect.y + rect.h > clip_y.1 + 0.1;
+    let (u0, v0, u1, v1) = (uv[0], uv[1], uv[2], uv[3]);
+    let nu0 = u0 + (u1 - u0) * (vis_left - rect.x) / rect.w;
+    let nu1 = u0 + (u1 - u0) * (vis_right - rect.x) / rect.w;
     let nv0 = v0 + (v1 - v0) * (vis_top - rect.y) / rect.h;
     let nv1 = v0 + (v1 - v0) * (vis_bot - rect.y) / rect.h;
-    let vis = Rect::new(rect.x, vis_top, rect.w, vis_bot - vis_top);
-    let r = if clipped { 0.0 } else { rad.min(vis.w * 0.5).min(vis.h * 0.5) };
-    batch.image(vis, [uv[0], nv0, uv[2], nv1], r, opacity);
+    let vis = Rect::new(vis_left, vis_top, vis_right - vis_left, vis_bot - vis_top);
+    let r = if clipped_x || clipped_y { 0.0 } else { rad.min(vis.w * 0.5).min(vis.h * 0.5) };
+    batch.image(vis, [nu0, nv0, nu1, nv1], r, opacity);
 }
 
-/// Like `draw_clipped_image`, but applies exact CSS `object-fit: cover` UV cropping from a packed
+/// Like `draw_clipped_image_2d`, applying exact CSS `object-fit: cover` UV cropping from a packed
 /// atlas tile whose natural aspect ratio is `src_aspect` (`width / height`) to `rect`'s aspect ratio.
-fn draw_clipped_image_cover(
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped_image_cover_2d(
     batch: &mut Batch,
     rect: Rect,
     uv: [f32; 4],
     src_aspect: f32,
     rad: f32,
     opacity: f32,
-    clip: (f32, f32),
+    clip_x: Option<(f32, f32)>,
+    clip_y: (f32, f32),
 ) {
     if rect.w <= 0.0 || rect.h <= 0.0 || src_aspect <= 0.0 {
         return;
@@ -1142,11 +1476,72 @@ fn draw_clipped_image_cover(
         v0 += dv;
         v1 -= dv;
     }
-    draw_clipped_image(batch, rect, [u0, v0, u1, v1], rad, opacity, clip);
+    draw_clipped_image_2d(batch, rect, [u0, v0, u1, v1], rad, opacity, clip_x, clip_y);
 }
 
-/// Draws a cover/portrait thumbnail strictly clipped to vertical bounds `clip = (top, bottom)`,
-/// preserving natural `1 : 1.48` cover proportions via center-crop when `rect` has a different aspect.
+fn draw_clipped_image_cover(
+    batch: &mut Batch,
+    rect: Rect,
+    uv: [f32; 4],
+    src_aspect: f32,
+    rad: f32,
+    opacity: f32,
+    clip: (f32, f32),
+) {
+    draw_clipped_image_cover_2d(batch, rect, uv, src_aspect, rad, opacity, None, clip);
+}
+
+/// Draws a cover/portrait thumbnail strictly clipped to optional horizontal bounds `clip_x` and
+/// vertical bounds `clip_y`, preserving natural `1 : 1.48` cover proportions via center-crop.
+#[allow(clippy::too_many_arguments)]
+fn draw_clipped_cover_thumb_2d(
+    r: &mut Renderer,
+    batch: &mut Batch,
+    pal: &Palette,
+    rect: Rect,
+    rad: f32,
+    key: &str,
+    clip_x: Option<(f32, f32)>,
+    clip_y: (f32, f32),
+) -> bool {
+    let (vis_left, vis_right, clipped_x) = match clip_x {
+        Some((x0, x1)) => {
+            let l = rect.x.max(x0);
+            let r = (rect.x + rect.w).min(x1);
+            (l, r, rect.x < x0 - 0.1 || rect.x + rect.w > x1 + 0.1)
+        }
+        None => (rect.x, rect.x + rect.w, false),
+    };
+    let vis_top = rect.y.max(clip_y.0);
+    let vis_bot = (rect.y + rect.h).min(clip_y.1);
+    let rad = if pal.square || !pal.round { 0.0 } else { rad };
+    if let Some(uv) = r.icon_uv(key) {
+        if vis_right > vis_left && vis_bot > vis_top {
+            draw_clipped_image_cover_2d(batch, rect, uv, 1.0 / 1.48, rad, 1.0, clip_x, clip_y);
+        }
+        return true;
+    }
+    if vis_right > vis_left && vis_bot > vis_top {
+        let clip_top = rect.y < clip_y.0 - 0.1;
+        let clip_bot = rect.y + rect.h > clip_y.1 + 0.1;
+        let vis = Rect::new(vis_left, vis_top, vis_right - vis_left, vis_bot - vis_top);
+        if clipped_x {
+            batch.rect(vis, Rgba::hex(pal.placeholder), 0.0);
+        } else {
+            let rr = rad.min(vis.w * 0.5).min(vis.h * 0.5);
+            if !clip_top && !clip_bot {
+                batch.rect(vis, Rgba::hex(pal.placeholder), rr);
+                crate::parts::draw_book_mark(batch, pal, rect);
+            } else {
+                let rt = if clip_top { 0.0 } else { rr };
+                let rb = if clip_bot { 0.0 } else { rr };
+                batch.rect_tb(vis, Rgba::hex(pal.placeholder), rt, rb);
+            }
+        }
+    }
+    false
+}
+
 fn draw_clipped_cover_thumb(
     r: &mut Renderer,
     batch: &mut Batch,
@@ -1156,28 +1551,7 @@ fn draw_clipped_cover_thumb(
     key: &str,
     clip: (f32, f32),
 ) -> bool {
-    let vis_top = rect.y.max(clip.0);
-    let vis_bot = (rect.y + rect.h).min(clip.1);
-    let rad = if pal.square || !pal.round { 0.0 } else { rad };
-    if let Some(uv) = r.icon_uv(key) {
-        if vis_bot > vis_top {
-            draw_clipped_image_cover(batch, rect, uv, 1.0 / 1.48, rad, 1.0, clip);
-        }
-        return true;
-    }
-    if vis_bot > vis_top {
-        let clip_top = rect.y < clip.0 - 0.1;
-        let clip_bot = rect.y + rect.h > clip.1 + 0.1;
-        let vis = Rect::new(rect.x, vis_top, rect.w, vis_bot - vis_top);
-        let rr = rad.min(vis.w * 0.5).min(vis.h * 0.5);
-        let rt = if clip_top { 0.0 } else { rr };
-        let rb = if clip_bot { 0.0 } else { rr };
-        batch.rect_tb(vis, Rgba::hex(pal.placeholder), rt, rb);
-        if !clip_top && !clip_bot {
-            crate::parts::draw_book_mark(batch, pal, rect);
-        }
-    }
-    false
+    draw_clipped_cover_thumb_2d(r, batch, pal, rect, rad, key, None, clip)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1213,6 +1587,9 @@ struct ModalCarouselCard {
     badge: Option<String>,
 }
 
+/// Draws a horizontally scrollable carousel strictly clipped to BOTH the horizontal box
+/// `(rect.x, rect.x + rect.w)` and vertical bounds `clip`, batched into 3 GPU layers
+/// (covers -> badge pills -> text glyphs) for locked 120 Hz scrolling on phone and desktop.
 #[allow(clippy::too_many_arguments)]
 fn draw_modal_carousel(
     gl: &manga_platform::Gl,
@@ -1222,7 +1599,6 @@ fn draw_modal_carousel(
     d: f32,
     rect: Rect,
     clip: (f32, f32),
-    strict_bounds: bool,
     card_w_dp: f32,
     cover_h_dp: f32,
     gap_dp: f32,
@@ -1238,33 +1614,56 @@ fn draw_modal_carousel(
     let (tw, mw, bw) = (pal.weight(Role::CoverTitle), pal.weight(Role::Meta), pal.weight(Role::Badge));
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
+    let clip_x = (rect.x, rect.x + rect.w);
 
-    for (i, card) in cards.iter().enumerate() {
+    let mut visible: Vec<(usize, f32)> = Vec::with_capacity(8);
+    for i in 0..cards.len() {
         let cx = rect.x + i as f32 * step - scroll;
-        if strict_bounds {
-            // Centered desktop dialog: never draw a card protruding past the modal's horizontal padding.
-            if cx < rect.x - 2.0 * d || cx + card_w > rect.x + rect.w + 2.0 * d {
-                continue;
-            }
-        } else if cx + card_w < rect.x - 16.0 * d || cx > rect.x + rect.w + 16.0 * d {
+        if cx + card_w <= clip_x.0 || cx >= clip_x.1 {
             continue;
         }
+        visible.push((i, cx));
+    }
+
+    // Layer 1: All visible covers/placeholders strictly 2D-clipped inside the carousel box.
+    for &(i, cx) in &visible {
+        let card = &cards[i];
         let cov = Rect::new(cx, rect.y, card_w, cover_h);
-        if !draw_clipped_cover_thumb(r, batch, pal, cov, cov_r, &card.key, clip) && !card.url.is_empty() {
+        if !draw_clipped_cover_thumb_2d(r, batch, pal, cov, cov_r, &card.key, Some(clip_x), clip) && !card.url.is_empty() {
             asks.push((TRACKER_COVERS_SOURCE_ID, card.key.clone(), card.url.clone()));
         }
+    }
+
+    // Layer 2: All visible role badge pills strictly 2D-clipped inside the carousel box.
+    let mut badges: Vec<(Rect, &str)> = Vec::with_capacity(visible.len());
+    for &(i, cx) in &visible {
+        let card = &cards[i];
         if let Some(badge) = card.badge.as_deref() {
             let max_bw = (card_w - 12.0 * d).max(20.0);
             let pill_w = (r.measure(badge, bem, max_bw, bw) + 12.0 * d).min(max_bw);
             let pill_h = 18.0 * d;
-            let pill = Rect::new(cov.x + 6.0 * d, cov.y + cov.h - pill_h - 6.0 * d, pill_w, pill_h);
-            draw_modal_pill_clipped(batch, pal, d, pill, Rgba::hex(0x000000).with_alpha(0.70), None, clip);
-            r.text(gl, batch, badge, pill.x + 6.0 * d, label_baseline(pill.y, pill.h, bem), bem, pill_w - 10.0 * d, Rgba::hex(0xFFFFFF), bw);
-        }
-        let ty = rect.y + cover_h + 8.0 * d;
-        r.text(gl, batch, &card.title, cx, ty + 13.0 * d, tem, card_w, ink, tw);
-        if !card.note.is_empty() {
-            r.text(gl, batch, &card.note, cx, ty + 31.0 * d, mem, card_w, sub, mw);
+            let pill = Rect::new(cx + 6.0 * d, rect.y + cover_h - pill_h - 6.0 * d, pill_w, pill_h);
+            if pill.x + pill.w > clip_x.0 && pill.x < clip_x.1 && pill.y + pill.h > clip.0 && pill.y < clip.1 {
+                draw_modal_pill_clipped_2d(batch, pal, d, pill, Rgba::hex(0x000000).with_alpha(0.70), None, Some(clip_x), clip);
+                badges.push((pill, badge));
+            }
         }
     }
+
+    // Layer 3: All badge labels + card titles + subtitles in 1 UI_FAST_WGSL glyph batch, X-clipped to box.
+    let txt_from = batch.len();
+    for (pill, badge) in badges {
+        r.text(gl, batch, badge, pill.x + 6.0 * d, label_baseline(pill.y, pill.h, bem), bem, pill.w - 10.0 * d, Rgba::hex(0xFFFFFF), bw);
+    }
+    let ty = rect.y + cover_h + 8.0 * d;
+    if ty <= clip.1 + 4.0 * d && ty + 40.0 * d >= clip.0 - 4.0 * d {
+        for &(i, cx) in &visible {
+            let card = &cards[i];
+            r.text(gl, batch, &card.title, cx, ty + 13.0 * d, tem, card_w, ink, tw);
+            if !card.note.is_empty() {
+                r.text(gl, batch, &card.note, cx, ty + 31.0 * d, mem, card_w, sub, mw);
+            }
+        }
+    }
+    clip_batch_x(batch, txt_from, clip_x.0, clip_x.1);
 }

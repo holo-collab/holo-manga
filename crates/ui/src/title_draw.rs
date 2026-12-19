@@ -41,8 +41,13 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
         }
     }
     batch.mark_controls();
-    // The bar, or the tray in its place; the page passing under it is what it blurs.
-    crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
+    // Skip the floating bottom tab bar when the opaque mobile More Info sheet covers it completely,
+    // avoiding wasted offscreen backdrop capture + blur passes on hidden glass behind the sheet.
+    let covered_by_info_sheet = st.title_info_frame().is_some_and(|f| !f.hung);
+    if !covered_by_info_sheet {
+        // The bar, or the tray in its place; the page passing under it is what it blurs.
+        crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
+    }
     if (st.desk_title() || st.rail_on()) && st.title_tray_on() {
         // A computer, or a phone with the side rail, has no tab bar: the tray floats at the foot of the page.
         draw_title_tray(gl, r, batch, st);
@@ -69,7 +74,7 @@ fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Pale
 
 /// A button with an icon and its words centred together.
 #[allow(clippy::too_many_arguments)]
-fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, ink: Rgba, icon: impl FnOnce(&mut Batch, f32, f32)) {
+fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, ink: Rgba, icon: impl FnOnce(&mut Renderer, &mut Batch, f32, f32)) {
     let d = st.density;
     crate::parts::draw_button_body(batch, pal, d, rect, None);
     let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
@@ -78,7 +83,7 @@ fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let tw = if label.is_empty() { 0.0 } else { st.cached_text_w(label, em, || r.measure(label, em, room, weight)).min(room) };
     let total = if label.is_empty() { 20.0 * d } else { 20.0 * d + 6.0 * d + tw };
     let x0 = rect.x + (rect.w - total) * 0.5;
-    icon(batch, x0 + 10.0 * d, rect.y + rect.h * 0.5);
+    icon(r, batch, x0 + 10.0 * d, rect.y + rect.h * 0.5);
     if !label.is_empty() {
         r.text(gl, batch, label, x0 + 26.0 * d, label_baseline(rect.y, rect.h, em), em, room, ink, weight);
     }
@@ -86,6 +91,14 @@ fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 
 fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     let d = st.density;
+    // When the opaque full-width mobile More Info sheet covers the lower screen, skip building
+    // Title Detail cards/episodes/buttons that sit strictly below the sheet's top curve so they
+    // never consume CPU text layout or GPU vertex/pipeline slots behind the modal.
+    let sheet_clip_y = st
+        .title_info_frame()
+        .filter(|f| !f.hung && f.panel.x <= 1.0 && f.panel.w >= st.width - 1.0)
+        .map(|f| f.panel.y + gp::SHEET_R_DP * d);
+    let visible_above_sheet = |y: f32| sheet_clip_y.is_none_or(|sy| y < sy);
     let view = st.title_rows_view();
     let f = st.title_flow_with(&view);
     let ts = st.title_static();
@@ -130,7 +143,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
 
         // The description: two lines folded, all of it open.
-        if let Some(dr) = f.desc {
+        if let Some(dr) = f.desc.filter(|dr| visible_above_sheet(dr.y)) {
             let (em, weight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
             let (kfull, kfold) = (st.title_text_key(2, dr.w, em), st.title_text_key(1, dr.w, em));
             let full = match st.wrap_get(kfull) {
@@ -161,7 +174,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 r.text(gl, batch, line, dr.x, label_baseline(dr.y + i as f32 * lh, lh, em), em, dr.w, sub, weight);
             }
         }
-        if let Some(g) = f.genre {
+        if let Some(g) = f.genre.filter(|g| visible_above_sheet(g.y)) {
             draw_genre(gl, r, batch, st, pal, g);
         }
     }
@@ -170,47 +183,51 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     // (The label's words start 16 inside the card's edge; the card is 16 in from the page's.)
     let (cl, cw) = (f.card.x - gp::SIDE_DP * d, f.card.w + 2.0 * gp::SIDE_DP * d);
     let mut buf = std::mem::take(&mut st.note_buf);
-    buf.clear();
-    let unit = st.detail_unit_plural();
-    if st.detail_unread_only {
-        let _ = write!(buf, "{} {}", view.rows.len(), if unit == "episodes" { "unwatched" } else { "unread" });
-    } else {
-        let _ = write!(buf, "{} {}", view.rows.len(), if view.rows.len() == 1 { unit.trim_end_matches('s') } else { unit });
-    }
-    crate::parts::draw_section_label_box(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
-    if !picking_now {
-        let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
-        let fc = if lit { Rgba::hex(pal.accent) } else { sub };
-        let from = batch.len();
-        glass::draw_line_icon_cached(gl, r, batch, LineIcon::Filter, f.filter.x + f.filter.w * 0.5, f.filter.y + f.filter.h * 0.5, 20.0 * d, fc);
-        // The ink's right edge stands where the rows' end glyphs' does (the same rule as the chevrons).
-        glass::snap_ink_right(batch, from, f.filter.x + f.filter.w - gp::END_BOX_OVER_DP * d);
+    if visible_above_sheet(f.label.y) {
+        buf.clear();
+        let unit = st.detail_unit_plural();
+        if st.detail_unread_only {
+            let _ = write!(buf, "{} {}", view.rows.len(), if unit == "episodes" { "unwatched" } else { "unread" });
+        } else {
+            let _ = write!(buf, "{} {}", view.rows.len(), if view.rows.len() == 1 { unit.trim_end_matches('s') } else { unit });
+        }
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
+        if !picking_now {
+            let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
+            let fc = if lit { Rgba::hex(pal.accent) } else { sub };
+            let from = batch.len();
+            glass::draw_line_icon_cached(gl, r, batch, LineIcon::Filter, f.filter.x + f.filter.w * 0.5, f.filter.y + f.filter.h * 0.5, 20.0 * d, fc);
+            // The ink's right edge stands where the rows' end glyphs' does (the same rule as the chevrons).
+            glass::snap_ink_right(batch, from, f.filter.x + f.filter.w - gp::END_BOX_OVER_DP * d);
+        }
     }
     let _ = FILTER_LIT;
 
     // The card and its rows draw BEFORE the glass hero buttons so backdrop captures see all chapters
     // under both the hero controls and the floating bottom bar instead of an empty black background.
-    if f.cols > 1 && !view.rows.is_empty() {
-        // Side by side, each column is a card of its own, as tall as its rows.
-        let per_col = AppState::title_col_lines(&f);
-        let clip = (0.0, st.height);
-        for c in 0..f.cols {
-            let lines = view.rows.len().saturating_sub(c * per_col).min(per_col);
-            if lines > 0 {
-                let x = f.card.x + c as f32 * (f.col_w + f.gap);
-                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), clip);
+    let card_vis_bot = sheet_clip_y.unwrap_or(st.height);
+    if visible_above_sheet(f.card.y) {
+        if f.cols > 1 && !view.rows.is_empty() {
+            // Side by side, each column is a card of its own, as tall as its rows.
+            let per_col = AppState::title_col_lines(&f);
+            let clip = (0.0, card_vis_bot);
+            for c in 0..f.cols {
+                let lines = view.rows.len().saturating_sub(c * per_col).min(per_col);
+                if lines > 0 {
+                    let x = f.card.x + c as f32 * (f.col_w + f.gap);
+                    crate::parts::draw_card_clipped(batch, pal, d, Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), clip);
+                }
             }
+        } else {
+            crate::parts::draw_card_clipped(batch, pal, d, f.card, (0.0, card_vis_bot));
         }
-    } else {
-        crate::parts::draw_card_clipped(batch, pal, d, f.card, (0.0, st.height));
-    }
-    if view.rows.is_empty() {
-        let msg = st.title_empty_words();
-        let em = pal.px(Role::Body, d);
-        let w = r.measure(msg, em, f.card.w - 32.0 * d, pal.weight(Role::Body));
-        r.text(gl, batch, msg, f.card.x + (f.card.w - w) * 0.5, label_baseline(f.card.y, f.card.h, em), em, f.card.w - 32.0 * d, sub, pal.weight(Role::Body));
-    } else {
-        let bottom = st.height;
+        if view.rows.is_empty() {
+            let msg = st.title_empty_words();
+            let em = pal.px(Role::Body, d);
+            let w = r.measure(msg, em, f.card.w - 32.0 * d, pal.weight(Role::Body));
+            r.text(gl, batch, msg, f.card.x + (f.card.w - w) * 0.5, label_baseline(f.card.y, f.card.h, em), em, f.card.w - 32.0 * d, sub, pal.weight(Role::Body));
+        } else {
+            let bottom = card_vis_bot;
         let picking = st.selecting_chapters();
         let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
         let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
@@ -263,6 +280,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             }
         }
     }
+    }
     st.note_buf = buf;
 
     if !picking_now {
@@ -270,7 +288,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // drawing them as flat glass avoids an extra full-screen backdrop capture pass per frame.
         crate::grow::flat_lenses(|| {
             // Continue (the page's one main action), or "You're up to date".
-            if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
+            if let (Some(main), Some((start, end))) = (f.main.filter(|m| visible_above_sheet(m.y)), view.main.as_ref()) {
                 crate::parts::draw_button_body(batch, pal, d, main, Some(pal.main));
                 let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
                 let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
@@ -282,9 +300,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 let tw = st.cached_text_w(&words[0], em, || r.measure(&words[0], em, room, weight)).min(room);
                 let x0 = main.x + (main.w - (26.0 * d + tw)) * 0.5;
                 let on = Rgba::hex(pal.on_main);
-                glass::draw_line_icon(batch, LineIcon::PlayOutline, x0 + 9.0 * d, main.y + main.h * 0.5, 18.0 * d, on);
+                glass::draw_line_icon_cached(gl, r, batch, LineIcon::PlayOutline, x0 + 9.0 * d, main.y + main.h * 0.5, 18.0 * d, on);
                 r.text(gl, batch, &words[0], x0 + 26.0 * d, label_baseline(main.y, main.h, em), em, room, on, weight);
-            } else if let Some(n) = f.note {
+            } else if let Some(n) = f.note.filter(|n| visible_above_sheet(n.y)) {
                 let msg = st.tr("You're up to date");
                 let em = pal.px(Role::Body, d);
                 let w = st.cached_text_w(msg, em, || r.measure(msg, em, n.w, pal.weight(Role::Body)));
@@ -294,34 +312,36 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             // In library (tinted when on) and Download.
             // Both are plain glass buttons (the kit has no flat tinted one): "In library" names a state, not
             // the page's main action, so it is not filled either; its tick is the only difference.
-            let on = st.title_library_on();
-            if on {
-                draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("In library"), ink, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
-            } else {
-                draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("Add to library"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
+            if visible_above_sheet(f.library.y) {
+                let on = st.title_library_on();
+                if on {
+                    draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("In library"), ink, |_r, b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
+                } else {
+                    draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("Add to library"), ink, |r, b, cx, cy| glass::draw_line_icon_cached(gl, r, b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
+                }
             }
-            if f.download.w > 0.0 {
+            if f.download.w > 0.0 && visible_above_sheet(f.download.y) {
                 let dl_busy = st.detail_chapters.iter().any(|c| st.downloading_chapters.contains_key(&c.id));
                 if dl_busy {
                     let ph = st.spin_phase();
                     st.indicator_drawn = true;
-                    draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |b, cx, cy| {
+                    draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |_r, b, cx, cy| {
                         crate::parts::draw_tinted_spinner(b, pal, ph, cx, cy, 16.0 * d, ink);
                     });
                 } else {
-                    draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+                    draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |r, b, cx, cy| glass::draw_line_icon_cached(gl, r, b, LineIcon::Down, cx, cy, 20.0 * d, ink));
                 }
             }
 
             // Tracking: the third button while a tracker is signed in (the count alone when narrow).
-            if f.third.w > 0.0 {
+            if f.third.w > 0.0 && visible_above_sheet(f.third.y) {
                 let (full, short) = st.title_tracking_words();
                 let label = if f.third_short { short } else { full };
-                draw_icon_button(gl, r, batch, st, pal, f.third, &label, ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Chapters, cx, cy, 20.0 * d, ink));
+                draw_icon_button(gl, r, batch, st, pal, f.third, &label, ink, |r, b, cx, cy| glass::draw_line_icon_cached(gl, r, b, LineIcon::Chapters, cx, cy, 20.0 * d, ink));
             }
             // Info: on-demand multi-site ratings, details, characters, related & recommendations modal.
-            if f.info.w > 0.0 {
-                draw_icon_button(gl, r, batch, st, pal, f.info, st.tr("Info"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Info, cx, cy, 20.0 * d, ink));
+            if f.info.w > 0.0 && visible_above_sheet(f.info.y) {
+                draw_icon_button(gl, r, batch, st, pal, f.info, st.tr("Info"), ink, |r, b, cx, cy| glass::draw_line_icon_cached(gl, r, b, LineIcon::Info, cx, cy, 20.0 * d, ink));
             }
         });
     }

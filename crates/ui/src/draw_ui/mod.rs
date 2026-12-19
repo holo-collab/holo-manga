@@ -243,6 +243,28 @@ pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch
     crate::jump_draw::draw_pick_panel(gl, r, batch, st);
     draw_migrate_panel(gl, r, batch, st);
     crate::tracking_draw::draw_tracking_panel(gl, r, batch, st);
+    // When the opaque full-width mobile Title Info sheet is open, collapse strictly-occluded background
+    // instances inside the sheet's solid body so hidden Title Detail buttons/cards/text neither trigger
+    // offscreen glass captures nor burn mobile GPU fill rate behind the opaque modal.
+    if let Some(f) = st.title_info_frame().filter(|f| !f.hung && f.panel.x <= 1.0 && f.panel.w >= st.width - 1.0) {
+        let r_sheet = manga_core::ui::glass_parts::SHEET_R_DP * st.density;
+        let occ_top = f.panel.y + r_sheet + 2.0;
+        let occ_bot = f.panel.y + f.panel.h - r_sheet - 2.0;
+        if occ_bot > occ_top {
+            let upto = batch.len();
+            batch.map_range(0, upto, |mut i| {
+                let top = i.rect[1];
+                let bot = i.rect[1] + i.rect[3];
+                if top >= occ_top && bot <= occ_bot && i.rect[3] > 0.0 {
+                    i.rect = [0.0; 4];
+                    i.color = [0.0; 4];
+                    i.params = [0.0; 4];
+                    i.extra = [0.0; 4];
+                }
+                i
+            });
+        }
+    }
     crate::third_party_draw::draw_title_info_modal(gl, r, batch, st);
     if tracking_open && st.choice_menu.is_some() {
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
