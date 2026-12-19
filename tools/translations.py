@@ -38,7 +38,7 @@ def template():
     web = ROOT / "crates/ios/csrc/web.m"
     keys.update(re.findall(r'messages\[@"([^"]+)"\]', web.read_text(encoding="utf8")))
     # These labels are selected by an enum or constant before lookup.
-    for name in ("ui", "ui_setup", "model", "ui_library", "ui_more", "ui_choices"):
+    for name in ("ui", "ui_types", "ui_setup", "model", "ui_library", "ui_more", "ui_choices"):
         source = (core / f"{name}.rs").read_text(encoding="utf8")
         keys.update(re.findall(r'(?:MainTab|BrowseSubTab|LibSheetTab|SettingsSection|SetupPage|LibraryDisplay|LibrarySort|ReaderMode)::\w+ => "([A-Z][^"]*)"', source))
         keys.update(re.findall(r'const (?:PRIVATE_EMPTY_TITLE|EMPTY_TITLE|TRANSLATIONS_TITLE|BIG_ROW_NAME|OFFICIAL_LIST_LABEL): &str = "([^"]+)"', source))
