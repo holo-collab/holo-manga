@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-holo-glass-platform = { git = "https://github.com/holo-collab/holo-glass", rev = "880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812" }
+holo-glass-platform = { git = "https://github.com/holo-collab/holo-glass", rev = "5a6ff37165ad9a044855774dc75dff51cb8e70c5" }
 manga-draw = { path = "../draw" }
 glow = "0.18"
 log = "0.4"
