@@ -15,7 +15,7 @@ use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
 
-use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_media_switch, draw_manga_grid, draw_tab_icon_filled, glass_on};
+use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_media_switch, draw_manga_grid, draw_tab_icon_filled_cached, glass_on};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
 use crate::parts::{draw_book_mark, draw_cover_thumb, wrap_two};
@@ -60,17 +60,11 @@ pub(crate) fn draw_pinned(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let page_hex = bg(st);
         let page = Rgba::hex(page_hex);
         if glass_on(st) {
-            // Solid down to the block's end, then 24 dp of fade.
-            let h = pb + PINNED_FADE_DP * st.density;
-            let (band, solid) = (Rect::new(x, 0.0, w, h), pb / h);
-            // Twice, so that what is under the title and the chips is soft colour only.
-            batch.frost_fade(band, page.with_alpha(amount.clamp(0.02, 1.0)), solid);
-            batch.frost_fade(band, page.with_alpha(amount.clamp(0.02, 1.0)), solid);
-            // And the page's own colour over it, as strong as the block is tall and easing out
-            // with the wash below, so the words and chips on it stay clear of what passes under.
-            let tint = PINNED_TINT * amount.clamp(0.0, 1.0);
-            batch.rect(Rect::new(x, 0.0, w, pb), page.with_alpha(tint), 0.0);
             let tail = PINNED_FADE_DP * st.density;
+            let tint = PINNED_TINT * amount.clamp(0.0, 1.0);
+            // Smooth solid page wash + analytical cubic fade below the pinned header (no extra
+            // backdrop capture pass needed during the 16 dp scroll-start transition).
+            batch.rect(Rect::new(x, 0.0, w, pb), page.with_alpha(tint), 0.0);
             glass::draw_edge_fade_at(batch, x, w, pb, pb + tail, page_hex, tint);
         } else {
             batch.rect(Rect::new(x, 0.0, w, pb), page, 0.0);
@@ -185,7 +179,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
     st.max_scroll = (8.0 * d + n as f32 * manga_core::ui::LIST_ROW_DP * d + 16.0 * d - view_h).max(0.0);
     let Some(first) = st.library_list_row(0) else { return };
     let (cull_top, clip_bot) = (0.0, st.content_bottom());
-    crate::parts::draw_card(batch, pal, d, Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h));
+    crate::parts::draw_card_clipped(batch, pal, d, Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h), (cull_top, clip_bot));
     let _ = top;
     let (nem, sem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let picking = st.selecting_titles();
@@ -403,15 +397,10 @@ pub(crate) fn draw_cover_overlay_fade_and_text(gl: &manga_platform::Gl, r: &mut 
         let foot_top = (bottom - (2.0 * pal.r_cover * d).min(rect.h)).round();
         let foot = bottom - foot_top;
         let reach = (fade - foot).max(1.0);
-        let mut upper = bottom - foot;
-        for k in 0..COMPACT_FADE_STEPS {
-            let top_edge = (bottom - foot - reach * (k + 1) as f32 / COMPACT_FADE_STEPS as f32).round().max(rect.y.round());
-            let t = (k as f32 + 0.5) / COMPACT_FADE_STEPS as f32;
-            let ease = 1.0 - t * t * (3.0 - 2.0 * t);
-            if upper - top_edge >= 0.5 {
-                batch.rect(Rect::new(rect.x, top_edge, rect.w, upper - top_edge), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA * ease), 0.0);
-            }
-            upper = top_edge;
+        let top_edge = (bottom - foot - reach).round().max(rect.y.round());
+        let fade_h = (bottom - foot) - top_edge;
+        if fade_h >= 0.5 {
+            batch.fade_y(Rect::new(rect.x, top_edge, rect.w, fade_h), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), false);
         }
     }
     let (top, col) = (bottom - inset - text_h, Rgba::hex(0xFFFFFF));
@@ -433,9 +422,8 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
 
 /// Compact's name sits this far (dp) in from the cover's sides and foot.
 pub(crate) const COMPACT_INSET_DP: f32 = 8.0;
-/// The fade climbs this far (dp) above the words, in this many strips, from this alpha at the foot.
+/// The fade climbs this far (dp) above the words, from this alpha at the foot.
 pub(crate) const COMPACT_FADE_DP: f32 = 16.0;
-pub(crate) const COMPACT_FADE_STEPS: usize = 10;
 /// The shade's strength at the foot (it was five layers of 0.15, 0.56 together).
 pub(crate) const COMPACT_FADE_ALPHA: f32 = 0.56;
 
@@ -557,7 +545,7 @@ pub(crate) fn draw_mini_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
         batch.rect(inset, glass::chosen_capsule(pal), inset.h * 0.5);
     }
     let col = glass::glass_ink(pal, true);
-    draw_tab_icon_filled(batch, active, bar.x + bar.w * 0.5, bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
+    draw_tab_icon_filled_cached(gl, r, batch, active, bar.x + bar.w * 0.5, bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
     if st.icon_only_tabs() && active == MainTab::Updates {
         crate::draw_ui::draw_tab_badge(gl, r, batch, st, bar.x + bar.w * 0.5, bar.y + bar.h * 0.5, 1.0);
     }

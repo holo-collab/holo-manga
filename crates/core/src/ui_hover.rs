@@ -775,8 +775,8 @@ impl AppState {
                 }
                 match tab {
                     MainTab::Library => self.library_spots(out, probe),
-                    MainTab::Updates => self.updates_spots(out),
-                    MainTab::History => self.history_spots(out),
+                    MainTab::Updates => self.updates_spots(out, probe),
+                    MainTab::History => self.history_spots(out, probe),
                     MainTab::Browse => match self.browse_subtab {
                         BrowseSubTab::Sources => self.sources_spots(out, probe),
                         BrowseSubTab::Extensions => self.extensions_spots(out, probe),
@@ -809,7 +809,14 @@ impl AppState {
                 }
             }
             Screen::Downloads => {
-                for (_, _, row) in self.downloads_layout() {
+                for (ry, rh, row) in self.downloads_layout() {
+                    if let Some((_, py)) = probe {
+                        if py < ry - 8.0 || py > ry + rh + 8.0 {
+                            continue;
+                        }
+                    } else if ry + rh < 0.0 || ry > self.height {
+                        continue;
+                    }
                     if let DlRow::Job(i) = row {
                         for (rect, b) in self.download_job_buttons(i) {
                             let tip = match b {
@@ -1036,40 +1043,51 @@ impl AppState {
         Some(self.chosen_chip_index())
     }
 
-    fn updates_spots(&self, out: &mut Vec<HoverSpot>) {
+    fn updates_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
         let d = self.density;
         let banner = self.updates_banner_h();
-        if self.shows_update_errors_strip() && !self.glass_page() {
+        let glass = self.glass_page();
+        if self.shows_update_errors_strip() && !glass {
             self.push_clipped(out, Rect::new(self.content_left(), self.page_top(), self.content_width(), banner), "");
         }
+        let base_y = self.page_top() - self.scroll_y;
         for c in self.updates_cells(0.0) {
             let (ry, rh) = (c.y, c.h);
+            let screen_y = base_y + ry;
+            let screen_y_b = screen_y + banner;
+            if let Some((_, py)) = probe {
+                if py < screen_y.min(screen_y_b) - 8.0 || py > screen_y.max(screen_y_b) + rh + 8.0 {
+                    continue;
+                }
+            } else if screen_y_b + rh < 0.0 || screen_y > self.height {
+                continue;
+            }
             match c.row {
                 UpdatesRow::Item(i) => {
-                    let rect = match self.updates_row_parts(i) {
-                        Some(p) => {
-                            // The arrow saves the chapters; the cover opens the title.
-                            if p.end.w > 0.0 && self.updates_end_glyph(i) == UpdGlyph::Download {
-                                self.push_clipped(out, p.end, "");
-                            }
-                            self.push_clipped(out, p.thumb, "");
-                            Rect::new(p.row.x, p.row.y, p.row.w, p.row.h)
+                    let rect = if glass {
+                        let p = self.updates_parts_in(c.x, c.w, ry, rh, self.updates_group(i).len() > 1);
+                        // The arrow saves the chapters; the cover opens the title.
+                        if p.end.w > 0.0 && self.updates_end_glyph(i) == UpdGlyph::Download {
+                            self.push_clipped(out, p.end, "");
                         }
-                        None => Rect::new(c.x, self.page_top() + banner + ry - self.scroll_y, c.w, rh),
+                        self.push_clipped(out, p.thumb, "");
+                        Rect::new(p.row.x, p.row.y, p.row.w, p.row.h)
+                    } else {
+                        Rect::new(c.x, screen_y_b, c.w, rh)
                     };
                     self.push_clipped(out, rect, "");
                 }
-                UpdatesRow::Errors if self.glass_page() && self.update_errors_has_reasons() => {
+                UpdatesRow::Errors if glass && self.update_errors_has_reasons() => {
                     let x = self.content_left() + glass_parts::SIDE_DP * d;
                     let w = (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0);
-                    self.push_clipped(out, Rect::new(x, self.page_top() + banner + ry - self.scroll_y, w, rh), "");
+                    self.push_clipped(out, Rect::new(x, screen_y_b, w, rh), "");
                 }
                 _ => {}
             }
         }
     }
 
-    fn history_spots(&self, out: &mut Vec<HoverSpot>) {
+    fn history_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
         if let Some(p) = self.history_pickup_layout() {
             for c in &p.cards {
                 self.push_clipped(out, c.button, "");
@@ -1077,37 +1095,59 @@ impl AppState {
                 self.push_clipped(out, c.card, "");
             }
         }
-        for (y, h, row) in self.history_layout() {
-            let HistoryRow::Item(i) = row else { continue };
-            if let Some(rect) = self.history_remove_rect(i) {
-                self.push_clipped(out, rect, "Remove from history");
-            }
-            let rect = match self.history_row_parts(i) {
-                Some(p) => {
-                    // The cover opens the title.
-                    self.push_clipped(out, p.thumb, "");
-                    p.row
+        if self.glass_page() {
+            for c in self.history_cells() {
+                if let Some((_, py)) = probe {
+                    if py < c.y - 8.0 || py > c.y + c.h + 8.0 {
+                        continue;
+                    }
+                } else if c.y + c.h < 0.0 || c.y > self.height {
+                    continue;
                 }
-                None => Rect::new(self.content_left(), y, self.history_row_w(), h),
-            };
-            self.push_clipped(out, rect, "");
+                let HistoryRow::Item(_) = c.row else { continue };
+                let p = self.history_parts_in(c.x, c.w, c.y, c.h);
+                self.push_clipped(out, p.end, "Remove from history");
+                self.push_clipped(out, p.thumb, "");
+                self.push_clipped(out, p.row, "");
+            }
+            return;
+        }
+        let d = self.density;
+        let left = self.content_left();
+        let row_w = self.history_row_w();
+        let right = left + row_w - self.card_shift_px();
+        for (y, h, row) in self.history_layout() {
+            if let Some((_, py)) = probe {
+                if py < y - 8.0 || py > y + h + 8.0 {
+                    continue;
+                }
+            } else if y + h < 0.0 || y > self.height {
+                continue;
+            }
+            let HistoryRow::Item(_) = row else { continue };
+            let rem = Rect::new(right - 56.0 * d, y + (h - 48.0 * d) * 0.5, 48.0 * d, 48.0 * d);
+            self.push_clipped(out, rem, "Remove from history");
+            self.push_clipped(out, Rect::new(left, y, row_w, h), "");
         }
     }
 
     fn sources_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
         let d = self.density;
         let top = self.sources_list_top();
-        for cell in self.source_cells() {
-            let (ry, rh, row) = (cell.y, cell.h, cell.row);
+        let cells = self.source_cells_read();
+        for cell in cells.iter() {
+            let (ry, rh) = (cell.y, cell.h);
             let row_y = top + ry;
             if let Some((_, py)) = probe {
                 if py < row_y - 8.0 || py > row_y + rh + 8.0 {
                     continue;
                 }
+            } else if row_y + rh < 0.0 || row_y > self.height {
+                continue;
             }
             let frame = Rect::new(cell.fx, row_y, cell.fw, rh);
             let rect = if self.modern() { self.card_row_rect(frame) } else { frame };
-            match row {
+            match &cell.row {
                 SourceRow::Header(_) => {}
                 SourceRow::AddMore => {
                     // The outlined button, 14 in from the sides (16 in Modern) and 8 off the row's top and bottom.
@@ -1115,16 +1155,16 @@ impl AppState {
                     self.push_clipped(out, Rect::new(self.content_left() + m, row_y + 8.0 * d, self.content_width() - 2.0 * m, rh - 16.0 * d), "");
                 }
                 SourceRow::Site(ids) => {
-                    for (r, b) in self.site_buttons(&ids, row_y, cell.fx, cell.fw) {
+                    for (r, b) in self.site_buttons(ids, row_y, cell.fx, cell.fw) {
                         let tip = match b {
-                            SourceButton::Pin if self.site_pinned(&ids) => "Unpin",
+                            SourceButton::Pin if self.site_pinned(ids) => "Unpin",
                             SourceButton::Pin => "Pin to the top",
                             SourceButton::Settings => "Site settings",
                             SourceButton::Latest => "Newest titles",
                         };
                         self.push_clipped(out, r, tip);
                     }
-                    for (r, _, _) in self.site_chip_layout(&ids, row_y, cell.fx, cell.fw).0 {
+                    for (r, _, _) in self.site_chip_layout(ids, row_y, cell.fx, cell.fw).0 {
                         self.push_clipped(out, Rect::new(r.x, r.y, r.w, r.h), "");
                     }
                     self.push_clipped(out, rect, "");

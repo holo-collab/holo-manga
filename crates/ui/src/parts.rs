@@ -27,6 +27,42 @@ pub(crate) use holo_glass::text::{
     draw_row_text, draw_section_label, draw_section_label_box, pill_r, wrap_note, wrap_two,
 };
 
+/// Draws a rounded card clipped to visible vertical range `clip = (top, bottom)`.
+/// For tall multi-row cards, only the visible top/bottom corner caps (`2*r` tall) run the SDF
+/// `UiShape` shader; the visible middle runs as a flat `radius = 0.0` rect on `UI_FAST_WGSL`,
+/// eliminating millions of full-screen SDF pixels per frame while remaining pixel-exact.
+pub(crate) fn draw_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, clip: (f32, f32)) {
+    let r = (pal.r_card * d).min(rect.w * 0.5).min(rect.h * 0.5);
+    let col = Rgba::hex(pal.card);
+    let y0 = rect.y;
+    let y1 = rect.y + rect.h;
+    if y1 < clip.0 || y0 > clip.1 {
+        return;
+    }
+    if r <= 0.5 || rect.h <= r * 4.0 + 2.0 {
+        batch.rect(rect, col, r);
+        return;
+    }
+    let cap_h = (r * 2.0).ceil();
+    let mid_y0 = (y0 + cap_h).round();
+    let mid_y1 = (y1 - cap_h).round();
+    if mid_y0 >= mid_y1 {
+        batch.rect(rect, col, r);
+        return;
+    }
+    if mid_y0 > clip.0 && y0 < clip.1 {
+        batch.rect_tb(Rect::new(rect.x, y0, rect.w, mid_y0 - y0), col, r, 0.0);
+    }
+    let vis_y0 = mid_y0.max(clip.0.floor());
+    let vis_y1 = mid_y1.min(clip.1.ceil());
+    if vis_y1 > vis_y0 {
+        batch.rect(Rect::new(rect.x, vis_y0, rect.w, vis_y1 - vis_y0), col, 0.0);
+    }
+    if y1 > clip.0 && mid_y1 < clip.1 {
+        batch.rect_tb(Rect::new(rect.x, mid_y1, rect.w, y1 - mid_y1), col, 0.0, r);
+    }
+}
+
 /// One rounded card behind `n` equal rows that run from `top` (screen position), inset `inset_dp` each side.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_list_card_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, top: f32, n: usize, row_h: f32, inset_dp: f32) {
@@ -53,7 +89,7 @@ pub(crate) fn draw_card_runs_at(
     let flush = |batch: &mut Batch, run: Option<(f32, f32)>| {
         if let Some((a, b)) = run {
             if b >= clip.0 && a <= clip.1 {
-                draw_card(batch, pal, d, Rect::new(cx, a, cw, b - a));
+                draw_card_clipped(batch, pal, d, Rect::new(cx, a, cw, b - a), clip);
             }
         }
     };

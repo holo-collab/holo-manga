@@ -717,6 +717,8 @@ impl Gfx {
             if let Some(b) = backends {
                 desc.backends = b;
             }
+            desc.flags |= wgpu::InstanceFlags::DISCARD_HAL_LABELS;
+            desc.backend_options.gl.debug_fns = wgpu::GlDebugFns::Disabled;
             let instance = wgpu::Instance::new(desc.with_env());
             let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't draw into the window: {e}"))?;
             let (a, d, q) = pollster::block_on(request_desktop_adapter(&instance, Some(&surface)))?;

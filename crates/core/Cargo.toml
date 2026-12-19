@@ -11,7 +11,7 @@ samples = []
 
 [dependencies]
 rav1d = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
-holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "b6cc1ef7b9565c7b526ed2a4c338dac4233d1909" }
+holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "4edea2cee5ff643100e12da9edec80be068e9516" }
 manga-draw = { path = "../draw" }
 holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }

@@ -423,7 +423,7 @@ fn draw_detail_chapters(
                 batch.outline(b, Rgba::hex(pal.sub), 10.5 * d, 1.6 * d);
             }
         } else {
-            crate::title_draw::draw_end_glyph(batch, pal, d, st.chapter_end(ch), btn_cx, btn_cy);
+            crate::title_draw::draw_end_glyph(gl, r, batch, pal, d, st.chapter_end(ch), btn_cx, btn_cy);
             if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id)
                 && total > 0
             {

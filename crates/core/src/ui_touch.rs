@@ -433,8 +433,11 @@ impl AppState {
             }
             return;
         }
-        // The page may move now: covers that had no room get another go.
-        self.cover_room_changed();
+        // Once a touch ends the visible page may have moved: covers that had no room get another go.
+        // Never clear `unplaced_covers` on 120 Hz TouchMove events (would spam disk decodes while dragging).
+        if kind == 2 {
+            self.cover_room_changed();
+        }
         // A page beside the desktop's sidebar: presses on the sidebar pick a tab, and the
         // page gets its own positions, as it was drawn shifted right.
         self.fit_frame();

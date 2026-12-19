@@ -10,7 +10,7 @@ use manga_platform::render::Renderer;
 /// it has) to hold what the page shows. When the cover still has no place it is marked as
 /// "no room", so the page does not ask for it again until something changes.
 pub fn deliver_cover(gl: &Gl, r: &mut Renderer, st: &mut AppState, key: &str, w: u32, h: u32, rgba: &[u8], may_grow: bool) {
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || w != h || rgba.len() != (w as usize * h as usize * 4) {
         st.on_cover_result(key, false);
         return;
     }

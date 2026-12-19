@@ -79,7 +79,8 @@ impl AndroidJsHost {
                 persistent_covers: None,
             },
             pools: PoolSizes { lists: 4, search: 6, images: 4, downloads: 2 },
-            cover_px: 256,
+            // Match Kotlin APK covers (192x192) so mixed APK + JS lists never thrash SlotPool.
+            cover_px: 192,
             install_err_msg: "this extension has no JS version",
             toast_empty_settings: true,
             setting_err_prefix: "Couldn't change the setting: ",

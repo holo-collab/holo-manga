@@ -68,15 +68,18 @@ const BAR_BACKING_OVERLAP_PX: f32 = 2.0;
 impl AppState {
     /// The shown sources grouped by site (same name), in list order.
     fn source_sites(&self) -> Vec<Vec<i64>> {
-        let mut sites: Vec<(String, Vec<i64>)> = Vec::new();
+        let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut sites: Vec<Vec<i64>> = Vec::new();
         for s in self.filtered_sources() {
             let key = s.name.to_lowercase();
-            match sites.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, ids)) => ids.push(s.id),
-                None => sites.push((key, vec![s.id])),
+            if let Some(&idx) = by_key.get(&key) {
+                sites[idx].push(s.id);
+            } else {
+                by_key.insert(key, sites.len());
+                sites.push(vec![s.id]);
             }
         }
-        sites.into_iter().map(|(_, ids)| ids).collect()
+        sites
     }
 
     pub fn source_by_id(&self, id: i64) -> Option<&SourceInfo> {
@@ -103,12 +106,15 @@ impl AppState {
         if self.modern() {
             let (pinned, rest): (Vec<_>, Vec<_>) = sites.into_iter().partition(|ids| self.site_pinned(ids));
             out.push((self.tr("Pinned").into(), pinned));
+            let mut by_lang: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
             let mut groups: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
             for ids in rest {
                 let lang = self.site_lang_label(&ids);
-                match groups.iter_mut().find(|(l, _)| *l == lang) {
-                    Some((_, v)) => v.push(ids),
-                    None => groups.push((lang, vec![ids])),
+                if let Some(&idx) = by_lang.get(&lang) {
+                    groups[idx].1.push(ids);
+                } else {
+                    by_lang.insert(lang.clone(), groups.len());
+                    groups.push((lang, vec![ids]));
                 }
             }
             out.push(addon_group);
@@ -241,6 +247,17 @@ impl AppState {
         let cells = std::sync::Arc::new(self.source_cells());
         self.source_cells_cache = Some((key, cells.clone()));
         cells
+    }
+
+    /// Shared `&self` reader that hits `source_cells_cache` whenever valid, eliminating per-frame
+    /// and per-touch rebuilds in `source_hold_target` and `sources_spots`.
+    pub(crate) fn source_cells_read(&self) -> std::borrow::Cow<'_, [SrcCell]> {
+        if let Some((k, cells)) = &self.source_cells_cache {
+            if *k == self.source_cells_key() {
+                return std::borrow::Cow::Borrowed(cells.as_slice());
+            }
+        }
+        std::borrow::Cow::Owned(self.source_cells())
     }
 
     /// The language of a site's row, in words, for its group label.
@@ -453,7 +470,8 @@ impl AppState {
         let top = self.sources_list_top();
         // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
         let inset = if self.source_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
-        let hit = self.source_cells().into_iter().find(|c| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
+        let cells = self.source_cells_cached();
+        let hit = cells.iter().find(|c| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset))).cloned();
         let Some(SrcCell { y: cy, row, fx, fw, .. }) = hit else { return };
         let ry = top + cy;
         match row {
@@ -565,9 +583,9 @@ impl AppState {
             return None;
         }
         let top = self.sources_list_top();
-        self.source_rows().into_iter().find_map(|(ry, rh, row)| match row {
-            SourceRow::Site(ids) if y >= top + ry && y < top + ry + rh => {
-                let main = self.site_main(&ids);
+        self.source_cells_read().iter().find_map(|c| match &c.row {
+            SourceRow::Site(ids) if y >= top + c.y && y < top + c.y + c.h => {
+                let main = self.site_main(ids);
                 self.source_by_id(main).filter(|s| s.configurable).map(|s| s.id)
             }
             _ => None,

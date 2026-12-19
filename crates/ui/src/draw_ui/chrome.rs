@@ -408,7 +408,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             if h.n_boxes > 2 {
                 let (x, y) = rect_center(h.boxes[2]);
                 if st.lock_button_shown() {
-                    glass::draw_line_icon(batch, LineIcon::Lock, x, y, 20.0 * d, ink(false));
+                    glass::draw_line_icon_cached(gl, r, batch, LineIcon::Lock, x, y, 20.0 * d, ink(false));
                 } else {
                     draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
                 }
@@ -419,7 +419,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             let (x, y) = rect_center(h.boxes[0]);
             draw_search_icon(batch, x, y, d, ink(!st.updates_query.is_empty()));
             let (x, y) = rect_center(h.boxes[1]);
-            glass::draw_line_icon(batch, LineIcon::Select, x, y, 20.0 * d, ink(false));
+            glass::draw_line_icon_cached(gl, r, batch, LineIcon::Select, x, y, 20.0 * d, ink(false));
             if h.n_boxes > 2 {
                 let (x, y) = rect_center(h.boxes[2]);
                 draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
@@ -437,7 +437,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             let (x, y) = rect_center(h.boxes[0]);
             draw_search_icon(batch, x, y, d, ink(!st.history_query.is_empty()));
             let (x, y) = rect_center(h.boxes[1]);
-            glass::draw_line_icon(batch, LineIcon::Trash, x, y, 20.0 * d, ink(false));
+            glass::draw_line_icon_cached(gl, r, batch, LineIcon::Trash, x, y, 20.0 * d, ink(false));
         }
         MainTab::History => {
             glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], st.tr("Clear"), fill, under, Rgba::hex(if glass::is_dark(pal) { pal.red } else { pal.error_text }));
@@ -450,10 +450,10 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let (x, y) = rect_center(h.boxes[0]);
                 draw_search_icon(batch, x, y, d, ink(!q.is_empty()));
                 let (x, y) = rect_center(h.boxes[1]);
-                glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink(false));
+                glass::draw_line_icon_cached(gl, r, batch, LineIcon::Globe, x, y, 20.0 * d, ink(false));
                 if !ext {
                     let (x, y) = rect_center(h.boxes[2]);
-                    glass::draw_line_icon(batch, LineIcon::Puzzle, x, y, 20.0 * d, ink(false));
+                    glass::draw_line_icon_cached(gl, r, batch, LineIcon::Puzzle, x, y, 20.0 * d, ink(false));
                     if st.extensions_dot() {
                         let b = h.boxes[2];
                         draw_icon_badge_dot(batch, b.x + b.w - 13.0 * d, b.y + 13.0 * d, d, Rgba::hex(pal.main), None);
@@ -742,8 +742,15 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 }
 
 /// A tab's icon as the glass tab bars draw it: a filled shape, `size_dp` across, centred on (`cx`, `cy`).
+#[cfg(test)]
 pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f32, d: f32, size_dp: f32, col: Rgba) {
     holo_glass::icons::draw_tab_icon_filled(batch, tab_shape(t), cx, cy, d, size_dp, col, glass::round_icons());
+}
+
+/// Fast-path cached filled tab icon using the renderer's R8 glyph atlas (1 quad per icon).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_tab_icon_filled_cached(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, t: MainTab, cx: f32, cy: f32, d: f32, size_dp: f32, col: Rgba) {
+    holo_glass::icons::draw_tab_icon_filled_cached(gl, r, batch, tab_shape(t), cx, cy, d, size_dp, col, glass::round_icons());
 }
 
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
@@ -823,7 +830,7 @@ pub(super) fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         for (i, t) in MainTab::ALL.iter().enumerate() {
             let row = st.side_row(i);
             let (near, col) = lerp_tab_ink(pal, place, i, *t == active);
-            draw_tab_icon_filled(batch, *t, row.x + 23.0 * d, row.y + row.h * 0.5, d, 21.0, col);
+            draw_tab_icon_filled_cached(gl, r, batch, *t, row.x + 23.0 * d, row.y + row.h * 0.5, d, 21.0, col);
             let badge_room = if *t == MainTab::Updates && unread_updates > 0 { 38.0 * d } else { 0.0 };
             let role = if near > 0.5 { Role::SideItemOn } else { Role::SideItem };
             let em = pal.px(role, d);
@@ -900,7 +907,6 @@ pub(super) fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 
 /// Modern's rail on an unfolded phone: Apple's upright tab bar.
 pub(super) fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
-    let _ = (gl, r);
     let pal = palette(st);
     let d = st.density;
     let rail_w = st.side_frame().max(st.nav_rail_width());
@@ -925,7 +931,7 @@ pub(super) fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         let tab = st.rail_tab_rect(i);
         let (_, col) = lerp_tab_ink(pal, place, i, *t == active);
         let (tx, ty) = rect_center(tab);
-        draw_tab_icon_filled(batch, *t, tx, ty, d, RAIL_ICON_DP, col);
+        draw_tab_icon_filled_cached(gl, r, batch, *t, tx, ty, d, RAIL_ICON_DP, col);
     }
     finish_nav_lens(batch, pal, d, lens);
 }
@@ -1042,7 +1048,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let m = mn.clamp(0.0, 1.0);
         let (cx, cy) = if is_active { (manga_core::motion::lerp(fx, tx, m), manga_core::motion::lerp(fy, ty, m)) } else { (fx, fy) };
         if alpha > 0.003 {
-            draw_tab_icon_filled(batch, *t, cx, cy + 8.0 * d, d, BAR_ICON_FILLED_DP, col.with_alpha(alpha));
+            draw_tab_icon_filled_cached(gl, r, batch, *t, cx, cy + 8.0 * d, d, BAR_ICON_FILLED_DP, col.with_alpha(alpha));
             if st.icon_only_tabs() && *t == MainTab::Updates {
                 draw_tab_badge(gl, r, batch, st, cx, cy + 8.0 * d, alpha);
             }

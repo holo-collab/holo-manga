@@ -587,8 +587,18 @@ pub(crate) fn draw_end_icon(batch: &mut Batch, icon: LineIcon, right: f32, cy: f
     holo_glass::icons::draw_end_icon(batch, icon, right, cy, size, col, round_icons());
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_end_icon_cached(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, icon: LineIcon, right: f32, cy: f32, size: f32, col: Rgba) {
+    holo_glass::icons::draw_end_icon_cached(gl, r, batch, icon, right, cy, size, col, round_icons());
+}
+
 pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32, size: f32, col: Rgba) {
     holo_glass::icons::draw_line_icon(batch, icon, cx, cy, size, col, round_icons());
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_line_icon_cached(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32, size: f32, col: Rgba) {
+    holo_glass::icons::draw_line_icon_cached(gl, r, batch, icon, cx, cy, size, col, round_icons());
 }
 
 #[cfg(all(test, feature = "wgpu"))]
@@ -810,19 +820,17 @@ mod board_tests {
 mod fade_step_tests {
     use super::*;
 
-    /// A fade under a header or a bar is strips of a pixel or two whose colour changes by a small step each: no band shows.
+    /// A fade under a header or a bar is a single smoothstep gradient quad: no banding and no strip overdraw.
     #[test]
     fn neighbouring_strips_of_an_edge_fade_differ_by_a_small_step() {
         for (len, strength) in [(24.0_f32 * 3.0, 1.0_f32), (24.0, 0.85), (72.0, 0.5)] {
             let mut b = Batch::new();
             draw_edge_fade_at(&mut b, 0.0, 100.0, 100.0, 100.0 + len, 0x000000, strength);
-            let alphas: Vec<f32> = b.instances().iter().map(|i| i.color[3]).collect();
-            assert!(alphas.len() as f32 >= len.min(120.0) * 0.5, "{len}: strips of a pixel or two, got {}", alphas.len());
-            for w in alphas.windows(2) {
-                assert!((w[0] - w[1]).abs() <= 0.06, "{len}: a step of {} between neighbouring strips", (w[0] - w[1]).abs());
-            }
-            let rows: Vec<f32> = b.instances().iter().map(|i| i.rect[3]).collect();
-            assert!(rows.iter().all(|h| *h <= 3.01), "{len}: no strip taller than three pixels");
+            assert_eq!(b.instances().len(), 1, "{len}: single analytical smoothstep fade quad");
+            let inst = b.instances()[0];
+            assert!((inst.color[3] - strength).abs() < 1e-5);
+            assert!((inst.rect[3] - len).abs() < 1.0);
+            assert!(inst.uv[0] > 0.5 && inst.uv[1] > 0.0);
         }
     }
 }

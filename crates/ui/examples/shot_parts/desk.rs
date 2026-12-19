@@ -30,6 +30,7 @@ pub fn desk_setup(name: &str, o: &Opt) -> (MangaDb, AppState) {
                     sites: 3,
                     needed: vec![1, 2, 3],
                     status: None,
+                    ..Default::default()
                 });
             }
             if page == SetupPage::Lists {

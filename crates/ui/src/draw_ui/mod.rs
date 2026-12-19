@@ -30,11 +30,11 @@ use crate::parts::draw_button;
 pub use player::fit_picture;
 
 pub(crate) use chrome::{
-    draw_media_switch, draw_subpage_bar, draw_tab_badge, draw_tab_icon_filled, sub_title_px,
+    draw_media_switch, draw_subpage_bar, draw_tab_badge, draw_tab_icon_filled_cached, sub_title_px,
     BAR_ICON_FILLED_DP,
 };
 #[cfg(test)]
-pub(crate) use chrome::draw_tab_icon;
+pub(crate) use chrome::{draw_tab_icon, draw_tab_icon_filled};
 pub(crate) use player::fmt_ms;
 pub(crate) use settings::{
     draw_settings_row, settings_row_grid, settings_value_w, share_action_width,

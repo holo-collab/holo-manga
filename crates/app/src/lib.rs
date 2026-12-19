@@ -27,6 +27,7 @@ mod upscale {
     pub fn init_paths(_native_lib_dir: String, _npu_lib_dir: String, _cache_dir: String) -> bool { false }
 }
 mod perf;
+mod vsync;
 
 static DB_WORKER: OnceLock<manga_core::db_worker::DbWorker> = OnceLock::new();
 
@@ -593,6 +594,10 @@ fn merge_hybrid_sources(apk: &[SourceInfo], js: &[SourceInfo]) -> Vec<SourceInfo
 }
 
 fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
+    // Raise render thread to Android THREAD_PRIORITY_URGENT_DISPLAY (-8) so background
+    // extension, cover decode, or ART threads never preempt a 120 Hz frame.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) };
+    let native_vsync = vsync::start(&WANT_VSYNC, |ns| send(Msg::Vsync(ns)));
     let mut state = AppState::new(3.0);
     // Android supports BOTH native `.apk` extensions and in-process `.js` / `.js.gz` extensions.
     state.hybrid_extensions = true;
@@ -650,11 +655,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             // Glides and springs are stepped once per screen refresh, by the display's own frame
             // time (Choreographer, asked for here); without one the loop runs free as before.
             let moving = state.needs_scroll_frame();
-            WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Relaxed);
+            WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Release);
             if moving && !vsync_requested {
-                if let Some(a) = activity.as_ref() {
-                    vsync_requested = request_vsync(a);
-                }
+                vsync_requested = (native_vsync && vsync::request())
+                    || activity.as_ref().is_some_and(request_vsync);
             }
             if moving && vsync_ok && vsync_ns.is_none() {
                 // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover, a
@@ -1829,13 +1833,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             if let Some(ns) = vsync_ns.take() {
                 glide_vsync = Some(ns);
                 state.step_frame(ns);
-                WANT_VSYNC.store(state.needs_scroll_frame(), std::sync::atomic::Ordering::Relaxed);
+                WANT_VSYNC.store(state.needs_scroll_frame(), std::sync::atomic::Ordering::Release);
                 dirty = true;
             } else if !vsync_ok {
                 state.step_scroll_locked(clock.elapsed().as_nanos() as i64);
                 dirty = true;
             }
         } else {
+            vsync_ns = None;
             state.frame_clock.note_idle();
         }
         perf.phase(perf::Phase::Step);
@@ -1891,11 +1896,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // Keep Choreographer armed before present blocks on vsync so the first animation frame
                     // never stalls an extra refresh waiting for the loop to restart.
                     let moving_now = state.needs_scroll_frame();
-                    WANT_VSYNC.store(moving_now, std::sync::atomic::Ordering::Relaxed);
+                    WANT_VSYNC.store(moving_now, std::sync::atomic::Ordering::Release);
                     if moving_now && !vsync_requested {
-                        if let Some(a) = activity.as_ref() {
-                            vsync_requested = request_vsync(a);
-                        }
+                        vsync_requested = (native_vsync && vsync::request())
+                            || activity.as_ref().is_some_and(request_vsync);
                     }
                     let view = frame.texture.create_view(&Default::default());
                     g.gl().finish(&view, (fw, fh));
@@ -2592,8 +2596,15 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
                     local::decode_local_image(&uri, 360)
                 };
                 match decoded {
-                    Ok((w, h, rgba)) => send(Msg::CoverLoaded { cover_key: key, w, h, rgba }),
-                    Err(_) => send(Msg::CoverLoaded { cover_key: key, w: 0, h: 0, rgba: Vec::new() }),
+                    Ok((w, h, rgba)) if w > 0 && h > 0 => {
+                        let sq = if w == 192 && h == 192 && rgba.len() == 192 * 192 * 4 {
+                            rgba
+                        } else {
+                            manga_draw::shape::fit_cover_square(&rgba, w, h, 192)
+                        };
+                        send(Msg::CoverLoaded { cover_key: key, w: 192, h: 192, rgba: sq });
+                    }
+                    _ => send(Msg::CoverLoaded { cover_key: key, w: 0, h: 0, rgba: Vec::new() }),
                 }
             });
             true

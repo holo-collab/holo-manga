@@ -177,17 +177,22 @@ fn draw_webtoon_chapter_pages(
     let mut cur_y = start_y;
     let mut visible = initial_visible;
     for idx in 0..page_count {
-        let key = key_for(idx);
-        let (pw, ph) = page_pass
-            .size(&key)
-            .or_else(|| page_sizes.get(&idx).copied())
-            .unwrap_or((1080, 1600));
+        let mut key_opt: Option<String> = None;
+        let (pw, ph) = if let Some(&sz) = page_sizes.get(&idx) {
+            sz
+        } else {
+            let k = key_for(idx);
+            let sz = page_pass.size(&k).unwrap_or((1080, 1600));
+            key_opt = Some(k);
+            sz
+        };
         let disp_h = disp_w * (ph as f32 / pw.max(1) as f32);
         let top = cur_y - scroll + pull_top;
         if mid_y >= cur_y && mid_y < cur_y + disp_h {
             visible = idx;
         }
         if top + disp_h >= -200.0 && top <= h + 200.0 {
+            let key = key_opt.unwrap_or_else(|| key_for(idx));
             let dst = Rect::new((w - disp_w) * 0.5 + pan_x, top, disp_w, disp_h);
             if !page_pass.draw(gl, screen_u, &key, dst, 1.0) {
                 batch.rect(dst, Rgba::hex(0x141414), 0.0);

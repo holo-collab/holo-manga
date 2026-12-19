@@ -1,6 +1,8 @@
 //! Shared wall-clock and local timezone offset helpers across all platforms.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Milliseconds since Unix epoch (`i64`).
 pub fn now_ms() -> i64 {
@@ -13,8 +15,25 @@ pub fn now_ms_u64() -> u64 {
 }
 
 /// Local timezone offset from UTC in milliseconds (e.g. UTC+7 -> +25_200_000).
-#[cfg(unix)]
+/// Cached for 60 s using a lock-free monotonic clock so 120 Hz render loops never stall on
+/// libc's global `tz_lock` / Android Bionic `tzdata` property checks every frame.
 pub fn local_utc_offset_ms() -> i64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LAST_SEC: AtomicU64 = AtomicU64::new(u64::MAX);
+    static CACHED_MS: AtomicI64 = AtomicI64::new(0);
+    let now_sec = START.get_or_init(Instant::now).elapsed().as_secs();
+    let prev = LAST_SEC.load(Ordering::Relaxed);
+    if prev != u64::MAX && now_sec.saturating_sub(prev) < 60 {
+        return CACHED_MS.load(Ordering::Relaxed);
+    }
+    let val = query_local_utc_offset_ms();
+    CACHED_MS.store(val, Ordering::Relaxed);
+    LAST_SEC.store(now_sec, Ordering::Relaxed);
+    val
+}
+
+#[cfg(unix)]
+fn query_local_utc_offset_ms() -> i64 {
     unsafe {
         let t: libc::time_t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -26,7 +45,7 @@ pub fn local_utc_offset_ms() -> i64 {
 }
 
 #[cfg(windows)]
-pub fn local_utc_offset_ms() -> i64 {
+fn query_local_utc_offset_ms() -> i64 {
     #[repr(C)]
     struct TimeZoneInformation {
         bias: i32,
@@ -49,7 +68,7 @@ pub fn local_utc_offset_ms() -> i64 {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn local_utc_offset_ms() -> i64 {
+fn query_local_utc_offset_ms() -> i64 {
     0
 }
 

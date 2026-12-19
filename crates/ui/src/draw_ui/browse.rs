@@ -71,9 +71,11 @@ pub(super) fn draw_source_browse(gl: &manga_platform::Gl, r: &mut Renderer, batc
         st.max_scroll = 0.0;
         crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
     } else {
-        let items = st.browse_items.clone();
+        let items = std::mem::take(&mut st.browse_items);
         let comfortable = st.browse_comfortable();
         draw_manga_grid(gl, r, batch, st, &items, grid_top, view_h, true, comfortable);
+        st.browse_items = items;
+        st.maybe_load_more_browse(view_h);
     }
 }
 

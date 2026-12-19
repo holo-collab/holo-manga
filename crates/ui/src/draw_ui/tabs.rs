@@ -27,7 +27,9 @@ use super::widgets::{
     shifted, thumb_r, CARD_INSET, INSET_SHIFT, PAGE_INSET,
 };
 
-/// Modern's source row on the shared row grid. The card and divider are drawn by the caller.
+/// Modern's source row on the shared row grid. The card, divider, and (when `tile_bg_drawn`)
+/// rounded letter-tile background are already batched by the caller so all text/icons stay in
+/// one contiguous `UiFast` draw call.
 #[allow(clippy::too_many_arguments)]
 fn draw_modern_site_row(
     gl: &manga_platform::Gl,
@@ -40,13 +42,19 @@ fn draw_modern_site_row(
     ids: &[i64],
     src: &manga_core::model::SourceInfo,
     y: f32,
+    tile_bg_drawn: bool,
 ) {
     let p = st.site_row_parts(ids, y, cx, cw);
     let dy = y - p.card.y;
     let off = |b: Rect| shifted(b, dy);
     let av = off(p.tile);
     let pill_col = if src.is_local { pal.green } else { pal.accent };
-    draw_letter_tile(gl, r, batch, pal, d, av, gp::INNER_R_DP * d, pill_col, &src.name);
+    if tile_bg_drawn {
+        let letter: String = src.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        draw_centered_text(gl, r, batch, &letter, av.x, av.w, av.y + av.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), av.w, Rgba::hex(pill_col), pal.weight(Role::Heading));
+    } else {
+        draw_letter_tile(gl, r, batch, pal, d, av, gp::INNER_R_DP * d, pill_col, &src.name);
+    }
     let cy = y + p.card.h * 0.5;
     r.text(gl, batch, &src.name, p.text_x, cy - 3.0 * d, pal.px(Role::RowTitle, d), p.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let meta = st.site_second_line(ids);
@@ -57,7 +65,7 @@ fn draw_modern_site_row(
     if let Some(b) = p.pin.map(off) {
         let pinned = st.site_pinned(ids);
         let (icon, col) = if pinned { (LineIcon::PinFilled, glass::glass_ink(pal, false)) } else { (LineIcon::Pin, Rgba::hex(pal.sub)) };
-        glass::draw_end_icon(batch, icon, b.x + b.w - gp::END_BOX_OVER_DP * d, b.y + b.h * 0.5, 20.0 * d, col);
+        glass::draw_end_icon_cached(gl, r, batch, icon, b.x + b.w - gp::END_BOX_OVER_DP * d, b.y + b.h * 0.5, 20.0 * d, col);
     }
 }
 
@@ -207,7 +215,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                 let mut tx = x + 14.0 * d;
                 if let Some(open) = lock {
-                    glass::draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, tx + lock_w * 0.5, hb + cat_h * 0.5 - 1.0 * d, lock_w, col);
+                    glass::draw_line_icon_cached(gl, r, batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, tx + lock_w * 0.5, hb + cat_h * 0.5 - 1.0 * d, lock_w, col);
                     tx += lock_w + lock_gap;
                 }
                 r.text(gl, batch, &label, tx, hb + 24.0 * d, em, (limit - tx).max(8.0), col, pal.weight(Role::TabLabel));
@@ -219,7 +227,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                 let mut tx = x + 14.0 * d;
                 if let Some(open) = lock {
-                    glass::draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, tx + lock_w * 0.5, tab.y + tab.h * 0.5 - 1.0 * d, lock_w, col);
+                    glass::draw_line_icon_cached(gl, r, batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, tx + lock_w * 0.5, tab.y + tab.h * 0.5 - 1.0 * d, lock_w, col);
                     tx += lock_w + lock_gap;
                 }
                 r.text(gl, batch, &label, tx, label_baseline(tab.y, tab.h, em), em, (x + w - tx).max(8.0), col, pal.weight(Role::TabLabel));
@@ -597,9 +605,26 @@ fn draw_browse_tab(
             st.max_scroll = (y_off + list_h + st.scroll_bottom_gap() - sub_view_h).max(0.0);
             let top = st.sources_list_top();
             let modern = pal.round;
+            let bot = st.content_bottom();
             if modern && !wide {
                 let it = rows.iter().map(|c| (top + c.y, c.h, matches!(c.row, SourceRow::Site(_))));
-                crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (cull, st.content_bottom()), it, CARD_INSET);
+                crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (cull, bot), it, CARD_INSET);
+                // Batch all visible rows' rounded letter-tile backgrounds into one UiShape run
+                // before the text/divider/pin UiFast run (eliminates ~18 pipeline switches/frame).
+                for cell in rows.iter() {
+                    let y = top + cell.y;
+                    if y + cell.h < cull || y > bot {
+                        continue;
+                    }
+                    if let SourceRow::Site(ids) = &cell.row {
+                        let main_id = st.site_main(ids);
+                        let Some(src) = st.source_by_id(main_id) else { continue };
+                        let p = st.site_row_parts(ids, y, cell.fx, cell.fw);
+                        let av = shifted(p.tile, y - p.card.y);
+                        let pill_col = if src.is_local { pal.green } else { pal.accent };
+                        batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), gp::INNER_R_DP * d);
+                    }
+                }
             }
             let mut prev_site = false;
             for cell in rows.iter() {
@@ -608,7 +633,7 @@ fn draw_browse_tab(
                 let y = top + ry;
                 let after_site = prev_site;
                 prev_site = matches!(cell.row, SourceRow::Site(_));
-                if y + rh < cull || y > st.content_bottom() {
+                if y + rh < cull || y > bot {
                     continue;
                 }
                 match &cell.row {
@@ -630,7 +655,7 @@ fn draw_browse_tab(
                             crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, rh, after_site, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, CARD_INSET);
                         }
                         if modern {
-                            draw_modern_site_row(gl, r, batch, st, pal, d, (cx, cw), ids, &src, y);
+                            draw_modern_site_row(gl, r, batch, st, pal, d, (cx, cw), ids, &src, y, !wide);
                             continue;
                         }
                         // Classic source row (square tile, language chips, address, flat buttons).
@@ -872,9 +897,6 @@ pub(crate) fn draw_manga_grid(
     let content_h = if rows == 0 { 0.0 } else { g.pad_top + rows as f32 * (cell_h + g.gap_y) - g.gap_y };
     let extra_bot = if footer { 70.0 * d } else { st.scroll_bottom_gap() };
     st.max_scroll = (content_h + extra_bot - view_h).max(0.0);
-    if browse {
-        st.maybe_load_more_browse(view_h);
-    }
 
     let clip_bot = if matches!(st.screen, Screen::Main(_)) { st.content_bottom() } else { st.height };
     let flow = st.library_flow();

@@ -43,35 +43,20 @@ fn draw_two_lines_in(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         return;
     };
     let (head, tail) = desc.split_at(at);
-    let (full, tail_w) = (r.measure(desc, em, parts.text_w * 4.0, weight), r.measure(tail, em, parts.text_w * 4.0, weight));
+    let full = r.measure(desc, em, parts.text_w * 4.0, weight);
     if full <= parts.text_w {
         r.text(gl, batch, desc, parts.text_x, base, em, parts.text_w, col, weight);
         return;
     }
     let mut tail = tail;
-    let mut tail_w = tail_w;
+    let tail_w = r.measure(tail, em, parts.text_w * 4.0, weight);
     if tail_w > parts.text_w * (1.0 - HISTORY_NAME_SHARE) {
         if let Some(t) = tail.rfind(" · ").filter(|t| *t > 0) {
             tail = &tail[t..];
-            tail_w = r.measure(tail, em, parts.text_w * 4.0, weight);
         }
     }
-    let room = (parts.text_w - tail_w).max(0.0);
-    let cut: String;
-    let head = if r.measure(head, em, room * 4.0, weight) <= room {
-        head
-    } else {
-        let ends: Vec<usize> = head.char_indices().map(|(i, _)| i).collect();
-        let (mut lo, mut hi) = (0, ends.len());
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if r.measure(&format!("{}…", &head[..ends[mid - 1]]), em, room * 4.0, weight) <= room { lo = mid } else { hi = mid - 1 }
-        }
-        cut = format!("{}…", head[..ends.get(lo.wrapping_sub(1)).copied().unwrap_or(0)].trim_end());
-        &cut
-    };
-    let drawn = r.text(gl, batch, head, parts.text_x, base, em, room + 2.0 * d, col, weight);
-    r.text(gl, batch, tail, parts.text_x + drawn, base, em, tail_w + 2.0 * d, col, weight);
+    let shortened = r.shorten_keeping_end(head, tail, em, parts.text_w, weight);
+    r.text(gl, batch, &shortened, parts.text_x, base, em, parts.text_w + 2.0 * d, col, weight);
 }
 
 /// Where the end of a History grey line that must stay whole begins: the " · 11:48" of an anime
@@ -124,13 +109,13 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             open = Some((open.map_or(*ry, |(a, _)| a), ry + rh));
         } else if let Some((a, b)) = open.take() {
             if top + b >= cull && top + a <= bottom {
-                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (cull, bottom));
             }
         }
     }
     if let Some((a, b)) = open {
         if top + b >= cull && top + a <= bottom {
-            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (cull, bottom));
         }
     }
     // The words are built once per minute and lent to this frame; the buffers are lent too.
@@ -208,7 +193,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
                 let (_, cy) = end_centre(parts.end);
                 if parts.end.w > 0.0 && st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
-                    glass::draw_end_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, parts.end.x + parts.end.w - gp::END_BOX_OVER_DP * d, cy, 20.0 * d, Rgba::hex(pal.sub));
+                    glass::draw_end_icon_cached(gl, r, batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, parts.end.x + parts.end.w - gp::END_BOX_OVER_DP * d, cy, 20.0 * d, Rgba::hex(pal.sub));
                 }
                 if let Some((sid, url)) = ask {
                     st.request_cover_if_needed(sid, &key, &url);
@@ -276,13 +261,13 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             open = Some((open.map_or(*y, |(a, _)| a), y + h));
         } else if let Some((a, b)) = open.take() {
             if b >= cull && a <= bottom {
-                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
+                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, a, card_w, b - a), (cull, bottom));
             }
         }
     }
     if let Some((a, b)) = open {
         if b >= cull && a <= bottom {
-            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, a, card_w, b - a), (cull, bottom));
         }
     }
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));

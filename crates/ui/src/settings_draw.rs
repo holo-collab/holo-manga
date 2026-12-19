@@ -475,7 +475,7 @@ pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batc
             crate::parts::draw_row_highlight(batch, pal, d, *rc, glass::on_fill(pal), gp::CARD_R_DP, None);
         }
         let col = if chosen { Rgba::hex(pal.accent) } else { ink };
-        glass::draw_line_icon(batch, section_line_icon(*sec), rc.x + 16.0 * d + 12.0 * d, rc.y + rc.h * 0.5, 24.0 * d, col);
+        glass::draw_line_icon_cached(gl, r, batch, section_line_icon(*sec), rc.x + 16.0 * d + 12.0 * d, rc.y + rc.h * 0.5, 24.0 * d, col);
         let tx = rc.x + 16.0 * d + 24.0 * d + 12.0 * d;
         r.text(gl, batch, st.tr(sec.title()), tx, label_baseline(rc.y, rc.h, em), em, (rc.x + rc.w - 8.0 * d - tx).max(8.0), col, pal.weight(Role::RowTitle));
     }

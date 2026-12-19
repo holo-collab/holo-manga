@@ -180,7 +180,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let fc = if lit { Rgba::hex(pal.accent) } else { sub };
         let from = batch.len();
-        glass::draw_line_icon(batch, LineIcon::Filter, f.filter.x + f.filter.w * 0.5, f.filter.y + f.filter.h * 0.5, 20.0 * d, fc);
+        glass::draw_line_icon_cached(gl, r, batch, LineIcon::Filter, f.filter.x + f.filter.w * 0.5, f.filter.y + f.filter.h * 0.5, 20.0 * d, fc);
         // The ink's right edge stands where the rows' end glyphs' does (the same rule as the chevrons).
         glass::snap_ink_right(batch, from, f.filter.x + f.filter.w - gp::END_BOX_OVER_DP * d);
     }
@@ -191,15 +191,16 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     if f.cols > 1 && !view.rows.is_empty() {
         // Side by side, each column is a card of its own, as tall as its rows.
         let per_col = AppState::title_col_lines(&f);
+        let clip = (0.0, st.height);
         for c in 0..f.cols {
             let lines = view.rows.len().saturating_sub(c * per_col).min(per_col);
             if lines > 0 {
                 let x = f.card.x + c as f32 * (f.col_w + f.gap);
-                crate::parts::draw_card(batch, pal, d, Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h));
+                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), clip);
             }
         }
     } else {
-        crate::parts::draw_card(batch, pal, d, f.card);
+        crate::parts::draw_card_clipped(batch, pal, d, f.card, (0.0, st.height));
     }
     if view.rows.is_empty() {
         let msg = st.title_empty_words();
@@ -231,7 +232,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
                 crate::parts::draw_divider(batch, pal, d, x0, x1, g.row.y);
             }
-            draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
+            draw_row_lead_end(gl, r, batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
             // The name (grey once read) and the line under it: the date, then the state.
             let status = st.chapter_status(ch);
             buf.clear();
@@ -327,7 +328,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 }
 
 /// The lead (a tick while picking) and the one end glyph of a row.
-fn draw_row_lead_end(batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleRowGeom, id: i64, end: ChapterEnd, picking: bool) {
+#[allow(clippy::too_many_arguments)]
+fn draw_row_lead_end(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleRowGeom, id: i64, end: ChapterEnd, picking: bool) {
     let d = st.density;
     if picking {
         if let Some(l) = g.lead {
@@ -336,20 +338,31 @@ fn draw_row_lead_end(batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleR
         return;
     }
     let Some(b) = g.end else { return };
-    let from = batch.len();
-    draw_end_glyph(batch, pal, d, end, b.x + b.w * 0.5, b.y + b.h * 0.5);
-    glass::snap_ink_right(batch, from, b.x + b.w - gp::END_BOX_OVER_DP * d);
+    let right = b.x + b.w - gp::END_BOX_OVER_DP * d;
+    let cy = b.y + b.h * 0.5;
+    let sub = Rgba::hex(pal.sub);
+    match end {
+        ChapterEnd::Download => glass::draw_end_icon_cached(gl, r, batch, LineIcon::Down, right, cy, 20.0 * d, sub),
+        ChapterEnd::Waiting => glass::draw_end_icon_cached(gl, r, batch, LineIcon::Clock, right, cy, 20.0 * d, sub),
+        ChapterEnd::Retry => glass::draw_end_icon_cached(gl, r, batch, LineIcon::Retry, right, cy, 20.0 * d, Rgba::hex(pal.red)),
+        _ => {
+            let from = batch.len();
+            draw_end_glyph(gl, r, batch, pal, d, end, b.x + b.w * 0.5, cy);
+            glass::snap_ink_right(batch, from, right);
+        }
+    }
 }
 
 /// One end glyph, 20 across, centred at (cx, cy).
-pub(crate) fn draw_end_glyph(batch: &mut Batch, pal: &Palette, d: f32, end: ChapterEnd, cx: f32, cy: f32) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_end_glyph(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, end: ChapterEnd, cx: f32, cy: f32) {
     let sub = Rgba::hex(pal.sub);
     match end {
-        ChapterEnd::Download => glass::draw_line_icon(batch, LineIcon::Down, cx, cy, 20.0 * d, sub),
+        ChapterEnd::Download => glass::draw_line_icon_cached(gl, r, batch, LineIcon::Down, cx, cy, 20.0 * d, sub),
         ChapterEnd::None => {}
-        ChapterEnd::Waiting => glass::draw_line_icon(batch, LineIcon::Clock, cx, cy, 20.0 * d, sub),
+        ChapterEnd::Waiting => glass::draw_line_icon_cached(gl, r, batch, LineIcon::Clock, cx, cy, 20.0 * d, sub),
         ChapterEnd::Done => glass::draw_downloaded_mark(batch, pal, d, cx, cy),
-        ChapterEnd::Retry => glass::draw_line_icon(batch, LineIcon::Retry, cx, cy, 20.0 * d, Rgba::hex(pal.red)),
+        ChapterEnd::Retry => glass::draw_line_icon_cached(gl, r, batch, LineIcon::Retry, cx, cy, 20.0 * d, Rgba::hex(pal.red)),
         ChapterEnd::Ring(p) => {
             // A ring: the track, then the share downloaded from the top, clockwise.
             let r = 8.5 * d;
@@ -466,11 +479,15 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     // starts at the right part.
     let desk_scrolled = desk && st.header_edge_on();
     if scrolled {
-        // The rows passing under the header are blurred and washed with the page colour.
-        glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), crate::library_draw::edge_solid(st), st.header_bottom(), 24.0 * st.density, crate::library_draw::status_area(st), frosted, bg(st), st.fade_ramp());
-        if frosted && crate::library_draw::status_area(st) <= 0.0 {
+        let ramp = st.fade_ramp();
+        let no_status = crate::library_draw::status_area(st) <= 0.0;
+        if !(frosted && no_status && ramp >= 0.999) {
+            // The rows passing under the header are blurred and washed with the page colour.
+            glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), crate::library_draw::edge_solid(st), st.header_bottom(), 24.0 * st.density, crate::library_draw::status_area(st), frosted, bg(st), ramp);
+        }
+        if frosted && no_status {
             // No tall status area to be solid over: the title row is solid all the same.
-            glass::draw_header_row_solid(batch, crate::library_draw::edge_rect(st), st.header_bottom(), 24.0 * st.density, bg(st), st.fade_ramp());
+            glass::draw_header_row_solid(batch, crate::library_draw::edge_rect(st), st.header_bottom(), 24.0 * st.density, bg(st), ramp);
         }
     } else if desk_scrolled {
         let from = st.title_flow().card.x - gp::SIDE_DP * d;

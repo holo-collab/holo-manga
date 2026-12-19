@@ -140,6 +140,7 @@ impl Gfx {
     fn new(layer: *mut std::ffi::c_void, (w, h): (u32, u32)) -> Result<Gfx, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::METAL;
+        desc.flags |= wgpu::InstanceFlags::DISCARD_HAL_LABELS;
         let instance = wgpu::Instance::new(desc);
         // Safety: the layer belongs to the app's one view, which lives as long as the process.
         let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }.map_err(|e| format!("can't draw into the view: {e}"))?;

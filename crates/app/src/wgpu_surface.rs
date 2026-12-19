@@ -112,6 +112,11 @@ fn try_init_backend(
 ) -> Result<WgpuSurface, String> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
+    // Suppress GLES/Vulkan HAL debug markers: Adreno 5xx libGLESv2_adreno.so crashes in
+    // EsxContext::GlPushDebugGroup (strlcpy SIGSEGV on non-NUL-terminated slice), and debug
+    // labels add unnecessary per-pass driver overhead at 120 Hz.
+    desc.flags |= wgpu::InstanceFlags::DISCARD_HAL_LABELS;
+    desc.backend_options.gl.debug_fns = wgpu::GlDebugFns::Disabled;
     let instance = wgpu::Instance::new(desc);
     let surface = create_surface(&instance, win)?;
     let (adapter, device, queue) =
