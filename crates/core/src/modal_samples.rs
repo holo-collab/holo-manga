@@ -532,6 +532,7 @@ impl AppState {
                     total: if i == 4 { 0 } else { 120 },
                     url: format!("https://myanimelist.net/manga/{}", 100 + i),
                     on_list: i == 0,
+                    ..Default::default()
                 })
                 .collect()),
             1 => Ok(Vec::new()),
@@ -681,7 +682,7 @@ pub fn tracking_page_scene(s: SampleSetup, screen: Screen, scene: u8) -> (MangaD
             let results = if best.is_empty() {
                 Vec::new()
             } else {
-                vec![holo_track::Found { remote_id: 900 + i as i64, title: (*best).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false }]
+                vec![holo_track::Found { remote_id: 900 + i as i64, title: (*best).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false, ..Default::default() }]
             };
             st.on_tracking_event(holo_track::Event::Matched { manga_id: ids[i], results }, &db);
         }
@@ -700,7 +701,7 @@ pub fn tracking_page_scene(s: SampleSetup, screen: Screen, scene: u8) -> (MangaD
         let results = titles
             .iter()
             .enumerate()
-            .map(|(i, t)| holo_track::Found { remote_id: 300 + i as i64, title: (*t).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2014 + i as i32), total: 97, url: String::new(), on_list: false })
+            .map(|(i, t)| holo_track::Found { remote_id: 300 + i as i64, title: (*t).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2014 + i as i32), total: 97, url: String::new(), on_list: false, ..Default::default() })
             .collect();
         st.on_tracking_event(holo_track::Event::Found { ticket, tracker: ANILIST, results: Ok(results) }, &db);
     }

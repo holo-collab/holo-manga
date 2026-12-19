@@ -329,6 +329,24 @@ impl AppState {
                 self.cmds.push(AppCmd::ReloadExtensions);
                 self.toast(self.tr("Reloading Mihon extensions..."));
             }
+            4 => {
+                self.settings.third_party_metadata = !self.settings.third_party_metadata;
+                if !self.settings.third_party_metadata && !self.settings.third_party_airing {
+                    self.detail_meta = None;
+                }
+                let _ = db.save_settings(&self.settings);
+            }
+            5 => {
+                self.settings.third_party_airing = !self.settings.third_party_airing;
+                if !self.settings.third_party_metadata && !self.settings.third_party_airing {
+                    self.detail_meta = None;
+                }
+                let _ = db.save_settings(&self.settings);
+            }
+            6 => {
+                self.settings.third_party_discovery = !self.settings.third_party_discovery;
+                let _ = db.save_settings(&self.settings);
+            }
             _ => {}
         },
         SettingsSection::Translation => self.on_translation_row(idx, db),

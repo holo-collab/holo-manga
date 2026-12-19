@@ -149,7 +149,7 @@ impl AppState {
 
     /// Updates with nothing in it (and no check running): "No new chapters".
     pub fn updates_empty_page(&self) -> Option<EmptyPage> {
-        if !self.updates.is_empty() || self.lib_sync.is_some() {
+        if !self.updates.is_empty() || self.lib_sync.is_some() || self.airing_banner_shown() {
             return None;
         }
         let anime = self.kind() == 1;
@@ -192,6 +192,9 @@ impl AppState {
         if !self.source_query.trim().is_empty() {
             if !visible.is_empty() { return None; }
             return Some(self.one_button_page(EmptyIcon::Compass, self.tr("Nothing matches"), "", None));
+        }
+        if self.discover_banner_shown() {
+            return None;
         }
         if visible.len() == 1 && visible[0].is_local {
             let import = if cfg!(target_os = "ios") { self.tr("Import files") } else { self.tr("Choose folder") };

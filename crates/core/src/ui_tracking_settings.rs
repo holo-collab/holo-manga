@@ -10,9 +10,11 @@ use holo_track::{store, trackers, Job};
 pub(crate) enum TrackRowAct {
     Tracker(i32),
     AfterReading,
+    PullProgress,
     AfterMarkRead,
     BackupSignIns,
     LinkLibrary,
+    ImportFromTracker,
     SyncLog,
 }
 
@@ -53,7 +55,7 @@ impl AppState {
         for id in trackers::known().iter().filter(|id| trackers::self_hosted(**id)) {
             self.tracking_extension_source(*id).hash(&mut h);
         }
-        (&t.usable, t.waiting, self.settings.tracking_after_reading, self.settings.tracking_after_mark_read, self.settings.tracking_backup_sign_ins).hash(&mut h);
+        (&t.usable, t.waiting, self.settings.tracking_after_reading, self.settings.tracking_pull_progress, self.settings.tracking_after_mark_read, self.settings.tracking_backup_sign_ins).hash(&mut h);
         self.ui_language().hash(&mut h);
         let key = h.finish();
         if let Some((k, rows)) = t.rows_cache.borrow().as_ref() {
@@ -104,6 +106,12 @@ impl AppState {
                 SetRowKind::Value(if self.settings.tracking_after_mark_read { self.tr("Always") } else { self.tr("Never") }.to_string()),
             ));
             rows.push((
+                TrackRowAct::PullProgress,
+                self.tr("Pull read progress").to_string(),
+                String::new(),
+                SetRowKind::Toggle(self.settings.tracking_pull_progress),
+            ));
+            rows.push((
                 TrackRowAct::BackupSignIns,
                 self.tr("Include sign-ins in backups").to_string(),
                 String::new(),
@@ -111,6 +119,9 @@ impl AppState {
             ));
             if !self.library_trackers().is_empty() {
                 rows.push((TrackRowAct::LinkLibrary, self.tr("Link library").to_string(), String::new(), SetRowKind::Action("")));
+            }
+            if !self.import_trackers().is_empty() {
+                rows.push((TrackRowAct::ImportFromTracker, self.tr("Import from tracker").to_string(), String::new(), SetRowKind::Action("")));
             }
             rows.push((
                 TrackRowAct::SyncLog,
@@ -155,6 +166,10 @@ impl AppState {
                 self.settings.tracking_after_reading = !self.settings.tracking_after_reading;
                 let _ = db.save_settings(&self.settings);
             }
+            TrackRowAct::PullProgress => {
+                self.settings.tracking_pull_progress = !self.settings.tracking_pull_progress;
+                let _ = db.save_settings(&self.settings);
+            }
             TrackRowAct::AfterMarkRead => {
                 self.settings.tracking_after_mark_read = !self.settings.tracking_after_mark_read;
                 let _ = db.save_settings(&self.settings);
@@ -164,6 +179,7 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
             }
             TrackRowAct::LinkLibrary => self.open_tracking_link_library(db),
+            TrackRowAct::ImportFromTracker => self.open_tracking_import(db),
             TrackRowAct::SyncLog => self.open_tracking_log(db),
         }
     }

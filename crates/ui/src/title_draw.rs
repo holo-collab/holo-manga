@@ -61,7 +61,13 @@ fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Pale
     }
     let ask = st.detail_manga.as_ref().map(|m| (m.source_id, m.thumbnail_url.clone()));
     if let Some((sid, url)) = ask {
-        st.request_cover_if_needed(sid, key, &url);
+        if !url.is_empty() {
+            st.request_cover_if_needed(sid, key, &url);
+        } else if let Some((fkey, furl)) = st.title_fallback_cover_url() {
+            if !draw_cover_thumb(r, batch, pal, rect, pal.r_cover * d, &fkey) {
+                st.request_cover_if_needed(manga_core::model::TRACKER_COVERS_SOURCE_ID, &fkey, &furl);
+            }
+        }
     }
 }
 
@@ -93,6 +99,10 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 
     // On a computer the cover, name and buttons stay while chapters are picked.
     let picking_now = st.selecting_chapters() && !st.desk_title() && !st.title_two_pane();
+    if !picking_now {
+        let banner_h = (hb + 190.0 * d).min(f.cover.y + f.cover.h + 24.0 * d).max(hb + 120.0 * d);
+        crate::third_party_draw::draw_title_banner_backdrop(r, batch, st, pal, banner_h);
+    }
     if picking_now {
         // Picking: the hero is gone, the name is one plain line.
         let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
@@ -126,6 +136,10 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         let mem = pal.px(Role::RowDesc, d);
         draw_author_names(gl, r, batch, st, pal, author, mem);
         r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
+
+        if let (Some(er), Some(extra)) = (f.extra_meta, st.title_extra_meta_line()) {
+            r.text(gl, batch, &extra, er.x, label_baseline(er.y, er.h, mem), mem, er.w, Rgba::hex(pal.accent), pal.weight(Role::Meta));
+        }
 
         // The description: two lines folded, all of it open.
         if let Some(dr) = f.desc {
@@ -262,6 +276,13 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         }
     }
     st.note_buf = buf;
+
+    if let Some(rr) = f.related {
+        crate::third_party_draw::draw_title_related(gl, r, batch, st, pal, rr);
+    }
+    if let Some(rr) = f.recs {
+        crate::third_party_draw::draw_title_recs(gl, r, batch, st, pal, rr);
+    }
 
     if !picking_now {
         // These buttons sit over the solid hero background (never over scrolling chapters), so

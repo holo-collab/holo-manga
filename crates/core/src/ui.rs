@@ -87,6 +87,12 @@ mod ui_private;
 #[path = "ui_prompt.rs"]
 mod ui_prompt;
 pub use ui_prompt::{InputClass, PhonePrompt};
+#[path = "ui_third_party.rs"]
+mod ui_third_party;
+pub use ui_third_party::*;
+#[cfg(test)]
+#[path = "third_party_tests.rs"]
+mod third_party_tests;
 #[cfg(test)]
 #[path = "prompt_phone_tests.rs"]
 mod prompt_phone_tests;
@@ -385,6 +391,10 @@ pub struct AppState {
     pub migrate_source_name: String,
     pub migrate_manga: Option<MangaItem>,
     pub migrate_query: String,
+    /// Fallback alternate titles/synonyms from linked trackers for single-title migration.
+    pub migrate_fallbacks: Vec<String>,
+    /// Next fallback query index tried per source in single-title migration.
+    pub migrate_source_fallback: HashMap<i64, usize>,
     pub migrate_results: Vec<SearchGroup>,
     pub migrate_confirm: Option<MigrateConfirmState>,
     /// Manga ticked on a source's migrate list.
@@ -405,6 +415,22 @@ pub struct AppState {
     pub detail_genre_chips: Vec<(Rect, String)>,
     pub detail_loading: bool,
     pub detail_error: Option<String>,
+    /// Opt-in third-party metadata (AniList banner, score, airing countdown, relations, recs) for the open title.
+    pub detail_meta: Option<holo_track::TitleMetadata>,
+    pub detail_meta_loading: bool,
+    pub detail_meta_ticket: u64,
+    /// Horizontal scroll offsets for Related & Recommendations carousels on Title Detail.
+    pub detail_rel_scroll: f32,
+    pub detail_rec_scroll: f32,
+    /// Which horizontal carousel on Title Detail is currently dragged (0 = none, 1 = related, 2 = recs).
+    pub detail_carousel_drag: u8,
+    /// Opt-in weekly anime airing schedule state.
+    pub airing_schedule: Option<Result<Vec<holo_track::AiringEntry>, String>>,
+    pub airing_fetched_at: i64,
+    pub airing_ticket: u64,
+    pub airing_loading: bool,
+    /// Opt-in Browse discovery chart state.
+    pub discover: crate::ui::DiscoverState,
 
     // Active Reader state
     pub reader: Option<ReaderState>,
@@ -1096,6 +1122,8 @@ impl AppState {
             migrate_source_name: String::new(),
             migrate_manga: None,
             migrate_query: String::new(),
+            migrate_fallbacks: Vec::new(),
+            migrate_source_fallback: HashMap::new(),
             migrate_results: Vec::new(),
             migrate_confirm: None,
             detail_manga: None,
@@ -1108,6 +1136,17 @@ impl AppState {
             detail_genre_chips: Vec::new(),
             detail_loading: false,
             detail_error: None,
+            detail_meta: None,
+            detail_meta_loading: false,
+            detail_meta_ticket: 0,
+            detail_rel_scroll: 0.0,
+            detail_rec_scroll: 0.0,
+            detail_carousel_drag: 0,
+            airing_schedule: None,
+            airing_fetched_at: 0,
+            airing_ticket: 0,
+            airing_loading: false,
+            discover: crate::ui::DiscoverState::default(),
             reader: None,
             player: None,
             video_links: HashMap::new(),

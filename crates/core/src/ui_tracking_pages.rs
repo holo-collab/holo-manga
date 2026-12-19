@@ -30,6 +30,12 @@ pub enum PageAct {
     Link,
     /// A row of the review list, by place in the library's rows.
     Review(usize),
+    /// Flips the filter on the Import from tracker page.
+    ImportFilter,
+    /// Retries loading the remote tracker list.
+    ImportRefresh,
+    /// Picks a remote item on the Import from tracker page (index into `shown`).
+    ImportPick(usize),
 }
 
 /// What stands at the end of a row.
@@ -61,6 +67,8 @@ pub struct PageRow {
     pub dim: bool,
     pub error: bool,
     pub act: PageAct,
+    /// Optional cover `(cover_key, url)` drawn via `TRACKER_COVERS_SOURCE_ID` on Import rows.
+    pub cover: Option<(String, String)>,
 }
 
 /// How a piece of a log row's second line is dealt with when the line is too long.
@@ -192,6 +200,10 @@ impl PageView {
     pub fn button(&self) -> Option<&PageRow> {
         if self.has_button { self.flat.last() } else { None }
     }
+    pub(crate) fn from_parts(states: Vec<PageRow>, top: Vec<PageRow>, card: Vec<PageRow>, note: String, button: Option<PageRow>) -> PageView {
+        Self::make(states, top, card, note, button, false)
+    }
+
     fn make(states: Vec<PageRow>, top: Vec<PageRow>, card: Vec<PageRow>, note: String, button: Option<PageRow>, foot: bool) -> PageView {
         let (n_states, n_top, n_card, has_button) = (states.len(), top.len(), card.len(), button.is_some());
         let mut flat = states;
@@ -350,7 +362,7 @@ impl AppState {
 
     // ---- the rows ----
 
-    fn tracking_page_dirty(&self) {
+    pub(crate) fn tracking_page_dirty(&self) {
         self.tracking.page.borrow_mut().take();
     }
 
@@ -363,6 +375,7 @@ impl AppState {
         let rows = Rc::new(match self.screen {
             Screen::TrackingLog => self.build_log_view(),
             Screen::TrackingLinkLibrary => self.build_library_view(),
+            Screen::TrackingImport => self.build_import_view(),
             _ => PageView::default(),
         });
         *self.tracking.page.borrow_mut() = Some(rows.clone());
@@ -618,8 +631,20 @@ impl AppState {
             PageAct::None => {}
             PageAct::RetryNow => self.cmds.push(AppCmd::Tracking(Job::RetryNow)),
             PageAct::Drop(id) => self.tracking.question = Some(TrackingQuestion::Drop { id }),
-            PageAct::Site => self.library_flip_site(db),
-            PageAct::Titles => self.library_flip_titles(db),
+            PageAct::Site => {
+                if self.screen == Screen::TrackingImport {
+                    self.import_flip_site(db);
+                } else {
+                    self.library_flip_site(db);
+                }
+            }
+            PageAct::Titles => {
+                if self.screen == Screen::TrackingImport {
+                    self.import_flip_media(db);
+                } else {
+                    self.library_flip_titles(db);
+                }
+            }
             PageAct::Find => self.library_start(),
             PageAct::Cancel => self.library_reset(db),
             PageAct::Link => self.library_link(),
@@ -630,6 +655,9 @@ impl AppState {
                     self.library_choose(k, db);
                 }
             }
+            PageAct::ImportFilter => self.import_flip_filter(db),
+            PageAct::ImportRefresh => self.import_fetch(db),
+            PageAct::ImportPick(k) => self.import_pick_row(k, db),
         }
     }
 

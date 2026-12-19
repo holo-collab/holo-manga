@@ -184,7 +184,7 @@ fn the_stage_five_screens_draw_in_both_looks_themes_and_sizes() {
                 let settings = matches!(scene, Scene::SettingsTwelve | Scene::SettingsComickFailed | Scene::SettingsSignedOutAll);
                 let (_db, mut st) = if settings { settings_state(look, dark, size, scene) } else { sheet_state(look, dark, size, scene) };
                 if matches!(scene, Scene::SettingsTwelve) {
-                    assert_eq!(st.tracking_rows().iter().filter(|r| !r.0.starts_with("Update") && !r.0.starts_with("After") && !r.0.starts_with("Include") && !r.0.starts_with("Link") && !r.0.starts_with("Sync")).count(), 12, "{tag}");
+                    assert_eq!(st.tracking_rows().iter().filter(|r| !r.0.starts_with("Update") && !r.0.starts_with("After") && !r.0.starts_with("Pull") && !r.0.starts_with("Include") && !r.0.starts_with("Link") && !r.0.starts_with("Import") && !r.0.starts_with("Sync")).count(), 12, "{tag}");
                 }
                 let (px, sz, _) = shot(&gl, &mut r, &mut pages, &mut st);
                 assert!(!st.needs_scroll_frame(), "{tag}: it rests");

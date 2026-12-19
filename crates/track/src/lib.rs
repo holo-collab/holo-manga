@@ -10,6 +10,7 @@ pub mod comick;
 pub mod date;
 pub mod entry;
 pub mod error;
+pub mod extras;
 #[cfg(any(test, feature = "fakes"))]
 pub mod fake_site;
 pub mod hikka;
@@ -37,7 +38,8 @@ pub mod trackers;
 pub mod worker;
 
 pub use clients::{Client, client, usable};
-pub use entry::{Found, ListEntry, Write};
+pub use entry::{CrossIds, Found, ListEntry, Write};
+pub use extras::{AiringEntry, DiscoverItem, DiscoverKind, RecommendedTitle, RelatedTitle, RemoteListItem, TitleMetadata};
 pub use link::TrackLink;
 pub use lazy::Lazy;
 pub use worker::{Event, Job, Worker, WorkerConfig};

@@ -198,9 +198,15 @@ pub struct TitleFlow {
     pub desc_folds: bool,
     /// Where the genre chips go while the description is open.
     pub genre: Option<Rect>,
+    /// Compact opt-in AniList score / count / status / airing countdown line (None when off).
+    pub extra_meta: Option<Rect>,
     pub label: Rect,
     pub filter: Rect,
     pub card: Rect,
+    /// Opt-in horizontal Related titles carousel below the chapters card (None when off or empty).
+    pub related: Option<Rect>,
+    /// Opt-in horizontal Recommendations carousel below Related/chapters (None when off or empty).
+    pub recs: Option<Rect>,
     pub row_h: f32,
     /// The chapter list's columns on a wide computer window (1 everywhere else), each `col_w`
     /// wide, `gap` apart. The card is the whole block.
@@ -678,6 +684,13 @@ impl AppState {
         let b = self.title_buttons(x0, y, w, h, d, 0.0);
         let (library, download, tracking, tracking_short) = (b.library, b.download, b.tracking, b.short);
         y = b.bottom;
+        let mut extra_meta = None;
+        if self.title_extra_meta_line().is_some() {
+            y += 10.0 * d;
+            let r = Rect::new(x0, y, w, 20.0 * d);
+            y += r.h;
+            extra_meta = Some(r);
+        }
         let total = self.title_desc_total_lines();
         let folds = total > TITLE_DESC_FOLDED_LINES;
         let mut desc = None;
@@ -704,8 +717,23 @@ impl AppState {
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let n = view.rows.len().max(1) as f32;
         let card = Rect::new(x0, y, w, n * row_h);
-        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
-        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, label, filter, card, row_h, cols: 1, col_w: w, gap: 0.0, content_h }
+        let mut end_y = card.y + card.h;
+        let mut related = None;
+        if self.title_has_related() {
+            end_y += gp::LABEL_TOP_DP * d;
+            let r = Rect::new(x0, end_y, w, DETAIL_CAROUSEL_TOTAL_H_DP * d);
+            end_y += r.h;
+            related = Some(r);
+        }
+        let mut recs = None;
+        if self.title_has_recs() {
+            end_y += gp::LABEL_TOP_DP * d;
+            let r = Rect::new(x0, end_y, w, DETAIL_CAROUSEL_TOTAL_H_DP * d);
+            end_y += r.h;
+            recs = Some(r);
+        }
+        let content_h = end_y + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
+        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, extra_meta, label, filter, card, related, recs, row_h, cols: 1, col_w: w, gap: 0.0, content_h }
     }
 
     /// A computer's title page: the left column (cover, name, the buttons) stays put, the right
@@ -743,6 +771,12 @@ impl AppState {
         let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
         let w1 = (self.width - x0 - x1).max(1.0);
         let mut ry = ytop - self.scroll_y;
+        let mut extra_meta = None;
+        if self.title_extra_meta_line().is_some() {
+            let r = Rect::new(x1, ry, w1.min(DESK_DESC_MAX_DP * d), 20.0 * d);
+            ry += r.h + 10.0 * d;
+            extra_meta = Some(r);
+        }
         let total = self.title_desc_total_lines();
         let folded = self.title_desc_folded_lines();
         let folds = total > folded;
@@ -771,8 +805,23 @@ impl AppState {
         let n = view.rows.len().max(1) as f32;
         let (cols, col_w) = self.chapter_cols_for(w1);
         let card = Rect::new(x1, ry, w1, view.rows.len().max(1).div_ceil(cols) as f32 * row_h);
-        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + DESK_END_ROOM_DP * d;
-        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
+        let mut end_y = card.y + card.h;
+        let mut related = None;
+        if self.title_has_related() {
+            end_y += gp::LABEL_TOP_DP * d;
+            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
+            end_y += r.h;
+            related = Some(r);
+        }
+        let mut recs = None;
+        if self.title_has_recs() {
+            end_y += gp::LABEL_TOP_DP * d;
+            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
+            end_y += r.h;
+            recs = Some(r);
+        }
+        let content_h = end_y + self.scroll_y - self.header_bottom() + DESK_END_ROOM_DP * d;
+        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, extra_meta, label, filter, card, related, recs, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
     /// The wide touch layout's title page: two panes side by side. Left: cover, name, author and
@@ -864,6 +913,13 @@ impl AppState {
         let hb = self.header_bottom();
         let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
         let (cover, name, main, note, library, download, (tracking, tracking_short), mut y) = self.wide_left_head_with(left_scroll, view);
+        let mut extra_meta = None;
+        if self.title_extra_meta_line().is_some() {
+            y += 10.0 * d;
+            let r = Rect::new(x0, y, lw, 20.0 * d);
+            y += r.h;
+            extra_meta = Some(r);
+        }
         let folded = self.wide_desc_folded_lines(view);
         let total = self.title_desc_total_lines();
         let folds = total > folded;
@@ -897,8 +953,23 @@ impl AppState {
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let (cols, col_w) = self.chapter_cols_for(w1);
         let card = Rect::new(x1, ry, w1, view.rows.len().max(1).div_ceil(cols) as f32 * row_h);
-        let content_h = card.y + card.h + self.scroll_y - hb + DESK_END_ROOM_DP * d;
-        let flow = TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h };
+        let mut end_y = card.y + card.h;
+        let mut related = None;
+        if self.title_has_related() {
+            end_y += gp::LABEL_TOP_DP * d;
+            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
+            end_y += r.h;
+            related = Some(r);
+        }
+        let mut recs = None;
+        if self.title_has_recs() {
+            end_y += gp::LABEL_TOP_DP * d;
+            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
+            end_y += r.h;
+            recs = Some(r);
+        }
+        let content_h = end_y + self.scroll_y - hb + DESK_END_ROOM_DP * d;
+        let flow = TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, extra_meta, label, filter, card, related, recs, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h };
         (flow, left_h)
     }
 
@@ -916,7 +987,7 @@ impl AppState {
         let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, (n as usize).div_ceil(cols) as f32 * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
         let none = Rect::default();
-        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, third: none, third_short: false, desc: None, desc_folds: false, genre: None, label, filter: none, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
+        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, third: none, third_short: false, desc: None, desc_folds: false, genre: None, extra_meta: None, label, filter: none, card, related: None, recs: None, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
     /// Runs `change` (which starts or ends picking) and moves the scroll so the rows stay
@@ -1361,6 +1432,16 @@ impl AppState {
                 ChipHit::Less => self.detail_desc_expanded = false,
             }
             return;
+        }
+        if let Some(r) = f.related {
+            if self.title_carousel_tap(r, 1, x, y, db) {
+                return;
+            }
+        }
+        if let Some(r) = f.recs {
+            if self.title_carousel_tap(r, 2, x, y, db) {
+                return;
+            }
         }
         let Some(i) = self.title_row_at(x, y) else { return };
         let (Some(g), Some(ch)) = (self.title_row_geom(i), self.title_rows().get(i).cloned()) else { return };

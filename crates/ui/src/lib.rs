@@ -70,6 +70,9 @@ pub(crate) mod title_draw;
 pub(crate) mod settings_draw;
 pub(crate) mod addons_draw;
 pub(crate) mod stats_draw;
+pub(crate) mod third_party_draw;
+#[cfg(all(test, feature = "wgpu"))]
+mod third_party_screen_tests;
 pub mod covers;
 #[cfg(all(test, feature = "wgpu"))]
 mod cover_store_tests;

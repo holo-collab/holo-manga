@@ -62,6 +62,7 @@ impl AppState {
             Screen::Statistics if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::Statistics => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::TrackingLinkLibrary if !self.library_header_word().is_empty() => (HeaderKind::Opened, Trailing::Text(text())),
+            Screen::AiringSchedule => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
             // The two-pane Settings: the section's name over its page. Back is above the list.
             Screen::SettingsSub(_) if self.settings_two_pane() => (HeaderKind::Tab, Trailing::None),
@@ -83,6 +84,7 @@ impl AppState {
             Screen::MigrateList | Screen::MigrateSource => "Targets",
             Screen::Statistics if !self.glass_page() => "Reset",
             Screen::TrackingLinkLibrary => self.library_header_word(),
+            Screen::AiringSchedule => "Refresh",
             _ => "",
         }
     }

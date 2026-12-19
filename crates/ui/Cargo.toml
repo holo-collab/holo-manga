@@ -17,6 +17,7 @@ wgpu = ["manga-platform/wgpu", "holo-glass/wgpu"]
 
 [dev-dependencies]
 manga-core = { path = "../core", features = ["samples"] }
+holo-track = { path = "../track" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # The picture tool needs the wgpu back end; plain `cargo test` leaves it out.

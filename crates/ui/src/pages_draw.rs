@@ -165,6 +165,11 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                     draw_errors_note(gl, r, batch, pal, d, rect, &line, act, act_w);
                 }
             }
+            UpdatesRow::AiringBanner => {
+                if on_screen {
+                    crate::third_party_draw::draw_updates_airing_banner(gl, r, batch, st, pal, Rect::new(cell.x, y, cell.w, *rh));
+                }
+            }
             UpdatesRow::Header(label) => {
                 first_in_day = true;
                 if on_screen {

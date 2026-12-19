@@ -2,6 +2,7 @@
 //! Core calls this on its own connection; the worker calls it on one of its own to the same file.
 
 use crate::error::TrackError;
+use crate::entry::CrossIds;
 use crate::link::TrackLink;
 use crate::queue::{LOG_KEEP, STUCK_AFTER_MS, retry_wait_ms};
 use crate::trackers::Media;
@@ -110,6 +111,8 @@ pub fn create_tables(conn: &Connection) -> R<()> {
     // An error here means the column is already there.
     let _ = conn.execute("ALTER TABLE manga_tracks ADD COLUMN episode_offset INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE manga_tracks ADD COLUMN synced_at INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE manga_tracks ADD COLUMN alt_titles TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE manga_tracks ADD COLUMN cross_ids TEXT NOT NULL DEFAULT ''", []);
     // The progress a held "Mark read" covered, so Undo can bring it back (older files lack these).
     let _ = conn.execute("ALTER TABLE track_queue ADD COLUMN before_value REAL", []);
     let _ = conn.execute("ALTER TABLE track_queue ADD COLUMN before_by_hand INTEGER NOT NULL DEFAULT 0", []);
@@ -300,13 +303,95 @@ pub fn merge_links(conn: &Connection, manga_id: i64, incoming: &[TrackLink]) -> 
 pub fn copy_links(conn: &Connection, from: i64, to: i64) -> R<usize> {
     let links = list_links(conn, from)?;
     for l in &links {
+        let meta: Option<(String, String)> = conn
+            .query_row(
+                "SELECT alt_titles, cross_ids FROM manga_tracks WHERE manga_id = ?1 AND tracker_id = ?2 ORDER BY id LIMIT 1",
+                params![from, l.tracker_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
         let mut l = l.clone();
         if let Some(have) = get_link(conn, to, l.tracker_id)? {
             l.last_chapter_read = l.last_chapter_read.max(have.last_chapter_read);
         }
         save_link(conn, to, &l)?;
+        if let Some((alts, cids)) = meta {
+            if !alts.is_empty() || !cids.is_empty() {
+                let _ = conn.execute(
+                    "UPDATE manga_tracks SET alt_titles = ?3, cross_ids = ?4 WHERE manga_id = ?1 AND tracker_id = ?2",
+                    params![to, l.tracker_id, alts, cids],
+                );
+            }
+        }
     }
     Ok(links.len())
+}
+
+/// Saves alternate titles and cross-tracker IDs alongside an existing link row.
+pub fn save_link_meta(conn: &Connection, manga_id: i64, tracker_id: i32, alt_titles: &[String], cross_ids: &CrossIds) -> R<()> {
+    let alts_json = if alt_titles.is_empty() { String::new() } else { serde_json::to_string(alt_titles).unwrap_or_default() };
+    let cids_json = if cross_ids.is_empty() { String::new() } else { serde_json::to_string(cross_ids).unwrap_or_default() };
+    conn.execute(
+        "UPDATE manga_tracks SET alt_titles = CASE WHEN ?3 <> '' THEN ?3 ELSE alt_titles END, cross_ids = CASE WHEN ?4 <> '' THEN ?4 ELSE cross_ids END WHERE manga_id = ?1 AND tracker_id = ?2",
+        params![manga_id, tracker_id, alts_json, cids_json],
+    )?;
+    Ok(())
+}
+
+/// All deduplicated alternate titles known for `manga_id` from its tracker links (remote titles + synonyms).
+pub fn alt_titles_for_manga(conn: &Connection, manga_id: i64) -> R<Vec<String>> {
+    let mut stmt = conn.prepare_cached("SELECT title, alt_titles FROM manga_tracks WHERE manga_id = ?1 ORDER BY id")?;
+    let rows = stmt.query_map(params![manga_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut raw = Vec::new();
+    for row in rows {
+        let (title, alts_json) = row?;
+        if !title.trim().is_empty() {
+            raw.push(title);
+        }
+        if !alts_json.is_empty() {
+            if let Ok(alts) = serde_json::from_str::<Vec<String>>(&alts_json) {
+                raw.extend(alts);
+            }
+        }
+    }
+    Ok(crate::entry::dedup_alt_titles("", raw))
+}
+
+/// Bulk-loads deduplicated alternate titles for every tracked manga in one query.
+pub fn alt_titles_all(conn: &Connection) -> R<std::collections::HashMap<i64, Vec<String>>> {
+    let mut stmt = conn.prepare_cached("SELECT manga_id, title, alt_titles FROM manga_tracks ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+    let mut grouped: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    for row in rows {
+        let (mid, title, alts_json) = row?;
+        let list = grouped.entry(mid).or_default();
+        if !title.trim().is_empty() {
+            list.push(title);
+        }
+        if !alts_json.is_empty() {
+            if let Ok(alts) = serde_json::from_str::<Vec<String>>(&alts_json) {
+                list.extend(alts);
+            }
+        }
+    }
+    Ok(grouped.into_iter().map(|(k, v)| (k, crate::entry::dedup_alt_titles("", v))).collect())
+}
+
+/// Merged cross-tracker IDs known for `manga_id` across all of its tracker links.
+pub fn cross_ids_for_manga(conn: &Connection, manga_id: i64) -> R<CrossIds> {
+    let mut stmt = conn.prepare_cached("SELECT tracker_id, remote_id, cross_ids FROM manga_tracks WHERE manga_id = ?1 ORDER BY id")?;
+    let rows = stmt.query_map(params![manga_id], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    let mut merged = CrossIds::default();
+    for row in rows {
+        let (tid, rid, cids_json) = row?;
+        merged.set_for_tracker(tid, rid);
+        if !cids_json.is_empty() {
+            if let Ok(c) = serde_json::from_str::<CrossIds>(&cids_json) {
+                merged.merge(&c);
+            }
+        }
+    }
+    Ok(merged)
 }
 
 /// After a title moved to another source: its self-hosted links stay only for the sites in `keep`,

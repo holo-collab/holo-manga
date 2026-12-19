@@ -1,6 +1,6 @@
 use crate::api::{Api, Me, Remote, day_noon_utc, pct};
 use crate::date::ymd;
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
@@ -21,8 +21,8 @@ fn path(m: Media) -> &'static str {
 
 fn search_fields(m: Media) -> &'static str {
     match m {
-        Media::Manga => "id,title,main_picture,media_type,start_date,num_chapters,my_list_status",
-        Media::Anime => "id,title,main_picture,media_type,start_date,num_episodes,my_list_status",
+        Media::Manga => "id,title,alternative_titles,main_picture,media_type,start_date,num_chapters,my_list_status",
+        Media::Anime => "id,title,alternative_titles,main_picture,media_type,start_date,num_episodes,my_list_status",
     }
 }
 
@@ -133,15 +133,34 @@ fn kind_word(media_type: &str, m: Media) -> String {
 
 fn found_of(n: &Value, m: Media, api: &MyAnimeList) -> Option<Found> {
     let id = n["id"].as_i64()?;
+    let title = n["title"].as_str().unwrap_or("").to_string();
+    let mut raw_alts = Vec::new();
+    if let Some(at) = n.get("alternative_titles") {
+        for k in ["en", "ja"] {
+            if let Some(s) = at[k].as_str() {
+                raw_alts.push(s.to_string());
+            }
+        }
+        if let Some(syns) = at["synonyms"].as_array() {
+            for s in syns {
+                if let Some(t) = s.as_str() {
+                    raw_alts.push(t.to_string());
+                }
+            }
+        }
+    }
+    let alt_titles = dedup_alt_titles(&title, raw_alts);
     Some(Found {
         remote_id: id,
-        title: n["title"].as_str().unwrap_or("").to_string(),
+        title,
         cover_url: n["main_picture"]["large"].as_str().or(n["main_picture"]["medium"].as_str()).unwrap_or("").to_string(),
         kind_word: kind_word(n["media_type"].as_str().unwrap_or(""), m),
         year: n["start_date"].as_str().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok()),
         total: total_of(n, m),
         url: api.entry_url(id, m),
         on_list: n.get("my_list_status").is_some_and(|s| !s.is_null()),
+        alt_titles,
+        cross_ids: CrossIds { mal: Some(id), ..Default::default() },
     })
 }
 

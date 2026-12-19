@@ -1,5 +1,5 @@
 use crate::api::{Api, Me, Remote, html_decode, pct};
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::{HttpReply, HttpRequest};
 use crate::secret::Token;
@@ -42,7 +42,9 @@ fn found_of(s: &Value, m: Media) -> Option<Found> {
         return None;
     }
     let cn = s["name_cn"].as_str().unwrap_or("").trim();
-    let title = if cn.is_empty() { s["name"].as_str().unwrap_or("") } else { cn };
+    let orig = s["name"].as_str().unwrap_or("").trim();
+    let title = html_decode(if cn.is_empty() { orig } else { cn });
+    let alt_titles = dedup_alt_titles(&title, [html_decode(orig), html_decode(cn)]);
     let kind = match (m, s["platform"].as_str()) {
         (Media::Manga, _) => "Manga".to_string(),
         (Media::Anime, Some(p)) if !p.is_empty() => p.to_string(),
@@ -50,13 +52,15 @@ fn found_of(s: &Value, m: Media) -> Option<Found> {
     };
     Some(Found {
         remote_id: id,
-        title: html_decode(title),
+        title,
         cover_url: s["images"]["common"].as_str().unwrap_or("").to_string(),
         kind_word: kind,
         year: s["date"].as_str().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok()),
         total: s["eps"].as_i64().unwrap_or(0) as i32,
         url: Bangumi.entry_url(id, m),
         on_list: false,
+        alt_titles,
+        cross_ids: CrossIds::default(),
     })
 }
 

@@ -44,7 +44,7 @@ pub(super) fn every_label(st: &mut AppState) -> Vec<String> {
                     }
                     out.push(st.site_second_line(&[]));
                 }
-                SourceRow::AddMore => {}
+                SourceRow::AddMore | SourceRow::Discover => {}
             }
         }
         out.extend(st.global_search_sources().into_iter().flat_map(|s| [s.name, s.lang, s.pkg_name, s.base_url]));

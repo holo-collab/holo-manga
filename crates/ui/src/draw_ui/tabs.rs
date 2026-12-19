@@ -436,6 +436,9 @@ fn draw_updates_tab(
         }
         match row {
             UpdatesRow::Note | UpdatesRow::Errors => {}
+            UpdatesRow::AiringBanner => {
+                crate::third_party_draw::draw_updates_airing_banner(gl, r, batch, st, pal, Rect::new(cx, y, cw, rh));
+            }
             UpdatesRow::Header(label) => {
                 draw_section_label(gl, r, batch, pal, d, &label, cx + 16.0 * d, y + 25.0 * d, cw - 32.0 * d);
                 if !modern {
@@ -593,7 +596,7 @@ fn draw_browse_tab(
                 }
             }
             let only_local = site_count == 1 && single_site_id.is_some_and(|id| st.source_by_id(id).is_some_and(|s| s.is_local));
-            if site_count == 0 {
+            if site_count == 0 && !st.discover_banner_shown() {
                 st.max_scroll = 0.0;
                 if let Some(p) = st.browse_empty_page() {
                     crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
@@ -639,6 +642,11 @@ fn draw_browse_tab(
                 match &cell.row {
                     SourceRow::Header(title) => {
                         crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, y, cw - 2.0 * gp::LABEL_X_DP * d, title);
+                    }
+                    SourceRow::Discover => {
+                        let m = if modern { PAGE_INSET } else { 0.0 } * d;
+                        let r_banner = Rect::new(cx + m, y + if modern { 4.0 * d } else { 0.0 }, cw - 2.0 * m, rh - if modern { 8.0 * d } else { 0.0 });
+                        crate::third_party_draw::draw_browse_discover_banner(gl, r, batch, st, pal, r_banner);
                     }
                     SourceRow::AddMore => {
                         let m = if modern { PAGE_INSET } else { 14.0 } * d;

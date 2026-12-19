@@ -42,6 +42,8 @@ pub enum UpdatesRow {
     Note,
     /// The glass page's line that says some titles failed to update.
     Errors,
+    /// Opt-in Anime Airing Schedule entry card at the top of Anime Updates.
+    AiringBanner,
 }
 
 /// Whether a manga reads as a long vertical strip, by its tags and its site's
@@ -394,7 +396,10 @@ impl AppState {
 
     pub fn start_migrate_for_manga(&mut self, manga: MangaItem) {
         self.close_inline_search();
-        let q = manga.title.clone();
+        let queries = self.migration_queries_for(&manga);
+        let q = queries.first().cloned().unwrap_or_else(|| manga.title.clone());
+        self.migrate_fallbacks = queries.into_iter().skip(1).collect();
+        self.migrate_source_fallback.clear();
         self.migrate_query = q.clone();
         self.migrate_manga = Some(manga);
         self.migrate_confirm = None;
@@ -403,6 +408,11 @@ impl AppState {
     }
 
     pub fn run_migrate_search(&mut self, query: String) {
+        if self.migrate_query != query {
+            // User typed a manual query: clear automatic fallbacks for the old title.
+            self.migrate_fallbacks.clear();
+        }
+        self.migrate_source_fallback.clear();
         self.migrate_query = query.clone();
         self.migrate_results.clear();
         self.search_row_offsets.clear();
@@ -923,6 +933,7 @@ impl AppState {
         self.list_generation += 1;
         self.other_side_count = db.count_library(1 - self.kind());
         self.reload_continue_items(db);
+        self.refresh_alt_titles_cache(db);
     }
 
     /// "2 manga · 1 anime", for the More page: both sides, whichever shows. Only the counts and

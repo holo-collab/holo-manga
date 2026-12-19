@@ -23,6 +23,7 @@ fn names(st: &AppState) -> Vec<String> {
         .into_iter()
         .map(|(_, _, r)| match r {
             SourceRow::Header(h) => format!("# {h}"),
+            SourceRow::Discover => "Discover".into(),
             SourceRow::Site(ids) => st.sources.iter().find(|s| s.id == ids[0]).unwrap().name.clone(),
             SourceRow::AddMore => "+".into(),
         })

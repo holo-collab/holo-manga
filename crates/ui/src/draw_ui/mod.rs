@@ -491,11 +491,21 @@ fn draw_screen_body(
             draw_language_picker(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, st.tr("Translate into"), &[]);
         }
-        Screen::TrackingLog | Screen::TrackingLinkLibrary => {
+        Screen::TrackingLog | Screen::TrackingLinkLibrary | Screen::TrackingImport => {
             crate::tracking_draw::draw_tracking_page(gl, r, batch, st);
             let title = st.tracking_page_title();
             let word = if st.screen == Screen::TrackingLinkLibrary { st.library_header_word() } else { "" };
             draw_sub_header(gl, r, batch, st, title, &[word]);
+            draw_subpage_bar(gl, r, batch, st, screen);
+        }
+        Screen::AiringSchedule => {
+            crate::third_party_draw::draw_airing_schedule(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, st.tr("Airing schedule"), &[st.tr("Refresh")]);
+            draw_subpage_bar(gl, r, batch, st, screen);
+        }
+        Screen::Discover => {
+            crate::third_party_draw::draw_discover(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, st.tr("Discover"), &[]);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::TranslationLog => {

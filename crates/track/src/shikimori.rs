@@ -1,5 +1,5 @@
 use crate::api::{Api, Me, Remote};
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
@@ -21,7 +21,7 @@ fn words(m: Media) -> (&'static str, &'static str, &'static str) {
 
 /// What a search result needs.
 fn title_fields(m: Media) -> String {
-    format!("id name {} kind poster {{ mainUrl }} url airedOn {{ date }} userRate {{ id }}", words(m).1)
+    format!("id malId name english japanese russian synonyms {} kind poster {{ mainUrl }} url airedOn {{ date }} userRate {{ id }}", words(m).1)
 }
 
 /// Novels are not manga for tracking (the site is asked to leave them out, and is not trusted to).
@@ -114,15 +114,33 @@ fn found_of(n: &Value, m: Media, site: &Shikimori) -> Option<Found> {
     if m == Media::Manga && matches!(kind, "light_novel" | "novel") {
         return None;
     }
+    let title = n["name"].as_str().unwrap_or("").to_string();
+    let mut raw_alts = Vec::new();
+    for k in ["english", "japanese", "russian"] {
+        if let Some(s) = n[k].as_str() {
+            raw_alts.push(s.to_string());
+        }
+    }
+    if let Some(syns) = n["synonyms"].as_array() {
+        for s in syns {
+            if let Some(t) = s.as_str() {
+                raw_alts.push(t.to_string());
+            }
+        }
+    }
+    let alt_titles = dedup_alt_titles(&title, raw_alts);
+    let mal = id_of(&n["malId"]).or(Some(id));
     Some(Found {
         remote_id: id,
-        title: n["name"].as_str().unwrap_or("").to_string(),
+        title,
         cover_url: n["poster"]["mainUrl"].as_str().unwrap_or("").to_string(),
         kind_word: kind_word(kind, m),
         year: n["airedOn"]["date"].as_str().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok()),
         total: n[words(m).1].as_i64().unwrap_or(0) as i32,
         url: n["url"].as_str().filter(|u| !u.is_empty()).map_or_else(|| site.entry_url(id, m), str::to_string),
         on_list: n["userRate"].is_object(),
+        alt_titles,
+        cross_ids: CrossIds { shikimori: Some(id), mal, ..Default::default() },
     })
 }
 

@@ -539,6 +539,9 @@ impl AppState {
                 ("Show 18+ / NSFW sources", String::new(), SetRowKind::Toggle(self.settings.show_nsfw_sources)),
                 ("Languages", String::new(), SetRowKind::Value(self.lang_label())),
                 ("Reload extensions", format!("{} sources loaded", self.sources.len()), SetRowKind::Action("Reload")),
+                ("Title metadata & related", String::new(), SetRowKind::Toggle(self.settings.third_party_metadata)),
+                ("Anime airing schedule", String::new(), SetRowKind::Toggle(self.settings.third_party_airing)),
+                ("Discovery charts", String::new(), SetRowKind::Toggle(self.settings.third_party_discovery)),
             ],
             // One row per DataRow, in its order: the taps read the same liself.
             SettingsSection::DataStorage => DataRow::ALL
@@ -681,7 +684,7 @@ impl AppState {
             SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr) - self.hidden_settings_rows(sec).len(),
-            SettingsSection::Browse => 4,
+            SettingsSection::Browse => 7,
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),

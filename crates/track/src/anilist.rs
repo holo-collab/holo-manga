@@ -1,21 +1,21 @@
 use crate::api::{Api, Me, Remote, day_noon_utc};
 use crate::date::ymd;
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
 use crate::trackers::{Media, ScoreFormat, Status};
 use serde_json::Value;
 
-/// AniList: one GraphQL address for everything, a bearer token on every request.
+/// AniList: one GraphQL address for everything, a bearer token on authenticated requests.
 pub struct AniList;
 
-const URL: &str = "https://graphql.anilist.co";
+pub(crate) const URL: &str = "https://graphql.anilist.co";
 
-const MEDIA_FIELDS: &str = "id title{userPreferred} coverImage{large} format startDate{year} chapters episodes mediaListEntry{id}";
+const MEDIA_FIELDS: &str = "id idMal title{userPreferred romaji english native} synonyms coverImage{large} format startDate{year} chapters episodes mediaListEntry{id}";
 const ENTRY_FIELDS: &str = "id status progress scoreRaw: score(format: POINT_100) private startedAt{year month day} completedAt{year month day}";
 
-fn media_word(m: Media) -> &'static str {
+pub(crate) fn media_word(m: Media) -> &'static str {
     match m {
         Media::Manga => "MANGA",
         Media::Anime => "ANIME",
@@ -34,7 +34,7 @@ fn status_word(s: Status) -> &'static str {
     }
 }
 
-fn status_from(s: &str) -> Option<Status> {
+pub(crate) fn status_from(s: &str) -> Option<Status> {
     Some(match s {
         "CURRENT" => Status::Reading,
         "COMPLETED" => Status::Completed,
@@ -46,24 +46,57 @@ fn status_from(s: &str) -> Option<Status> {
     })
 }
 
-fn json(v: &str) -> String {
+pub(crate) fn json(v: &str) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into())
 }
 
 /// A request with its variables written in the order given, as raw JSON values.
-fn post(query: &str, vars: &[(&str, String)], t: &Token) -> HttpRequest {
+/// When `t` is `None` or empty, omits `Authorization` so public GraphQL queries work unauthenticated.
+pub(crate) fn post_opt(query: &str, vars: &[(&str, String)], t: Option<&Token>) -> HttpRequest {
     let vars: Vec<String> = vars.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    let mut headers = Vec::with_capacity(3);
+    if let Some(tok) = t.filter(|tok| !tok.expose().is_empty()) {
+        headers.push(("Authorization".into(), format!("Bearer {}", tok.expose())));
+    }
+    headers.push(("Content-Type".into(), "application/json".into()));
+    headers.push(("Accept".into(), "application/json".into()));
     HttpRequest {
         method: "POST",
         url: URL.to_string(),
-        headers: vec![
-            ("Authorization".into(), format!("Bearer {}", t.expose())),
-            ("Content-Type".into(), "application/json".into()),
-            ("Accept".into(), "application/json".into()),
-        ],
+        headers,
         body: Some(format!("{{\"query\":{},\"variables\":{{{}}}}}", json(query), vars.join(","))),
         ..Default::default()
     }
+}
+
+fn post(query: &str, vars: &[(&str, String)], t: &Token) -> HttpRequest {
+    post_opt(query, vars, Some(t))
+}
+
+/// Looks up an AniList entry by its MyAnimeList ID (for cross-tracker linking).
+pub fn by_mal_id(mal_id: i64, m: Media, t: &Token) -> HttpRequest {
+    let skip = if m == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
+    let q = format!(
+        "query ($idMal: Int, $type: MediaType) {{ Page(perPage: 1) {{ media(idMal: $idMal, type: $type{skip}) {{ {MEDIA_FIELDS} }} }} }}"
+    );
+    post(&q, &[("idMal", mal_id.to_string()), ("type", json(media_word(m)))], t)
+}
+
+pub(crate) fn parse_anilist_alt_titles(x: &Value, primary: &str) -> Vec<String> {
+    let mut raw = Vec::new();
+    for k in ["english", "romaji", "native"] {
+        if let Some(s) = x["title"][k].as_str() {
+            raw.push(s.to_string());
+        }
+    }
+    if let Some(syns) = x["synonyms"].as_array() {
+        for s in syns {
+            if let Some(t) = s.as_str() {
+                raw.push(t.to_string());
+            }
+        }
+    }
+    dedup_alt_titles(primary, raw)
 }
 
 fn media_query(m: Media, by_id: bool) -> String {
@@ -88,7 +121,7 @@ fn site_error(v: &Value) -> Option<TrackError> {
     })
 }
 
-fn parse(body: &str) -> Result<Value, TrackError> {
+pub(crate) fn parse(body: &str) -> Result<Value, TrackError> {
     let v: Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
     match site_error(&v) {
         Some(e) => Err(e),
@@ -163,15 +196,24 @@ impl Api for AniList {
             .iter()
             .filter_map(|x| {
                 let id = x["id"].as_i64()?;
+                let title = x["title"]["userPreferred"].as_str().unwrap_or("").to_string();
+                let alt_titles = parse_anilist_alt_titles(x, &title);
+                let cross_ids = CrossIds {
+                    anilist: Some(id),
+                    mal: x["idMal"].as_i64().filter(|n| *n > 0),
+                    ..Default::default()
+                };
                 Some(Found {
                     remote_id: id,
-                    title: x["title"]["userPreferred"].as_str().unwrap_or("").to_string(),
+                    title,
                     cover_url: x["coverImage"]["large"].as_str().unwrap_or("").to_string(),
                     kind_word: kind_word(x["format"].as_str().unwrap_or(""), m),
                     year: x["startDate"]["year"].as_i64().map(|y| y as i32),
                     total: total_of(x, m),
                     url: self.entry_url(id, m),
                     on_list: !x["mediaListEntry"].is_null(),
+                    alt_titles,
+                    cross_ids,
                 })
             })
             .collect())

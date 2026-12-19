@@ -426,6 +426,11 @@ impl AppState {
                     self.tracking_header_tap(db);
                 }
             }
+            Screen::AiringSchedule => {
+                if self.header_box_hit(0, x, y, x > self.width - 100.0 * d) {
+                    self.refresh_airing_schedule(true);
+                }
+            }
             Screen::MigrateList | Screen::MigrateSource => {
                 if self.header_box_hit(0, x, y, x > self.width - 96.0 * d) {
                     self.open_migrate_targets(MigrateTargetsNext::Configure);
@@ -598,7 +603,7 @@ impl AppState {
                         if !visible_sources.is_empty() && self.empty_page_tap(x, y, db) {
                             return;
                         }
-                        if visible_sources.is_empty() {
+                        if visible_sources.is_empty() && !self.discover_banner_shown() {
                             self.empty_page_tap(x, y, db);
                             return;
                         }
@@ -900,7 +905,9 @@ impl AppState {
             Screen::Downloads => self.downloads_tap(x, y, db),
             Screen::Addons => self.addons_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
-            Screen::TrackingLog | Screen::TrackingLinkLibrary => self.handle_tracking_page_tap(x, y, db),
+            Screen::TrackingLog | Screen::TrackingLinkLibrary | Screen::TrackingImport => self.handle_tracking_page_tap(x, y, db),
+            Screen::AiringSchedule => self.airing_tap(x, y, db),
+            Screen::Discover => self.discover_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
             Screen::Setup(_) => {}

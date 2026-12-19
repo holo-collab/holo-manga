@@ -30,7 +30,7 @@ fn page(kind: i32, desktop: bool) -> (MangaDb, AppState, MangaItem) {
 }
 
 fn found(i: i64, on_list: bool) -> Found {
-    Found { remote_id: 1000 + i, title: format!("Sousou no Frieren {i}"), cover_url: format!("https://img.example/{i}.jpg"), kind_word: "Manga".into(), year: Some(2020), total: 120, url: format!("https://myanimelist.net/manga/{}", 1000 + i), on_list }
+    Found { remote_id: 1000 + i, title: format!("Sousou no Frieren {i}"), cover_url: format!("https://img.example/{i}.jpg"), kind_word: "Manga".into(), year: Some(2020), total: 120, url: format!("https://myanimelist.net/manga/{}", 1000 + i), on_list, ..Default::default() }
 }
 
 /// Opens the sheet and taps Link: the search is open and has asked the worker.

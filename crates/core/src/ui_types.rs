@@ -237,6 +237,12 @@ pub enum Screen {
     TrackingLog,
     /// Settings > Tracking > Link library: find library titles on a list site and link them.
     TrackingLinkLibrary,
+    /// Settings > Tracking > Import from tracker: pull remote list and add to Holo library.
+    TrackingImport,
+    /// Opt-in weekly anime airing calendar (AniList).
+    AiringSchedule,
+    /// Opt-in scraper-free Browse discovery charts (Trending / Seasonal / Top Rated).
+    Discover,
     Translations,
     /// More > Statistics: reading/watching time, daily charts, leaderboard, library & habits.
     Statistics,

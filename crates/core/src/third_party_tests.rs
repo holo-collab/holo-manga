@@ -1,0 +1,447 @@
+//! End-to-end state & layout tests for all 5 third-party / tracker capabilities:
+//! 1. Synonym-assisted migration & auto cross-tracker linking
+//! 2. Two-way progress pull & Import from tracker
+//! 3. Opt-in Anime airing schedule & next-episode countdowns
+//! 4. Opt-in Title Detail enrichment (cache, banner, score, relations, recommendations)
+//! 5. Opt-in Browse Discovery charts (Trending / Seasonal / Top Rated, pagination)
+
+use super::*;
+use crate::model::{ChapterItem, MangaItem, MediaKind, SourceInfo, TrackLink};
+use holo_track::extras::{AiringEntry, DiscoverItem, DiscoverKind, RecommendedTitle, RelatedTitle, RemoteListItem, TitleMetadata};
+use holo_track::{CrossIds, Event, Found, Job, Media, ANILIST, MYANIMELIST};
+
+fn phone() -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.top_ins = 72.0;
+    st.bot_ins = 48.0;
+    st.clock_ms = 1_750_000_000_000;
+    (db, st)
+}
+
+fn add_title(db: &MangaDb, source_id: i64, url: &str, title: &str, kind: i32, chapters: usize) -> MangaItem {
+    let m = db
+        .upsert_manga(&MangaItem {
+            source_id,
+            url: url.into(),
+            title: title.into(),
+            in_library: true,
+            kind,
+            ..Default::default()
+        })
+        .unwrap();
+    let chs: Vec<ChapterItem> = (1..=chapters)
+        .map(|n| ChapterItem {
+            manga_id: m.id,
+            url: format!("{url}/ch-{n}"),
+            name: format!("Chapter {n}"),
+            chapter_number: n as f32,
+            ..Default::default()
+        })
+        .collect();
+    db.refresh_chapters(m.id, &chs, 1_750_000_000_000).unwrap();
+    db.get_manga_by_id(m.id).unwrap().unwrap()
+}
+
+fn sign_in_cloud(st: &mut AppState, tracker: i32) {
+    if !st.tracking.usable.contains(&tracker) {
+        st.tracking.usable.push(tracker);
+    }
+    st.tracking.accounts.push(TrackerAccount {
+        tracker,
+        name: "Tester".into(),
+        expired: false,
+    });
+}
+
+#[test]
+fn opt_in_features_are_off_by_default_and_emit_zero_requests() {
+    let (db, mut st) = phone();
+    assert!(!st.settings.third_party_metadata);
+    assert!(!st.settings.third_party_airing);
+    assert!(!st.settings.third_party_discovery);
+    assert!(!st.settings.tracking_pull_progress);
+
+    // Browse has no Discover row while off.
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Sources;
+    assert!(!st.source_rows().iter().any(|(_, _, r)| matches!(r, SourceRow::Discover)));
+
+    // Anime Updates has no AiringBanner while off.
+    st.settings.media_kind = MediaKind::Anime;
+    st.screen = Screen::Main(MainTab::Updates);
+    assert!(!st.airing_banner_shown());
+    assert!(!st.updates_layout(0.0).iter().any(|(_, _, r)| *r == UpdatesRow::AiringBanner));
+
+    // Title Detail emits zero FetchTitleMeta jobs while off and leaves extra_meta/related/recs None.
+    let m = add_title(&db, 10, "/a/1", "Frieren", 1, 5);
+    st.cmds.clear();
+    st.open_manga_detail(m, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))));
+    let f = st.title_flow();
+    assert!(f.extra_meta.is_none());
+    assert!(f.related.is_none());
+    assert!(f.recs.is_none());
+}
+
+#[test]
+fn synonym_assisted_migration_falls_back_when_primary_title_misses() {
+    let (db, mut st) = phone();
+    st.sources = vec![
+        SourceInfo { id: 1, name: "OldSite".into(), lang: "en".into(), ..Default::default() },
+        SourceInfo { id: 2, name: "NewSite".into(), lang: "en".into(), ..Default::default() },
+    ];
+    let m = add_title(&db, 1, "/m/jp", "Sousou no Frieren", 0, 10);
+    holo_track::store::save_link(
+        db.conn(),
+        m.id,
+        &TrackLink { tracker_id: ANILIST, remote_id: 118586, title: "Sousou no Frieren".into(), ..Default::default() },
+    )
+    .unwrap();
+    holo_track::store::save_link_meta(
+        db.conn(),
+        m.id,
+        ANILIST,
+        &["Frieren: Beyond Journey's End".into(), "葬送のフリーレン".into()],
+        &CrossIds { anilist: Some(118586), mal: Some(126287), ..Default::default() },
+    )
+    .unwrap();
+    st.reload_library(&db);
+    assert_eq!(st.migration_queries_for(&m)[0], "Sousou no Frieren");
+    assert_eq!(st.migration_queries_for(&m)[1], "Frieren: Beyond Journey's End");
+
+    // Start single-title migration: primary search misses on source 2 -> automatically falls back to English synonym!
+    st.cmds.clear();
+    st.start_migrate_for_manga(m.clone());
+    let first_q: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchGlobalSearch { source_id: 2, query } => Some(query),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first_q, vec!["Sousou no Frieren"]);
+
+    // Source 2 returns 0 results for Romaji -> should emit fallback search with English synonym!
+    st.on_global_search_loaded(2, "Sousou no Frieren", Vec::new(), None);
+    let fallback_q: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchGlobalSearch { source_id: 2, query } => Some(query),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fallback_q, vec!["Frieren: Beyond Journey's End"]);
+}
+
+#[test]
+fn auto_cross_tracker_linking_fires_when_linking_with_cross_ids() {
+    let (db, mut st) = phone();
+    sign_in_cloud(&mut st, ANILIST);
+    sign_in_cloud(&mut st, MYANIMELIST);
+    let m = add_title(&db, 1, "/m/1", "Berserk", 0, 20);
+    st.open_manga_detail(m.clone(), &db);
+    st.cmds.clear();
+
+    let found = Found {
+        remote_id: 30002,
+        title: "Berserk".into(),
+        total: 375,
+        url: "https://anilist.co/manga/30002".into(),
+        alt_titles: vec!["ベルセルク".into()],
+        cross_ids: CrossIds { anilist: Some(30002), mal: Some(2), ..Default::default() },
+        ..Default::default()
+    };
+    st.on_tracking_looked(m.id, ANILIST, found, None, &db);
+
+    let cross_targets: Vec<(i32, i64)> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::Tracking(Job::CrossLink { targets, .. }) => Some(targets),
+            _ => None,
+        })
+        .flatten()
+        .map(|(t, id, _)| (t, id))
+        .collect();
+    assert_eq!(cross_targets, vec![(MYANIMELIST, 2)]);
+}
+
+#[test]
+fn two_way_progress_pull_marks_local_chapters_read_when_opted_in() {
+    let (db, mut st) = phone();
+    sign_in_cloud(&mut st, ANILIST);
+    st.settings.tracking_pull_progress = true;
+    let m = add_title(&db, 1, "/m/op", "One Piece", 0, 12);
+    holo_track::store::save_link(
+        db.conn(),
+        m.id,
+        &TrackLink {
+            tracker_id: ANILIST,
+            remote_id: 30013,
+            title: "One Piece".into(),
+            last_chapter_read: 3.0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    st.cmds.clear();
+    st.open_manga_detail(m.clone(), &db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::RefreshLinks { manga_id, .. }) if *manga_id == m.id)));
+
+    // Simulate AniList returning progress = 8 (> local 0): auto-marks Ch. 1..=8 read!
+    st.on_tracking_event(
+        Event::LinkRefreshed {
+            manga_id: m.id,
+            tracker: ANILIST,
+            progress: 8,
+            total: 1000,
+        },
+        &db,
+    );
+    let read_n = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.read).count();
+    assert_eq!(read_n, 8);
+}
+
+#[test]
+fn import_from_tracker_filters_and_auto_links_on_library_add() {
+    let (db, mut st) = phone();
+    sign_in_cloud(&mut st, ANILIST);
+    st.sources = vec![SourceInfo { id: 5, name: "MangaDex".into(), lang: "en".into(), ..Default::default() }];
+    let _existing = add_title(&db, 5, "/m/existing", "Dandadan", 0, 5);
+    st.reload_library(&db);
+
+    st.open_tracking_import(&db);
+    assert_eq!(st.screen, Screen::TrackingImport);
+    let ticket = st
+        .take_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            AppCmd::Tracking(Job::FetchUserList { tracker: ANILIST, media: Media::Manga, ticket }) => Some(ticket),
+            _ => None,
+        })
+        .expect("FetchUserList emitted");
+
+    st.on_tracking_event(
+        Event::UserList {
+            ticket,
+            tracker: ANILIST,
+            media: Media::Manga,
+            results: Ok(vec![
+                RemoteListItem {
+                    tracker_id: ANILIST,
+                    media: 0,
+                    remote_id: 101,
+                    title: "Dandadan".into(),
+                    url: "https://anilist.co/manga/101".into(),
+                    status: 1,
+                    progress: 5,
+                    total: 150,
+                    score: 8.5,
+                    ..Default::default()
+                },
+                RemoteListItem {
+                    tracker_id: ANILIST,
+                    media: 0,
+                    remote_id: 202,
+                    title: "Sakamoto Days".into(),
+                    alt_titles: vec!["SAKAMOTO DAYS".into()],
+                    cover_url: "https://img/saka.jpg".into(),
+                    url: "https://anilist.co/manga/202".into(),
+                    status: 1,
+                    progress: 4,
+                    total: 200,
+                    score: 8.0,
+                    cross_ids: CrossIds { anilist: Some(202), mal: Some(131334), ..Default::default() },
+                },
+            ]),
+        },
+        &db,
+    );
+
+    // Default filter is NotInLibrary -> hides Dandadan, shows Sakamoto Days.
+    let imp = st.tracking.import.as_ref().unwrap();
+    assert_eq!(imp.shown.len(), 1);
+    assert_eq!(imp.items[imp.shown[0].0].title, "Sakamoto Days");
+
+    // Pick Sakamoto Days -> launches global search with pending_import armed.
+    st.import_pick_row(0, &db);
+    assert_eq!(st.screen, Screen::GlobalSearch);
+    assert_eq!(st.global_query, "Sakamoto Days");
+    assert!(st.tracking.pending_import.is_some());
+
+    // User opens matching extension title and adds to library -> auto-linked & Ch. 1..=4 marked read!
+    let saka = add_title(&db, 5, "/m/saka", "Sakamoto Days", 0, 10);
+    db.set_in_library(saka.id, false, 0).unwrap();
+    let saka = db.get_manga_by_id(saka.id).unwrap().unwrap();
+    st.open_manga_detail(saka.clone(), &db);
+    st.toggle_detail_library(&db);
+    let link = holo_track::store::get_link(db.conn(), saka.id, ANILIST).unwrap().expect("auto-linked");
+    assert_eq!(link.remote_id, 202);
+    assert_eq!(link.last_chapter_read, 4.0);
+    let read_n = db.list_chapters(saka.id).unwrap().into_iter().filter(|c| c.read).count();
+    assert_eq!(read_n, 4);
+}
+
+#[test]
+fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
+    let (db, mut st) = phone();
+
+    // Enable all 3 opt-in toggles via Settings -> Browse rows 4, 5, 6.
+    st.settings_row_tap(SettingsSection::Browse, 4, &db);
+    st.settings_row_tap(SettingsSection::Browse, 5, &db);
+    st.settings_row_tap(SettingsSection::Browse, 6, &db);
+    assert!(st.settings.third_party_metadata);
+    assert!(st.settings.third_party_airing);
+    assert!(st.settings.third_party_discovery);
+
+    // #5 Browse shows Discover row even with 0 extensions!
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Sources;
+    assert!(st.browse_empty_page().is_none());
+    assert!(st.source_rows().iter().any(|(_, _, r)| *r == SourceRow::Discover));
+
+    st.open_discover();
+    assert_eq!(st.screen, Screen::Discover);
+    let d_ticket = st
+        .take_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            AppCmd::Tracking(Job::FetchDiscover { kind: DiscoverKind::Trending, media: Media::Manga, page: 1, ticket, .. }) => Some(ticket),
+            _ => None,
+        })
+        .expect("FetchDiscover page 1 emitted");
+
+    st.on_tracking_event(
+        Event::Discover {
+            ticket: d_ticket,
+            kind: DiscoverKind::Trending,
+            media: Media::Manga,
+            page: 1,
+            result: Ok((
+                vec![DiscoverItem {
+                    anilist_id: 9001,
+                    media: 0,
+                    title: "Kagurabachi".into(),
+                    cover_url: "https://img/kb.jpg".into(),
+                    score: Some(86),
+                    format: "MANGA".into(),
+                    year: Some(2023),
+                    ..Default::default()
+                }],
+                true,
+            )),
+        },
+        &db,
+    );
+    assert_eq!(st.discover.items.len(), 1);
+    assert!(st.discover.has_more);
+    // Infinite scroll near bottom requests page 2.
+    st.max_scroll = 1000.0;
+    st.scroll_y = 950.0;
+    st.discover_maybe_load_more();
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchDiscover { page: 2, .. }))));
+
+    // #3 Anime Updates shows AiringBanner when enabled on Anime side.
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.screen = Screen::Main(MainTab::Updates);
+    assert!(st.airing_banner_shown());
+    assert!(st.updates_empty_page().is_none());
+    assert!(st.updates_layout(0.0).iter().any(|(_, _, r)| *r == UpdatesRow::AiringBanner));
+
+    st.open_airing_schedule();
+    assert_eq!(st.screen, Screen::AiringSchedule);
+    let a_ticket = st
+        .take_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            AppCmd::Tracking(Job::FetchAiringSchedule { ticket, .. }) => Some(ticket),
+            _ => None,
+        })
+        .expect("FetchAiringSchedule emitted");
+    let now_s = st.tracking_now() / 1000;
+    st.on_tracking_event(
+        Event::AiringSchedule {
+            ticket: a_ticket,
+            result: Ok(vec![AiringEntry {
+                anilist_id: 5001,
+                title: "Solo Leveling".into(),
+                cover_url: "https://img/sl.jpg".into(),
+                episode: 9,
+                airing_at: now_s + 3600 * 5,
+                ..Default::default()
+            }]),
+        },
+        &db,
+    );
+    let rows = st.airing_rows();
+    assert_eq!(rows.len(), 2); // Header + Item
+
+    // #4 Title Detail fetches metadata, caches in SQLite, lays out extra_meta + Related + Recs.
+    let m = add_title(&db, 10, "/a/sl", "Solo Leveling", 1, 8);
+    st.cmds.clear();
+    st.open_manga_detail(m.clone(), &db);
+    let m_ticket = st
+        .take_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            AppCmd::Tracking(Job::FetchTitleMeta { manga_id, ticket, .. }) if manga_id == m.id => Some(ticket),
+            _ => None,
+        })
+        .expect("FetchTitleMeta emitted");
+    st.on_tracking_event(
+        Event::TitleMeta {
+            ticket: m_ticket,
+            manga_id: m.id,
+            result: Ok(Some(TitleMetadata {
+                anilist_id: 5001,
+                mal_id: Some(52299),
+                title: "Solo Leveling".into(),
+                alt_titles: vec!["Ore dake Level Up na Ken".into()],
+                banner_url: "https://img/banner.jpg".into(),
+                cover_url: "https://img/cover.jpg".into(),
+                average_score: Some(85),
+                total: 12,
+                status: "Releasing".into(),
+                next_airing_ep: Some(9),
+                next_airing_at: Some(now_s + 3600 * 26),
+                relations: vec![RelatedTitle {
+                    anilist_id: 5002,
+                    media: 0,
+                    relation: "Source".into(),
+                    title: "Solo Leveling Manhwa".into(),
+                    cover_url: "https://img/rel.jpg".into(),
+                    ..Default::default()
+                }],
+                recommendations: vec![RecommendedTitle {
+                    anilist_id: 5003,
+                    media: 1,
+                    title: "Shangri-La Frontier".into(),
+                    cover_url: "https://img/rec.jpg".into(),
+                    score: Some(81),
+                    ..Default::default()
+                }],
+                fetched_at: st.tracking_now(),
+            })),
+        },
+        &db,
+    );
+    let line = st.title_extra_meta_line().expect("extra_meta_line present");
+    assert!(line.contains("8.5"));
+    assert!(line.contains("12 ep"));
+    assert!(line.contains("Ep 9"));
+    let f = st.title_flow();
+    assert!(f.extra_meta.is_some());
+    assert!(f.related.is_some());
+    assert!(f.recs.is_some());
+
+    // Reopening within 24h uses SQLite cache and emits ZERO FetchTitleMeta jobs!
+    st.cmds.clear();
+    st.open_manga_detail(m, &db);
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))));
+    assert!(st.detail_meta.is_some());
+}

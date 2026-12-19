@@ -54,6 +54,16 @@ pub struct TrackingState {
     /// rows of the open page as last built.
     pub log_src: crate::ui::LogSource,
     pub library: Option<crate::ui::LinkLibrary>,
+    /// Import-from-tracker page state, while `Screen::TrackingImport` is open.
+    pub import: Option<crate::ui::TrackerImportState>,
+    /// Pending imported remote entry waiting for the user to add its title from extensions.
+    pub pending_import: Option<holo_track::RemoteListItem>,
+    /// `(manga_id, tracker_id)` pairs already attempted for auto cross-linking this session.
+    pub cross_link_attempted: HashSet<(i64, i32)>,
+    /// Last remote progress refresh timestamp (ms) per `manga_id` to debounce refreshes.
+    pub refreshed_at: HashMap<i64, i64>,
+    /// Cached alternate titles per `manga_id` from linked trackers & cached third-party metadata.
+    pub alt_titles_by_manga: HashMap<i64, Vec<String>>,
     pub(crate) page: std::cell::RefCell<Option<std::rc::Rc<crate::ui::PageView>>>,
     pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,
 }
@@ -163,8 +173,10 @@ impl AppState {
     }
 
     /// A title joined the library: for each self-hosted switch that is on and whose extension the
-    /// title comes from, and where it has no link yet, one match. Nothing otherwise.
+    /// title comes from, and where it has no link yet, one match. Also completes any pending
+    /// tracker-list import by auto-linking and syncing remote progress.
     pub(crate) fn tracking_after_library_add(&mut self, manga_id: i64, db: &MangaDb) {
+        self.apply_pending_import(manga_id, db);
         let on = self.tracking_switches_on();
         if on.is_empty() {
             return;
@@ -177,6 +189,205 @@ impl AppState {
             if self.tracking_hosted_sources(tracker).contains(&m.source_id) && store::get_link(db.conn(), m.id, tracker).ok().flatten().is_none() {
                 self.cmds.push(AppCmd::Tracking(Job::MatchExtension { manga_id, tracker }));
             }
+        }
+    }
+
+    /// Loads cached alternate titles for all tracked manga from SQLite for synonym-assisted migration.
+    pub(crate) fn refresh_alt_titles_cache(&mut self, db: &MangaDb) {
+        if let Ok(map) = store::alt_titles_all(db.conn()) {
+            for (mid, alts) in map {
+                let entry = self.tracking.alt_titles_by_manga.entry(mid).or_default();
+                for a in alts {
+                    if !entry.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+                        entry.push(a);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ordered search queries for migrating `manga`: primary title first, followed by up to 4
+    /// deduplicated alternate titles/synonyms from linked trackers (preferring Latin/English titles first).
+    pub fn migration_queries_for(&self, manga: &MangaItem) -> Vec<String> {
+        let mut out = vec![manga.title.clone()];
+        let Some(alts) = self.tracking.alt_titles_by_manga.get(&manga.id) else {
+            return out;
+        };
+        let primary_low = manga.title.trim().to_lowercase();
+        let mut latin = Vec::new();
+        let mut other = Vec::new();
+        for a in alts {
+            let trimmed = a.trim();
+            if trimmed.is_empty() || trimmed.to_lowercase() == primary_low {
+                continue;
+            }
+            if out.iter().any(|x| x.eq_ignore_ascii_case(trimmed))
+                || latin.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+                || other.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+            {
+                continue;
+            }
+            if trimmed.chars().any(|c| c.is_ascii_alphabetic()) {
+                latin.push(trimmed.to_string());
+            } else {
+                other.push(trimmed.to_string());
+            }
+        }
+        out.extend(latin.into_iter().chain(other).take(4));
+        out
+    }
+
+    /// Uses stored cross-tracker IDs (e.g. `mal_id`, `anilist_id`, `kitsu_id`) to automatically
+    /// link any other signed-in cloud trackers for `manga_id` without manual searching.
+    pub(crate) fn maybe_auto_cross_link(&mut self, manga_id: i64, media: Media, db: &MangaDb) {
+        let Ok(cids) = store::cross_ids_for_manga(db.conn(), manga_id) else { return };
+        if cids.is_empty() {
+            return;
+        }
+        let existing: Vec<i32> = store::list_links(db.conn(), manga_id).unwrap_or_default().into_iter().map(|l| l.tracker_id).collect();
+        let mut targets = Vec::new();
+        for acct in &self.tracking.accounts {
+            if acct.expired || holo_track::self_hosted(acct.tracker) || existing.contains(&acct.tracker) {
+                continue;
+            }
+            if !holo_track::tracker(acct.tracker).is_some_and(|t| t.media.contains(&media)) {
+                continue;
+            }
+            if let Some((remote_id, via_mal)) = cids.target_for(acct.tracker) {
+                if self.tracking.cross_link_attempted.insert((manga_id, acct.tracker)) {
+                    targets.push((acct.tracker, remote_id, via_mal));
+                }
+            }
+        }
+        if !targets.is_empty() {
+            self.cmds.push(AppCmd::Tracking(Job::CrossLink { manga_id, media, targets }));
+        }
+    }
+
+    /// Requests fresh remote progress for all cloud trackers linked to `manga` (debounced to 60 s).
+    pub(crate) fn maybe_refresh_title_links(&mut self, manga: &MangaItem, db: &MangaDb) {
+        if !self.tracking_on() || manga.is_private {
+            return;
+        }
+        let links = self.tracking_links_for(manga, db);
+        if !links.iter().any(|l| !holo_track::self_hosted(l.tracker_id)) {
+            return;
+        }
+        let now = self.tracking_now();
+        if self.tracking.refreshed_at.get(&manga.id).is_some_and(|&t| now.saturating_sub(t) < 60_000) {
+            return;
+        }
+        self.tracking.refreshed_at.insert(manga.id, now);
+        self.cmds.push(AppCmd::Tracking(Job::RefreshLinks { manga_id: manga.id, media: media_of(manga) }));
+    }
+
+    /// Handles a fresh remote entry pulled from a linked tracker (two-way progress sync).
+    pub(crate) fn on_tracking_link_refreshed(&mut self, manga_id: i64, tracker: i32, progress: i32, db: &MangaDb) {
+        let Ok(Some(m)) = db.get_manga_by_id(manga_id) else { return };
+        let Some(link) = store::get_link(db.conn(), manga_id, tracker).ok().flatten() else { return };
+        let chapters = db.list_chapters(manga_id).unwrap_or_default();
+        let local = chapters
+            .iter()
+            .filter(|c| c.read)
+            .map(|c| Self::tracking_number(c))
+            .filter(|n| *n > 0.0)
+            .map(|n| n.floor() as i32)
+            .max()
+            .unwrap_or(0);
+        let upto = (progress + link.episode_offset) as f32;
+        if progress <= local {
+            return;
+        }
+        if self.settings.tracking_pull_progress {
+            let ids: Vec<i64> = chapters
+                .iter()
+                .filter(|c| !c.read && Self::tracking_number(c) > 0.0 && Self::tracking_number(c) <= upto + 0.001)
+                .map(|c| c.id)
+                .collect();
+            if !ids.is_empty() {
+                let _ = db.set_chapters_read(&ids, true);
+                if self.detail_manga.as_ref().is_some_and(|d| d.id == manga_id) {
+                    self.detail_chapters = db.list_chapters(manga_id).unwrap_or_else(|_| self.detail_chapters.clone());
+                }
+                self.reload_library(db);
+                let tmpl = if m.kind == 1 {
+                    self.tr("Synced up to Ep. {n} from {tracker}")
+                } else {
+                    self.tr("Synced up to Ch. {n} from {tracker}")
+                };
+                self.toast(crate::i18n::interpolate(tmpl, &[("n", &progress.to_string()), ("tracker", tracker_name(tracker))]));
+            }
+            return;
+        }
+        if let Some(s) = self.tracking.sheet.as_mut().filter(|s| s.manga_id == manga_id) {
+            s.list_ahead.retain(|(t, _)| *t != tracker);
+            s.list_ahead.push((tracker, progress));
+        }
+        self.rebuild_tracking_sheet(db);
+    }
+
+    /// Completes a 1-tap tracker-list import when the user adds the searched title to their library.
+    fn apply_pending_import(&mut self, manga_id: i64, db: &MangaDb) {
+        let Some(item) = self.tracking.pending_import.clone() else { return };
+        let Ok(Some(m)) = db.get_manga_by_id(manga_id) else { return };
+        if m.is_private || (m.kind == 1) != (item.media == 1) {
+            return;
+        }
+        // Match against primary title or any alternate title of the imported remote item.
+        let mut best = title_match(&item.title, &m.title);
+        for alt in &item.alt_titles {
+            best = best.max(title_match(alt, &m.title));
+        }
+        if best < 0.45 {
+            return;
+        }
+        self.tracking.pending_import = None;
+        let media = item.media_enum();
+        let status_code = item
+            .status_enum()
+            .and_then(|s| holo_track::status_code(item.tracker_id, s))
+            .unwrap_or(0);
+        let l = TrackLink {
+            tracker_id: item.tracker_id,
+            remote_id: item.remote_id,
+            title: item.title.clone(),
+            last_chapter_read: item.progress as f32,
+            total_chapters: item.total,
+            score: item.score,
+            status: status_code,
+            tracking_url: item.url.clone(),
+            synced_at: self.tracking_now(),
+            ..Default::default()
+        };
+        if store::save_link(db.conn(), manga_id, &l).is_ok() {
+            let _ = store::save_link_meta(db.conn(), manga_id, item.tracker_id, &item.alt_titles, &item.cross_ids);
+            self.refresh_alt_titles_cache(db);
+            self.maybe_auto_cross_link(manga_id, media, db);
+            if item.progress > 0 {
+                let ids: Vec<i64> = db
+                    .list_chapters(manga_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|c| !c.read && Self::tracking_number(c) > 0.0 && Self::tracking_number(c) <= item.progress as f32 + 0.001)
+                    .map(|c| c.id)
+                    .collect();
+                if !ids.is_empty() {
+                    let _ = db.set_chapters_read(&ids, true);
+                    if self.detail_manga.as_ref().is_some_and(|d| d.id == manga_id) {
+                        self.detail_chapters = db.list_chapters(manga_id).unwrap_or_else(|_| self.detail_chapters.clone());
+                    }
+                    self.reload_library(db);
+                }
+                let tmpl = if item.media == 1 {
+                    self.tr("Linked & synced up to Ep. {n}")
+                } else {
+                    self.tr("Linked & synced up to Ch. {n}")
+                };
+                self.toast(crate::i18n::interpolate(tmpl, &[("n", &item.progress.to_string())]));
+            } else {
+                self.toast(crate::i18n::interpolate(self.tr("Linked on {tracker}"), &[("tracker", tracker_name(item.tracker_id))]));
+            }
+            self.refresh_tracking_count(db);
         }
     }
 
@@ -213,6 +424,7 @@ impl AppState {
             })
             .collect();
         self.tracking.waiting = store::waiting(db.conn()).unwrap_or(0);
+        self.refresh_alt_titles_cache(db);
         if self.tracking_on() && self.tracking.waiting > 0 {
             self.cmds.push(AppCmd::Tracking(Job::Poke));
             self.cmds.push(AppCmd::ScheduleTrackingJob { on: true });
@@ -282,6 +494,21 @@ impl AppState {
                 self.on_tracking_look_failed(manga_id, tracker, why);
                 self.on_tracking_library_linked(manga_id, false);
             }
+            Event::LinkRefreshed { manga_id, tracker, progress, .. } => {
+                self.on_tracking_link_refreshed(manga_id, tracker, progress, db);
+            }
+            Event::UserList { ticket, tracker, media, results } => {
+                self.on_tracking_user_list(ticket, tracker, media, results, db);
+            }
+            Event::TitleMeta { ticket, manga_id, result } => {
+                self.on_title_meta_loaded(ticket, manga_id, result, db);
+            }
+            Event::AiringSchedule { ticket, result } => {
+                self.on_airing_schedule_loaded(ticket, result);
+            }
+            Event::Discover { ticket, kind, media, page, result } => {
+                self.on_discover_loaded(ticket, kind, media, page, result);
+            }
             Event::Changed { .. } => self.rebuild_tracking_sheet(db),
             _ => {}
         }
@@ -292,7 +519,7 @@ impl AppState {
         if let Some(e) = for_pages {
             self.tracking_page_event(&e, db);
         }
-        if !self.tracking_on() && matches!(self.screen, Screen::TrackingLog | Screen::TrackingLinkLibrary) {
+        if !self.tracking_on() && matches!(self.screen, Screen::TrackingLog | Screen::TrackingLinkLibrary | Screen::TrackingImport) {
             self.handle_back(db);
         }
     }

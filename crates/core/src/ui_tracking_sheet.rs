@@ -349,8 +349,34 @@ impl AppState {
             [id] if !self.tracking.accounts.iter().any(|a| a.tracker == *id && a.expired) => Some(*id),
             _ => None,
         };
-        let (panel, page) = self.build_sheet_panel(db, &m, &[], only);
-        self.tracking.sheet = Some(TrackingSheet { manga_id: m.id, list_ahead: Vec::new(), scroll: 0.0, page, list_scroll: 0.0, solo: page.is_some(), panel: std::rc::Rc::new(panel) });
+        let list_ahead: Vec<(i32, i32)> = if self.settings.tracking_pull_progress {
+            let local = db
+                .list_chapters(m.id)
+                .unwrap_or_default()
+                .iter()
+                .filter(|c| c.read)
+                .map(|c| Self::tracking_number(c))
+                .filter(|n| *n > 0.0)
+                .map(|n| n.floor() as i32)
+                .max()
+                .unwrap_or(0);
+            store::list_links(db.conn(), m.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|l| ids.contains(&l.tracker_id) && !holo_track::self_hosted(l.tracker_id))
+                .filter_map(|l| {
+                    let p = l.last_chapter_read.floor() as i32;
+                    (p > local).then_some((l.tracker_id, p))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (panel, page) = self.build_sheet_panel(db, &m, &list_ahead, only);
+        self.tracking.sheet = Some(TrackingSheet { manga_id: m.id, list_ahead, scroll: 0.0, page, list_scroll: 0.0, solo: page.is_some(), panel: std::rc::Rc::new(panel) });
+        if self.settings.tracking_pull_progress {
+            self.maybe_refresh_title_links(&m, db);
+        }
     }
 
     /// Builds the open sheet's rows again after something in it changed.
@@ -1106,6 +1132,18 @@ impl AppState {
             self.rebuild_tracking_sheet(db);
             return;
         }
+        // Save alternate titles & cross-tracker IDs for synonym migration and auto cross-linking.
+        let _ = store::save_link_meta(db.conn(), m.id, tracker, &found.alt_titles, &found.cross_ids);
+        if !found.alt_titles.is_empty() || !found.title.is_empty() {
+            let entry = self.tracking.alt_titles_by_manga.entry(m.id).or_default();
+            for s in std::iter::once(&found.title).chain(found.alt_titles.iter()) {
+                let s = s.trim();
+                if !s.is_empty() && !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                    entry.push(s.to_string());
+                }
+            }
+        }
+        self.maybe_auto_cross_link(m.id, media, db);
         if let Some((field, value)) = wish {
             let w = Wish { manga_id: m.id, tracker, media, field, value, by_hand: false, title: m.title.clone(), not_before_ms: 0, first_read_ms: first_read, tz_offset_ms: self.tz_offset_ms };
             self.tracking_wish(w, db);

@@ -732,7 +732,7 @@ impl AppState {
             SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.desktop && self.rtx_hdr) - self.hidden_settings_rows(sec).len(),
-            SettingsSection::Browse => 4,
+            SettingsSection::Browse => 7,
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => self.translation_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),
@@ -1149,6 +1149,9 @@ impl AppState {
             let rect = if self.modern() { self.card_row_rect(frame) } else { frame };
             match &cell.row {
                 SourceRow::Header(_) => {}
+                SourceRow::Discover => {
+                    self.push_clipped(out, rect, "");
+                }
                 SourceRow::AddMore => {
                     // The outlined button, 14 in from the sides (16 in Modern) and 8 off the row's top and bottom.
                     let m = if self.modern() { ui_parts::MARGIN_DP } else { 14.0 } * d;

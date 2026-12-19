@@ -127,7 +127,7 @@ impl AppState {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.ui_language().hash(&mut h);
         (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
-        (self.tz_offset_ms, self.density.to_bits(), self.width.to_bits(), self.glass_page(), self.shows_update_errors_strip()).hash(&mut h);
+        (self.tz_offset_ms, self.density.to_bits(), self.width.to_bits(), self.glass_page(), self.shows_update_errors_strip(), self.settings.third_party_airing, self.kind()).hash(&mut h);
         self.updates_columns().0.hash(&mut h);
         self.updates_query.hash(&mut h);
         self.updates.len().hash(&mut h);
@@ -235,8 +235,13 @@ impl AppState {
     fn classic_updates_layout(&self, top: f32, groups: &[(String, Vec<Vec<usize>>)]) -> Vec<(f32, f32, UpdatesRow)> {
         let d = self.density;
         let hdr_h = 36.0 * d;
-        let mut out = Vec::with_capacity(self.updates.len() + 8);
+        let mut out = Vec::with_capacity(self.updates.len() + 9);
         let mut y = top;
+        if self.airing_banner_shown() {
+            let bh = 56.0 * d;
+            out.push((y, bh, UpdatesRow::AiringBanner));
+            y += bh;
+        }
         for (label, groups) in groups.iter().cloned() {
             out.push((y, hdr_h, UpdatesRow::Header(label)));
             y += hdr_h;
@@ -270,6 +275,12 @@ impl AppState {
         let line = if self.shows_update_errors_strip() { UpdatesRow::Errors } else { UpdatesRow::Note };
         out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: line, x: x0, w: inner });
         y += gp::NOTE_H_DP * d;
+        if self.airing_banner_shown() {
+            y += 10.0 * d;
+            let bh = 56.0 * d;
+            out.push(UpdCell { y, h: bh, row: UpdatesRow::AiringBanner, x: x0, w: inner });
+            y += bh;
+        }
         let mut first = true;
         for (label, groups) in day_groups {
             y += if first { first_gap } else { day_gap } * d;
@@ -297,8 +308,13 @@ impl AppState {
         let (x0, inner) = self.updates_inner();
         let gap = self.cols_gap();
         let hdr_h = 36.0 * d;
-        let mut out = Vec::with_capacity(self.updates.len() + 8);
+        let mut out = Vec::with_capacity(self.updates.len() + 9);
         let mut y = top;
+        if self.airing_banner_shown() {
+            let bh = 56.0 * d;
+            out.push(UpdCell { y, h: bh, row: UpdatesRow::AiringBanner, x: x0, w: inner });
+            y += bh;
+        }
         for (label, groups) in day_groups {
             out.push(UpdCell { y, h: hdr_h, row: UpdatesRow::Header(label.clone()), x: x0, w: inner });
             y += hdr_h;
@@ -328,6 +344,12 @@ impl AppState {
         let line = if self.shows_update_errors_strip() { UpdatesRow::Errors } else { UpdatesRow::Note };
         out.push((y, gp::NOTE_H_DP * d, line));
         y += gp::NOTE_H_DP * d;
+        if self.airing_banner_shown() {
+            y += 10.0 * d;
+            let bh = 56.0 * d;
+            out.push((y, bh, UpdatesRow::AiringBanner));
+            y += bh;
+        }
         let mut first = true;
         for (label, groups) in day_groups {
             y += if first { first_gap } else { day_gap } * d;
@@ -613,6 +635,10 @@ impl AppState {
                 self.push_screen(Screen::UpdateErrors);
                 return;
             }
+        }
+        if cells.iter().any(|c| c.row == UpdatesRow::AiringBanner && rel_y >= c.y && rel_y < c.y + c.h && x >= c.x && x < c.x + c.w) {
+            self.open_airing_schedule();
+            return;
         }
         let hit = cells.into_iter().find_map(|c| match c.row {
             UpdatesRow::Item(i) if rel_y >= c.y && rel_y < c.y + c.h && x >= c.x && x < c.x + c.w => Some((i, c)),

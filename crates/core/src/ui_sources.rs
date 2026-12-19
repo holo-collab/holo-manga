@@ -16,6 +16,8 @@ pub enum FeedRowKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceRow {
     Header(String),
+    /// Opt-in Browse discovery entry ("Discover · Trending, Seasonal & Top Rated").
+    Discover,
     /// One site: the ids of its languages, in list order.
     Site(Vec<i64>),
     AddMore,
@@ -176,6 +178,11 @@ impl AppState {
         // gap to its card, and the label top between groups) and rows as tall as their tile.
         let mut y = if modern { 10.0 * d } else { 0.0 };
         let (sec_h, row_h) = if modern { ((gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d, gp::TILE_ROW_DP * d) } else { (SEC_H * d, ROW_H * d) };
+        if self.discover_banner_shown() && self.source_query.trim().is_empty() {
+            let dh = gp::ROW_MIN_TWO_DP * d;
+            out.push(SrcCell { y, h: dh, row: SourceRow::Discover, fx: page_x, fw: page_w });
+            y += dh + if modern { gp::LABEL_TOP_DP * d } else { 8.0 * d };
+        }
         for (n, (title, sites)) in groups.into_iter().enumerate() {
             if modern && n > 0 {
                 y += gp::LABEL_TOP_DP * d;
@@ -217,6 +224,7 @@ impl AppState {
             &self.settings.pinned_sources,
             &self.settings.recent_sources,
             self.settings.show_nsfw_sources,
+            self.settings.third_party_discovery,
             &self.source_query,
             self.source_langs_open,
         )
@@ -476,6 +484,7 @@ impl AppState {
         let ry = top + cy;
         match row {
             SourceRow::Header(_) => {}
+            SourceRow::Discover => self.open_discover(),
             SourceRow::AddMore => self.open_extensions_tab(),
             SourceRow::Site(ids) => {
                 if let Some((_, b)) = self.site_buttons(&ids, ry, fx, fw).into_iter().find(|(r, _)| r.contains(x, y)) {

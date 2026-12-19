@@ -282,6 +282,7 @@ impl AppState {
         if self.fling_vel.abs() > 14.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - glide_distance(self.fling_vel, dt)).clamp(0.0, self.max_scroll.max(0.0));
             self.track_bar_scroll();
+            self.discover_maybe_load_more();
             self.fling_vel = glide_step(self.fling_vel, dt, self.density);
             if self.scroll_y <= 0.0 || self.scroll_y >= self.max_scroll {
                 self.fling_vel = 0.0;
@@ -588,10 +589,12 @@ impl AppState {
                     self.cat_drag_start = None;
                     self.media_swipe_start = false;
                     self.search_row_drag = None;
+                    self.detail_carousel_drag = 0;
                     self.lib_pull_armed = false;
                 } else {
                     self.media_swipe_start = self.media_swipe_allowed(x, y);
                     self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
+                    self.detail_carousel_drag = self.detail_carousel_at(x, y);
                 }
                 self.media_swipe = None;
                 self.search_row_sideways = None;
@@ -775,6 +778,8 @@ impl AppState {
                     // The chips follow the finger; the page stays put.
                 } else if self.touch.moved && self.drag_search_row(x, y) {
                     // A row of covers follows the finger; the page stays put.
+                } else if self.touch.moved && self.drag_detail_carousel(x, y, dx) {
+                    // Title Detail Related / Recommendations carousel follows the finger sideways.
                 } else if self.touch.moved {
                     if self.touch_on_settings_list(self.touch.start_x) {
                         // The list of sections scrolls by itself; the section's page stays.
@@ -791,6 +796,7 @@ impl AppState {
                         } else {
                             self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
                             self.track_bar_scroll();
+                            self.discover_maybe_load_more();
                         }
                     }
                 }
@@ -801,6 +807,8 @@ impl AppState {
                 }
                 self.touch.active = false;
                 let strip_slid = self.cat_gesture == Some(true);
+                let carousel_slid = matches!(self.detail_carousel_drag, 3 | 4);
+                self.detail_carousel_drag = 0;
                 self.cat_drag_start = None;
                 self.cat_gesture = None;
                 let nav_was_active = std::mem::take(&mut self.nav_drag_active);
@@ -942,7 +950,7 @@ impl AppState {
                                 r.strip_pull_top = 0.0;
                             }
                         }
-                    } else if self.search_row_sideways == Some(true) || strip_slid || self.touch_on_settings_list(self.touch.start_x) {
+                    } else if self.search_row_sideways == Some(true) || strip_slid || carousel_slid || self.touch_on_settings_list(self.touch.start_x) {
                         self.fling_vel = 0.0;
                     } else if std::mem::take(&mut self.left_gesture) {
                         self.fling_vel = 0.0;
@@ -977,6 +985,50 @@ impl AppState {
             _ => {
                 self.touch.active = false;
             }
+        }
+    }
+
+    fn detail_carousel_at(&self, x: f32, y: f32) -> u8 {
+        if self.screen != Screen::MangaDetail || !self.title_flow_on() || self.title_body() != TitleBody::Content {
+            return 0;
+        }
+        let f = self.title_flow();
+        if f.related.is_some_and(|r| r.contains(x, y)) {
+            1
+        } else if f.recs.is_some_and(|r| r.contains(x, y)) {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn drag_detail_carousel(&mut self, x: f32, y: f32, dx: f32) -> bool {
+        if self.detail_carousel_drag == 0 || self.detail_carousel_drag == 5 {
+            return false;
+        }
+        if self.detail_carousel_drag == 1 || self.detail_carousel_drag == 2 {
+            if (x - self.touch.start_x).abs() > (y - self.touch.start_y).abs() {
+                self.detail_carousel_drag += 2;
+            } else {
+                self.detail_carousel_drag = 5;
+                return false;
+            }
+        }
+        let f = self.title_flow();
+        if self.detail_carousel_drag == 3 {
+            let count = self.detail_meta.as_ref().map_or(0, |m| m.relations.len());
+            let avail = f.related.map_or(self.width, |r| r.w);
+            let max = self.title_carousel_max(count, avail);
+            self.detail_rel_scroll = (self.detail_rel_scroll - dx).clamp(0.0, max);
+            true
+        } else if self.detail_carousel_drag == 4 {
+            let count = self.detail_meta.as_ref().map_or(0, |m| m.recommendations.len());
+            let avail = f.recs.map_or(self.width, |r| r.w);
+            let max = self.title_carousel_max(count, avail);
+            self.detail_rec_scroll = (self.detail_rec_scroll - dx).clamp(0.0, max);
+            true
+        } else {
+            false
         }
     }
 

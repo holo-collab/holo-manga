@@ -328,13 +328,30 @@ impl AppState {
         self.bulk_on_answer(source_id, query, &items);
         let priority = self.migrate_target_ids().to_vec();
         for migrate in [false, true] {
-            let current = if migrate { &self.migrate_query } else { &self.global_query };
-            if current != query {
+            let expected = if migrate {
+                let fb_idx = self.migrate_source_fallback.get(&source_id).copied().unwrap_or(0);
+                if fb_idx == 0 {
+                    self.migrate_query.as_str()
+                } else {
+                    self.migrate_fallbacks.get(fb_idx - 1).map(String::as_str).unwrap_or("")
+                }
+            } else {
+                self.global_query.as_str()
+            };
+            if expected.is_empty() || expected != query {
                 continue;
+            }
+            let ranked = rank_search_items(query, items.clone(), migrate);
+            if migrate && ranked.is_empty() && error.is_none() {
+                let next_fb = self.migrate_source_fallback.get(&source_id).copied().unwrap_or(0);
+                if let Some(alt_q) = self.migrate_fallbacks.get(next_fb).cloned() {
+                    self.migrate_source_fallback.insert(source_id, next_fb + 1);
+                    self.cmds.push(AppCmd::FetchGlobalSearch { source_id, query: alt_q });
+                    continue;
+                }
             }
             let groups = if migrate { &mut self.migrate_results } else { &mut self.global_results };
             let mut hit = false;
-            let ranked = rank_search_items(query, items.clone(), migrate);
             for g in groups.iter_mut().filter(|g| g.source_id == source_id && g.loading) {
                 g.loading = false;
                 g.items = ranked.clone();

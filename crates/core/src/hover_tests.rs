@@ -389,7 +389,7 @@ fn a_lit_row_has_the_shape_of_its_place_in_the_card() {
             let (mut middles, mut firsts) = (0, 0);
             for (i, r) in rows.iter().enumerate() {
                 let (top, bottom) = st.hover_wash_corners(*r);
-                let same = |o: &Rect| (o.x - r.x).abs() < 1.5 && (o.w - r.w).abs() < 1.5;
+                let same = |o: &Rect| o != r && (o.x - r.x).abs() < 1.5 && (o.w - r.w).abs() < 1.5;
                 // Rows in the same column touching this one (columns side by side are not neighbours).
                 let above = rows.iter().any(|o| same(o) && (r.y - (o.y + o.h)).abs() < 3.0 * st.density);
                 let below = rows.iter().any(|o| same(o) && (o.y - (r.y + r.h)).abs() < 3.0 * st.density);

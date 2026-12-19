@@ -2860,6 +2860,7 @@ version = "0.0.2-beta"
 dependencies = [
  "glow 0.18.0",
  "holo-glass",
+ "holo-track",
  "image",
  "manga-core",
  "manga-draw",

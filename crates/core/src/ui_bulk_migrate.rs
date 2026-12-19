@@ -83,6 +83,10 @@ pub const MIGRATE_TARGET_SEC_H: f32 = 34.0;
 pub struct BulkSearchSlot {
     pub waiting: HashSet<i64>,
     pub candidates: Vec<(usize, f32, MangaItem)>,
+    /// Primary title + fallback synonyms from linked trackers.
+    pub queries: Vec<String>,
+    /// Index into `queries` currently in flight.
+    pub query_idx: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -513,17 +517,26 @@ impl AppState {
 
     /// Launch searches for waiting manga up to `BULK_SEARCH_CONCURRENCY` in flight at once.
     fn fill_bulk_searches(&mut self) {
-        let Some(b) = self.bulk.as_mut() else { return };
-        for i in 0..b.items.len() {
-            if b.active_searches.len() >= BULK_SEARCH_CONCURRENCY {
+        let len = match self.bulk.as_ref() {
+            Some(b) => b.items.len(),
+            None => return,
+        };
+        for i in 0..len {
+            let (in_flight, waiting_now, old) = {
+                let Some(b) = self.bulk.as_ref() else { return };
+                (b.active_searches.len(), b.items[i].state == BulkState::Waiting, b.items[i].old.clone())
+            };
+            if in_flight >= BULK_SEARCH_CONCURRENCY {
                 break;
             }
-            if b.items[i].state != BulkState::Waiting {
+            if !waiting_now {
                 continue;
             }
+            let queries = self.migration_queries_for(&old);
+            let query = queries.first().cloned().unwrap_or_else(|| old.title.clone());
+            let Some(b) = self.bulk.as_mut() else { return };
             b.items[i].state = BulkState::Searching;
-            let query = b.items[i].old.title.clone();
-            let mut slot = BulkSearchSlot::default();
+            let mut slot = BulkSearchSlot { queries, query_idx: 0, ..Default::default() };
             for (sid, _) in &b.items[i].targets {
                 slot.waiting.insert(*sid);
                 self.cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: query.clone() });
@@ -533,24 +546,34 @@ impl AppState {
     }
 
     /// A source answered a search; match against any active bulk search waiting on
-    /// `(source_id, query)`, pick the best title once ready, and fill any freed slot.
+    /// `(source_id, query)`, pick the best title once ready (trying fallback synonyms if none
+    /// matched), and fill any freed slot.
     pub(super) fn bulk_on_answer(&mut self, source_id: i64, query: &str, items: &[MangaItem]) {
         let has_priority = !self.migrate_target_ids().is_empty();
         let mut finished = Vec::new();
+        let mut retry_cmds: Vec<AppCmd> = Vec::new();
         {
             let Some(b) = self.bulk.as_mut() else { return };
             let keys: Vec<usize> = b.active_searches.keys().copied().collect();
             for i in keys {
-                if b.items.get(i).is_none_or(|it| it.state != BulkState::Searching || it.old.title != query) {
+                if b.items.get(i).is_none_or(|it| it.state != BulkState::Searching) {
                     continue;
                 }
                 let Some(slot) = b.active_searches.get_mut(&i) else { continue };
+                let active_q = slot.queries.get(slot.query_idx).map(String::as_str).unwrap_or(b.items[i].old.title.as_str());
+                if active_q != query {
+                    continue;
+                }
                 if !slot.waiting.remove(&source_id) {
                     continue;
                 }
                 let rank = b.items[i].targets.iter().position(|(sid, _)| *sid == source_id).unwrap_or(usize::MAX);
                 for m in items {
-                    let score = title_match(query, &m.title);
+                    let score = slot
+                        .queries
+                        .iter()
+                        .map(|q| title_match(q, &m.title))
+                        .fold(title_match(query, &m.title), f32::max);
                     if score >= MATCH_AT {
                         slot.candidates.push((rank, score, m.clone()));
                     }
@@ -576,24 +599,37 @@ impl AppState {
                         .iter()
                         .max_by(|x, y| x.1.total_cmp(&y.1).then_with(|| y.0.cmp(&x.0)))
                         .map(|(r, _, m)| (*r, m.clone()));
-                    let item = &mut b.items[i];
                     match best {
                         Some((r, new)) => {
+                            let item = &mut b.items[i];
                             let source = item.targets.get(r).map(|t| t.1.clone()).unwrap_or_default();
                             item.state = BulkState::Found { new, source };
+                            finished.push(i);
+                        }
+                        None if slot.query_idx + 1 < slot.queries.len() => {
+                            // Try the next alternate title / synonym before declaring NotFound.
+                            slot.query_idx += 1;
+                            let next_q = slot.queries[slot.query_idx].clone();
+                            slot.waiting.clear();
+                            for (sid, _) in &b.items[i].targets {
+                                slot.waiting.insert(*sid);
+                                retry_cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: next_q.clone() });
+                            }
                         }
                         None => {
+                            let item = &mut b.items[i];
                             item.state = BulkState::NotFound;
                             item.include = false;
+                            finished.push(i);
                         }
                     }
-                    finished.push(i);
                 }
             }
             for i in &finished {
                 b.active_searches.remove(i);
             }
         }
+        self.cmds.extend(retry_cmds);
         if !finished.is_empty() {
             self.fill_bulk_searches();
         }

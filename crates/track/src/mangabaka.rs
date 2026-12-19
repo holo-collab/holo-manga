@@ -1,6 +1,6 @@
 use crate::api::{Api, Me, Remote, day_noon_utc, pct};
 use crate::date::ymd;
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::{HttpReply, HttpRequest};
 use crate::secret::Token;
@@ -78,6 +78,14 @@ fn best_title(item: &Value) -> String {
     titles.first().and_then(|t| t["title"].as_str()).map_or_else(|| format!("ID: {}", item["id"]), str::to_string)
 }
 
+fn parse_source_id(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .or_else(|| v["id"].as_i64())
+        .or_else(|| v["id"].as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|id| *id > 0)
+}
+
 fn found_of(item: &Value) -> Option<Found> {
     let id = item["id"].as_i64()?;
     let kind = item["type"].as_str().unwrap_or("");
@@ -86,15 +94,31 @@ fn found_of(item: &Value) -> Option<Found> {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => "Manga".to_string(),
     };
+    let title = best_title(item);
+    let raw_alts: Vec<String> = item["titles"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|t| t["title"].as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let alt_titles = dedup_alt_titles(&title, raw_alts);
+    let src = &item["source"];
+    let cross_ids = CrossIds {
+        anilist: parse_source_id(&src["anilist"]),
+        mal: parse_source_id(&src["my_anime_list"]),
+        kitsu: parse_source_id(&src["kitsu"]),
+        mangaupdates: parse_source_id(&src["manga_updates"]),
+        shikimori: parse_source_id(&src["shikimori"]),
+    };
     Some(Found {
         remote_id: id,
-        title: best_title(item),
+        title,
         cover_url: item["cover"]["x250"]["x1"].as_str().unwrap_or("").to_string(),
         kind_word,
         year: item["published"]["start_date"].as_str().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok()),
         total: 0,
         url: MangaBaka.entry_url(id, Media::Manga),
         on_list: false,
+        alt_titles,
+        cross_ids,
     })
 }
 

@@ -1,5 +1,5 @@
 use crate::api::{Api, Me, Remote, pct};
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::{HttpReply, HttpRequest};
 use crate::ids::{comick_hid, comick_id};
@@ -46,15 +46,43 @@ fn found_of(item: &Value) -> Option<Found> {
         _ => "Manga",
     };
     let url = item["url"].as_str().filter(|u| !u.is_empty()).map_or_else(|| Comick.entry_url(id, Media::Manga), str::to_string);
+    let title = item["title"].as_str().unwrap_or("").to_string();
+    let mut raw_alts = Vec::new();
+    if let Some(a) = item["md_titles"].as_array() {
+        for x in a {
+            if let Some(t) = x["title"].as_str() {
+                raw_alts.push(t.to_string());
+            }
+        }
+    }
+    if let Some(a) = item["alt_titles"].as_array() {
+        for x in a {
+            if let Some(t) = x.as_str() {
+                raw_alts.push(t.to_string());
+            }
+        }
+    }
+    let alt_titles = dedup_alt_titles(&title, raw_alts);
+    let links = &item["links"];
+    let num = |k: &str| links[k].as_i64().or_else(|| links[k].as_str().and_then(|s| s.trim().parse().ok())).filter(|n| *n > 0);
+    let cross_ids = CrossIds {
+        anilist: num("al"),
+        mal: num("mal"),
+        kitsu: num("kt"),
+        mangaupdates: num("mu"),
+        shikimori: None,
+    };
     Some(Found {
         remote_id: id,
-        title: item["title"].as_str().unwrap_or("").to_string(),
+        title,
         cover_url: item["cover_url"].as_str().unwrap_or("").to_string(),
         kind_word: kind_word.to_string(),
         year: item["year"].as_i64().map(|y| y as i32),
         total: 0,
         url,
         on_list: false,
+        alt_titles,
+        cross_ids,
     })
 }
 

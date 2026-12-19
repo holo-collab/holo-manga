@@ -82,6 +82,10 @@ impl MangaDb {
                         "tracking_after_reading" => s.tracking_after_reading = v == "1",
                         "tracking_after_mark_read" => s.tracking_after_mark_read = v == "1",
                         "tracking_backup_sign_ins" => s.tracking_backup_sign_ins = v == "1",
+                        "tracking_pull_progress" => s.tracking_pull_progress = v == "1",
+                        "third_party_metadata" => s.third_party_metadata = v == "1",
+                        "third_party_airing" => s.third_party_airing = v == "1",
+                        "third_party_discovery" => s.third_party_discovery = v == "1",
                         "downloaded_only" => s.downloaded_only = v == "1",
                         "keep_screen_on" => s.keep_screen_on = v == "1",
                         "auto_dual_page" => s.auto_dual_page = v == "1",
@@ -228,6 +232,10 @@ impl MangaDb {
             put("tracking_after_reading", bool_str(s.tracking_after_reading))?;
             put("tracking_after_mark_read", bool_str(s.tracking_after_mark_read))?;
             put("tracking_backup_sign_ins", bool_str(s.tracking_backup_sign_ins))?;
+            put("tracking_pull_progress", bool_str(s.tracking_pull_progress))?;
+            put("third_party_metadata", bool_str(s.third_party_metadata))?;
+            put("third_party_airing", bool_str(s.third_party_airing))?;
+            put("third_party_discovery", bool_str(s.third_party_discovery))?;
             put("downloaded_only", bool_str(s.downloaded_only))?;
             put("keep_screen_on", bool_str(s.keep_screen_on))?;
             put("auto_dual_page", bool_str(s.auto_dual_page))?;

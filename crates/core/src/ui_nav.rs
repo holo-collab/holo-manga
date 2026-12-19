@@ -781,6 +781,12 @@ impl AppState {
             self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, manga_title, background: false });
         }
         self.refresh_tracking_count(db);
+        if let Some(m) = self.detail_manga.clone() {
+            self.request_title_meta_if_needed(&m, db);
+            if self.settings.tracking_pull_progress {
+                self.maybe_refresh_title_links(&m, db);
+            }
+        }
         self.maybe_show_select_tip(db);
     }
 
@@ -910,6 +916,9 @@ impl AppState {
     fn leave_current_screen(&mut self, db: &MangaDb) {
         if self.screen == Screen::TrackingLinkLibrary {
             self.tracking_library_left();
+        }
+        if self.screen == Screen::TrackingImport {
+            self.tracking_import_left();
         }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::CancelReaderPages);

@@ -308,6 +308,11 @@ impl MangaDb {
                 created_ms INTEGER NOT NULL DEFAULT 0,
                 finished_ms INTEGER NOT NULL DEFAULT 0,
                 log TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS third_party_meta (
+                manga_id INTEGER PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
+                fetched_at INTEGER NOT NULL DEFAULT 0,
+                payload TEXT NOT NULL DEFAULT ''
             );",
         )?;
         // One-time cleanup on existing databases: clear fake `date_fetch` stamps on historical
@@ -1509,6 +1514,24 @@ impl MangaDb {
         self.conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_third_party_meta(&self, manga_id: i64) -> Option<holo_track::TitleMetadata> {
+        let payload: String = self
+            .conn
+            .query_row("SELECT payload FROM third_party_meta WHERE manga_id = ?1", params![manga_id], |r| r.get(0))
+            .optional()
+            .ok()??;
+        serde_json::from_str(&payload).ok()
+    }
+
+    pub fn put_third_party_meta(&self, manga_id: i64, meta: &holo_track::TitleMetadata) -> rusqlite::Result<()> {
+        let payload = serde_json::to_string(meta).unwrap_or_default();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO third_party_meta (manga_id, fetched_at, payload) VALUES (?1, ?2, ?3)",
+            params![manga_id, meta.fetched_at, payload],
         )?;
         Ok(())
     }

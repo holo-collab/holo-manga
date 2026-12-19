@@ -296,6 +296,8 @@ impl AppState {
                 | Screen::TranslationLog
                 | Screen::TrackingLog
                 | Screen::TrackingLinkLibrary
+                | Screen::TrackingImport
+                | Screen::AiringSchedule
                 | Screen::TranslateModels
                 | Screen::TranslateLanguages
                 | Screen::Languages
@@ -568,10 +570,11 @@ impl AppState {
         }
         match &self.screen {
             Screen::Main(t) => Some(*t),
-            Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
+            Screen::SourceBrowse | Screen::GlobalSearch | Screen::Discover if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
+            Screen::AiringSchedule if self.glass_page() && self.phone_layout() => Some(MainTab::Updates),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Every page the More list opens (and every page in Settings): More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::Statistics | Screen::StatisticsList(_) | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::Statistics | Screen::StatisticsList(_) | Screen::TrackingLog | Screen::TrackingLinkLibrary | Screen::TrackingImport if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The pages a main tab opens (its lists, its languages, what went wrong): the tab they came from stays lit.
             Screen::Extensions | Screen::Languages | Screen::UpdateErrors if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             // The tab the title was opened from stays lit.

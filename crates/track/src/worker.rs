@@ -7,6 +7,7 @@ use crate::api::{Api, Me, Remote, api};
 use crate::clients::Client;
 use crate::entry::{Found, ListEntry};
 use crate::error::{EXTENSION_MISSING, TrackError, sort_reply};
+use crate::extras::{self, AiringEntry, DiscoverItem, DiscoverKind, RemoteListItem, TitleMetadata};
 use crate::http::{HttpReply, HttpRequest, Net};
 use crate::link::TrackLink;
 use crate::loopback::{LOOPBACK_PORT, Loopback};
@@ -15,7 +16,7 @@ use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
 use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
 use zeroize::Zeroize;
-use crate::trackers::{BANGUMI, HIKKA, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
+use crate::trackers::{ANILIST, BANGUMI, HIKKA, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -43,6 +44,19 @@ pub enum Job {
     MatchExtension { manga_id: i64, tracker: i32 },
     /// Ask a site who the saved sign-in belongs to (after a restore brought it in).
     CheckAccount { tracker: i32 },
+    /// Auto cross-link other signed-in trackers using known cross-site IDs:
+    /// each target is `(tracker_id, remote_id, via_mal_id_on_anilist)`.
+    CrossLink { manga_id: i64, media: Media, targets: Vec<(i32, i64, bool)> },
+    /// Pull fresh remote progress for all cloud trackers currently linked to `manga_id`.
+    RefreshLinks { manga_id: i64, media: Media },
+    /// Fetch a signed-in user's list from `tracker` for Import from tracker.
+    FetchUserList { tracker: i32, media: Media, ticket: u64 },
+    /// Fetch opt-in Title Detail enrichment (banner, rating, airing, relations, recommendations).
+    FetchTitleMeta { manga_id: i64, media: Media, anilist_id: Option<i64>, mal_id: Option<i64>, title: String, ticket: u64 },
+    /// Fetch opt-in weekly anime airing schedule from AniList.
+    FetchAiringSchedule { from_s: i64, to_s: i64, ticket: u64 },
+    /// Fetch opt-in Browse discovery chart (Trending / Seasonal / Top Rated) from AniList.
+    FetchDiscover { kind: DiscoverKind, media: Media, page: u32, season: Option<(String, i32)>, ticket: u64 },
     Stop,
 }
 
@@ -59,6 +73,8 @@ pub enum Event {
     Looked { manga_id: i64, tracker: i32, found: Found, entry: Option<ListEntry> },
     /// A `Look` that could not be read (not the same as a title that is not on the list).
     LookFailed { manga_id: i64, tracker: i32, why: String },
+    /// Fresh remote entry pulled for an already-linked tracker (two-way progress sync).
+    LinkRefreshed { manga_id: i64, tracker: i32, progress: i32, total: i32 },
     Changed { manga_id: i64 },
     Waiting { count: usize },
     Idle,
@@ -66,6 +82,10 @@ pub enum Event {
     MatchDone,
     /// The library check stopped for a reason the person can read (not signed in, no connection).
     MatchFailed { why: String },
+    UserList { ticket: u64, tracker: i32, media: Media, results: Result<Vec<RemoteListItem>, String> },
+    TitleMeta { ticket: u64, manga_id: i64, result: Result<Option<TitleMetadata>, String> },
+    AiringSchedule { ticket: u64, result: Result<Vec<AiringEntry>, String> },
+    Discover { ticket: u64, kind: DiscoverKind, media: Media, page: u32, result: Result<(Vec<DiscoverItem>, bool), String> },
 }
 
 pub struct WorkerConfig {
@@ -315,6 +335,14 @@ impl Core {
                 // No titles: the check is over and the rest is never searched.
                 self.matching = (!titles.is_empty()).then(|| Matching { tracker, media, todo: titles.into() });
             }
+            Job::CrossLink { manga_id, media, targets } => self.cross_link(manga_id, media, targets),
+            Job::RefreshLinks { manga_id, media } => self.refresh_links(manga_id, media),
+            Job::FetchUserList { tracker, media, ticket } => self.fetch_user_list(tracker, media, ticket),
+            Job::FetchTitleMeta { manga_id, media, anilist_id, mal_id, title, ticket } => {
+                self.fetch_title_meta(manga_id, media, anilist_id, mal_id, &title, ticket)
+            }
+            Job::FetchAiringSchedule { from_s, to_s, ticket } => self.fetch_airing_schedule(from_s, to_s, ticket),
+            Job::FetchDiscover { kind, media, page, season, ticket } => self.fetch_discover(kind, media, page, season, ticket),
         }
         false
     }
@@ -1321,6 +1349,136 @@ impl Core {
             Ok(entry) => self.say(Event::Looked { manga_id, tracker, found, entry }),
             Err(e) => self.say(Event::LookFailed { manga_id, tracker, why: plain(&e) }),
         }
+    }
+
+    /// Resolves other signed-in trackers by known cross-site IDs and looks up their list entries.
+    fn cross_link(&mut self, manga_id: i64, media: Media, targets: Vec<(i32, i64, bool)>) {
+        for (tracker, remote_id, via_mal) in targets {
+            let found_res = self.asked(tracker, &|s, t| {
+                if tracker == ANILIST && via_mal {
+                    crate::anilist::by_mal_id(remote_id, media, t)
+                } else {
+                    s.by_id(remote_id, media, t)
+                }
+            });
+            let Ok((reply, site)) = found_res else { continue };
+            let Ok(mut list) = site.read_found(&reply.body, media) else { continue };
+            let Some(found) = list.drain(..).next() else { continue };
+            let entry_res = self.with_account(tracker, &mut |me, acct, site, renewed| {
+                let user = acct.user.clone();
+                let remote = Remote { id: found.remote_id, url: &found.url, user: &user, ..Default::default() };
+                me.fetch_entry(acct, site, &remote, media, false, renewed)
+            });
+            if let Ok(entry) = entry_res {
+                self.say(Event::Looked { manga_id, tracker, found, entry });
+            }
+        }
+    }
+
+    /// Pulls fresh remote progress for all signed-in cloud trackers linked to `manga_id`.
+    fn refresh_links(&mut self, manga_id: i64, media: Media) {
+        let links = match &self.conn {
+            Some(c) => store::list_links(c, manga_id).unwrap_or_default(),
+            None => return,
+        };
+        let now = self.now();
+        for mut l in links {
+            if self_hosted(l.tracker_id) {
+                continue;
+            }
+            let tracker = l.tracker_id;
+            let res = self.with_account(tracker, &mut |me, acct, site, renewed| {
+                let user = acct.user.clone();
+                let remote = Remote { id: l.remote_id, entry_id: l.library_id, url: &l.tracking_url, user: &user, ..Default::default() };
+                me.fetch_entry(acct, site, &remote, media, false, renewed)
+            });
+            if let Ok(Some(e)) = res {
+                l.library_id = if e.entry_id != 0 { e.entry_id } else { l.library_id };
+                if e.total > 0 {
+                    l.total_chapters = e.total;
+                }
+                if e.progress as f32 > l.last_chapter_read {
+                    l.last_chapter_read = e.progress as f32;
+                }
+                if let Some(st) = e.status.and_then(|s| status_code(tracker, s)) {
+                    l.status = st;
+                }
+                if e.score > 0.0 {
+                    l.score = e.score;
+                }
+                if e.start_ms != 0 {
+                    l.start_date = e.start_ms;
+                }
+                if e.finish_ms != 0 {
+                    l.finish_date = e.finish_ms;
+                }
+                l.private = e.private;
+                l.synced_at = now;
+                if let Some(c) = &self.conn {
+                    let _ = store::save_link(c, manga_id, &l);
+                }
+                self.say(Event::LinkRefreshed { manga_id, tracker, progress: e.progress, total: l.total_chapters });
+                self.say(Event::Changed { manga_id });
+            }
+        }
+    }
+
+    fn fetch_user_list(&mut self, tracker: i32, media: Media, ticket: u64) {
+        let res = self.with_account(tracker, &mut |me, acct, _site, renewed| {
+            let user = acct.user.clone();
+            let reply = me.authed(acct, false, renewed, &|t| {
+                extras::user_list_request(tracker, media, &user, t)
+                    .unwrap_or_else(|| HttpRequest { method: "GET", url: String::new(), ..Default::default() })
+            })?;
+            extras::read_user_list(tracker, media, &reply.body).map_err(Halt::Fail)
+        });
+        let results = res.map_err(|e| plain(&e));
+        self.say(Event::UserList { ticket, tracker, media, results });
+    }
+
+    /// Runs an AniList GraphQL query authenticated when signed in, or public unauthenticated otherwise.
+    fn anilist_public_or_authed(&mut self, build: &dyn Fn(Option<&Token>) -> HttpRequest) -> Result<HttpReply, TrackError> {
+        let has_acct = load_accounts(&self.cfg.data_dir).iter().any(|a| a.tracker == ANILIST && !a.expired);
+        if has_acct {
+            return self.with_account(ANILIST, &mut |me, acct, _site, renewed| {
+                me.authed(acct, false, renewed, &|t| build(Some(t)))
+            });
+        }
+        let req = build(None);
+        match self.raw(ANILIST, &req, false) {
+            Ok(reply) => {
+                sort_reply(&reply)?;
+                Ok(reply)
+            }
+            Err(Halt::Fail(e)) => Err(e),
+            Err(Halt::Rate) => Err(TrackError::Temporary("slow down".into())),
+        }
+    }
+
+    fn fetch_title_meta(&mut self, manga_id: i64, media: Media, anilist_id: Option<i64>, mal_id: Option<i64>, title: &str, ticket: u64) {
+        let now = self.now();
+        let res = self
+            .anilist_public_or_authed(&|t| extras::title_meta_req(media, anilist_id, mal_id, title, t))
+            .and_then(|r| extras::read_title_meta(&r.body, media, now))
+            .map_err(|e| plain(&e));
+        self.say(Event::TitleMeta { ticket, manga_id, result: res });
+    }
+
+    fn fetch_airing_schedule(&mut self, from_s: i64, to_s: i64, ticket: u64) {
+        let res = self
+            .anilist_public_or_authed(&|t| extras::airing_schedule_req(from_s, to_s, t))
+            .and_then(|r| extras::read_airing_schedule(&r.body))
+            .map_err(|e| plain(&e));
+        self.say(Event::AiringSchedule { ticket, result: res });
+    }
+
+    fn fetch_discover(&mut self, kind: DiscoverKind, media: Media, page: u32, season: Option<(String, i32)>, ticket: u64) {
+        let s_ref = season.as_ref().map(|(s, y)| (s.as_str(), *y));
+        let res = self
+            .anilist_public_or_authed(&|t| extras::discover_req(kind, media, page, s_ref, t))
+            .and_then(|r| extras::read_discover(&r.body, media))
+            .map_err(|e| plain(&e));
+        self.say(Event::Discover { ticket, kind, media, page, result: res });
     }
 }
 

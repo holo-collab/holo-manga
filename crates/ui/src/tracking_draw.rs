@@ -116,7 +116,8 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
         let c = if row.error { err } else if row.dim { soft } else { ink };
         r.text(gl, batch, &row.name, g.x + if pal.round { gp::ROW_PAD_X_DP } else { 18.0 } * d, y + g.state_h * 0.5 + 0.36 * tem, tem, g.w - 2.0 * gp::ROW_PAD_X_DP * d, c, tw);
     }
-    let draw_card = |gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rows: &[manga_core::ui::PageRow], y0: f32, h: f32| {
+    let mut cover_asks: Vec<(String, String)> = Vec::new();
+    let mut draw_card = |gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rows: &[manga_core::ui::PageRow], y0: f32, h: f32| {
         if rows.is_empty() {
             return;
         }
@@ -136,7 +137,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 PageEnd::Button(w) => SetRowKind::Action(w),
             };
             let has_sub = row.has_sub();
-            let (text_x, text_w, name_base, sub_base);
+            let (mut text_x, mut text_w, name_base, sub_base);
             if pal.round {
                 if i > 0 {
                     crate::parts::draw_card_divider(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
@@ -181,6 +182,16 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 let mid = y + (h - manga_core::ui::CLASSIC_NAME_LINE_DP * d) * 0.5 + manga_core::ui::CLASSIC_NAME_LINE_DP * d * 0.5 + 0.36 * tem;
                 (text_x, text_w, name_base, sub_base) = (g.x + 18.0 * d, (right - g.x - 18.0 * d).max(8.0), if has_sub { y + 28.0 * d } else { mid }, y + 49.0 * d);
             }
+            if let Some((ckey, curl)) = &row.cover {
+                let tw_px = 34.0 * d;
+                let th_px = (h - 10.0 * d).clamp(32.0 * d, 48.0 * d);
+                let thumb = Rect::new(text_x, y + (h - th_px) * 0.5, tw_px, th_px);
+                if !crate::parts::draw_cover_thumb(r, batch, pal, thumb, gp::INNER_R_DP * d, ckey) && !curl.is_empty() {
+                    cover_asks.push((ckey.clone(), curl.clone()));
+                }
+                text_x += tw_px + 10.0 * d;
+                text_w = (text_w - tw_px - 10.0 * d).max(20.0);
+            }
             // The first line: the title alone, cut with an ellipsis only when the row is too short.
             let name_ink = if row.dim { soft } else { ink };
             r.text(gl, batch, &row.name, text_x, name_base, tem, text_w, name_ink, tw);
@@ -200,6 +211,9 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
     };
     draw_card(gl, r, batch, v.top(), g.top_y, g.top_row_h);
     draw_card(gl, r, batch, v.card(), g.card_y, g.card_row_h);
+    for (ckey, curl) in cover_asks {
+        st.request_cover_if_needed(manga_core::model::TRACKER_COVERS_SOURCE_ID, &ckey, &curl);
+    }
     // The quiet line under the card.
     if !v.note.is_empty() {
         r.text(gl, batch, &v.note, g.x + gp::ROW_PAD_X_DP * d, g.note_y + NOTE_H * d * 0.5 + 0.36 * dem, dem, g.w - 2.0 * gp::ROW_PAD_X_DP * d, soft, dw);

@@ -414,7 +414,7 @@ mod tracking_walks {
     }
 
     fn found(i: i64) -> Found {
-        Found { remote_id: 2000 + i, title: format!("Sousou no Frieren {i}"), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false }
+        Found { remote_id: 2000 + i, title: format!("Sousou no Frieren {i}"), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false, ..Default::default() }
     }
 
     fn jobs(w: &mut Walk) -> Vec<Job> {

@@ -118,7 +118,7 @@ impl KeptPage {
     pub fn of(screen: &Screen) -> Option<KeptPage> {
         Some(match screen {
             Screen::Main(MainTab::Library | MainTab::Updates | MainTab::Browse) => return None,
-            Screen::SourceBrowse | Screen::GlobalSearch | Screen::MangaDetail | Screen::Reader | Screen::Player => return None,
+            Screen::SourceBrowse | Screen::GlobalSearch | Screen::MangaDetail | Screen::Reader | Screen::Player | Screen::TrackingImport | Screen::AiringSchedule | Screen::Discover => return None,
             Screen::Main(MainTab::History) => KeptPage::History,
             Screen::Main(MainTab::More) => KeptPage::More,
             Screen::PrivateLibrary => KeptPage::PrivateLibrary,

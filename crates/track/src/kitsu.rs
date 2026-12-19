@@ -1,6 +1,6 @@
 use crate::api::{Api, Me, Remote, day_noon_utc};
 use crate::date::ymd;
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::{HttpReply, HttpRequest};
 use crate::secret::Token;
@@ -28,7 +28,7 @@ fn count_field(m: Media) -> &'static str {
 /// What a search result needs.
 fn title_fields(m: Media) -> String {
     format!(
-        "id titles {{ preferred }} {} posterImage {{ views(names: \"small\") {{ url }} original {{ url }} }} startDate slug subtype myLibraryEntry {{ id }}",
+        "id titles {{ preferred canonical localized alternatives }} {} posterImage {{ views(names: \"small\") {{ url }} original {{ url }} }} startDate slug subtype myLibraryEntry {{ id }} mappings(first: 20) {{ nodes {{ externalSite externalId }} }}",
         count_field(m)
     )
 }
@@ -157,15 +157,53 @@ fn found_of(n: &Value, m: Media, site: &Kitsu) -> Option<Found> {
         Some(slug) => format!("https://kitsu.app/{}/{slug}", words(m).0.to_lowercase()),
         None => site.entry_url(id, m),
     };
+    let title = n["titles"]["preferred"].as_str().unwrap_or("").to_string();
+    let mut raw_alts = Vec::new();
+    if let Some(c) = n["titles"]["canonical"].as_str() {
+        raw_alts.push(c.to_string());
+    }
+    if let Some(loc) = n["titles"]["localized"].as_object() {
+        for v in loc.values() {
+            if let Some(s) = v.as_str() {
+                raw_alts.push(s.to_string());
+            }
+        }
+    }
+    if let Some(alts) = n["titles"]["alternatives"].as_array() {
+        for v in alts {
+            if let Some(s) = v.as_str() {
+                raw_alts.push(s.to_string());
+            }
+        }
+    }
+    let alt_titles = dedup_alt_titles(&title, raw_alts);
+    let mut cross_ids = CrossIds { kitsu: Some(id), ..Default::default() };
+    if let Some(nodes) = n["mappings"]["nodes"].as_array() {
+        for node in nodes {
+            let site_key = node["externalSite"].as_str().unwrap_or("").to_uppercase();
+            let ext_id = node["externalId"].as_str().and_then(|s| s.trim().parse::<i64>().ok()).filter(|n| *n > 0);
+            if let Some(eid) = ext_id {
+                if site_key.starts_with("ANILIST") {
+                    cross_ids.anilist = Some(eid);
+                } else if site_key.starts_with("MYANIMELIST") {
+                    cross_ids.mal = Some(eid);
+                } else if site_key.starts_with("MANGAUPDATES") {
+                    cross_ids.mangaupdates = Some(eid);
+                }
+            }
+        }
+    }
     Some(Found {
         remote_id: id,
-        title: n["titles"]["preferred"].as_str().unwrap_or("").to_string(),
+        title,
         cover_url: cover.unwrap_or("").to_string(),
         kind_word: kind_word(subtype, m),
         year: n["startDate"].as_str().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok()),
         total: n[count_field(m)].as_i64().unwrap_or(0) as i32,
         url,
         on_list: n["myLibraryEntry"].is_object(),
+        alt_titles,
+        cross_ids,
     })
 }
 

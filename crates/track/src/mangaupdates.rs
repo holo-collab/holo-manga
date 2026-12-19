@@ -1,5 +1,5 @@
 use crate::api::{Api, Me, Remote, html_decode};
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::{HttpReply, HttpRequest};
 use crate::secret::Token;
@@ -46,9 +46,15 @@ fn base36(mut n: i64) -> String {
 fn found_of(rec: &Value, site: &MangaUpdates) -> Option<Found> {
     let id = rec["series_id"].as_i64()?;
     let kind = rec["type"].as_str().filter(|t| !t.is_empty()).unwrap_or("Manga");
+    let title = html_decode(rec["title"].as_str().unwrap_or(""));
+    let raw_alts: Vec<String> = rec["associated"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x["title"].as_str().map(html_decode)).collect())
+        .unwrap_or_default();
+    let alt_titles = dedup_alt_titles(&title, raw_alts);
     Some(Found {
         remote_id: id,
-        title: html_decode(rec["title"].as_str().unwrap_or("")),
+        title,
         cover_url: rec["image"]["url"]["original"].as_str().unwrap_or("").to_string(),
         kind_word: kind.to_string(),
         year: rec["year"].as_str().and_then(|y| y.trim().parse().ok()),
@@ -56,6 +62,8 @@ fn found_of(rec: &Value, site: &MangaUpdates) -> Option<Found> {
         total: 0,
         url: rec["url"].as_str().filter(|u| !u.is_empty()).map_or_else(|| site.entry_url(id, Media::Manga), str::to_string),
         on_list: false,
+        alt_titles,
+        cross_ids: CrossIds { mangaupdates: Some(id), ..Default::default() },
     })
 }
 

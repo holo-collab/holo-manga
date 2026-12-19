@@ -760,6 +760,14 @@ pub struct AppSettings {
     pub tracking_after_mark_read: bool,
     /// Tracking: carry the sign-ins in a backup the person makes.
     pub tracking_backup_sign_ins: bool,
+    /// Tracking: automatically pull higher chapter/episode progress from linked trackers.
+    pub tracking_pull_progress: bool,
+    /// Optional 3rd-party API (AniList): enrich Title Detail with banners, ratings, status, relations & recommendations.
+    pub third_party_metadata: bool,
+    /// Optional 3rd-party API (AniList): show anime next-episode countdowns & weekly airing schedule.
+    pub third_party_airing: bool,
+    /// Optional 3rd-party API (AniList): show scraper-free Trending / Seasonal / Top Rated discovery in Browse.
+    pub third_party_discovery: bool,
     pub downloaded_only: bool,
     pub keep_screen_on: bool,
     pub auto_dual_page: bool,
@@ -955,6 +963,10 @@ impl Default for AppSettings {
             tracking_after_reading: true,
             tracking_after_mark_read: true,
             tracking_backup_sign_ins: false,
+            tracking_pull_progress: false,
+            third_party_metadata: false,
+            third_party_airing: false,
+            third_party_discovery: false,
             downloaded_only: false,
             keep_screen_on: true,
             auto_dual_page: true,

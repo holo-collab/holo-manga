@@ -1,5 +1,5 @@
 use crate::api::{Api, Me, Remote};
-use crate::entry::{Found, ListEntry, Write};
+use crate::entry::{CrossIds, Found, ListEntry, Write, dedup_alt_titles};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::ids::hikka_id;
@@ -71,6 +71,9 @@ fn kind_of(media_type: &str) -> String {
 fn found_of(m: &Value) -> Option<Found> {
     let slug = m["slug"].as_str().filter(|s| !s.is_empty())?;
     let title = ["title_ua", "title_en", "title_original"].iter().find_map(|k| m[*k].as_str().map(str::trim).filter(|t| !t.is_empty())).unwrap_or(slug);
+    let raw_alts: Vec<String> = ["title_en", "title_original", "title_ua"].iter().filter_map(|k| m[*k].as_str().map(str::to_string)).collect();
+    let alt_titles = dedup_alt_titles(title, raw_alts);
+    let cross_ids = CrossIds { mal: m["mal_id"].as_i64().filter(|n| *n > 0), ..Default::default() };
     Some(Found {
         remote_id: hikka_id(slug),
         title: title.to_string(),
@@ -80,6 +83,8 @@ fn found_of(m: &Value) -> Option<Found> {
         total: m["chapters"].as_i64().unwrap_or(0) as i32,
         url: format!("{SITE}/manga/{slug}"),
         on_list: false,
+        alt_titles,
+        cross_ids,
     })
 }
 
