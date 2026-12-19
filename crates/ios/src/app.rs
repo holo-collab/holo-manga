@@ -447,9 +447,11 @@ impl App {
         self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);
         // The flick's release speed (pixels a second, the unit Android hands over too) and, when the glide
         // is over, how far it went.
-        if vy.abs() > 100.0 {
-            log::info!("flick: release speed {vy:.0} px/s (density {:.2})", self.scale());
-            self.flick = Some((before, vy));
+        if vy.abs() > 100.0 || vx.abs() > 100.0 {
+            log::info!("flick: release speed vx={vx:.0} vy={vy:.0} px/s (density {:.2})", self.scale());
+            if vy.abs() > 100.0 {
+                self.flick = Some((before, vy));
+            }
         }
         self.state.hover = None;
         self.dirty = true;

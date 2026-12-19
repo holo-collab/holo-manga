@@ -379,22 +379,59 @@ impl AppState {
         })
     }
 
-    /// A finger moving on the page. Returns true when it is swiping a row of
-    /// covers sideways (the page itself then stays put).
-    pub(super) fn drag_search_row(&mut self, x: f32, y: f32) -> bool {
-        let Some((source_id, start)) = self.search_row_drag else { return false };
+    /// Maximum horizontal scroll distance for a search source row.
+    pub(super) fn search_row_max_for(&self, source_id: i64) -> f32 {
+        let migrate = self.screen == Screen::MigrateSearch;
+        let cards = self.shown_search_groups(migrate).iter().find(|g| g.source_id == source_id).map_or(0, |g| g.items.len());
+        self.search_row_max(cards)
+    }
+
+    /// A finger moving on the page. Returns true when it is swiping an overflowing row of
+    /// covers sideways (the page itself then stays put). Uses incremental deltas after commit
+    /// so reversing at either edge responds immediately with zero dead-zone.
+    pub(super) fn drag_search_row(&mut self, x: f32, y: f32, step_dx: f32) -> bool {
+        let Some((source_id, _start)) = self.search_row_drag else { return false };
         let (dx, dy) = (x - self.touch.start_x, y - self.touch.start_y);
+        let max = self.search_row_max_for(source_id);
+        let mut first_commit = false;
         if self.search_row_sideways.is_none() {
-            self.search_row_sideways = Some(dx.abs() > dy.abs());
+            let sideways = max > 0.5 && dx.abs() > dy.abs();
+            self.search_row_sideways = Some(sideways);
+            first_commit = sideways;
         }
         if self.search_row_sideways != Some(true) {
             return false;
         }
-        let migrate = self.screen == Screen::MigrateSearch;
-        let cards = self.shown_search_groups(migrate).iter().find(|g| g.source_id == source_id).map_or(0, |g| g.items.len());
-        let max = self.search_row_max(cards);
-        self.search_row_offsets.insert(source_id, (start - dx).clamp(0.0, max));
+        let delta = if first_commit { dx } else { step_dx };
+        let cur = self.search_row_offset(source_id);
+        self.search_row_offsets.insert(source_id, (cur - delta).clamp(0.0, max));
         true
+    }
+
+    /// Advances inertial 120 Hz horizontal glide for an active Global/Migrate Search row.
+    pub(super) fn step_search_row_fling(&mut self, dt: f32) {
+        if !matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch) {
+            self.search_row_fling = None;
+            return;
+        }
+        let Some((source_id, v)) = self.search_row_fling else { return };
+        if self.touch.active {
+            return;
+        }
+        let max = self.search_row_max_for(source_id);
+        if v.abs() > 14.0 && max > 0.0 {
+            let cur = self.search_row_offset(source_id);
+            let next = (cur - ui_touch::glide_distance(v, dt)).clamp(0.0, max);
+            self.search_row_offsets.insert(source_id, next);
+            let next_v = ui_touch::glide_step(v, dt, self.density);
+            if next <= 0.0 || next >= max || next_v.abs() <= 14.0 {
+                self.search_row_fling = None;
+            } else {
+                self.search_row_fling = Some((source_id, next_v));
+            }
+        } else {
+            self.search_row_fling = None;
+        }
     }
 
     pub fn migrate_sources_chip_label(&self) -> String {

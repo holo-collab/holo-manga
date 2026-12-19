@@ -195,6 +195,47 @@ fn a_row_of_results_swipes_sideways() {
 }
 
 #[test]
+fn search_row_flick_glides_freely_and_catches_without_opening_title() {
+    let (db, mut st) = page_state();
+    st.on_global_search_loaded(5, "solo", found(5, 16), None);
+    let y = row_y(&st, |r| matches!(r, SearchRow::Carousel(_)));
+
+    // Flick left across source 5's carousel -> smooth 120Hz inertial glide.
+    st.on_touch(0, 900.0, y, 0, &db);
+    st.on_touch(1, 760.0, y + 3.0, 16, &db);
+    st.on_touch(1, 600.0, y + 5.0, 32, &db);
+    st.on_touch_up_with_vel(600.0, y + 5.0, -3500.0, 0.0, 40, &db);
+    let at_lift = st.search_row_offset(5);
+    assert!(at_lift > 250.0, "initial drag moved: {at_lift}");
+    assert!(st.search_row_fling.is_some(), "horizontal fling velocity started");
+    assert!(st.needs_scroll_frame(), "120Hz loop runs while search row glides");
+    for _ in 0..30 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    let mid = st.search_row_offset(5);
+    assert!(mid > at_lift + 250.0, "row glided freely after lift: {at_lift} -> {mid}");
+
+    // Tapping the gliding row stops it cleanly without opening a cover underneath.
+    st.on_touch(0, 500.0, y, 300, &db);
+    st.on_touch(2, 500.0, y, 330, &db);
+    assert!(st.search_row_fling.is_none(), "touch stopped the glide");
+    assert_eq!(st.screen, Screen::GlobalSearch, "catching a fast horizontal glide must not open a title");
+
+    // Reversing after over-dragging past the left edge moves immediately (zero dead-zone).
+    st.search_row_offsets.insert(5, 0.0);
+    st.on_touch(0, 300.0, y, 500, &db);
+    st.on_touch(1, 700.0, y, 516, &db); // over-drag past left edge 0
+    assert_eq!(st.search_row_offset(5), 0.0);
+    st.on_touch(1, 560.0, y, 532, &db); // reverse -140 px left immediately
+    assert!(
+        (st.search_row_offset(5) - 140.0).abs() < 1.0,
+        "must move immediately off left edge without dead-zone, got {}",
+        st.search_row_offset(5)
+    );
+    st.on_touch(2, 560.0, y, 700, &db);
+}
+
+#[test]
 fn a_cover_opens_its_manga() {
     let (db, mut st) = page_state();
     st.on_global_search_loaded(5, "solo", found(5, 4), None);

@@ -97,6 +97,9 @@ pub struct TitleInfoModal {
     pub char_scroll: f32,
     pub rel_scroll: f32,
     pub rec_scroll: f32,
+    pub char_vel: f32,
+    pub rel_vel: f32,
+    pub rec_vel: f32,
     /// Horizontal carousel drag state inside modal:
     /// 0=none, 1=char cand, 2=rel cand, 3=rec cand, 4=char active, 5=rel active, 6=rec active, 7=vertical.
     pub carousel_drag: u8,
@@ -709,31 +712,58 @@ impl AppState {
         (total - avail_w).max(0.0)
     }
 
+    /// Maximum horizontal scroll distance for modal carousel `kind` (`1`=Characters, `2`=Related, `3`=Recommendations).
+    pub(crate) fn title_info_carousel_max(&self, kind: u8) -> f32 {
+        let Some(f) = self.title_info_frame() else { return 0.0 };
+        let side_pad = if f.hung { 24.0 } else { gp::SIDE_DP };
+        let avail = (f.body.w - 2.0 * side_pad * self.density).max(40.0);
+        match kind {
+            1 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.characters.len());
+                self.char_carousel_max(n, avail)
+            }
+            2 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.relations.len());
+                self.title_carousel_max(n, avail)
+            }
+            3 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.recommendations.len());
+                self.title_carousel_max(n, avail)
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Detects which horizontal carousel inside the Title Info modal sits at `(x, y)`.
+    /// Uses the full horizontal body band so thumb swipes starting near either screen edge catch cleanly.
     pub(crate) fn title_info_carousel_at(&self, x: f32, y: f32) -> u8 {
         let (Some(tm), Some(f)) = (self.title_info_modal.as_ref(), self.title_info_frame()) else { return 0 };
         if !f.body.contains(x, y) {
             return 0;
         }
-        if tm.char_rect.is_some_and(|r| r.contains(x, y)) {
+        let in_band = |r: Rect| y >= r.y && y <= r.y + r.h;
+        if tm.char_rect.is_some_and(in_band) {
             1
-        } else if tm.rel_rect.is_some_and(|r| r.contains(x, y)) {
+        } else if tm.rel_rect.is_some_and(in_band) {
             2
-        } else if tm.rec_rect.is_some_and(|r| r.contains(x, y)) {
+        } else if tm.rec_rect.is_some_and(in_band) {
             3
         } else {
             0
         }
     }
 
-    /// Handles touch drag inside the Title Info modal: horizontal swipes scroll carousels, vertical drags scroll body.
+    /// Handles touch drag inside the Title Info modal: horizontal swipes scroll overflowing carousels
+    /// cleanly (zero edge dead-zone, zero swallowed initial motion), vertical drags scroll body.
     pub(crate) fn title_info_drag(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
-        let Some(f) = self.title_info_frame() else { return false };
         let Some(drag) = self.title_info_modal.as_ref().map(|tm| tm.carousel_drag) else { return false };
         let mut mode = drag;
+        let mut first_commit = false;
         if matches!(mode, 1..=3) {
-            if (x - self.touch.start_x).abs() > (y - self.touch.start_y).abs() {
+            let max = self.title_info_carousel_max(mode);
+            if max > 0.5 && (x - self.touch.start_x).abs() > (y - self.touch.start_y).abs() {
                 mode += 3;
+                first_commit = true;
             } else {
                 mode = 7;
             }
@@ -741,30 +771,26 @@ impl AppState {
                 tm.carousel_drag = mode;
             }
         }
-        let side_pad = if f.hung { 24.0 } else { gp::SIDE_DP };
-        let avail = (f.body.w - 2.0 * side_pad * self.density).max(40.0);
+        let step_dx = if first_commit { x - self.touch.start_x } else { dx };
         match mode {
             4 => {
-                let n = self.detail_meta.as_ref().map_or(0, |m| m.characters.len());
-                let max = self.char_carousel_max(n, avail);
+                let max = self.title_info_carousel_max(1);
                 if let Some(tm) = self.title_info_modal.as_mut() {
-                    tm.char_scroll = (tm.char_scroll - dx).clamp(0.0, max);
+                    tm.char_scroll = (tm.char_scroll - step_dx).clamp(0.0, max);
                 }
                 true
             }
             5 => {
-                let n = self.detail_meta.as_ref().map_or(0, |m| m.relations.len());
-                let max = self.title_carousel_max(n, avail);
+                let max = self.title_info_carousel_max(2);
                 if let Some(tm) = self.title_info_modal.as_mut() {
-                    tm.rel_scroll = (tm.rel_scroll - dx).clamp(0.0, max);
+                    tm.rel_scroll = (tm.rel_scroll - step_dx).clamp(0.0, max);
                 }
                 true
             }
             6 => {
-                let n = self.detail_meta.as_ref().map_or(0, |m| m.recommendations.len());
-                let max = self.title_carousel_max(n, avail);
+                let max = self.title_info_carousel_max(3);
                 if let Some(tm) = self.title_info_modal.as_mut() {
-                    tm.rec_scroll = (tm.rec_scroll - dx).clamp(0.0, max);
+                    tm.rec_scroll = (tm.rec_scroll - step_dx).clamp(0.0, max);
                 }
                 true
             }
@@ -773,6 +799,32 @@ impl AppState {
                 true
             }
         }
+    }
+
+    /// Advances inertial 120 Hz horizontal glide for Title Info modal carousels.
+    pub(crate) fn step_title_info_carousels(&mut self, dt: f32) {
+        if self.title_info_modal.is_none() || self.touch.active {
+            return;
+        }
+        let d = self.density;
+        let max_c = self.title_info_carousel_max(1);
+        let max_r = self.title_info_carousel_max(2);
+        let max_rec = self.title_info_carousel_max(3);
+        let Some(tm) = self.title_info_modal.as_mut() else { return };
+        let step_one = |scroll: &mut f32, vel: &mut f32, max: f32| {
+            if vel.abs() > 14.0 && max > 0.0 {
+                *scroll = (*scroll - ui_touch::glide_distance(*vel, dt)).clamp(0.0, max);
+                *vel = ui_touch::glide_step(*vel, dt, d);
+                if *scroll <= 0.0 || *scroll >= max {
+                    *vel = 0.0;
+                }
+            } else {
+                *vel = 0.0;
+            }
+        };
+        step_one(&mut tm.char_scroll, &mut tm.char_vel, max_c);
+        step_one(&mut tm.rel_scroll, &mut tm.rel_vel, max_r);
+        step_one(&mut tm.rec_scroll, &mut tm.rec_vel, max_rec);
     }
 
     /// Handles a tap while the Title Info modal is open. Always consumes the tap when open.

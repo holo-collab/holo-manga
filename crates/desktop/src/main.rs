@@ -2845,10 +2845,14 @@ impl ApplicationHandler<Msg> for App {
                 if self.pressed || self.dialog_open() {
                     return;
                 }
-                let (dx, dy) = match delta {
+                let (mut dx, mut dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 60.0 * self.state.density, y * 60.0 * self.state.density),
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
                 };
+                if self.state.shift_down && dx == 0.0 && dy != 0.0 {
+                    dx = dy;
+                    dy = 0.0;
+                }
                 if let Some(p) = self.settings.as_mut() {
                     p.scroll_by(-dy, self.state.window_w(), settings_panel::room_h(&self.state), self.state.density);
                     self.dirty = true;

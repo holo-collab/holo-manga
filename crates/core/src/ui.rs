@@ -385,6 +385,8 @@ pub struct AppState {
     pub search_row_drag: Option<(i64, f32)>,
     /// Whether that finger is swiping sideways (decided on the first move).
     pub search_row_sideways: Option<bool>,
+    /// Active horizontal inertial fling `(source_id, vel_px_per_s)` for a Global/Migrate Search carousel.
+    pub search_row_fling: Option<(i64, f32)>,
 
     // Migration state (1:1 Mihon Browse -> Migrate)
     pub migrate_source_id: i64,
@@ -863,6 +865,8 @@ pub struct AppState {
     /// Modern's chip strip scrolls sideways by this many pixels; the drawing side sets the
     /// total width of the chips, where each chip is, and which choice it last scrolled to.
     pub cat_scroll: f32,
+    /// Active horizontal inertial fling speed (px/s) for Modern's category chip strip.
+    pub cat_scroll_vel: f32,
     pub cat_total_w: f32,
     pub cat_chip_spans: Vec<(f32, f32)>,
     pub cat_revealed: Option<Option<i64>>,
@@ -1116,6 +1120,7 @@ impl AppState {
             search_row_offsets: HashMap::new(),
             search_row_drag: None,
             search_row_sideways: None,
+            search_row_fling: None,
             migrate_source_id: 0,
             migrate_selected: HashSet::new(),
             migrate_sources_selected: HashSet::new(),
@@ -1372,6 +1377,7 @@ impl AppState {
             reader_wheel_acc: 0.0,
             cat_first: 0,
             cat_scroll: 0.0,
+            cat_scroll_vel: 0.0,
             cat_total_w: 0.0,
             cat_chip_spans: Vec::new(),
             cat_revealed: None,

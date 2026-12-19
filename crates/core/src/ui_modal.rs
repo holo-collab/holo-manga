@@ -242,6 +242,15 @@ impl AppState {
         self.media_swipe_start = false;
         self.search_row_drag = None;
         self.search_row_sideways = None;
+        self.search_row_fling = None;
+        self.cat_scroll_vel = 0.0;
+        if let Some(tm) = self.title_info_modal.as_mut() {
+            tm.carousel_drag = 0;
+            tm.scroll_vel = 0.0;
+            tm.char_vel = 0.0;
+            tm.rel_vel = 0.0;
+            tm.rec_vel = 0.0;
+        }
         self.pull_dist = 0.0;
         if self.lib_pull > 0.0 {
             // The page springs back; no check starts.

@@ -648,3 +648,82 @@ fn static_toast_idles_at_zero_fps_and_wakes_only_to_expire() {
         }
     }
 }
+
+#[test]
+fn title_info_modal_carousels_have_smooth_inertial_free_scroll_and_zero_edge_deadzone() {
+    let (db, mut st) = phone();
+    st.settings.look = crate::model::Look::Modern;
+    st.settings.third_party_metadata = true;
+    let m = add_title(&db, 1, "/a/frieren", "Sousou no Frieren", 1, 1);
+    st.open_manga_detail(m, &db);
+    st.open_title_info_modal(&db);
+    let ticket = st.detail_meta_ticket;
+    st.on_tracking_event(
+        Event::TitleMeta {
+            ticket,
+            manga_id: st.detail_manga.as_ref().unwrap().id,
+            result: Ok(Some(TitleMetadata {
+                anilist_id: 154587,
+                title: "Sousou no Frieren".into(),
+                characters: (1..=12)
+                    .map(|i| CharacterInfo { anilist_id: i, name: format!("Char {i}"), role: "Main".into(), ..Default::default() })
+                    .collect(),
+                relations: vec![RelatedTitle { anilist_id: 9001, media: 0, relation: "Source".into(), title: "Only One".into(), ..Default::default() }],
+                recommendations: (1..=10)
+                    .map(|i| RecommendedTitle { anilist_id: 8000 + i, media: 1, title: format!("Rec {i}"), score: Some(85), ..Default::default() })
+                    .collect(),
+                fetched_at: st.tracking_now(),
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+    let f = st.title_info_frame().unwrap();
+    let d = st.density;
+    {
+        let tm = st.title_info_modal.as_mut().unwrap();
+        tm.max_scroll = 1500.0;
+        tm.char_rect = Some(Rect::new(f.body.x + 16.0 * d, f.body.y + 40.0 * d, f.body.w - 32.0 * d, 180.0 * d));
+        tm.rel_rect = Some(Rect::new(f.body.x + 16.0 * d, f.body.y + 260.0 * d, f.body.w - 32.0 * d, 180.0 * d));
+        tm.rec_rect = Some(Rect::new(f.body.x + 16.0 * d, f.body.y + 480.0 * d, f.body.w - 32.0 * d, 180.0 * d));
+    }
+
+    // 1. Flicking Characters sideways starts 120Hz inertial free-scroll and glides smoothly past drag end.
+    let cy = f.body.y + 120.0 * d;
+    st.on_touch(0, 900.0, cy, 0, &db);
+    st.on_touch(1, 780.0, cy + 4.0, 16, &db);
+    st.on_touch(1, 640.0, cy + 6.0, 32, &db);
+    st.on_touch_up_with_vel(640.0, cy + 6.0, -3200.0, 0.0, 40, &db);
+    let at_lift = st.title_info_modal.as_ref().unwrap().char_scroll;
+    assert!(at_lift > 200.0, "dragged cleanly: {at_lift}");
+    assert!(st.title_info_modal.as_ref().unwrap().char_vel.abs() > 1000.0, "inertial velocity launched");
+    assert!(st.needs_scroll_frame(), "120Hz host stays awake while carousel glides");
+    for _ in 0..240 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    let settled = st.title_info_modal.as_ref().unwrap().char_scroll;
+    assert!(settled > at_lift + 300.0, "glided freely after lift: {at_lift} -> {settled}");
+    assert_eq!(st.title_info_modal.as_ref().unwrap().char_vel, 0.0, "settled cleanly to rest");
+
+    // 2. Reversing right after over-dragging past the right edge moves back immediately (zero dead-zone).
+    let max_c = st.title_info_carousel_max(1);
+    st.title_info_modal.as_mut().unwrap().char_scroll = max_c;
+    st.on_touch(0, 800.0, cy, 500, &db);
+    st.on_touch(1, 400.0, cy, 516, &db); // over-drag 400 px past max_c
+    assert!((st.title_info_modal.as_ref().unwrap().char_scroll - max_c).abs() < 0.5);
+    st.on_touch(1, 520.0, cy, 532, &db); // reverse +120 px immediately
+    assert!(
+        (st.title_info_modal.as_ref().unwrap().char_scroll - (max_c - 120.0)).abs() < 1.0,
+        "must move back immediately with zero edge dead-zone, got {}",
+        st.title_info_modal.as_ref().unwrap().char_scroll
+    );
+    st.on_touch(2, 520.0, cy, 660, &db);
+
+    // 3. A 1-item non-overflowing Related strip never traps vertical modal scrolling.
+    let ry = f.body.y + 340.0 * d;
+    st.on_touch(0, 500.0, ry, 700, &db);
+    st.on_touch(1, 350.0, ry - 90.0, 716, &db);
+    st.on_touch(1, 320.0, ry - 180.0, 732, &db);
+    assert!(st.title_info_modal.as_ref().unwrap().scroll_y > 0.0, "vertical scroll stays free over 1-item strip");
+    st.on_touch(2, 320.0, ry - 180.0, 900, &db);
+}

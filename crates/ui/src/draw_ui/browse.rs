@@ -352,7 +352,26 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
                         batch.rect(tag, Rgba::hex(pal.main), pill(pal, tag.h));
                         r.text(gl, batch, st.tr("In library"), tag.x + 6.0 * d, tag.y + 13.0 * d, bem, tw + 2.0 * d, Rgba::hex(if pal.round { pal.on_main } else { pal.bar }), bw);
                     }
-                    draw_wrapped_text(gl, r, batch, &item.title, x, y + 4.0 * d + cov.h + 16.0 * d, pal.px(Role::CoverTitle, d), 15.0 * d, w, 2, Rgba::hex(pal.text), pal.weight(Role::CoverTitle));
+                    let title_em = pal.px(Role::CoverTitle, d);
+                    let title_w = pal.weight(Role::CoverTitle);
+                    let wrap_key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        0x5352_4348u64.hash(&mut h);
+                        item.source_id.hash(&mut h);
+                        item.title.hash(&mut h);
+                        w.to_bits().hash(&mut h);
+                        title_em.to_bits().hash(&mut h);
+                        h.finish()
+                    };
+                    let lines = match st.wrap_get(wrap_key) {
+                        Some(cached) => cached,
+                        None => st.wrap_put(wrap_key, wrap_lines(r, &item.title, title_em, w, 2, title_w)),
+                    };
+                    let ty = y + 4.0 * d + cov.h + 16.0 * d;
+                    for (li, ln) in lines.iter().enumerate() {
+                        r.text(gl, batch, ln, x, ty + li as f32 * 15.0 * d, title_em, w, Rgba::hex(pal.text), title_w);
+                    }
                 }
             }
             SearchRow::Line(i) => {

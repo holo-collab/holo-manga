@@ -14,9 +14,10 @@ pub struct TouchTracker {
     pub vel_x: f32,
     pub vel_y: f32,
     pub prev_fling_vel: f32,
-    /// The finger's last 16 points (y, ms): a glide needs the finger to have really travelled
-    /// over its last `LIFT_WINDOW_MS` (see `LIFT_TRAVEL_DP`).
-    pub recent: [(f32, u64); 16],
+    pub prev_h_fling_vel: f32,
+    /// The finger's last 16 points (x, y, ms): a glide needs the finger to have really travelled
+    /// along that axis over its last `LIFT_WINDOW_MS` (see `LIFT_TRAVEL_DP`).
+    pub recent: [(f32, f32, u64); 16],
     pub recent_n: usize,
     pub last_tap_ms: u64,
     pub last_tap_x: f32,
@@ -79,26 +80,37 @@ pub const LIFT_TRAVEL_DP: f32 = 6.0;
 pub const LIFT_WINDOW_MS: u64 = 100;
 
 impl TouchTracker {
-    pub(crate) fn push_recent(&mut self, y: f32, ms: u64) {
+    pub(crate) fn push_recent(&mut self, x: f32, y: f32, ms: u64) {
         let n = self.recent_n.min(16);
         if n == 16 {
             self.recent.copy_within(1.., 0);
-            self.recent[15] = (y, ms);
+            self.recent[15] = (x, y, ms);
         } else {
-            self.recent[n] = (y, ms);
+            self.recent[n] = (x, y, ms);
             self.recent_n = n + 1;
         }
     }
 
-    /// How far the finger went from its oldest point within the last `window_ms`, to its latest.
+    /// How far the finger went vertically from its oldest point within the last `window_ms`, to its latest.
     pub(crate) fn travel_in_window(&self, window_ms: u64) -> f32 {
         let n = self.recent_n.min(16);
         if n == 0 {
             return 0.0;
         }
-        let (ly, lms) = self.recent[n - 1];
-        let first = self.recent[..n].iter().find(|(_, ms)| lms.saturating_sub(*ms) <= window_ms).copied().unwrap_or(self.recent[n - 1]);
-        (ly - first.0).abs()
+        let (_, ly, lms) = self.recent[n - 1];
+        let first = self.recent[..n].iter().find(|(_, _, ms)| lms.saturating_sub(*ms) <= window_ms).copied().unwrap_or(self.recent[n - 1]);
+        (ly - first.1).abs()
+    }
+
+    /// How far the finger went horizontally from its oldest point within the last `window_ms`, to its latest.
+    pub(crate) fn travel_x_in_window(&self, window_ms: u64) -> f32 {
+        let n = self.recent_n.min(16);
+        if n == 0 {
+            return 0.0;
+        }
+        let (lx, _, lms) = self.recent[n - 1];
+        let first = self.recent[..n].iter().find(|(_, _, ms)| lms.saturating_sub(*ms) <= window_ms).copied().unwrap_or(self.recent[n - 1]);
+        (lx - first.0).abs()
     }
 }
 
@@ -199,7 +211,15 @@ impl AppState {
             || self.lib_spring.is_some()
             || self.fling_vel.abs() > 12.0
             || self.title_left_fling.abs() > 12.0
-            || self.title_info_modal.as_ref().is_some_and(|m| m.scroll_vel.abs() > 12.0)
+            || (matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch)
+                && self.search_row_fling.is_some_and(|(_, v)| v.abs() > 12.0))
+            || (self.cat_strip_slides() && self.cat_scroll_vel.abs() > 12.0)
+            || self.title_info_modal.as_ref().is_some_and(|m| {
+                m.scroll_vel.abs() > 12.0
+                    || m.char_vel.abs() > 12.0
+                    || m.rel_vel.abs() > 12.0
+                    || m.rec_vel.abs() > 12.0
+            })
             || self.motion.moving()
             || self.motion_goals_pending()
             || self.glass_press_goal() != self.motion.press[0].to
@@ -302,6 +322,9 @@ impl AppState {
                 tm.scroll_vel = 0.0;
             }
         }
+        self.step_title_info_carousels(dt);
+        self.step_search_row_fling(dt);
+        self.step_cat_strip_fling(dt);
         if self.title_left_fling.abs() > 14.0 && !self.touch.active {
             self.scroll_title_left(glide_distance(self.title_left_fling, dt));
             self.title_left_fling = glide_step(self.title_left_fling, dt, self.density);
@@ -434,11 +457,11 @@ impl AppState {
     }
 
     pub fn on_touch_up_with_vel(&mut self, x: f32, y: f32, vx: f32, vy: f32, now_ms: u64, db: &MangaDb) {
-        if vx.is_finite() {
-            self.touch.vel_x = vx;
-        }
         // The platform's reading remembers the last 100 ms or more, so just after a turn it can
         // still point the old way. The finger's own latest speed wins when they disagree.
+        if vx.is_finite() && !(vx.signum() != self.touch.vel_x.signum() && self.touch.vel_x.abs() > 60.0) {
+            self.touch.vel_x = vx;
+        }
         if vy.is_finite() && !(vy.signum() != self.touch.vel_y.signum() && self.touch.vel_y.abs() > 60.0) {
             self.touch.vel_y = vy;
         }
@@ -597,7 +620,8 @@ impl AppState {
                 self.touch.last_x = x;
                 self.touch.last_y = y;
                 self.touch.recent_n = 0;
-                self.touch.push_recent(y, now_ms);
+                self.touch.push_recent(x, y, now_ms);
+                self.touch.prev_h_fling_vel = 0.0;
                 self.touch.moved = false;
                 self.touch.last_ms = now_ms;
                 self.touch.down_ms = now_ms;
@@ -627,12 +651,35 @@ impl AppState {
                     self.media_swipe_start = self.media_swipe_allowed(x, y);
                     self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 }
+                if let Some((sid, _)) = self.search_row_drag {
+                    if let Some((fid, v)) = self.search_row_fling.take() {
+                        if fid == sid {
+                            self.touch.prev_h_fling_vel = v;
+                        }
+                    }
+                } else {
+                    self.search_row_fling = None;
+                }
+                if self.cat_drag_start.is_some() {
+                    self.touch.prev_h_fling_vel = self.cat_scroll_vel;
+                }
+                self.cat_scroll_vel = 0.0;
                 if self.title_info_modal.is_some() {
+                    let in_body = self.title_info_frame().is_some_and(|f| f.body.contains(x, y));
                     let hit = self.title_info_carousel_at(x, y);
                     if let Some(tm) = self.title_info_modal.as_mut() {
                         tm.carousel_drag = hit;
-                        self.touch.prev_fling_vel = tm.scroll_vel;
+                        self.touch.prev_fling_vel = if in_body { tm.scroll_vel } else { 0.0 };
+                        self.touch.prev_h_fling_vel = match hit {
+                            1 => tm.char_vel,
+                            2 => tm.rel_vel,
+                            3 => tm.rec_vel,
+                            _ => 0.0,
+                        };
                         tm.scroll_vel = 0.0;
+                        tm.char_vel = 0.0;
+                        tm.rel_vel = 0.0;
+                        tm.rec_vel = 0.0;
                     }
                 }
                 self.media_swipe = None;
@@ -725,7 +772,7 @@ impl AppState {
                     let dt = ((now_ms.saturating_sub(self.touch.last_ms)) as f32 / 1000.0).max(0.004);
                     self.touch.vel_x = self.touch.vel_x * 0.45 + (dx / dt) * 0.55;
                     self.touch.vel_y = self.touch.vel_y * 0.45 + (dy / dt) * 0.55;
-                    self.touch.push_recent(y, now_ms);
+                    self.touch.push_recent(x, y, now_ms);
                     if self.touch.moved {
                         self.title_info_drag(x, y, dx, dy);
                     }
@@ -766,7 +813,7 @@ impl AppState {
                 let inst_vy = dy / dt;
                 self.touch.vel_x = self.touch.vel_x * 0.45 + inst_vx * 0.55;
                 self.touch.vel_y = self.touch.vel_y * 0.45 + inst_vy * 0.55;
-                self.touch.push_recent(y, now_ms);
+                self.touch.push_recent(x, y, now_ms);
                 self.touch.last_x = x;
                 self.touch.last_y = y;
                 self.touch.last_ms = now_ms;
@@ -831,9 +878,9 @@ impl AppState {
                     }
                 } else if self.touch.moved && self.media_swipe_move(x, y) {
                     // A sideways swipe on the Library: the page stays put under the finger.
-                } else if self.touch.moved && self.drag_cat_strip(x, y) {
+                } else if self.touch.moved && self.drag_cat_strip(x, y, dx) {
                     // The chips follow the finger; the page stays put.
-                } else if self.touch.moved && self.drag_search_row(x, y) {
+                } else if self.touch.moved && self.drag_search_row(x, y, dx) {
                     // A row of covers follows the finger; the page stays put.
                 } else if self.touch.moved {
                     if self.touch_on_settings_list(self.touch.start_x) {
@@ -884,6 +931,9 @@ impl AppState {
                 if self.touch.travel_in_window(LIFT_WINDOW_MS) < LIFT_TRAVEL_DP * self.density {
                     self.touch.vel_y = 0.0;
                 }
+                if self.touch.travel_x_in_window(LIFT_WINDOW_MS) < LIFT_TRAVEL_DP * self.density {
+                    self.touch.vel_x = 0.0;
+                }
                 // If the finger/mouse stayed down past LONG_PRESS_MS before releasing, fire the
                 // hold-click action now even if no intermediate frame tick fired yet.
                 if !self.touch.moved && !self.touch.long_fired && !self.modal_open() {
@@ -925,11 +975,23 @@ impl AppState {
                     return;
                 }
                 if self.touch.moved && self.modal_open() {
-                    if self.choice_menu.is_none() && self.title_info_modal.is_some() && !matches!(modal_drag_mode, 4..=6) {
+                    if self.choice_menu.is_none() && self.title_info_modal.is_some() {
                         let d = self.density;
-                        let v = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, d);
-                        if let Some(tm) = self.title_info_modal.as_mut() {
-                            tm.scroll_vel = v;
+                        if matches!(modal_drag_mode, 4..=6) {
+                            let v = fling_after(self.touch.vel_x, self.touch.prev_h_fling_vel, d);
+                            if let Some(tm) = self.title_info_modal.as_mut() {
+                                match modal_drag_mode {
+                                    4 => tm.char_vel = v,
+                                    5 => tm.rel_vel = v,
+                                    6 => tm.rec_vel = v,
+                                    _ => {}
+                                }
+                            }
+                        } else {
+                            let v = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, d);
+                            if let Some(tm) = self.title_info_modal.as_mut() {
+                                tm.scroll_vel = v;
+                            }
                         }
                     } else if self.choice_menu.is_none() && self.tracking_panel().is_some() {
                         self.tracking_settle();
@@ -1010,7 +1072,18 @@ impl AppState {
                                 r.strip_pull_top = 0.0;
                             }
                         }
-                    } else if self.search_row_sideways == Some(true) || strip_slid || self.touch_on_settings_list(self.touch.start_x) {
+                    } else if self.search_row_sideways == Some(true) {
+                        self.fling_vel = 0.0;
+                        if let Some((source_id, _)) = self.search_row_drag.take() {
+                            let v = fling_after(self.touch.vel_x, self.touch.prev_h_fling_vel, self.density);
+                            if v.abs() > 14.0 {
+                                self.search_row_fling = Some((source_id, v));
+                            }
+                        }
+                    } else if strip_slid {
+                        self.fling_vel = 0.0;
+                        self.cat_scroll_vel = fling_after(self.touch.vel_x, self.touch.prev_h_fling_vel, self.density);
+                    } else if self.touch_on_settings_list(self.touch.start_x) {
                         self.fling_vel = 0.0;
                     } else if std::mem::take(&mut self.left_gesture) {
                         self.fling_vel = 0.0;
@@ -1020,11 +1093,12 @@ impl AppState {
                     }
                     return;
                 }
-                // A finger put down on a gliding list only stops it, as on Android — except taps
-                // on the floating navbar chrome, which always respond immediately.
+                // A finger put down on a gliding list or horizontal carousel only stops it, as on
+                // iOS/Android — except taps on the floating navbar chrome, which always respond immediately.
                 if self.screen != Screen::Reader
                     && !self.on_glass_tab_bar(x, y)
-                    && self.touch.prev_fling_vel.abs() > STOP_NOT_TAP * self.density
+                    && (self.touch.prev_fling_vel.abs() > STOP_NOT_TAP * self.density
+                        || self.touch.prev_h_fling_vel.abs() > STOP_NOT_TAP * self.density)
                 {
                     return;
                 }

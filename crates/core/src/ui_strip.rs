@@ -30,16 +30,45 @@ impl AppState {
     /// moves: the strip if it went mostly sideways and the chips overflow, else the page (the
     /// chips are the first row of the scrolling page, so a wheel turned or a finger dragged up
     /// or down over them scrolls it). It is kept that way to the end: a strip slide never flings
-    /// the page and a page scroll never slides the strip.
-    pub(super) fn drag_cat_strip(&mut self, x: f32, y: f32) -> bool {
-        let Some(start) = self.cat_drag_start else { return false };
-        let (dx, dy) = (x - self.touch.start_x, y - self.touch.start_y);
-        let owner = *self.cat_gesture.get_or_insert(dx.abs() > dy.abs() && self.cat_max_scroll() > 0.0);
-        if !owner {
+    /// the page and a page scroll never slides the strip. Uses incremental deltas after commit
+    /// so reversing at either edge responds immediately with zero dead-zone.
+    pub(super) fn drag_cat_strip(&mut self, x: f32, y: f32, step_dx: f32) -> bool {
+        if self.cat_drag_start.is_none() {
             return false;
         }
-        let amount = dx;
-        self.cat_scroll = (start - amount).clamp(0.0, self.cat_max_scroll());
+        let (dx, dy) = (x - self.touch.start_x, y - self.touch.start_y);
+        let mut first_commit = false;
+        if self.cat_gesture.is_none() {
+            let sideways = dx.abs() > dy.abs() && self.cat_max_scroll() > 0.0;
+            self.cat_gesture = Some(sideways);
+            first_commit = sideways;
+        }
+        if self.cat_gesture != Some(true) {
+            return false;
+        }
+        let delta = if first_commit { dx } else { step_dx };
+        self.cat_scroll = (self.cat_scroll - delta).clamp(0.0, self.cat_max_scroll());
         true
+    }
+
+    /// Advances inertial 120 Hz horizontal glide for Modern's category chip strip.
+    pub(super) fn step_cat_strip_fling(&mut self, dt: f32) {
+        if !self.cat_strip_slides() {
+            self.cat_scroll_vel = 0.0;
+            return;
+        }
+        if self.touch.active {
+            return;
+        }
+        let max = self.cat_max_scroll();
+        if self.cat_scroll_vel.abs() > 14.0 && max > 0.0 {
+            self.cat_scroll = (self.cat_scroll - ui_touch::glide_distance(self.cat_scroll_vel, dt)).clamp(0.0, max);
+            self.cat_scroll_vel = ui_touch::glide_step(self.cat_scroll_vel, dt, self.density);
+            if self.cat_scroll <= 0.0 || self.cat_scroll >= max {
+                self.cat_scroll_vel = 0.0;
+            }
+        } else {
+            self.cat_scroll_vel = 0.0;
+        }
     }
 }
