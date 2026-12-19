@@ -104,13 +104,16 @@ fn all_third_party_screens_render_cleanly_in_modern_and_classic() {
         );
         render_once(&gl, &mut r, &mut pages, &mut st);
 
-        // 5. Title Detail with enriched metadata + Related + Recommendations carousels
+        // 5. Title Detail with Info button + on-demand Title Info Modal (multi-site ratings, details, characters, related, recommendations)
         let m = db
             .upsert_manga(&MangaItem { source_id: 10, url: "/a/frieren".into(), title: "Frieren".into(), in_library: true, kind: 1, ..Default::default() })
             .unwrap();
         let chs = vec![ChapterItem { manga_id: m.id, url: "/a/frieren/1".into(), name: "Episode 1".into(), chapter_number: 1.0, ..Default::default() }];
         db.refresh_chapters(m.id, &chs, 1_750_000_000_000).unwrap();
         st.open_manga_detail(m.clone(), &db);
+        render_once(&gl, &mut r, &mut pages, &mut st);
+        st.open_title_info_modal(&db);
+        render_once(&gl, &mut r, &mut pages, &mut st); // Loading state
         let mt = st.detail_meta_ticket;
         st.on_tracking_event(
             Event::TitleMeta {
@@ -118,12 +121,37 @@ fn all_third_party_screens_render_cleanly_in_modern_and_classic() {
                 manga_id: m.id,
                 result: Ok(Some(TitleMetadata {
                     anilist_id: 154587,
-                    title: "Frieren".into(),
-                    average_score: Some(91),
+                    mal_id: Some(52991),
+                    title: "Sousou no Frieren".into(),
+                    native_title: "葬送のフリーレン".into(),
+                    average_score: Some(90),
+                    format: "TV".into(),
+                    season: "Fall 2023".into(),
+                    start_year: Some(2023),
                     total: 28,
+                    duration_mins: 24,
                     status: "Finished".into(),
+                    popularity: Some(509_141),
+                    favourites: Some(58_444),
+                    studios: vec!["MADHOUSE".into()],
+                    genres: vec!["Adventure".into(), "Drama".into(), "Fantasy".into()],
+                    description: "An elf mage reflects on mortality and companionship after defeating the Demon King.".into(),
                     next_airing_ep: Some(29),
                     next_airing_at: Some(now_s + 100_000),
+                    scores: vec![
+                        holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 924, votes: Some(961_923), rank: Some(1) },
+                        holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None },
+                        holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 889, votes: None, rank: None },
+                        holo_track::extras::SiteScore { site: "Shikimori".into(), score_x100: 924, votes: None, rank: None },
+                    ],
+                    scores_complete: true,
+                    characters: vec![holo_track::extras::CharacterInfo {
+                        anilist_id: 176754,
+                        name: "Frieren".into(),
+                        role: "Main".into(),
+                        voice_actor: "Atsumi Tanezaki".into(),
+                        ..Default::default()
+                    }],
                     relations: vec![RelatedTitle { anilist_id: 118586, title: "Frieren Manga".into(), media: 0, relation: "Source".into(), ..Default::default() }],
                     recommendations: vec![RecommendedTitle { anilist_id: 1, title: "Dungeon Meshi".into(), media: 1, score: Some(86), ..Default::default() }],
                     fetched_at: st.clock_ms as i64,
@@ -132,7 +160,11 @@ fn all_third_party_screens_render_cleanly_in_modern_and_classic() {
             },
             &db,
         );
-        render_once(&gl, &mut r, &mut pages, &mut st);
+        render_once(&gl, &mut r, &mut pages, &mut st); // Loaded modal state
+        assert!(st.title_info_modal.as_ref().unwrap().char_rect.is_some());
+        assert!(st.title_info_modal.as_ref().unwrap().rel_rect.is_some());
+        assert!(st.title_info_modal.as_ref().unwrap().rec_rect.is_some());
+        st.close_title_info_modal();
 
         // 6. Screen::TrackingImport with cover thumbs
         st.open_tracking_import(&db);
@@ -158,5 +190,127 @@ fn all_third_party_screens_render_cleanly_in_modern_and_classic() {
             &db,
         );
         render_once(&gl, &mut r, &mut pages, &mut st);
+    }
+}
+
+#[test]
+fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+
+    for (look, dark, desktop, w, h, d) in [
+        (Look::Modern, true, true, 1152.0, 768.0, 1.0),
+        (Look::Modern, false, true, 1280.0, 800.0, 1.0),
+        (Look::Modern, true, false, 1080.0, 2340.0, 3.0),
+        (Look::Classic, true, true, 1152.0, 768.0, 1.0),
+    ] {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(d);
+        st.desktop = desktop;
+        st.width = w;
+        st.height = h;
+        st.settings.look = look;
+        st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+        st.settings.third_party_metadata = true;
+        st.clock_ms = 1_750_000_000_000;
+        let m = db
+            .upsert_manga(&MangaItem { source_id: 10, url: "/a/frieren".into(), title: "Sousou no Frieren".into(), in_library: true, kind: 1, ..Default::default() })
+            .unwrap();
+        st.open_manga_detail(m.clone(), &db);
+        st.open_title_info_modal(&db);
+        let mt = st.detail_meta_ticket;
+        let now_s = (st.clock_ms / 1000) as i64;
+        st.on_tracking_event(
+            Event::TitleMeta {
+                ticket: mt,
+                manga_id: m.id,
+                result: Ok(Some(TitleMetadata {
+                    anilist_id: 154587,
+                    mal_id: Some(52991),
+                    title: "Sousou no Frieren".into(),
+                    native_title: "葬送のフリーレン".into(),
+                    average_score: Some(90),
+                    format: "TV".into(),
+                    season: "Fall 2023".into(),
+                    start_year: Some(2023),
+                    total: 28,
+                    duration_mins: 24,
+                    status: "Finished".into(),
+                    popularity: Some(509_141),
+                    favourites: Some(58_444),
+                    studios: vec!["MADHOUSE".into()],
+                    genres: vec!["Adventure".into(), "Drama".into(), "Fantasy".into(), "Slice of Life".into()],
+                    description: "An elf mage reflects on mortality and companionship after defeating the Demon King. ".repeat(8),
+                    next_airing_ep: Some(29),
+                    next_airing_at: Some(now_s + 100_000),
+                    scores: (1..=8)
+                        .map(|i| holo_track::extras::SiteScore { site: format!("Site {i}"), score_x100: 850 + i * 5, votes: Some(12_000), rank: Some(i) })
+                        .collect(),
+                    scores_complete: true,
+                    characters: (1..=6)
+                        .map(|i| holo_track::extras::CharacterInfo {
+                            anilist_id: 100 + i,
+                            name: format!("Character {i}"),
+                            role: if i <= 2 { "Main".into() } else { "Supporting".into() },
+                            voice_actor: format!("Actor {i}"),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    relations: (1..=5)
+                        .map(|i| RelatedTitle { anilist_id: 200 + i, title: format!("Related {i}"), media: 1, relation: "Sequel".into(), ..Default::default() })
+                        .collect(),
+                    recommendations: (1..=5)
+                        .map(|i| RecommendedTitle { anilist_id: 300 + i, title: format!("Rec {i}"), media: 1, score: Some(88), ..Default::default() })
+                        .collect(),
+                    fetched_at: st.clock_ms as i64,
+                    ..Default::default()
+                })),
+            },
+            &db,
+        );
+        let f = st.title_info_frame().unwrap();
+        // Prime max_scroll
+        let mut prime = Batch::new();
+        crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut prime, &mut st);
+        let max_s = st.title_info_modal.as_ref().unwrap().max_scroll;
+        assert!(max_s > 50.0, "modal should be scrollable for rich metadata");
+
+        for frac in [0.0_f32, 0.12, 0.35, 0.68, 1.0] {
+            st.title_info_modal.as_mut().unwrap().scroll_y = max_s * frac;
+            let mut batch = Batch::new();
+            crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch, &mut st);
+            for inst in batch.instances() {
+                if inst.color[3] <= 0.0001 {
+                    continue; // hidden by clip_y
+                }
+                // Skip full-screen dim backdrop and panel drop shadow (params[2] > 0 is glow spread).
+                if inst.rect[2] >= w - 1.0 && inst.rect[3] >= h - 1.0 {
+                    continue;
+                }
+                if inst.params[2] > 0.0 {
+                    continue;
+                }
+                let top = inst.rect[1];
+                let bot = inst.rect[1] + inst.rect[3];
+                assert!(
+                    top >= f.panel.y - 1.0 && bot <= f.panel.y + f.panel.h + 1.0,
+                    "instance leaked outside modal panel at scroll frac={frac} ({look:?} desktop={desktop}): rect={:?} panel={:?}",
+                    inst.rect,
+                    f.panel
+                );
+                // Any body content (anything whose rect doesn't match the panel chrome itself and starts below header)
+                // must never protrude past f.body bottom.
+                let is_panel_chrome = (inst.rect[1] - f.panel.y).abs() < 2.0 && (inst.rect[3] - f.panel.h).abs() < 2.0;
+                if !is_panel_chrome && top >= f.head.y + f.head.h - 0.5 {
+                    assert!(
+                        bot <= f.body.y + f.body.h + 0.5,
+                        "body content leaked below body.y+body.h at scroll frac={frac} ({look:?} desktop={desktop}): rect={:?} body={:?}",
+                        inst.rect,
+                        f.body
+                    );
+                }
+            }
+        }
     }
 }

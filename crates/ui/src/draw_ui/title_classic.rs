@@ -150,15 +150,7 @@ fn draw_detail_hero(
     }
     let cov = Rect::new(16.0 * d, info_y0 + 14.0 * d, 102.0 * d, 150.0 * d);
     let key = m.cover_key();
-    if m.thumbnail_url.is_empty() {
-        if let Some((fkey, furl)) = st.title_fallback_cover_url() {
-            draw_cover_or_request(r, batch, st, pal, cov, pal.r_cover * d, false, manga_core::model::TRACKER_COVERS_SOURCE_ID, &fkey, &furl);
-        } else {
-            draw_cover_or_request(r, batch, st, pal, cov, pal.r_cover * d, false, m.source_id, &key, &m.thumbnail_url);
-        }
-    } else {
-        draw_cover_or_request(r, batch, st, pal, cov, pal.r_cover * d, false, m.source_id, &key, &m.thumbnail_url);
-    }
+    draw_cover_or_request(r, batch, st, pal, cov, pal.r_cover * d, false, m.source_id, &key, &m.thumbnail_url);
 
     let tx = 132.0 * d;
     let tw = (left_w - tx - 16.0 * d).max(60.0);
@@ -184,9 +176,6 @@ fn draw_detail_hero(
     let src_name = st.source_display_name(m.source_id);
     let status = m.status_line(&src_name, SEP);
     r.text(gl, batch, &status, tx, meta_y, pal.px(Role::Chip, d), tw, Rgba::hex(pal.accent), pal.weight(Role::Chip));
-    if let Some(extra) = st.title_extra_meta_line() {
-        r.text(gl, batch, &extra, tx, meta_y + 18.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,6 +197,7 @@ fn draw_detail_actions(
         let iy = b.y + 20.0 * d;
         let open = match kind {
             TitleButton::Download => st.title_menu == Some(TitleMenu::Download),
+            TitleButton::Info => st.title_info_modal.is_some(),
             TitleButton::More => st.title_menu == Some(TitleMenu::More),
             TitleButton::Library => false,
         };
@@ -226,6 +216,10 @@ fn draw_detail_actions(
             TitleButton::Download => {
                 draw_menu_icon(batch, pal, cx, iy, d, MenuIcon::Download, col);
                 st.tr("Download")
+            }
+            TitleButton::Info => {
+                crate::glass::draw_line_icon(batch, crate::glass::LineIcon::Info, cx, iy, 20.0 * d, col);
+                st.tr("Info")
             }
             TitleButton::More => {
                 for k in [-1.0f32, 0.0, 1.0] {

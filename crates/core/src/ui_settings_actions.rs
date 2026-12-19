@@ -331,16 +331,15 @@ impl AppState {
             }
             4 => {
                 self.settings.third_party_metadata = !self.settings.third_party_metadata;
-                if !self.settings.third_party_metadata && !self.settings.third_party_airing {
+                if !self.settings.third_party_metadata {
                     self.detail_meta = None;
+                    self.detail_meta_key = None;
+                    self.title_info_modal = None;
                 }
                 let _ = db.save_settings(&self.settings);
             }
             5 => {
                 self.settings.third_party_airing = !self.settings.third_party_airing;
-                if !self.settings.third_party_metadata && !self.settings.third_party_airing {
-                    self.detail_meta = None;
-                }
                 let _ = db.save_settings(&self.settings);
             }
             6 => {

@@ -140,7 +140,46 @@ pub struct RecommendedTitle {
     pub year: Option<i32>,
 }
 
-/// Rich third-party title metadata fetched from AniList (cached per manga_id in SQLite).
+/// One third-party site's community rating for a title (normalized to 0..=1000 = 0.00..=10.00).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteScore {
+    /// Site display name (e.g. "MyAnimeList", "AniList", "Kitsu", "Shikimori", "Bangumi", "MangaUpdates", "MangaBaka", "Hikka").
+    pub site: String,
+    /// Score multiplied by 100 (e.g. 924 => "9.24", 900 => "9.0").
+    pub score_x100: i32,
+    #[serde(default)]
+    pub votes: Option<i64>,
+    #[serde(default)]
+    pub rank: Option<i32>,
+}
+
+impl SiteScore {
+    /// Formats the score cleanly: "9.0" for exact tenths, "9.24" for hundredths.
+    pub fn display_score(&self) -> String {
+        if self.score_x100 % 10 == 0 {
+            format!("{:.1}", self.score_x100 as f32 / 100.0)
+        } else {
+            format!("{:.2}", self.score_x100 as f32 / 100.0)
+        }
+    }
+}
+
+/// One character entry shown in the Title Info modal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterInfo {
+    pub anilist_id: i64,
+    pub name: String,
+    /// "Main" or "Supporting".
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub image_url: String,
+    /// Optional Japanese voice actor name (for anime).
+    #[serde(default)]
+    pub voice_actor: String,
+}
+
+/// Rich third-party title metadata (cached per manga_id in SQLite; loaded on demand when the user opens Info).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TitleMetadata {
     pub anilist_id: i64,
@@ -148,22 +187,52 @@ pub struct TitleMetadata {
     pub mal_id: Option<i64>,
     pub title: String,
     #[serde(default)]
+    pub native_title: String,
+    #[serde(default)]
     pub alt_titles: Vec<String>,
     #[serde(default)]
     pub banner_url: String,
     #[serde(default)]
     pub cover_url: String,
-    /// 0..=100 community score (e.g. 87 -> ★ 8.7).
+    /// 0..=100 community score from AniList (e.g. 87 -> ★ 8.7).
     #[serde(default)]
     pub average_score: Option<i32>,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub season: String,
+    #[serde(default)]
+    pub start_year: Option<i32>,
     pub total: i32,
     #[serde(default)]
+    pub volumes: i32,
+    #[serde(default)]
+    pub duration_mins: i32,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub popularity: Option<i64>,
+    #[serde(default)]
+    pub favourites: Option<i64>,
+    #[serde(default)]
+    pub studios: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub next_airing_ep: Option<i32>,
     /// Next episode airing timestamp in Unix seconds.
     #[serde(default)]
     pub next_airing_at: Option<i64>,
+    /// Community scores aggregated across third-party databases.
+    #[serde(default)]
+    pub scores: Vec<SiteScore>,
+    /// True once all secondary third-party score lookups finished.
+    #[serde(default)]
+    pub scores_complete: bool,
+    #[serde(default)]
+    pub characters: Vec<CharacterInfo>,
     #[serde(default)]
     pub relations: Vec<RelatedTitle>,
     #[serde(default)]
@@ -805,9 +874,56 @@ pub fn read_airing_schedule(body: &str) -> Result<Vec<AiringEntry>, TrackError> 
     Ok(out)
 }
 
-// ---- #4: Title Detail Enrichment (AniList) ----
+// ---- #4: Title Detail Enrichment (AniList + Multi-Site Third-Party Scores & Characters) ----
 
-const META_FIELDS: &str = "id idMal title { userPreferred romaji english native } synonyms bannerImage coverImage { extraLarge large } averageScore chapters episodes status nextAiringEpisode { episode airingAt } relations { edges { relationType node { id type format title { userPreferred } coverImage { large } startDate { year } } } } recommendations(page: 1, perPage: 10, sort: RATING_DESC) { nodes { mediaRecommendation { id type format title { userPreferred } coverImage { large } averageScore startDate { year } } } }";
+const META_FIELDS: &str = "id idMal title { userPreferred romaji english native } synonyms bannerImage coverImage { extraLarge large } averageScore format season seasonYear startDate { year } chapters volumes episodes duration status popularity favourites genres description(asHtml: false) studios(isMain: true) { nodes { name } } staff(sort: [RELEVANCE], perPage: 6) { edges { role node { name { full } } } } nextAiringEpisode { episode airingAt } characters(sort: [ROLE, RELEVANCE, ID], perPage: 12) { edges { role node { id name { full } image { medium large } } voiceActors(language: JAPANESE, sort: RELEVANCE) { name { full } } } } relations { edges { relationType node { id type format title { userPreferred } coverImage { large } startDate { year } } } } recommendations(page: 1, perPage: 10, sort: RATING_DESC) { nodes { mediaRecommendation { id type format title { userPreferred } coverImage { large } averageScore startDate { year } } } }";
+
+fn clean_anilist_description(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut tag = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                tag.push(tc);
+            }
+            let t = tag.trim().to_ascii_lowercase();
+            if t.starts_with("br") || t == "/p" {
+                out.push('\n');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    let decoded = html_decode(&out);
+    let mut cleaned = Vec::new();
+    for line in decoded.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            cleaned.push(trimmed);
+        }
+    }
+    cleaned.join("\n")
+}
+
+fn format_season_label(season: &str, year: Option<i32>) -> String {
+    let s = match season {
+        "WINTER" => "Winter",
+        "SPRING" => "Spring",
+        "SUMMER" => "Summer",
+        "FALL" => "Fall",
+        _ => "",
+    };
+    match (s.is_empty(), year) {
+        (false, Some(y)) if y > 0 => format!("{s} {y}"),
+        (false, _) => s.to_string(),
+        (true, Some(y)) if y > 0 => y.to_string(),
+        _ => String::new(),
+    }
+}
 
 pub fn title_meta_req(
     media: Media,
@@ -867,8 +983,86 @@ pub fn read_title_meta(body: &str, media: Media, now_ms: i64) -> Result<Option<T
     }
     let Some(id) = m["id"].as_i64() else { return Ok(None) };
     let title = m["title"]["userPreferred"].as_str().unwrap_or("").to_string();
+    let native_title = m["title"]["native"].as_str().unwrap_or("").trim().to_string();
     let alt_titles = anilist::parse_anilist_alt_titles(m, &title);
     let total_k = if media == Media::Anime { "episodes" } else { "chapters" };
+
+    let mut studios: Vec<String> = Vec::new();
+    if media == Media::Anime {
+        if let Some(nodes) = m["studios"]["nodes"].as_array() {
+            for s in nodes {
+                if let Some(name) = s["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                    if !studios.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+                        studios.push(name.to_string());
+                    }
+                }
+            }
+        }
+    } else if let Some(edges) = m["staff"]["edges"].as_array() {
+        for edge in edges {
+            let role = edge["role"].as_str().unwrap_or("").to_ascii_lowercase();
+            let relevant = role.contains("story") || role.contains("art") || role.contains("original creator") || role.contains("author");
+            if !relevant && !studios.is_empty() {
+                continue;
+            }
+            if let Some(name) = edge["node"]["name"]["full"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                if !studios.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+                    studios.push(name.to_string());
+                }
+            }
+            if studios.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    let genres: Vec<String> = m["genres"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| g.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut characters = Vec::new();
+    if let Some(edges) = m["characters"]["edges"].as_array() {
+        for edge in edges {
+            let node = &edge["node"];
+            let Some(cid) = node["id"].as_i64() else { continue };
+            let name = node["name"]["full"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let role = match edge["role"].as_str().unwrap_or("") {
+                "MAIN" => "Main",
+                "SUPPORTING" => "Supporting",
+                _ => "",
+            }
+            .to_string();
+            let image_url = node["image"]["medium"]
+                .as_str()
+                .or(node["image"]["large"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let voice_actor = if media == Media::Anime {
+                edge["voiceActors"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|va| va["name"]["full"].as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
+            characters.push(CharacterInfo { anilist_id: cid, name, role, image_url, voice_actor });
+            if characters.len() >= 12 {
+                break;
+            }
+        }
+    }
 
     let mut relations = Vec::new();
     if let Some(edges) = m["relations"]["edges"].as_array() {
@@ -933,10 +1127,19 @@ pub fn read_title_meta(body: &str, media: Media, now_ms: i64) -> Result<Option<T
         }
     }
 
+    let avg = m["averageScore"].as_i64().map(|n| n as i32).filter(|n| *n > 0);
+    let mut scores = Vec::new();
+    if let Some(s) = avg {
+        scores.push(SiteScore { site: "AniList".into(), score_x100: s * 10, votes: None, rank: None });
+    }
+    let start_year = m["startDate"]["year"].as_i64().map(|y| y as i32).filter(|y| *y > 0);
+    let season_year = m["seasonYear"].as_i64().map(|y| y as i32).filter(|y| *y > 0).or(start_year);
+
     Ok(Some(TitleMetadata {
         anilist_id: id,
         mal_id: m["idMal"].as_i64().filter(|n| *n > 0),
         title,
+        native_title,
         alt_titles,
         banner_url: m["bannerImage"].as_str().unwrap_or("").to_string(),
         cover_url: m["coverImage"]["extraLarge"]
@@ -944,15 +1147,270 @@ pub fn read_title_meta(body: &str, media: Media, now_ms: i64) -> Result<Option<T
             .or(m["coverImage"]["large"].as_str())
             .unwrap_or("")
             .to_string(),
-        average_score: m["averageScore"].as_i64().map(|n| n as i32),
+        average_score: avg,
+        format: format_word(m["format"].as_str().unwrap_or("")),
+        season: format_season_label(m["season"].as_str().unwrap_or(""), season_year),
+        start_year,
         total: m[total_k].as_i64().unwrap_or(0) as i32,
+        volumes: m["volumes"].as_i64().unwrap_or(0) as i32,
+        duration_mins: m["duration"].as_i64().unwrap_or(0) as i32,
         status: parse_status_label(m["status"].as_str().unwrap_or("")),
+        popularity: m["popularity"].as_i64().filter(|n| *n > 0),
+        favourites: m["favourites"].as_i64().filter(|n| *n > 0),
+        studios,
+        genres,
+        description: clean_anilist_description(m["description"].as_str().unwrap_or("")),
         next_airing_ep: m["nextAiringEpisode"]["episode"].as_i64().map(|n| n as i32),
         next_airing_at: m["nextAiringEpisode"]["airingAt"].as_i64(),
+        scores,
+        scores_complete: false,
+        characters,
         relations,
         recommendations,
         fetched_at: now_ms,
     }))
+}
+
+// ---- Multi-site public score builders & parsers (MyAnimeList, Kitsu, Shikimori, Bangumi, MangaBaka, MangaUpdates, Hikka) ----
+
+fn score_x100_from_10(v: f64) -> Option<i32> {
+    if v > 0.0 && v <= 10.05 { Some((v * 100.0).round() as i32) } else { None }
+}
+
+fn score_x100_from_100(v: f64) -> Option<i32> {
+    if v > 0.0 && v <= 100.5 { Some((v * 10.0).round() as i32) } else { None }
+}
+
+fn norm_cmp(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn title_matches_loose(a: &str, b: &str) -> bool {
+    let (na, nb) = (norm_cmp(a), norm_cmp(b));
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    na == nb || (na.len() >= 4 && nb.len() >= 4 && (na.contains(&nb) || nb.contains(&na)))
+}
+
+/// Official MyAnimeList v2 public metadata lookup using `X-MAL-CLIENT-ID` (no user login needed).
+pub fn mal_score_req(media: Media, mal_id: i64, client_id: &str) -> HttpRequest {
+    let kind = if media == Media::Anime { "anime" } else { "manga" };
+    HttpRequest {
+        method: "GET",
+        url: format!("https://api.myanimelist.net/v2/{kind}/{mal_id}?fields=mean,num_scoring_users,rank"),
+        headers: vec![
+            ("X-MAL-CLIENT-ID".into(), client_id.to_string()),
+            ("Accept".into(), "application/json".into()),
+        ],
+        body: None,
+        ..Default::default()
+    }
+}
+
+pub fn read_mal_score(body: &str) -> Option<SiteScore> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let score_x100 = v["mean"].as_f64().and_then(score_x100_from_10)?;
+    Some(SiteScore {
+        site: "MyAnimeList".into(),
+        score_x100,
+        votes: v["num_scoring_users"].as_i64().filter(|n| *n > 0),
+        rank: v["rank"].as_i64().filter(|n| *n > 0).map(|n| n as i32),
+    })
+}
+
+/// Kitsu public GraphQL exact lookup by AniList external mapping.
+pub fn kitsu_score_req(media: Media, anilist_id: i64) -> HttpRequest {
+    let (ext_site, ty) = if media == Media::Anime {
+        ("ANILIST_ANIME", "Anime")
+    } else {
+        ("ANILIST_MANGA", "Manga")
+    };
+    let q = format!(
+        "query($id: ID!) {{ lookupMapping(externalId: $id, externalSite: {ext_site}) {{ ... on {ty} {{ id averageRating }} }} }}"
+    );
+    HttpRequest {
+        method: "POST",
+        url: "https://kitsu.app/api/graphql".into(),
+        headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
+        body: Some(json!({ "query": q, "variables": { "id": anilist_id.to_string() } }).to_string()),
+        ..Default::default()
+    }
+}
+
+pub fn read_kitsu_score(body: &str) -> Option<SiteScore> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let node = &v["data"]["lookupMapping"];
+    let raw = node["averageRating"].as_f64().or_else(|| node["averageRating"].as_str()?.parse::<f64>().ok())?;
+    let score_x100 = score_x100_from_100(raw)?;
+    Some(SiteScore { site: "Kitsu".into(), score_x100, votes: None, rank: None })
+}
+
+/// Shikimori public GraphQL exact lookup by MAL ID (Shikimori IDs equal MAL IDs).
+pub fn shikimori_score_req(media: Media, mal_id: i64) -> HttpRequest {
+    let field = if media == Media::Anime { "animes" } else { "mangas" };
+    let q = format!("query($ids: String!) {{ {field}(ids: $ids, limit: 1) {{ id score }} }}");
+    HttpRequest {
+        method: "POST",
+        url: "https://shikimori.io/api/graphql".into(),
+        headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
+        body: Some(json!({ "query": q, "variables": { "ids": mal_id.to_string() } }).to_string()),
+        ..Default::default()
+    }
+}
+
+pub fn read_shikimori_score(media: Media, body: &str) -> Option<SiteScore> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let field = if media == Media::Anime { "animes" } else { "mangas" };
+    let row = v["data"][field].as_array()?.first()?;
+    let score_x100 = row["score"].as_f64().and_then(score_x100_from_10)?;
+    Some(SiteScore { site: "Shikimori".into(), score_x100, votes: None, rank: None })
+}
+
+/// Bangumi public subject search (prefers AniList's native Japanese title for accurate matching).
+pub fn bangumi_score_req(media: Media, keyword: &str) -> HttpRequest {
+    let st = if media == Media::Anime { 2 } else { 1 };
+    let mut headers = vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())];
+    if let Some(agent) = tracker(BANGUMI).and_then(|i| i.user_agent) {
+        headers.push(("User-Agent".into(), agent.to_string()));
+    }
+    HttpRequest {
+        method: "POST",
+        url: "https://api.bgm.tv/v0/search/subjects?limit=3".into(),
+        headers,
+        body: Some(json!({ "keyword": keyword, "filter": { "type": [st] } }).to_string()),
+        ..Default::default()
+    }
+}
+
+pub fn read_bangumi_score(body: &str, native_title: &str, title: &str) -> Option<SiteScore> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let rows = v["data"].as_array()?;
+    let picked = rows.iter().find(|r| {
+        let name = r["name"].as_str().unwrap_or("");
+        let name_cn = r["name_cn"].as_str().unwrap_or("");
+        (!native_title.is_empty() && (title_matches_loose(name, native_title) || title_matches_loose(name_cn, native_title)))
+            || title_matches_loose(name, title)
+            || title_matches_loose(name_cn, title)
+    })?;
+    let rating = &picked["rating"];
+    let score_x100 = rating["score"].as_f64().and_then(score_x100_from_10)?;
+    let votes = rating["total"].as_i64().filter(|n| *n > 0);
+    let rank = rating["rank"].as_i64().filter(|n| *n > 0).map(|n| n as i32);
+    Some(SiteScore { site: "Bangumi".into(), score_x100, votes, rank })
+}
+
+/// MangaBaka public exact lookup by AniList ID (Manga only): returns MangaBaka's score plus
+/// aggregated source ratings (MangaUpdates, MyAnimeList, Kitsu, Shikimori).
+pub fn mangabaka_scores_req(anilist_id: i64) -> HttpRequest {
+    HttpRequest {
+        method: "GET",
+        url: format!("https://api.mangabaka.org/v1/source/anilist/{anilist_id}"),
+        headers: vec![("Accept".into(), "application/json".into())],
+        body: None,
+        ..Default::default()
+    }
+}
+
+pub fn read_mangabaka_scores(body: &str) -> Vec<SiteScore> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return Vec::new() };
+    let Some(s) = v["data"]["series"].as_array().and_then(|a| a.first()) else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Some(x100) = s["rating"].as_f64().and_then(score_x100_from_100) {
+        out.push(SiteScore { site: "MangaBaka".into(), score_x100: x100, votes: None, rank: None });
+    }
+    let src = &s["source"];
+    if let Some(x100) = src["manga_updates"]["rating"].as_f64().and_then(score_x100_from_10) {
+        out.push(SiteScore { site: "MangaUpdates".into(), score_x100: x100, votes: None, rank: None });
+    }
+    if let Some(x100) = src["my_anime_list"]["rating"].as_f64().and_then(score_x100_from_10) {
+        out.push(SiteScore { site: "MyAnimeList".into(), score_x100: x100, votes: None, rank: None });
+    }
+    if let Some(x100) = src["kitsu"]["rating"].as_f64().and_then(score_x100_from_10) {
+        out.push(SiteScore { site: "Kitsu".into(), score_x100: x100, votes: None, rank: None });
+    }
+    if let Some(x100) = src["shikimori"]["rating"].as_f64().and_then(score_x100_from_10) {
+        out.push(SiteScore { site: "Shikimori".into(), score_x100: x100, votes: None, rank: None });
+    }
+    out
+}
+
+/// MangaUpdates public search fallback (Manga only).
+pub fn mangaupdates_score_req(title: &str) -> HttpRequest {
+    HttpRequest {
+        method: "POST",
+        url: "https://api.mangaupdates.com/v1/series/search".into(),
+        headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
+        body: Some(json!({ "search": title, "perpage": 3 }).to_string()),
+        ..Default::default()
+    }
+}
+
+pub fn read_mangaupdates_score(body: &str, title: &str) -> Option<SiteScore> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let rows = v["results"].as_array()?;
+    let picked = rows.iter().find(|r| {
+        let t = html_decode(r["record"]["title"].as_str().unwrap_or(""));
+        title_matches_loose(&t, title)
+    })?;
+    let rec = &picked["record"];
+    let score_x100 = rec["bayesian_rating"].as_f64().and_then(score_x100_from_10)?;
+    let votes = rec["rating_votes"].as_i64().filter(|n| *n > 0);
+    Some(SiteScore { site: "MangaUpdates".into(), score_x100, votes, rank: None })
+}
+
+/// Hikka public search matched strictly by MAL ID; uses Hikka's own native community score when present.
+pub fn hikka_score_req(media: Media, title: &str) -> HttpRequest {
+    let kind = if media == Media::Anime { "anime" } else { "manga" };
+    HttpRequest {
+        method: "POST",
+        url: format!("https://api.hikka.io/{kind}?page=1&size=5"),
+        headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
+        body: Some(json!({ "query": title }).to_string()),
+        ..Default::default()
+    }
+}
+
+pub fn read_hikka_score(body: &str, mal_id: i64) -> Option<SiteScore> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let rows = v["list"].as_array()?;
+    let picked = rows.iter().find(|r| r["mal_id"].as_i64() == Some(mal_id))?;
+    let votes = picked["native_scored_by"].as_i64().filter(|n| *n > 0)?;
+    let score_x100 = picked["native_score"].as_f64().and_then(score_x100_from_10)?;
+    Some(SiteScore { site: "Hikka".into(), score_x100, votes: Some(votes), rank: None })
+}
+
+fn site_score_order(site: &str) -> usize {
+    match site {
+        "MyAnimeList" => 0,
+        "AniList" => 1,
+        "Kitsu" => 2,
+        "Shikimori" => 3,
+        "Bangumi" => 4,
+        "MangaUpdates" => 5,
+        "MangaBaka" => 6,
+        "Hikka" => 7,
+        _ => 99,
+    }
+}
+
+/// Merges site scores without duplicates, keeping richer entries (votes/rank) and sorting consistently.
+pub fn merge_site_scores(target: &mut Vec<SiteScore>, incoming: Vec<SiteScore>) {
+    for sc in incoming {
+        if sc.score_x100 <= 0 {
+            continue;
+        }
+        if let Some(cur) = target.iter_mut().find(|x| x.site.eq_ignore_ascii_case(&sc.site)) {
+            let cur_rich = usize::from(cur.votes.is_some()) + usize::from(cur.rank.is_some());
+            let new_rich = usize::from(sc.votes.is_some()) + usize::from(sc.rank.is_some());
+            if new_rich > cur_rich {
+                *cur = sc;
+            }
+        } else {
+            target.push(sc);
+        }
+    }
+    target.sort_by_key(|s| site_score_order(&s.site));
 }
 
 // ---- #5: Browse Discovery Charts (AniList) ----
@@ -1100,5 +1558,78 @@ mod tests {
         assert!(more);
         assert_eq!(disc.len(), 1);
         assert_eq!(disc[0].score, Some(91));
+    }
+
+    #[test]
+    fn reads_multi_site_scores_and_characters_and_details() {
+        let body = r#"{
+            "data": {
+                "Media": {
+                    "id": 154587,
+                    "idMal": 52991,
+                    "title": { "userPreferred": "Sousou no Frieren", "english": "Frieren", "romaji": "Sousou no Frieren", "native": "葬送のフリーレン" },
+                    "synonyms": [],
+                    "bannerImage": "https://s4.anilist.co/b.jpg",
+                    "coverImage": { "extraLarge": "https://s4.anilist.co/c.jpg" },
+                    "averageScore": 90,
+                    "format": "TV",
+                    "season": "FALL",
+                    "seasonYear": 2023,
+                    "startDate": { "year": 2023 },
+                    "episodes": 28,
+                    "duration": 24,
+                    "status": "FINISHED",
+                    "popularity": 509141,
+                    "favourites": 58444,
+                    "genres": ["Adventure", "Drama", "Fantasy"],
+                    "description": "After a <b>ten-year</b> quest.<br><i>New journey</i>.",
+                    "studios": { "nodes": [{ "name": "MADHOUSE" }] },
+                    "characters": {
+                        "edges": [
+                            { "role": "MAIN", "node": { "id": 176754, "name": { "full": "Frieren" }, "image": { "medium": "https://img/f.jpg" } }, "voiceActors": [{ "name": { "full": "Atsumi Tanezaki" } }] }
+                        ]
+                    },
+                    "relations": { "edges": [] },
+                    "recommendations": { "nodes": [] }
+                }
+            }
+        }"#;
+        let mut meta = read_title_meta(body, Media::Anime, 1000).unwrap().unwrap();
+        assert_eq!(meta.native_title, "葬送のフリーレン");
+        assert_eq!(meta.format, "TV");
+        assert_eq!(meta.season, "Fall 2023");
+        assert_eq!(meta.duration_mins, 24);
+        assert_eq!(meta.studios, vec!["MADHOUSE"]);
+        assert_eq!(meta.genres, vec!["Adventure", "Drama", "Fantasy"]);
+        assert_eq!(meta.description, "After a ten-year quest.\nNew journey.");
+        assert_eq!(meta.characters.len(), 1);
+        assert_eq!(meta.characters[0].name, "Frieren");
+        assert_eq!(meta.characters[0].role, "Main");
+        assert_eq!(meta.characters[0].voice_actor, "Atsumi Tanezaki");
+        assert_eq!(meta.scores.len(), 1);
+        assert_eq!(meta.scores[0].display_score(), "9.0");
+
+        let mal = read_mal_score(r#"{"mean":9.24,"num_scoring_users":961923,"rank":1}"#).unwrap();
+        assert_eq!(mal.display_score(), "9.24");
+        assert_eq!(mal.rank, Some(1));
+        let kitsu = read_kitsu_score(r#"{"data":{"lookupMapping":{"id":"46474","averageRating":88.87}}}"#).unwrap();
+        assert_eq!(kitsu.display_score(), "8.89");
+        let shiki = read_shikimori_score(Media::Anime, r#"{"data":{"animes":[{"id":"52991","score":9.24}]}}"#).unwrap();
+        assert_eq!(shiki.display_score(), "9.24");
+        let bgm = read_bangumi_score(r#"{"data":[{"name":"葬送のフリーレン","rating":{"score":8.5,"total":37237,"rank":43}}]}"#, "葬送のフリーレン", "Sousou no Frieren").unwrap();
+        assert_eq!(bgm.display_score(), "8.5");
+        assert_eq!(bgm.votes, Some(37237));
+        let mb = read_mangabaka_scores(r#"{"data":{"series":[{"rating":87.06,"source":{"manga_updates":{"rating":8.6},"my_anime_list":{"rating":8.87}}}]}}"#);
+        assert_eq!(mb.len(), 3);
+        let hikka = read_hikka_score(r#"{"list":[{"mal_id":52991,"native_score":9.1,"native_scored_by":210}]}"#, 52991).unwrap();
+        assert_eq!(hikka.display_score(), "9.1");
+
+        let mut incoming = vec![mal, kitsu, shiki, bgm, hikka];
+        incoming.extend(mb);
+        merge_site_scores(&mut meta.scores, incoming);
+        let sites: Vec<&str> = meta.scores.iter().map(|s| s.site.as_str()).collect();
+        assert_eq!(sites, vec!["MyAnimeList", "AniList", "Kitsu", "Shikimori", "Bangumi", "MangaUpdates", "MangaBaka", "Hikka"]);
+        // Direct MAL entry with votes & rank wins over MangaBaka's plain MAL fallback.
+        assert_eq!(meta.scores[0].votes, Some(961923));
     }
 }

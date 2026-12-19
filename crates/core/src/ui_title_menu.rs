@@ -3,11 +3,12 @@
 
 use super::*;
 
-/// The three buttons under a title's cover, left to right.
+/// The action buttons under a title's cover (Classic look), left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TitleButton {
     Library,
     Download,
+    Info,
     More,
 }
 
@@ -94,9 +95,12 @@ impl AppState {
         let d = self.density;
         let left_w = if self.detail_is_two_pane() { self.detail_left_pane_w() } else { self.width };
         let y = self.title_info_top() + 180.0 * d;
-        let w = left_w / 3.0;
         let keeps = self.title_keeps_files();
-        let buttons: Vec<TitleButton> = [TitleButton::Library, TitleButton::Download, TitleButton::More].into_iter().filter(|b| keeps || *b != TitleButton::Download).collect();
+        let show_info = self.info_button_shown();
+        let buttons: Vec<TitleButton> = [TitleButton::Library, TitleButton::Download, TitleButton::Info, TitleButton::More]
+            .into_iter()
+            .filter(|b| (keeps || *b != TitleButton::Download) && (show_info || *b != TitleButton::Info))
+            .collect();
         let w = left_w / buttons.len() as f32;
         buttons.into_iter().enumerate().map(|(i, b)| (Rect::new(i as f32 * w, y, w, 58.0 * d), b)).collect()
     }
@@ -291,6 +295,7 @@ impl AppState {
         match b {
             TitleButton::Library => self.toggle_detail_library(db),
             TitleButton::Download => self.open_title_menu(TitleMenu::Download),
+            TitleButton::Info => self.open_title_info_modal(db),
             TitleButton::More => self.open_more_menu(db),
         }
     }

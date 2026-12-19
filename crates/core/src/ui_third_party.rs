@@ -71,6 +71,57 @@ pub enum AiringRow {
     Item { idx: usize, in_library: Option<i64> },
 }
 
+/// One laid-out cell on `Screen::AiringSchedule` (matching `UpdCell` geometry on Updates).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiringCell {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub row: AiringRow,
+}
+
+/// On-demand Title Info modal state (multi-site ratings, details, characters, related, recommendations).
+#[derive(Clone, Debug, Default)]
+pub struct TitleInfoModal {
+    pub source_id: i64,
+    pub manga_url: String,
+    pub manga_id: i64,
+    pub media: u8,
+    pub title: String,
+    pub cover_key: String,
+    pub local_cover_url: String,
+    pub scroll_y: f32,
+    pub max_scroll: f32,
+    pub char_scroll: f32,
+    pub rel_scroll: f32,
+    pub rec_scroll: f32,
+    /// Horizontal carousel drag state inside modal:
+    /// 0=none, 1=char cand, 2=rel cand, 3=rec cand, 4=char active, 5=rel active, 6=rec active, 7=vertical.
+    pub carousel_drag: u8,
+    pub desc_expanded: bool,
+    pub error: Option<String>,
+    pub not_found: bool,
+    /// Screen-space (post-scroll) rects recorded during draw for exact tap & horizontal drag hit testing.
+    pub char_rect: Option<Rect>,
+    pub rel_rect: Option<Rect>,
+    pub rec_rect: Option<Rect>,
+    pub desc_rect: Option<Rect>,
+    pub retry_rect: Option<Rect>,
+}
+
+/// Chrome geometry of the open Title Info modal (bottom sheet on phone, centered dialog on wide/desktop).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleInfoFrame {
+    pub panel: Rect,
+    pub bar: Option<gp::SheetBar>,
+    pub head: Rect,
+    pub close: Rect,
+    pub refresh: Rect,
+    pub body: Rect,
+    pub hung: bool,
+}
+
 /// State of `Screen::Discover` (Browse -> Discover).
 #[derive(Clone, Debug)]
 pub struct DiscoverState {
@@ -99,16 +150,23 @@ impl Default for DiscoverState {
     }
 }
 
-/// Carousel layout constants for Related / Recommendations strips on Title Detail.
+/// Carousel layout constants inside the Title Info modal.
+pub const MODAL_CHAR_CARD_W_DP: f32 = 96.0;
+pub const MODAL_CHAR_IMG_H_DP: f32 = 118.0;
+pub const MODAL_CHAR_GAP_DP: f32 = 10.0;
+pub const MODAL_CHAR_TEXT_H_DP: f32 = 42.0;
+
 pub const DETAIL_CAROUSEL_CARD_W_DP: f32 = 96.0;
 pub const DETAIL_CAROUSEL_COVER_H_DP: f32 = 134.0;
 pub const DETAIL_CAROUSEL_GAP_DP: f32 = 10.0;
-pub const DETAIL_CAROUSEL_TEXT_H_DP: f32 = 46.0;
+pub const DETAIL_CAROUSEL_TEXT_H_DP: f32 = 44.0;
 pub const DETAIL_CAROUSEL_TOTAL_H_DP: f32 = gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + DETAIL_CAROUSEL_COVER_H_DP + DETAIL_CAROUSEL_TEXT_H_DP;
 
-/// Row height on `Screen::AiringSchedule`.
-pub const AIRING_ROW_H_DP: f32 = 72.0;
-pub const AIRING_HDR_H_DP: f32 = 34.0;
+/// Row heights on `Screen::AiringSchedule` (matching Updates' glass & classic heights).
+pub const AIRING_ROW_H_DP: f32 = gp::THUMB_ROW_DP;
+pub const AIRING_DESK_ROW_H_DP: f32 = 74.0;
+pub const AIRING_CLASSIC_ROW_H_DP: f32 = 68.0;
+pub const AIRING_HDR_H_DP: f32 = 36.0;
 
 impl AppState {
     // =========================================================================
@@ -391,33 +449,82 @@ impl AppState {
     }
 
     // =========================================================================
-    // #4: Title Detail Enrichment (Opt-in: `third_party_metadata` / `third_party_airing`)
+    // #4: On-Demand Title Info Modal (`ModalKind::TitleInfo`, opt-in: `third_party_metadata`)
     // =========================================================================
 
-    /// Triggers an opt-in AniList metadata lookup for `manga` if enabled and cache is missing/stale.
-    /// Zero API calls when both `third_party_metadata` and `third_party_airing` are off.
-    pub(crate) fn request_title_meta_if_needed(&mut self, manga: &MangaItem, db: &MangaDb) {
-        let want_meta = self.settings.third_party_metadata;
-        let want_airing = self.settings.third_party_airing && manga.kind == 1;
-        if (!want_meta && !want_airing) || manga.is_private {
-            self.detail_meta = None;
-            self.detail_meta_loading = false;
+    /// True when the on-demand "Info" button should be shown on Title Detail
+    /// (works for Library titles, Browse titles, and Search/Migration previews; hidden for private titles).
+    pub fn info_button_shown(&self) -> bool {
+        self.settings.third_party_metadata
+            && self.screen == Screen::MangaDetail
+            && self.detail_manga.as_ref().is_some_and(|m| !m.is_private)
+    }
+
+    /// Opens the on-demand Title Info modal for the currently open Title Detail item.
+    /// Loads from SQLite / in-memory cache when fresh, or triggers a lazy third-party fetch on demand.
+    pub fn open_title_info_modal(&mut self, db: &MangaDb) {
+        if !self.info_button_shown() {
             return;
         }
-        self.detail_rel_scroll = 0.0;
-        self.detail_rec_scroll = 0.0;
+        let Some(m) = self.detail_manga.clone() else { return };
+        let key = (m.source_id, m.url.clone());
+        self.title_info_modal = Some(TitleInfoModal {
+            source_id: m.source_id,
+            manga_url: m.url.clone(),
+            manga_id: m.id,
+            media: if m.kind == 1 { 1 } else { 0 },
+            title: m.title.clone(),
+            cover_key: m.cover_key(),
+            local_cover_url: m.thumbnail_url.clone(),
+            ..Default::default()
+        });
         let now = self.tracking_now();
-        if let Some(cached) = db.get_third_party_meta(manga.id) {
-            let fresh = now.saturating_sub(cached.fetched_at) < TITLE_META_TTL_MS;
-            self.detail_meta = Some(cached);
-            if fresh {
-                self.detail_meta_loading = false;
-                return;
+        // Reuse in-memory metadata if it belongs to this exact title and is fresh + complete.
+        if self.detail_meta_key.as_ref() == Some(&key) {
+            if let Some(meta) = self.detail_meta.as_ref() {
+                let fresh = now.saturating_sub(meta.fetched_at) < TITLE_META_TTL_MS && meta.scores_complete;
+                if fresh {
+                    self.detail_meta_loading = false;
+                    return;
+                }
             }
-        } else {
+        }
+        // Check SQLite cache for saved/browsed titles with an assigned manga_id.
+        if m.id > 0 {
+            if let Some(cached) = db.get_third_party_meta(m.id) {
+                let fresh = now.saturating_sub(cached.fetched_at) < TITLE_META_TTL_MS && cached.scores_complete;
+                self.detail_meta = Some(cached);
+                self.detail_meta_key = Some(key.clone());
+                if fresh {
+                    self.detail_meta_loading = false;
+                    return;
+                }
+            } else if self.detail_meta_key.as_ref() != Some(&key) {
+                self.detail_meta = None;
+            }
+        } else if self.detail_meta_key.as_ref() != Some(&key) {
             self.detail_meta = None;
         }
-        let cids = holo_track::store::cross_ids_for_manga(db.conn(), manga.id).unwrap_or_default();
+        self.detail_meta_key = Some(key);
+        self.fetch_title_info_now(&m, db);
+    }
+
+    /// Forces a fresh third-party fetch for the currently open Title Info modal.
+    pub fn refresh_title_info_modal(&mut self, db: &MangaDb) {
+        let Some(m) = self.detail_manga.clone() else { return };
+        if let Some(mod_st) = self.title_info_modal.as_mut() {
+            mod_st.error = None;
+            mod_st.not_found = false;
+        }
+        self.fetch_title_info_now(&m, db);
+    }
+
+    fn fetch_title_info_now(&mut self, manga: &MangaItem, db: &MangaDb) {
+        let cids = if manga.id > 0 {
+            holo_track::store::cross_ids_for_manga(db.conn(), manga.id).unwrap_or_default()
+        } else {
+            Default::default()
+        };
         self.detail_meta_ticket += 1;
         let ticket = self.detail_meta_ticket;
         self.detail_meta_loading = true;
@@ -431,6 +538,10 @@ impl AppState {
         }));
     }
 
+    pub fn close_title_info_modal(&mut self) {
+        self.title_info_modal = None;
+    }
+
     pub(crate) fn on_title_meta_loaded(
         &mut self,
         ticket: u64,
@@ -439,13 +550,15 @@ impl AppState {
         db: &MangaDb,
     ) {
         if let Ok(Some(meta)) = &result {
-            let _ = db.put_third_party_meta(manga_id, meta);
-            if !meta.alt_titles.is_empty() || !meta.title.is_empty() {
-                let entry = self.tracking.alt_titles_by_manga.entry(manga_id).or_default();
-                for s in std::iter::once(&meta.title).chain(meta.alt_titles.iter()) {
-                    let s = s.trim();
-                    if !s.is_empty() && !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
-                        entry.push(s.to_string());
+            if manga_id > 0 {
+                let _ = db.put_third_party_meta(manga_id, meta);
+                if !meta.alt_titles.is_empty() || !meta.title.is_empty() {
+                    let entry = self.tracking.alt_titles_by_manga.entry(manga_id).or_default();
+                    for s in std::iter::once(&meta.title).chain(meta.alt_titles.iter()) {
+                        let s = s.trim();
+                        if !s.is_empty() && !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                            entry.push(s.to_string());
+                        }
                     }
                 }
             }
@@ -453,120 +566,282 @@ impl AppState {
         if self.detail_meta_ticket != ticket {
             return;
         }
-        self.detail_meta_loading = false;
-        if self.detail_manga.as_ref().is_some_and(|m| m.id == manga_id) {
-            if let Ok(Some(meta)) = result {
-                self.detail_meta = Some(meta);
+        match result {
+            Ok(Some(meta)) => {
+                // Progressive delivery: first event arrives right after AniList (`scores_complete == false`),
+                // second arrives once parallel multi-site score lookups complete (`scores_complete == true`).
+                if meta.scores_complete {
+                    self.detail_meta_loading = false;
+                }
+                if let Some(m) = self.detail_manga.as_ref() {
+                    let matches_open = (manga_id > 0 && m.id == manga_id)
+                        || (manga_id == 0 && self.title_info_modal.as_ref().is_some_and(|tm| tm.source_id == m.source_id && tm.manga_url == m.url));
+                    if matches_open {
+                        self.detail_meta_key = Some((m.source_id, m.url.clone()));
+                        self.detail_meta = Some(meta);
+                    }
+                }
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.error = None;
+                    tm.not_found = false;
+                }
+            }
+            Ok(None) => {
+                self.detail_meta_loading = false;
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.error = None;
+                    tm.not_found = true;
+                }
+            }
+            Err(why) => {
+                self.detail_meta_loading = false;
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.error = Some(why);
+                }
             }
         }
     }
 
-    /// Banner `(cover_key, url)` for the open title when `third_party_metadata` is enabled.
-    pub fn title_banner_info(&self) -> Option<(String, String)> {
-        if !self.settings.third_party_metadata {
-            return None;
+    /// Chrome geometry of the Title Info modal (None when closed).
+    pub fn title_info_frame(&self) -> Option<TitleInfoFrame> {
+        self.title_info_modal.as_ref()?;
+        let d = self.density;
+        let (x0, ww) = self.question_window();
+        let hung = self.desktop || ww / d >= 600.0;
+        if hung {
+            let pw = (680.0 * d).min(ww - 48.0 * d).max(320.0 * d);
+            let ph = (self.height * 0.84).min(780.0 * d).max(360.0 * d);
+            let px = x0 + (ww - pw) * 0.5;
+            let py = ((self.height - ph) * 0.5).max(self.top_ins + 16.0 * d);
+            let panel = Rect::new(px, py, pw, ph);
+            let head = Rect::new(panel.x, panel.y, panel.w, 56.0 * d);
+            let close = Rect::new(panel.x + panel.w - 48.0 * d, panel.y + 6.0 * d, 44.0 * d, 44.0 * d);
+            let refresh = Rect::new(close.x - 44.0 * d, panel.y + 6.0 * d, 44.0 * d, 44.0 * d);
+            let bot_pad = 12.0 * d;
+            let body = Rect::new(panel.x, head.y + head.h, panel.w, (panel.h - head.h - bot_pad).max(1.0));
+            Some(TitleInfoFrame { panel, bar: None, head, close, refresh, body, hung: true })
+        } else {
+            let ph = (self.height * 0.86).min(self.height - self.top_ins - 20.0 * d).max(320.0 * d);
+            let panel = Rect::new(x0, self.height - ph, ww, ph);
+            let bar = gp::sheet_bar(panel, d);
+            let head = Rect::new(panel.x, panel.y, panel.w, gp::SHEET_BAR_DP * d);
+            let close = bar.close;
+            let refresh = Rect::new(panel.x + panel.w - gp::SIDE_DP * d - 44.0 * d, bar.close.y, 44.0 * d, 44.0 * d);
+            let body = Rect::new(panel.x, head.y + head.h, panel.w, (panel.h - head.h - self.bot_ins).max(1.0));
+            Some(TitleInfoFrame { panel, bar: Some(bar), head, close, refresh, body, hung: false })
         }
-        let meta = self.detail_meta.as_ref()?;
-        if meta.banner_url.is_empty() {
-            return None;
-        }
-        Some((format!("meta_ban:{}", meta.anilist_id), meta.banner_url.clone()))
     }
 
-    /// High-res fallback cover URL from AniList when `third_party_metadata` is enabled and local cover is missing.
-    pub fn title_fallback_cover_url(&self) -> Option<(String, String)> {
-        if !self.settings.third_party_metadata {
-            return None;
-        }
-        let meta = self.detail_meta.as_ref()?;
-        if meta.cover_url.is_empty() {
-            return None;
-        }
-        Some((format!("meta_cov:{}", meta.anilist_id), meta.cover_url.clone()))
+    /// Scrolls the Title Info modal vertically by `dy` (positive scrolls down toward more content).
+    pub fn title_info_scroll_by(&mut self, dy: f32) -> bool {
+        let Some(tm) = self.title_info_modal.as_mut() else { return false };
+        let next = (tm.scroll_y + dy).clamp(0.0, tm.max_scroll.max(0.0));
+        let changed = (next - tm.scroll_y).abs() > 0.1;
+        tm.scroll_y = next;
+        changed
     }
 
-    /// Compact metadata + airing countdown line for Title Detail (returns `None` when opt-in settings are off).
-    pub fn title_extra_meta_line(&self) -> Option<String> {
-        let meta = self.detail_meta.as_ref()?;
-        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
-        let mut parts: Vec<String> = Vec::new();
-        if self.settings.third_party_metadata {
-            if let Some(score) = meta.average_score.filter(|s| *s > 0) {
-                parts.push(format!("\u{2605} {:.1}", score as f32 / 10.0));
-            }
-            if meta.total > 0 {
-                parts.push(format!("{} {}", meta.total, if anime { "ep" } else { "ch" }));
-            }
-            if !meta.status.is_empty() {
-                let status_lbl = match meta.status.as_str() {
-                    "Releasing" => self.tr("Releasing"),
-                    "Finished" => self.tr("Finished"),
-                    "Not yet released" => self.tr("Not yet released"),
-                    "Hiatus" => self.tr("Hiatus"),
-                    "Cancelled" => self.tr("Cancelled"),
-                    other => other,
-                };
-                parts.push(status_lbl.to_string());
+    /// Desktop mouse wheel / trackpad scroll inside the Title Info modal:
+    /// horizontal wheel scrolls Characters / Related / Recommendations carousels under the cursor;
+    /// vertical wheel scrolls the modal body.
+    pub fn title_info_wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let Some(f) = self.title_info_frame() else { return false };
+        let avail = (f.body.w - 2.0 * gp::SIDE_DP * self.density).max(40.0);
+        if dx.abs() > 0.1 && f.body.contains(x, y) {
+            match self.title_info_carousel_at(x, y) {
+                1 => {
+                    let n = self.detail_meta.as_ref().map_or(0, |m| m.characters.len());
+                    let max = self.char_carousel_max(n, avail);
+                    if let Some(tm) = self.title_info_modal.as_mut() {
+                        tm.char_scroll = (tm.char_scroll - dx).clamp(0.0, max);
+                    }
+                    return true;
+                }
+                2 => {
+                    let n = self.detail_meta.as_ref().map_or(0, |m| m.relations.len());
+                    let max = self.title_carousel_max(n, avail);
+                    if let Some(tm) = self.title_info_modal.as_mut() {
+                        tm.rel_scroll = (tm.rel_scroll - dx).clamp(0.0, max);
+                    }
+                    return true;
+                }
+                3 => {
+                    let n = self.detail_meta.as_ref().map_or(0, |m| m.recommendations.len());
+                    let max = self.title_carousel_max(n, avail);
+                    if let Some(tm) = self.title_info_modal.as_mut() {
+                        tm.rec_scroll = (tm.rec_scroll - dx).clamp(0.0, max);
+                    }
+                    return true;
+                }
+                _ => {}
             }
         }
-        if self.settings.third_party_airing && anime {
-            if let (Some(ep), Some(at)) = (meta.next_airing_ep, meta.next_airing_at) {
-                let now_s = self.tracking_now() / 1000;
-                let cd = extras::format_countdown(at, now_s);
-                parts.push(format!("Ep {ep} \u{b7} {cd}"));
-            }
+        if dy.abs() > 0.1 {
+            self.title_info_scroll_by(-dy);
+            return true;
         }
-        if parts.is_empty() { None } else { Some(parts.join(" \u{b7} ")) }
-    }
-
-    pub fn title_has_related(&self) -> bool {
-        self.settings.third_party_metadata
-            && self.detail_meta.as_ref().is_some_and(|m| !m.relations.is_empty())
-    }
-
-    pub fn title_has_recs(&self) -> bool {
-        self.settings.third_party_metadata
-            && self.detail_meta.as_ref().is_some_and(|m| !m.recommendations.is_empty())
+        false
     }
 
     pub fn title_carousel_max(&self, count: usize, avail_w: f32) -> f32 {
+        self.carousel_max_for(count, DETAIL_CAROUSEL_CARD_W_DP, DETAIL_CAROUSEL_GAP_DP, avail_w)
+    }
+
+    pub fn char_carousel_max(&self, count: usize, avail_w: f32) -> f32 {
+        self.carousel_max_for(count, MODAL_CHAR_CARD_W_DP, MODAL_CHAR_GAP_DP, avail_w)
+    }
+
+    fn carousel_max_for(&self, count: usize, card_w_dp: f32, gap_dp: f32, avail_w: f32) -> f32 {
         if count == 0 {
             return 0.0;
         }
         let d = self.density;
-        let step = (DETAIL_CAROUSEL_CARD_W_DP + DETAIL_CAROUSEL_GAP_DP) * d;
-        let total = count as f32 * step - DETAIL_CAROUSEL_GAP_DP * d;
+        let step = (card_w_dp + gap_dp) * d;
+        let total = count as f32 * step - gap_dp * d;
         (total - avail_w).max(0.0)
     }
 
-    /// Taps on Related (`kind == 1`) or Recommendations (`kind == 2`) horizontal carousels on Title Detail.
-    pub(crate) fn title_carousel_tap(&mut self, rect: Rect, kind: u8, x: f32, y: f32, db: &MangaDb) -> bool {
-        let d = self.density;
-        let cards_top = rect.y + (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
-        if y < cards_top || y > rect.y + rect.h || x < rect.x || x > rect.x + rect.w {
-            return false;
+    /// Detects which horizontal carousel inside the Title Info modal sits at `(x, y)`.
+    pub(crate) fn title_info_carousel_at(&self, x: f32, y: f32) -> u8 {
+        let (Some(tm), Some(f)) = (self.title_info_modal.as_ref(), self.title_info_frame()) else { return 0 };
+        if !f.body.contains(x, y) {
+            return 0;
         }
-        let scroll = if kind == 1 { self.detail_rel_scroll } else { self.detail_rec_scroll };
-        let step = (DETAIL_CAROUSEL_CARD_W_DP + DETAIL_CAROUSEL_GAP_DP) * d;
-        let card_w = DETAIL_CAROUSEL_CARD_W_DP * d;
-        let rel_x = x - rect.x + scroll;
-        if rel_x < 0.0 {
-            return false;
+        if tm.char_rect.is_some_and(|r| r.contains(x, y)) {
+            1
+        } else if tm.rel_rect.is_some_and(|r| r.contains(x, y)) {
+            2
+        } else if tm.rec_rect.is_some_and(|r| r.contains(x, y)) {
+            3
+        } else {
+            0
         }
-        let idx = (rel_x / step).floor() as usize;
-        if rel_x - idx as f32 * step > card_w {
-            return false;
-        }
-        let picked = self.detail_meta.as_ref().and_then(|meta| {
-            if kind == 1 {
-                meta.relations.get(idx).map(|r| (r.title.clone(), r.media))
+    }
+
+    /// Handles touch drag inside the Title Info modal: horizontal swipes scroll carousels, vertical drags scroll body.
+    pub(crate) fn title_info_drag(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let Some(f) = self.title_info_frame() else { return false };
+        let Some(drag) = self.title_info_modal.as_ref().map(|tm| tm.carousel_drag) else { return false };
+        let mut mode = drag;
+        if matches!(mode, 1..=3) {
+            if (x - self.touch.start_x).abs() > (y - self.touch.start_y).abs() {
+                mode += 3;
             } else {
-                meta.recommendations.get(idx).map(|r| (r.title.clone(), r.media))
+                mode = 7;
             }
-        });
-        let Some((title, media)) = picked else { return false };
-        self.open_third_party_title(title, media, db);
+            if let Some(tm) = self.title_info_modal.as_mut() {
+                tm.carousel_drag = mode;
+            }
+        }
+        let avail = (f.body.w - 2.0 * gp::SIDE_DP * self.density).max(40.0);
+        match mode {
+            4 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.characters.len());
+                let max = self.char_carousel_max(n, avail);
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.char_scroll = (tm.char_scroll - dx).clamp(0.0, max);
+                }
+                true
+            }
+            5 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.relations.len());
+                let max = self.title_carousel_max(n, avail);
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.rel_scroll = (tm.rel_scroll - dx).clamp(0.0, max);
+                }
+                true
+            }
+            6 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.recommendations.len());
+                let max = self.title_carousel_max(n, avail);
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.rec_scroll = (tm.rec_scroll - dx).clamp(0.0, max);
+                }
+                true
+            }
+            _ => {
+                self.title_info_scroll_by(-dy);
+                true
+            }
+        }
+    }
+
+    /// Handles a tap while the Title Info modal is open. Always consumes the tap when open.
+    pub(crate) fn title_info_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
+        let Some(f) = self.title_info_frame() else { return false };
+        if !f.panel.contains(x, y) {
+            self.close_title_info_modal();
+            return true;
+        }
+        if f.close.contains(x, y) {
+            self.close_title_info_modal();
+            return true;
+        }
+        if f.refresh.contains(x, y) {
+            self.refresh_title_info_modal(db);
+            return true;
+        }
+        if !f.body.contains(x, y) {
+            return true;
+        }
+        let Some(tm) = self.title_info_modal.clone() else { return true };
+        if tm.retry_rect.is_some_and(|r| r.contains(x, y)) {
+            self.refresh_title_info_modal(db);
+            return true;
+        }
+        if tm.desc_rect.is_some_and(|r| r.contains(x, y)) {
+            if let Some(m) = self.title_info_modal.as_mut() {
+                m.desc_expanded = !m.desc_expanded;
+            }
+            return true;
+        }
+        let d = self.density;
+        // Tap on Related carousel card: close modal and search / open title.
+        if let Some(rr) = tm.rel_rect.filter(|r| r.contains(x, y)) {
+            let step = (DETAIL_CAROUSEL_CARD_W_DP + DETAIL_CAROUSEL_GAP_DP) * d;
+            let card_w = DETAIL_CAROUSEL_CARD_W_DP * d;
+            let rel_x = x - rr.x + tm.rel_scroll;
+            if rel_x >= 0.0 {
+                let idx = (rel_x / step).floor() as usize;
+                if rel_x - idx as f32 * step <= card_w {
+                    if let Some((title, media)) = self.detail_meta.as_ref().and_then(|m| m.relations.get(idx)).map(|r| (r.title.clone(), r.media)) {
+                        self.close_title_info_modal();
+                        self.open_third_party_title(title, media, db);
+                        return true;
+                    }
+                }
+            }
+        }
+        // Tap on Recommendations carousel card: close modal and search / open title.
+        if let Some(rr) = tm.rec_rect.filter(|r| r.contains(x, y)) {
+            let step = (DETAIL_CAROUSEL_CARD_W_DP + DETAIL_CAROUSEL_GAP_DP) * d;
+            let card_w = DETAIL_CAROUSEL_CARD_W_DP * d;
+            let rel_x = x - rr.x + tm.rec_scroll;
+            if rel_x >= 0.0 {
+                let idx = (rel_x / step).floor() as usize;
+                if rel_x - idx as f32 * step <= card_w {
+                    if let Some((title, media)) = self.detail_meta.as_ref().and_then(|m| m.recommendations.get(idx)).map(|r| (r.title.clone(), r.media)) {
+                        self.close_title_info_modal();
+                        self.open_third_party_title(title, media, db);
+                        return true;
+                    }
+                }
+            }
+        }
         true
+    }
+
+    /// Compact formatted count for modal facts & score votes (e.g. `961923` -> `"962K"`).
+    pub fn fmt_compact_count(n: i64) -> String {
+        if n >= 1_000_000 {
+            format!("{:.1}M", n as f64 / 1_000_000.0)
+        } else if n >= 10_000 {
+            format!("{}K", (n + 500) / 1_000)
+        } else if n >= 1_000 {
+            format!("{:.1}K", n as f64 / 1_000.0)
+        } else {
+            n.to_string()
+        }
     }
 
     /// Opens a third-party title (from Related, Recommendations, Airing Schedule, or Discover):
@@ -662,12 +937,108 @@ impl AppState {
         extras::format_countdown(airing_at, self.tracking_now() / 1000)
     }
 
-    pub fn airing_row_height(&self, row: &AiringRow) -> f32 {
-        let d = self.density;
-        match row {
-            AiringRow::Header(_) => AIRING_HDR_H_DP * d,
-            AiringRow::Item { .. } => AIRING_ROW_H_DP * d,
+    /// Airing row height in dp, matching Updates on mobile Modern (90 dp), desktop Modern (74 dp), and Classic (68 dp).
+    pub fn airing_row_h_dp(&self) -> f32 {
+        if !self.modern() {
+            AIRING_CLASSIC_ROW_H_DP
+        } else if self.desktop {
+            AIRING_DESK_ROW_H_DP
+        } else {
+            AIRING_ROW_H_DP
         }
+    }
+
+    /// Multi-column flow on wide Modern screens (identical rule to Updates).
+    pub fn airing_columns(&self) -> (usize, f32) {
+        let d = self.density;
+        let inner = if self.modern() {
+            (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0)
+        } else {
+            self.content_width().max(1.0)
+        };
+        if self.wide_touch() {
+            return ui_flow::touch_columns(inner, d);
+        }
+        if !self.desktop || !self.modern() || self.side_frame() <= 0.0 {
+            return (1, inner);
+        }
+        ui_flow::flow(inner, ui_flow::col_min_dp(self.modern(), ui_flow::UPDATES_COL_MIN_DP) * d, ui_flow::GAP_DP * d)
+    }
+
+    /// Laid-out Airing Schedule cells (in content coordinates from `0.0` below `header_bottom()`),
+    /// matching Updates' day heading spacing, card margins, and multi-column desktop/tablet flow.
+    pub fn airing_cells(&self) -> (Vec<AiringCell>, f32) {
+        let rows = self.airing_rows();
+        if rows.is_empty() {
+            return (Vec::new(), 0.0);
+        }
+        let d = self.density;
+        let modern = self.modern();
+        let x0 = if modern { self.content_left() + gp::SIDE_DP * d } else { self.content_left() };
+        let inner = if modern { (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0) } else { self.content_width().max(1.0) };
+        let (cols, col_w) = self.airing_columns();
+        let gap = ui_flow::GAP_DP * d;
+        let row_h = self.airing_row_h_dp() * d;
+
+        // Group into `(heading, Vec<AiringRow::Item>)` so day sections lay out cleanly in 1 or N columns.
+        let mut sections: Vec<(String, Vec<AiringRow>)> = Vec::new();
+        for row in rows {
+            match row {
+                AiringRow::Header(lbl) => sections.push((lbl, Vec::new())),
+                item @ AiringRow::Item { .. } => {
+                    if sections.is_empty() {
+                        sections.push((String::new(), Vec::new()));
+                    }
+                    sections.last_mut().unwrap().1.push(item);
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        if !modern {
+            let hdr_h = AIRING_HDR_H_DP * d;
+            let mut y = 0.0;
+            for (label, items) in sections {
+                out.push(AiringCell { x: x0, y, w: inner, h: hdr_h, row: AiringRow::Header(label) });
+                y += hdr_h;
+                for item in items {
+                    out.push(AiringCell { x: x0, y, w: inner, h: row_h, row: item });
+                    y += row_h;
+                }
+            }
+            return (out, y);
+        }
+
+        let (first_top, day_gap, label_bot, row_gap) = if self.desktop {
+            (gp::PAGE_TOP_DP, 16.0, 6.0, 8.0 * d)
+        } else {
+            (gp::PAGE_TOP_DP, gp::LABEL_TOP_DP, gp::LABEL_BOTTOM_DP, gap)
+        };
+        let mut y = first_top * d;
+        for (si, (label, items)) in sections.into_iter().enumerate() {
+            if si > 0 {
+                y += day_gap * d;
+            }
+            out.push(AiringCell { x: x0, y, w: inner, h: gp::LABEL_H_DP * d, row: AiringRow::Header(label) });
+            y += (gp::LABEL_H_DP + label_bot) * d;
+            if cols < 2 {
+                for item in items {
+                    out.push(AiringCell { x: x0, y, w: inner, h: row_h, row: item });
+                    y += row_h;
+                }
+            } else {
+                for line in items.chunks(cols) {
+                    for (c, item) in line.iter().enumerate() {
+                        out.push(AiringCell { x: x0 + ui_flow::col_x(c, col_w, gap), y, w: col_w, h: row_h, row: item.clone() });
+                    }
+                    y += row_h + row_gap;
+                }
+                if !items.is_empty() {
+                    y -= row_gap;
+                }
+            }
+        }
+        (out, y)
     }
 
     pub fn airing_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
@@ -675,17 +1046,12 @@ impl AppState {
         if y < hb {
             return;
         }
-        let d = self.density;
-        let x0 = self.content_left() + gp::SIDE_DP * d;
-        if x < x0 || x > self.content_left() + self.content_width() - gp::SIDE_DP * d {
-            return;
-        }
-        let rows = self.airing_rows();
-        let mut cy = hb + 8.0 * d - self.scroll_y;
-        for row in rows {
-            let h = self.airing_row_height(&row);
-            if y >= cy && y < cy + h {
-                if let AiringRow::Item { idx, in_library } = row {
+        let (cells, _) = self.airing_cells();
+        let top = hb - self.scroll_y;
+        for cell in cells {
+            let rect = Rect::new(cell.x, top + cell.y, cell.w, cell.h);
+            if rect.contains(x, y) {
+                if let AiringRow::Item { idx, in_library } = cell.row {
                     if let Some(mid) = in_library {
                         if let Ok(Some(m)) = db.get_manga_by_id(mid) {
                             self.open_manga_detail(m, db);
@@ -699,7 +1065,6 @@ impl AppState {
                 }
                 return;
             }
-            cy += h;
         }
     }
 
@@ -830,21 +1195,31 @@ impl AppState {
         }
     }
 
-    /// Top control strip geometry on `Screen::Discover`: chart segment tabs + Manga/Anime pill.
+    /// Top control strip geometry on `Screen::Discover`: `(chart_tabs_rect, media_switch_rect)`.
+    /// On narrow phones (< 520 dp), stacks `[Manga | Anime]` above `[Trending | This Season | Top Rated]`
+    /// matching Library/Updates/Browse so labels never clip or crowd; on wide screens sits side-by-side.
     pub fn discover_controls_rect(&self) -> (Rect, Rect) {
         let d = self.density;
         let x0 = self.content_left() + gp::SIDE_DP * d;
-        let y = self.header_bottom() + 8.0 * d;
+        let avail = (self.content_width() - 2.0 * gp::SIDE_DP * d).max(160.0 * d);
+        let y0 = self.header_bottom() + gp::PAGE_TOP_DP * d;
         let h = gp::SEG_H_DP * d;
-        let media_w = if self.content_width() / d < 460.0 { 74.0 * d } else { 96.0 * d };
-        let gap = 8.0 * d;
-        let seg_w = (self.content_width() - 2.0 * gp::SIDE_DP * d - media_w - gap).max(120.0 * d);
-        (Rect::new(x0, y, seg_w, h), Rect::new(x0 + seg_w + gap, y, media_w, h))
+        if self.content_width() / d < 520.0 {
+            let media_rect = Rect::new(x0, y0, avail, h);
+            let seg_rect = Rect::new(x0, y0 + h + 10.0 * d, avail, h);
+            (seg_rect, media_rect)
+        } else {
+            let media_w = 180.0 * d;
+            let gap = 14.0 * d;
+            let seg_w = (avail - media_w - gap).max(200.0 * d);
+            (Rect::new(x0, y0, seg_w, h), Rect::new(x0 + seg_w + gap, y0, media_w, h))
+        }
     }
 
     pub fn discover_grid_top(&self) -> f32 {
-        let (seg, _) = self.discover_controls_rect();
-        seg.y + seg.h + 12.0 * self.density
+        let (seg, media) = self.discover_controls_rect();
+        let bottom = (seg.y + seg.h).max(media.y + media.h);
+        bottom + 8.0 * self.density
     }
 
     pub fn discover_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
@@ -858,7 +1233,7 @@ impl AppState {
             return;
         }
         if media_btn.contains(x, y) {
-            let next = if self.discover.media == Media::Manga { Media::Anime } else { Media::Manga };
+            let next = if x < media_btn.x + media_btn.w * 0.5 { Media::Manga } else { Media::Anime };
             self.discover_switch_media(next);
             return;
         }

@@ -7,7 +7,10 @@
 
 use super::*;
 use crate::model::{ChapterItem, MangaItem, MediaKind, SourceInfo, TrackLink};
-use holo_track::extras::{AiringEntry, DiscoverItem, DiscoverKind, RecommendedTitle, RelatedTitle, RemoteListItem, TitleMetadata};
+use holo_track::extras::{
+    AiringEntry, CharacterInfo, DiscoverItem, DiscoverKind, RecommendedTitle, RelatedTitle,
+    RemoteListItem, SiteScore, TitleMetadata,
+};
 use holo_track::{CrossIds, Event, Found, Job, Media, ANILIST, MYANIMELIST};
 
 fn phone() -> (MangaDb, AppState) {
@@ -75,15 +78,15 @@ fn opt_in_features_are_off_by_default_and_emit_zero_requests() {
     assert!(!st.airing_banner_shown());
     assert!(!st.updates_layout(0.0).iter().any(|(_, _, r)| *r == UpdatesRow::AiringBanner));
 
-    // Title Detail emits zero FetchTitleMeta jobs while off and leaves extra_meta/related/recs None.
+    // Title Detail emits zero FetchTitleMeta jobs while off and hides the Info button.
     let m = add_title(&db, 10, "/a/1", "Frieren", 1, 5);
     st.cmds.clear();
     st.open_manga_detail(m, &db);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))));
+    assert!(!st.info_button_shown());
     let f = st.title_flow();
-    assert!(f.extra_meta.is_none());
-    assert!(f.related.is_none());
-    assert!(f.recs.is_none());
+    assert_eq!(f.info.w, 0.0);
+    assert!(st.title_info_modal.is_none());
 }
 
 #[test]
@@ -346,6 +349,21 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
     st.discover_maybe_load_more();
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchDiscover { page: 2, .. }))));
 
+    // Discover controls stack cleanly on narrow phones (< 520 dp) and sit side-by-side on wide screens.
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.discover_switch_media(Media::Anime);
+    let (seg_narrow, media_narrow) = st.discover_controls_rect();
+    assert!(seg_narrow.y > media_narrow.y + media_narrow.h, "narrow portrait stacks chart tabs below Manga|Anime");
+    assert!((seg_narrow.w - media_narrow.w).abs() < 1.0, "full width prevents This Season truncation");
+    st.width = 1280.0;
+    st.density = 1.0;
+    st.desktop = true;
+    let (seg_wide, media_wide) = st.discover_controls_rect();
+    assert!((seg_wide.y - media_wide.y).abs() < 0.5, "wide layout keeps controls on one row");
+    st.width = 1080.0;
+    st.density = 3.0;
+    st.desktop = false;
+
     // #3 Anime Updates shows AiringBanner when enabled on Anime side.
     st.set_media_kind(MediaKind::Anime, &db);
     st.screen = Screen::Main(MainTab::Updates);
@@ -367,24 +385,43 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
     st.on_tracking_event(
         Event::AiringSchedule {
             ticket: a_ticket,
-            result: Ok(vec![AiringEntry {
-                anilist_id: 5001,
-                title: "Solo Leveling".into(),
-                cover_url: "https://img/sl.jpg".into(),
-                episode: 9,
-                airing_at: now_s + 3600 * 5,
-                ..Default::default()
-            }]),
+            result: Ok(vec![
+                AiringEntry {
+                    anilist_id: 5001,
+                    title: "Solo Leveling".into(),
+                    cover_url: "https://img/sl.jpg".into(),
+                    episode: 9,
+                    airing_at: now_s + 3600 * 5,
+                    ..Default::default()
+                },
+                AiringEntry {
+                    anilist_id: 5002,
+                    title: "Frieren".into(),
+                    cover_url: "https://img/fr.jpg".into(),
+                    episode: 12,
+                    airing_at: now_s + 86_400 + 3600 * 5,
+                    ..Default::default()
+                },
+            ]),
         },
         &db,
     );
-    let rows = st.airing_rows();
-    assert_eq!(rows.len(), 2); // Header + Item
+    let (cells, _) = st.airing_cells();
+    assert_eq!(cells.len(), 4); // Today + Item + Tomorrow + Item
+    assert!(cells[2].y >= cells[1].y + cells[1].h + 16.0 * st.density, "day sections have generous breathing room");
 
-    // #4 Title Detail fetches metadata, caches in SQLite, lays out extra_meta + Related + Recs.
+    // #4 Title Detail does NOT eagerly fetch metadata on open — only when the user clicks Info!
     let m = add_title(&db, 10, "/a/sl", "Solo Leveling", 1, 8);
     st.cmds.clear();
     st.open_manga_detail(m.clone(), &db);
+    assert!(st.info_button_shown());
+    assert!(st.title_flow().info.w > 0.0, "Info button is laid out on Title Detail");
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))), "no eager fetch on title open");
+
+    // Clicking Info opens the modal and triggers lazy FetchTitleMeta.
+    st.open_title_info_modal(&db);
+    assert!(st.title_info_modal.is_some());
+    assert!(st.modal_open());
     let m_ticket = st
         .take_cmds()
         .into_iter()
@@ -392,7 +429,7 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
             AppCmd::Tracking(Job::FetchTitleMeta { manga_id, ticket, .. }) if manga_id == m.id => Some(ticket),
             _ => None,
         })
-        .expect("FetchTitleMeta emitted");
+        .expect("FetchTitleMeta emitted on demand");
     st.on_tracking_event(
         Event::TitleMeta {
             ticket: m_ticket,
@@ -401,14 +438,34 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
                 anilist_id: 5001,
                 mal_id: Some(52299),
                 title: "Solo Leveling".into(),
+                native_title: "俺だけレベルアップな件".into(),
                 alt_titles: vec!["Ore dake Level Up na Ken".into()],
                 banner_url: "https://img/banner.jpg".into(),
                 cover_url: "https://img/cover.jpg".into(),
                 average_score: Some(85),
+                format: "TV".into(),
+                season: "Winter 2024".into(),
+                start_year: Some(2024),
                 total: 12,
+                duration_mins: 24,
                 status: "Releasing".into(),
+                studios: vec!["A-1 Pictures".into()],
+                genres: vec!["Action".into(), "Fantasy".into()],
+                description: "Sung Jinwoo levels up.".into(),
                 next_airing_ep: Some(9),
                 next_airing_at: Some(now_s + 3600 * 26),
+                scores: vec![
+                    SiteScore { site: "MyAnimeList".into(), score_x100: 834, votes: Some(420_000), rank: Some(250) },
+                    SiteScore { site: "AniList".into(), score_x100: 850, votes: None, rank: None },
+                ],
+                scores_complete: true,
+                characters: vec![CharacterInfo {
+                    anilist_id: 129928,
+                    name: "Sung Jinwoo".into(),
+                    role: "Main".into(),
+                    image_url: "https://img/jw.jpg".into(),
+                    voice_actor: "Taito Ban".into(),
+                }],
                 relations: vec![RelatedTitle {
                     anilist_id: 5002,
                     media: 0,
@@ -426,22 +483,31 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
                     ..Default::default()
                 }],
                 fetched_at: st.tracking_now(),
+                ..Default::default()
             })),
         },
         &db,
     );
-    let line = st.title_extra_meta_line().expect("extra_meta_line present");
-    assert!(line.contains("8.5"));
-    assert!(line.contains("12 ep"));
-    assert!(line.contains("Ep 9"));
-    let f = st.title_flow();
-    assert!(f.extra_meta.is_some());
-    assert!(f.related.is_some());
-    assert!(f.recs.is_some());
+    assert!(!st.detail_meta_loading);
+    assert_eq!(st.detail_meta.as_ref().unwrap().scores.len(), 2);
+    assert_eq!(st.detail_meta.as_ref().unwrap().characters.len(), 1);
 
-    // Reopening within 24h uses SQLite cache and emits ZERO FetchTitleMeta jobs!
+    // Reopening Info within 24h uses SQLite cache and emits ZERO FetchTitleMeta jobs!
+    st.close_title_info_modal();
+    assert!(!st.modal_open());
     st.cmds.clear();
     st.open_manga_detail(m, &db);
+    st.open_title_info_modal(&db);
     assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))));
     assert!(st.detail_meta.is_some());
+
+    // Info button also shows up and loads on demand when opening a Browse/Search preview (manga.id == 0)!
+    let browse_preview = MangaItem { id: 0, source_id: 99, url: "/b/frieren".into(), title: "Sousou no Frieren".into(), in_library: false, kind: 0, ..Default::default() };
+    st.cmds.clear();
+    st.open_manga_detail_preview(browse_preview);
+    assert!(st.info_button_shown());
+    assert!(st.title_flow().info.w > 0.0);
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))));
+    st.open_title_info_modal(&db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { manga_id: 0, .. }))));
 }

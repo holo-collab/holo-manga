@@ -168,12 +168,13 @@ pub struct DlSheet {
     pub bar: Option<gp::SheetBar>,
 }
 
-/// The buttons under the cover: In library, Download, Tracking.
+/// The buttons under the cover: In library, Download, Tracking, Info.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TitleButtons {
     pub library: Rect,
     pub download: Rect,
     pub tracking: Rect,
+    pub info: Rect,
     pub short: bool,
     pub bottom: f32,
 }
@@ -193,20 +194,16 @@ pub struct TitleFlow {
     pub third: Rect,
     /// The third button has room for its icon and the count only.
     pub third_short: bool,
+    /// The on-demand third-party Info button (empty rect when `third_party_metadata` is off or title is private).
+    pub info: Rect,
     pub desc: Option<Rect>,
     /// More than two lines of description: a fold is worth offering.
     pub desc_folds: bool,
     /// Where the genre chips go while the description is open.
     pub genre: Option<Rect>,
-    /// Compact opt-in AniList score / count / status / airing countdown line (None when off).
-    pub extra_meta: Option<Rect>,
     pub label: Rect,
     pub filter: Rect,
     pub card: Rect,
-    /// Opt-in horizontal Related titles carousel below the chapters card (None when off or empty).
-    pub related: Option<Rect>,
-    /// Opt-in horizontal Recommendations carousel below Related/chapters (None when off or empty).
-    pub recs: Option<Rect>,
     pub row_h: f32,
     /// The chapter list's columns on a wide computer window (1 everywhere else), each `col_w`
     /// wide, `gap` apart. The card is the whole block.
@@ -682,15 +679,8 @@ impl AppState {
         let h = gp::BTN_STAND_DP * d;
         let _ = half;
         let b = self.title_buttons(x0, y, w, h, d, 0.0);
-        let (library, download, tracking, tracking_short) = (b.library, b.download, b.tracking, b.short);
+        let (library, download, tracking, info, tracking_short) = (b.library, b.download, b.tracking, b.info, b.short);
         y = b.bottom;
-        let mut extra_meta = None;
-        if self.title_extra_meta_line().is_some() {
-            y += 10.0 * d;
-            let r = Rect::new(x0, y, w, 20.0 * d);
-            y += r.h;
-            extra_meta = Some(r);
-        }
         let total = self.title_desc_total_lines();
         let folds = total > TITLE_DESC_FOLDED_LINES;
         let mut desc = None;
@@ -717,23 +707,8 @@ impl AppState {
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let n = view.rows.len().max(1) as f32;
         let card = Rect::new(x0, y, w, n * row_h);
-        let mut end_y = card.y + card.h;
-        let mut related = None;
-        if self.title_has_related() {
-            end_y += gp::LABEL_TOP_DP * d;
-            let r = Rect::new(x0, end_y, w, DETAIL_CAROUSEL_TOTAL_H_DP * d);
-            end_y += r.h;
-            related = Some(r);
-        }
-        let mut recs = None;
-        if self.title_has_recs() {
-            end_y += gp::LABEL_TOP_DP * d;
-            let r = Rect::new(x0, end_y, w, DETAIL_CAROUSEL_TOTAL_H_DP * d);
-            end_y += r.h;
-            recs = Some(r);
-        }
-        let content_h = end_y + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
-        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, extra_meta, label, filter, card, related, recs, row_h, cols: 1, col_w: w, gap: 0.0, content_h }
+        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
+        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, info, desc, desc_folds: folds, genre, label, filter, card, row_h, cols: 1, col_w: w, gap: 0.0, content_h }
     }
 
     /// A computer's title page: the left column (cover, name, the buttons) stays put, the right
@@ -766,17 +741,11 @@ impl AppState {
         let over = b0.bottom + DESK_LEFT_FOOT_DP * d - self.page_bottom();
         let cover_h = if over > 0.0 { (full - over).clamp(DESK_COVER_MIN_H_DP * d, full) } else { full };
         let (cover, name, main, note, b) = left(cover_h);
-        let (library, download, tracking, tracking_short) = (b.library, b.download, b.tracking, b.short);
+        let (library, download, tracking, info, tracking_short) = (b.library, b.download, b.tracking, b.info, b.short);
         // The right column.
         let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
         let w1 = (self.width - x0 - x1).max(1.0);
         let mut ry = ytop - self.scroll_y;
-        let mut extra_meta = None;
-        if self.title_extra_meta_line().is_some() {
-            let r = Rect::new(x1, ry, w1.min(DESK_DESC_MAX_DP * d), 20.0 * d);
-            ry += r.h + 10.0 * d;
-            extra_meta = Some(r);
-        }
         let total = self.title_desc_total_lines();
         let folded = self.title_desc_folded_lines();
         let folds = total > folded;
@@ -802,26 +771,10 @@ impl AppState {
         let box_s = gp::END_BOX_DP * d;
         let filter = Rect::new(x1 + w1 - 26.0 * d - box_s * 0.5, label.y + label.h * 0.5 - box_s * 0.5, box_s, box_s);
         let row_h = gp::ROW_MIN_TWO_DP * d;
-        let n = view.rows.len().max(1) as f32;
         let (cols, col_w) = self.chapter_cols_for(w1);
         let card = Rect::new(x1, ry, w1, view.rows.len().max(1).div_ceil(cols) as f32 * row_h);
-        let mut end_y = card.y + card.h;
-        let mut related = None;
-        if self.title_has_related() {
-            end_y += gp::LABEL_TOP_DP * d;
-            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
-            end_y += r.h;
-            related = Some(r);
-        }
-        let mut recs = None;
-        if self.title_has_recs() {
-            end_y += gp::LABEL_TOP_DP * d;
-            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
-            end_y += r.h;
-            recs = Some(r);
-        }
-        let content_h = end_y + self.scroll_y - self.header_bottom() + DESK_END_ROOM_DP * d;
-        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, extra_meta, label, filter, card, related, recs, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
+        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + DESK_END_ROOM_DP * d;
+        TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, info, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
     /// The wide touch layout's title page: two panes side by side. Left: cover, name, author and
@@ -872,7 +825,7 @@ impl AppState {
     }
 
     #[allow(clippy::type_complexity)]
-    fn wide_left_head_with(&self, left_scroll: f32, view: &TitleRows) -> (Rect, Rect, Option<Rect>, Option<Rect>, Rect, Rect, (Rect, bool), f32) {
+    fn wide_left_head_with(&self, left_scroll: f32, view: &TitleRows) -> (Rect, Rect, Option<Rect>, Option<Rect>, TitleButtons) {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let (lw, _) = self.title_pane_split();
@@ -894,12 +847,12 @@ impl AppState {
         }
         let h = gp::BTN_STAND_DP * d;
         let b = self.title_buttons(x0, y, lw, h, d, 14.0 * d);
-        (cover, name, main, note, b.library, b.download, (b.tracking, b.short), b.bottom)
+        (cover, name, main, note, b)
     }
 
     fn wide_desc_folded_lines(&self, view: &TitleRows) -> usize {
         let d = self.density;
-        let end = self.wide_left_head_with(0.0, view).7;
+        let end = self.wide_left_head_with(0.0, view).4.bottom;
         let tags = if self.title_has_genre() { 12.0 * d + self.title_genre_layout().map_or(1, |l| l.shown(false).2) as f32 * GENRE_ROW_DP * d - 8.0 * d } else { 0.0 };
         let foot = self.page_bottom() - (HEADER_REST_DP + gp::SIDE_DP) * d;
         let fit = ((foot - end - 16.0 * d - tags) / (TITLE_DESC_LINE_DP * d)).floor().max(0.0) as usize;
@@ -912,14 +865,9 @@ impl AppState {
         let (lw, gap) = self.title_pane_split();
         let hb = self.header_bottom();
         let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
-        let (cover, name, main, note, library, download, (tracking, tracking_short), mut y) = self.wide_left_head_with(left_scroll, view);
-        let mut extra_meta = None;
-        if self.title_extra_meta_line().is_some() {
-            y += 10.0 * d;
-            let r = Rect::new(x0, y, lw, 20.0 * d);
-            y += r.h;
-            extra_meta = Some(r);
-        }
+        let (cover, name, main, note, b) = self.wide_left_head_with(left_scroll, view);
+        let (library, download, tracking, info, tracking_short) = (b.library, b.download, b.tracking, b.info, b.short);
+        let mut y = b.bottom;
         let folded = self.wide_desc_folded_lines(view);
         let total = self.title_desc_total_lines();
         let folds = total > folded;
@@ -953,23 +901,8 @@ impl AppState {
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let (cols, col_w) = self.chapter_cols_for(w1);
         let card = Rect::new(x1, ry, w1, view.rows.len().max(1).div_ceil(cols) as f32 * row_h);
-        let mut end_y = card.y + card.h;
-        let mut related = None;
-        if self.title_has_related() {
-            end_y += gp::LABEL_TOP_DP * d;
-            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
-            end_y += r.h;
-            related = Some(r);
-        }
-        let mut recs = None;
-        if self.title_has_recs() {
-            end_y += gp::LABEL_TOP_DP * d;
-            let r = Rect::new(x1, end_y, w1, DETAIL_CAROUSEL_TOTAL_H_DP * d);
-            end_y += r.h;
-            recs = Some(r);
-        }
-        let content_h = end_y + self.scroll_y - hb + DESK_END_ROOM_DP * d;
-        let flow = TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, desc, desc_folds: folds, genre, extra_meta, label, filter, card, related, recs, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h };
+        let content_h = card.y + card.h + self.scroll_y - hb + DESK_END_ROOM_DP * d;
+        let flow = TitleFlow { cover, name, main, note, library, download, third: tracking, third_short: tracking_short, info, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h };
         (flow, left_h)
     }
 
@@ -987,7 +920,7 @@ impl AppState {
         let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, (n as usize).div_ceil(cols) as f32 * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
         let none = Rect::default();
-        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, third: none, third_short: false, desc: None, desc_folds: false, genre: None, extra_meta: None, label, filter: none, card, related: None, recs: None, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
+        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, third: none, third_short: false, info: none, desc: None, desc_folds: false, genre: None, label, filter: none, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
     /// Runs `change` (which starts or ends picking) and moves the scroll so the rows stay
@@ -1089,6 +1022,7 @@ impl AppState {
             "Add to library" => 108.0,
             "Download" => 78.0,
             "Tracking" => 68.0,
+            "Info" => 36.0,
             other => match other.strip_prefix("Tracking \u{b7} ") {
                 Some(n) => 83.0 + 10.0 * n.chars().count() as f32,
                 None => 8.6 * other.chars().count() as f32,
@@ -1101,38 +1035,103 @@ impl AppState {
         Some(self.title_flow().third).filter(|r| r.w > 0.0 && self.title_flow_on())
     }
 
+    /// The on-demand third-party Info button on the title page, when it is there.
+    pub fn title_info_button(&self) -> Option<Rect> {
+        Some(self.title_flow().info).filter(|r| r.w > 0.0 && self.title_flow_on())
+    }
+
     /// The Tracking button's words, and the short form (the count alone) for a narrow row.
     pub fn title_tracking_words(&self) -> (String, String) {
         (self.tracking_more_label(), if self.tracking.more_count > 0 { self.tracking.more_count.to_string() } else { String::new() })
     }
 
-    /// The buttons under the cover. With a tracker signed in the Tracking button joins In library
-    /// and Download in one row; when the full word does not fit it shows its icon and the count
-    /// only. A column too narrow for even that keeps the two buttons as they are and puts
-    /// Tracking in a row of its own under them.
+    /// The buttons under the cover: Library, optional Download, optional Tracking, and optional Info.
+    /// Keeps 1 row whenever everything fits without clipping; cleanly places extra buttons on a second
+    /// balanced row when narrow (e.g. 2x2 grid when both Tracking and Info are active on phones/desktop left column).
     pub(crate) fn title_buttons(&self, x0: f32, y: f32, lw: f32, h: f32, d: f32, slack: f32) -> TitleButtons {
         let (first, keeps) = (self.title_library_label(), self.title_keeps_files());
         let (library, download) = self.solo_library_of(Self::title_two_buttons_with(x0, y, lw, h, first, "Download", d, slack));
         let pair_bottom = if download.w > 0.0 { download.y + download.h } else { library.y + library.h };
         let nowhere = Rect::new(x0, pair_bottom, 0.0, 0.0);
-        if !self.tracking_button_shown() {
-            return TitleButtons { library, download, tracking: nowhere, short: false, bottom: pair_bottom };
+        let show_trk = self.tracking_button_shown();
+        let show_info = self.info_button_shown();
+        if !show_trk && !show_info {
+            return TitleButtons { library, download, tracking: nowhere, info: nowhere, short: false, bottom: pair_bottom };
         }
         let gap = 12.0 * d;
-        let (full, short) = self.title_tracking_words();
+        let info_word = self.tr("Info");
+        let info_dp = Self::title_word_dp(info_word);
+
+        // Only Info (no Tracking): try fitting on 1 row, else place Info cleanly below.
+        if !show_trk && show_info {
+            let mut words: Vec<f32> = vec![Self::title_word_dp(first)];
+            if keeps {
+                words.push(Self::title_word_dp("Download"));
+            }
+            words.push(info_dp);
+            let pad = 8.0;
+            let needs: Vec<f32> = words.iter().map(|w| (2.0 * pad + 26.0 + w) * d + slack).collect();
+            let total: f32 = needs.iter().sum::<f32>() + gap * (needs.len() as f32 - 1.0);
+            if total <= lw {
+                let extra = (lw - total) / needs.len() as f32;
+                let mut x = x0;
+                let mut rects: Vec<Rect> = Vec::new();
+                for n in &needs {
+                    rects.push(Rect::new(x, y, n + extra, h));
+                    x += n + extra + gap;
+                }
+                let info = rects.pop().unwrap_or_default();
+                let download = if keeps { rects.pop().unwrap_or_default() } else { Rect::new(x0, y + h, 0.0, 0.0) };
+                let library = rects.pop().unwrap_or_default();
+                return TitleButtons { library, download, tracking: nowhere, info, short: false, bottom: y + h };
+            }
+            let info = Rect::new(x0, pair_bottom + gap, lw, h);
+            return TitleButtons { library, download, tracking: nowhere, info, short: false, bottom: info.y + h };
+        }
+
+        // Only Tracking (no Info): exact existing 3-button layout.
+        if show_trk && !show_info {
+            let (full, short) = self.title_tracking_words();
+            let mut words: Vec<f32> = vec![Self::title_word_dp(first)];
+            if keeps {
+                words.push(Self::title_word_dp("Download"));
+            }
+            for (trk, pad, is_short) in [(Self::title_word_dp(&full), 8.0, false), (if short.is_empty() { 0.0 } else { 10.0 * short.chars().count() as f32 }, 4.0, true)] {
+                let mut needs: Vec<f32> = words.iter().map(|w| (2.0 * pad + 26.0 + w) * d + slack).collect();
+                let icon_only = is_short && short.is_empty();
+                needs.push(if icon_only { (2.0 * pad + 20.0) * d } else { (2.0 * pad + 26.0 + trk) * d } + slack);
+                let total: f32 = needs.iter().sum::<f32>() + gap * (needs.len() as f32 - 1.0);
+                if total > lw {
+                    continue;
+                }
+                let extra = (lw - total) / needs.len() as f32;
+                let mut x = x0;
+                let mut rects: Vec<Rect> = Vec::new();
+                for n in &needs {
+                    rects.push(Rect::new(x, y, n + extra, h));
+                    x += n + extra + gap;
+                }
+                let tracking = rects.pop().unwrap_or_default();
+                let download = if keeps { rects.pop().unwrap_or_default() } else { Rect::new(x0, y + h, 0.0, 0.0) };
+                let library = rects.pop().unwrap_or_default();
+                return TitleButtons { library, download, tracking, info: nowhere, short: is_short, bottom: y + h };
+            }
+            let tracking = Rect::new(x0, pair_bottom + gap, lw, h);
+            return TitleButtons { library, download, tracking, info: nowhere, short: false, bottom: tracking.y + h };
+        }
+
+        // Both Tracking AND Info: try single row on wide widths, else balanced 2-button row underneath.
+        let (full, _) = self.title_tracking_words();
         let mut words: Vec<f32> = vec![Self::title_word_dp(first)];
         if keeps {
             words.push(Self::title_word_dp("Download"));
         }
-        for (trk, pad, is_short) in [(Self::title_word_dp(&full), 8.0, false), (if short.is_empty() { 0.0 } else { 10.0 * short.chars().count() as f32 }, 4.0, true)] {
-            let mut needs: Vec<f32> = words.iter().map(|w| (2.0 * pad + 26.0 + w) * d + slack).collect();
-            // The short form with no count is the icon alone.
-            let icon_only = is_short && short.is_empty();
-            needs.push(if icon_only { (2.0 * pad + 20.0) * d } else { (2.0 * pad + 26.0 + trk) * d } + slack);
-            let total: f32 = needs.iter().sum::<f32>() + gap * (needs.len() as f32 - 1.0);
-            if total > lw {
-                continue;
-            }
+        words.push(Self::title_word_dp(&full));
+        words.push(info_dp);
+        let pad = 8.0;
+        let needs: Vec<f32> = words.iter().map(|w| (2.0 * pad + 26.0 + w) * d + slack).collect();
+        let total: f32 = needs.iter().sum::<f32>() + gap * (needs.len() as f32 - 1.0);
+        if total <= lw {
             let extra = (lw - total) / needs.len() as f32;
             let mut x = x0;
             let mut rects: Vec<Rect> = Vec::new();
@@ -1140,17 +1139,21 @@ impl AppState {
                 rects.push(Rect::new(x, y, n + extra, h));
                 x += n + extra + gap;
             }
+            let info = rects.pop().unwrap_or_default();
             let tracking = rects.pop().unwrap_or_default();
             let download = if keeps { rects.pop().unwrap_or_default() } else { Rect::new(x0, y + h, 0.0, 0.0) };
             let library = rects.pop().unwrap_or_default();
-            return TitleButtons { library, download, tracking, short: is_short, bottom: y + h };
+            return TitleButtons { library, download, tracking, info, short: false, bottom: y + h };
         }
-        let tracking = Rect::new(x0, pair_bottom + gap, lw, h);
-        TitleButtons { library, download, tracking, short: false, bottom: tracking.y + h }
+        let row2_y = pair_bottom + gap;
+        let (tracking, info) = Self::title_two_buttons_with(x0, row2_y, lw, h, &full, info_word, d, slack);
+        let bottom = (tracking.y + tracking.h).max(info.y + info.h);
+        TitleButtons { library, download, tracking, info, short: false, bottom }
     }
 
     /// The two buttons in a column `lw` wide: equal halves when both fit, else the wider takes
     /// what it needs and the other the rest, else they stack. The words are never cut.
+    #[allow(dead_code)]
     pub(crate) fn title_two_buttons(x0: f32, y: f32, lw: f32, h: f32, first: &str, second: &str, d: f32) -> (Rect, Rect) {
         Self::title_two_buttons_with(x0, y, lw, h, first, second, d, 0.0)
     }
@@ -1407,6 +1410,10 @@ impl AppState {
             self.open_tracking_sheet(db);
             return;
         }
+        if f.info.w > 0.0 && f.info.contains(x, y) {
+            self.open_title_info_modal(db);
+            return;
+        }
         if f.filter.contains(x, y) {
             self.open_title_menu(TitleMenu::Filter);
             return;
@@ -1432,16 +1439,6 @@ impl AppState {
                 ChipHit::Less => self.detail_desc_expanded = false,
             }
             return;
-        }
-        if let Some(r) = f.related {
-            if self.title_carousel_tap(r, 1, x, y, db) {
-                return;
-            }
-        }
-        if let Some(r) = f.recs {
-            if self.title_carousel_tap(r, 2, x, y, db) {
-                return;
-            }
         }
         let Some(i) = self.title_row_at(x, y) else { return };
         let (Some(g), Some(ch)) = (self.title_row_geom(i), self.title_rows().get(i).cloned()) else { return };

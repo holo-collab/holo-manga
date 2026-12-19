@@ -408,6 +408,50 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.migrate_confirm = Some(MigrateConfirmState { from: Rect::new(s.width * 0.5, s.height * 0.6, 300.0, 440.0), ..Default::default() });
             (db, st)
         }
+        ModalKind::TitleInfo => {
+            let (db, mut st) = base(s);
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), in_library: true, kind: 1, ..Default::default() }).unwrap();
+            db.sync_chapters(m.id, &chapters(6, false), 100).unwrap();
+            st.settings.third_party_metadata = true;
+            st.open_manga_detail(m, &db);
+            st.detail_loading = false;
+            st.open_title_info_modal(&db);
+            st.detail_meta_loading = false;
+            st.detail_meta = Some(holo_track::TitleMetadata {
+                anilist_id: 154587,
+                mal_id: Some(52991),
+                title: "Sousou no Frieren".into(),
+                native_title: "葬送のフリーレン".into(),
+                format: "TV".into(),
+                season: "Fall 2023".into(),
+                start_year: Some(2023),
+                total: 28,
+                duration_mins: 24,
+                status: "Finished".into(),
+                popularity: Some(509_141),
+                favourites: Some(58_444),
+                studios: vec!["MADHOUSE".into()],
+                genres: vec!["Adventure".into(), "Drama".into(), "Fantasy".into()],
+                description: "After a ten-year quest to defeat the Demon King, Frieren sets out to understand humanity.".into(),
+                scores: vec![
+                    holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 924, votes: Some(961_923), rank: Some(1) },
+                    holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None },
+                    holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 889, votes: None, rank: None },
+                    holo_track::extras::SiteScore { site: "Shikimori".into(), score_x100: 924, votes: None, rank: None },
+                ],
+                scores_complete: true,
+                characters: vec![holo_track::extras::CharacterInfo {
+                    anilist_id: 176754,
+                    name: "Frieren".into(),
+                    role: "Main".into(),
+                    voice_actor: "Atsumi Tanezaki".into(),
+                    ..Default::default()
+                }],
+                fetched_at: 1000,
+                ..Default::default()
+            });
+            (db, st)
+        }
         ModalKind::LanQr => {
             let (db, mut st) = base(s);
             st.screen = Screen::SettingsSub(SettingsSection::LanTransfer);

@@ -126,6 +126,9 @@ impl AppState {
             self.cover_menu_tap(x, y, db);
             return true;
         }
+        if self.title_info_tap(x, y, db) {
+            return true;
+        }
         if self.tracking_panel_tap(x, y, db) {
             return true;
         }

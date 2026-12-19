@@ -1377,6 +1377,9 @@ impl AppState {
             if f.third.w > 0.0 {
                 out.push(HoverSpot { rect: f.third, tip: "" });
             }
+            if f.info.w > 0.0 {
+                out.push(HoverSpot { rect: f.info, tip: "" });
+            }
             self.push_clipped(out, f.filter, "");
             for (rect, _) in self.title_author_hits() {
                 self.push_clipped(out, rect, "");

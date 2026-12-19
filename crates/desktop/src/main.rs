@@ -1145,6 +1145,12 @@ impl App {
                 {
                     self.dirty = true;
                 } else if let Some(dy) = input::reader_key_for(key).and_then(|k| input::scroll_for(k, self.state.height, self.state.density))
+                    && self.state.title_info_modal.is_some()
+                {
+                    if self.state.title_info_scroll_by(-dy) {
+                        self.dirty = true;
+                    }
+                } else if let Some(dy) = input::reader_key_for(key).and_then(|k| input::scroll_for(k, self.state.height, self.state.density))
                     && !matches!(self.state.screen, manga_core::ui::Screen::Player | manga_core::ui::Screen::Reader)
                     && !self.state.modal_open()
                 {
@@ -2849,8 +2855,13 @@ impl ApplicationHandler<Msg> for App {
                     }
                     return;
                 }
-                // Scrollable panels (Versions, Chapters, Episodes, Subtitles, Choice menus, Tracking sheets)
+                // Scrollable panels (Versions, Chapters, Episodes, Subtitles, Choice menus, Tracking sheets, Title Info modal)
                 // take the wheel; any other modal keeps the wheel so nothing under it scrolls or turns.
+                let page_x = self.cursor.0 - self.state.frame_shift();
+                if self.state.title_info_wheel(page_x, self.cursor.1, dx, dy) {
+                    self.dirty = true;
+                    return;
+                }
                 if dy != 0.0 && (self.state.jump_wheel(dy) || self.state.choice_scroll_by(-dy) || self.state.tracking_scroll_by(-dy)) {
                     self.dirty = true;
                     return;

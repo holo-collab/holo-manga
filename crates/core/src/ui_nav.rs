@@ -733,6 +733,10 @@ impl AppState {
         self.detail_chapters = Vec::new();
         self.chapter_selection = None;
         self.close_title_menu();
+        self.title_info_modal = None;
+        self.detail_meta = None;
+        self.detail_meta_key = None;
+        self.detail_meta_loading = false;
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
         let missing_addon = is_torrentio_source(source_id) && !self.torrentio_ready;
@@ -759,6 +763,10 @@ impl AppState {
         self.detail_chapters = chapters;
         self.chapter_selection = None;
         self.close_title_menu();
+        self.title_info_modal = None;
+        self.detail_meta = None;
+        self.detail_meta_key = None;
+        self.detail_meta_loading = false;
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
         // A title saved from the add-on while it is not here: what was saved stays, nothing is
@@ -782,7 +790,6 @@ impl AppState {
         }
         self.refresh_tracking_count(db);
         if let Some(m) = self.detail_manga.clone() {
-            self.request_title_meta_if_needed(&m, db);
             if self.settings.tracking_pull_progress {
                 self.maybe_refresh_title_links(&m, db);
             }
@@ -861,6 +868,10 @@ impl AppState {
         }
         if self.title_menu.is_some() {
             self.close_title_menu_animated();
+            return true;
+        }
+        if self.title_info_modal.is_some() {
+            self.close_title_info_modal();
             return true;
         }
         if self.ext_settings_back() || self.tracking_panel_back(db) {

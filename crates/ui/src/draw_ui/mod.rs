@@ -243,6 +243,7 @@ pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch
     crate::jump_draw::draw_pick_panel(gl, r, batch, st);
     draw_migrate_panel(gl, r, batch, st);
     crate::tracking_draw::draw_tracking_panel(gl, r, batch, st);
+    crate::third_party_draw::draw_title_info_modal(gl, r, batch, st);
     if tracking_open && st.choice_menu.is_some() {
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }

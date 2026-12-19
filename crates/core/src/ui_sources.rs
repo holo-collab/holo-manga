@@ -179,7 +179,7 @@ impl AppState {
         let mut y = if modern { 10.0 * d } else { 0.0 };
         let (sec_h, row_h) = if modern { ((gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d, gp::TILE_ROW_DP * d) } else { (SEC_H * d, ROW_H * d) };
         if self.discover_banner_shown() && self.source_query.trim().is_empty() {
-            let dh = gp::ROW_MIN_TWO_DP * d;
+            let dh = if modern { gp::TILE_ROW_DP * d } else { ROW_H * d };
             out.push(SrcCell { y, h: dh, row: SourceRow::Discover, fx: page_x, fw: page_w });
             y += dh + if modern { gp::LABEL_TOP_DP * d } else { 8.0 * d };
         }

@@ -1461,7 +1461,119 @@ impl Core {
             .anilist_public_or_authed(&|t| extras::title_meta_req(media, anilist_id, mal_id, title, t))
             .and_then(|r| extras::read_title_meta(&r.body, media, now))
             .map_err(|e| plain(&e));
-        self.say(Event::TitleMeta { ticket, manga_id, result: res });
+        let mut meta = match res {
+            Ok(Some(m)) => m,
+            other => {
+                self.say(Event::TitleMeta { ticket, manga_id, result: other });
+                return;
+            }
+        };
+        // Emit immediately after AniList returns so the modal renders details, characters,
+        // related, and recommendations in ~250ms while secondary site scores stream in parallel.
+        self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(meta.clone())) });
+
+        let net = &*self.cfg.net;
+        let mal_client_id = (self.cfg.clients)(MYANIMELIST, self.cfg.on).map(|c| c.id).unwrap_or("");
+        let al_id = meta.anilist_id;
+        let m_id = meta.mal_id.or(mal_id).filter(|n| *n > 0);
+        let title_owned = if !meta.title.is_empty() { meta.title.clone() } else { title.to_string() };
+        let native_owned = meta.native_title.clone();
+        let bgm_query = if !native_owned.is_empty() { native_owned.clone() } else { title_owned.clone() };
+
+        let mut extra_scores: Vec<extras::SiteScore> = Vec::new();
+        std::thread::scope(|scope| {
+            let h_mal = m_id.filter(|_| !mal_client_id.is_empty()).map(|mid| {
+                scope.spawn(move || {
+                    let req = extras::mal_score_req(media, mid, mal_client_id);
+                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_mal_score(&r.body))
+                })
+            });
+            let h_kitsu = (al_id > 0).then(|| {
+                scope.spawn(move || {
+                    let req = extras::kitsu_score_req(media, al_id);
+                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_kitsu_score(&r.body))
+                })
+            });
+            let h_shiki = m_id.map(|mid| {
+                scope.spawn(move || {
+                    let req = extras::shikimori_score_req(media, mid);
+                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_shikimori_score(media, &r.body))
+                })
+            });
+            let h_bgm = (!bgm_query.is_empty()).then(|| {
+                let q = bgm_query.clone();
+                let nat = native_owned.clone();
+                let ttl = title_owned.clone();
+                scope.spawn(move || {
+                    let req = extras::bangumi_score_req(media, &q);
+                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_bangumi_score(&r.body, &nat, &ttl))
+                })
+            });
+            let h_mb = (media == Media::Manga && al_id > 0).then(|| {
+                scope.spawn(move || {
+                    let req = extras::mangabaka_scores_req(al_id);
+                    net.send(&req)
+                        .ok()
+                        .filter(|r| r.status == 200)
+                        .map(|r| extras::read_mangabaka_scores(&r.body))
+                        .unwrap_or_default()
+                })
+            });
+            let h_mu = (media == Media::Manga && !title_owned.is_empty()).then(|| {
+                let ttl = title_owned.clone();
+                scope.spawn(move || {
+                    let req = extras::mangaupdates_score_req(&ttl);
+                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_mangaupdates_score(&r.body, &ttl))
+                })
+            });
+            let h_hikka = m_id.filter(|_| !title_owned.is_empty()).map(|mid| {
+                let ttl = title_owned.clone();
+                scope.spawn(move || {
+                    let req = extras::hikka_score_req(media, &ttl);
+                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_hikka_score(&r.body, mid))
+                })
+            });
+
+            if let Some(h) = h_mal {
+                if let Ok(Some(sc)) = h.join() {
+                    extra_scores.push(sc);
+                }
+            }
+            if let Some(h) = h_kitsu {
+                if let Ok(Some(sc)) = h.join() {
+                    extra_scores.push(sc);
+                }
+            }
+            if let Some(h) = h_shiki {
+                if let Ok(Some(sc)) = h.join() {
+                    extra_scores.push(sc);
+                }
+            }
+            if let Some(h) = h_bgm {
+                if let Ok(Some(sc)) = h.join() {
+                    extra_scores.push(sc);
+                }
+            }
+            if let Some(h) = h_mu {
+                if let Ok(Some(sc)) = h.join() {
+                    extra_scores.push(sc);
+                }
+            }
+            if let Some(h) = h_hikka {
+                if let Ok(Some(sc)) = h.join() {
+                    extra_scores.push(sc);
+                }
+            }
+            if let Some(h) = h_mb {
+                if let Ok(list) = h.join() {
+                    extra_scores.extend(list);
+                }
+            }
+        });
+
+        extras::merge_site_scores(&mut meta.scores, extra_scores);
+        meta.scores_complete = true;
+        self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(meta)) });
     }
 
     fn fetch_airing_schedule(&mut self, from_s: i64, to_s: i64, ticket: u64) {

@@ -415,15 +415,14 @@ pub struct AppState {
     pub detail_genre_chips: Vec<(Rect, String)>,
     pub detail_loading: bool,
     pub detail_error: Option<String>,
-    /// Opt-in third-party metadata (AniList banner, score, airing countdown, relations, recs) for the open title.
+    /// Cached third-party metadata (loaded on demand when the user taps Info).
     pub detail_meta: Option<holo_track::TitleMetadata>,
+    /// Key `(source_id, url)` of the title `detail_meta` belongs to (works even for Browse previews with `id == 0`).
+    pub detail_meta_key: Option<(i64, String)>,
     pub detail_meta_loading: bool,
     pub detail_meta_ticket: u64,
-    /// Horizontal scroll offsets for Related & Recommendations carousels on Title Detail.
-    pub detail_rel_scroll: f32,
-    pub detail_rec_scroll: f32,
-    /// Which horizontal carousel on Title Detail is currently dragged (0 = none, 1 = related, 2 = recs).
-    pub detail_carousel_drag: u8,
+    /// On-demand Title Info modal (multi-site ratings, details, characters, related, recommendations).
+    pub title_info_modal: Option<crate::ui::TitleInfoModal>,
     /// Opt-in weekly anime airing schedule state.
     pub airing_schedule: Option<Result<Vec<holo_track::AiringEntry>, String>>,
     pub airing_fetched_at: i64,
@@ -1137,11 +1136,10 @@ impl AppState {
             detail_loading: false,
             detail_error: None,
             detail_meta: None,
+            detail_meta_key: None,
             detail_meta_loading: false,
             detail_meta_ticket: 0,
-            detail_rel_scroll: 0.0,
-            detail_rec_scroll: 0.0,
-            detail_carousel_drag: 0,
+            title_info_modal: None,
             airing_schedule: None,
             airing_fetched_at: 0,
             airing_ticket: 0,

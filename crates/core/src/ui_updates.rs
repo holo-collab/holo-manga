@@ -238,7 +238,7 @@ impl AppState {
         let mut out = Vec::with_capacity(self.updates.len() + 9);
         let mut y = top;
         if self.airing_banner_shown() {
-            let bh = 56.0 * d;
+            let bh = 64.0 * d;
             out.push((y, bh, UpdatesRow::AiringBanner));
             y += bh;
         }
@@ -276,8 +276,8 @@ impl AppState {
         out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: line, x: x0, w: inner });
         y += gp::NOTE_H_DP * d;
         if self.airing_banner_shown() {
-            y += 10.0 * d;
-            let bh = 56.0 * d;
+            y += 12.0 * d;
+            let bh = if self.desktop { 64.0 * d } else { gp::TILE_ROW_DP * d };
             out.push(UpdCell { y, h: bh, row: UpdatesRow::AiringBanner, x: x0, w: inner });
             y += bh;
         }
@@ -311,7 +311,7 @@ impl AppState {
         let mut out = Vec::with_capacity(self.updates.len() + 9);
         let mut y = top;
         if self.airing_banner_shown() {
-            let bh = 56.0 * d;
+            let bh = 64.0 * d;
             out.push(UpdCell { y, h: bh, row: UpdatesRow::AiringBanner, x: x0, w: inner });
             y += bh;
         }
@@ -345,8 +345,8 @@ impl AppState {
         out.push((y, gp::NOTE_H_DP * d, line));
         y += gp::NOTE_H_DP * d;
         if self.airing_banner_shown() {
-            y += 10.0 * d;
-            let bh = 56.0 * d;
+            y += 12.0 * d;
+            let bh = if self.desktop { 64.0 * d } else { gp::TILE_ROW_DP * d };
             out.push((y, bh, UpdatesRow::AiringBanner));
             y += bh;
         }
