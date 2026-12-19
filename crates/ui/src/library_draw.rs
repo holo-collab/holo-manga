@@ -372,8 +372,20 @@ pub(crate) fn draw_cover_name(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 /// Compact's name: white on a dark fade that grows up from the cover's foot, two lines of 13
 /// kept 8 dp in from the cover's sides and foot (the cover's corner is 12, so the words stay
 /// clear of the curve). Modern's fade is a few stacked layers that share the cover's rounded foot;
-/// Classic's is one flat square band.
-pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, title: &str) {
+/// Rounded bottom foot of a Modern compact cover fade (batched in the shape pass).
+pub(crate) fn draw_cover_overlay_foot(batch: &mut Batch, st: &AppState, pal: &Palette, rect: Rect) {
+    if pal.square {
+        return;
+    }
+    let d = st.density;
+    let bottom = rect.y + rect.h;
+    let foot_top = (bottom - (2.0 * pal.r_cover * d).min(rect.h)).round();
+    let foot = bottom - foot_top;
+    batch.rect_tb(Rect::new(rect.x, bottom - foot, rect.w, foot), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
+}
+
+/// Flat fade strips + title glyphs of a compact cover overlay (batched in the fast pass).
+pub(crate) fn draw_cover_overlay_fade_and_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, title: &str) {
     let d = st.density;
     let (em, weight) = (pal.px(Role::CoverTitle, d), pal.weight(Role::CoverTitle));
     let (inset, line) = (COMPACT_INSET_DP * d, NAME_LINE_DP * d);
@@ -384,18 +396,12 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
     let bottom = rect.y + rect.h;
     let band = text_h + 2.0 * inset;
     if pal.square {
-        // One band height for every cover (room for two lines), so the bands of a row start on one line however long the names are.
         let band = 2.0 * line + 2.0 * inset;
         batch.rect(Rect::new(rect.x, bottom - band, rect.w, band), Rgba::hex(0x000000).with_alpha(0.62), 0.0);
     } else {
-        // A smooth fade: the foot (as high as two corners, so it keeps the cover's rounded foot) is the
-        // full shade, and above it thin strips ease out to nothing over the fade's height. The strips
-        // meet on whole pixels (no gap, no double edge), so there are no bands to see.
         let fade = band + COMPACT_FADE_DP * d;
-        // (The foot's top edge is on a whole pixel too, or at one pixel to the dp a bright line shows where it meets the strips.)
         let foot_top = (bottom - (2.0 * pal.r_cover * d).min(rect.h)).round();
         let foot = bottom - foot_top;
-        batch.rect_tb(Rect::new(rect.x, bottom - foot, rect.w, foot), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
         let reach = (fade - foot).max(1.0);
         let mut upper = bottom - foot;
         for k in 0..COMPACT_FADE_STEPS {
@@ -418,16 +424,23 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
     }
 }
 
+/// Classic's is one flat square band.
+#[allow(dead_code)]
+pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, title: &str) {
+    draw_cover_overlay_foot(batch, st, pal, rect);
+    draw_cover_overlay_fade_and_text(gl, r, batch, st, pal, rect, title);
+}
+
 /// Compact's name sits this far (dp) in from the cover's sides and foot.
 pub(crate) const COMPACT_INSET_DP: f32 = 8.0;
 /// The fade climbs this far (dp) above the words, in this many strips, from this alpha at the foot.
 pub(crate) const COMPACT_FADE_DP: f32 = 16.0;
-pub(crate) const COMPACT_FADE_STEPS: usize = 20;
+pub(crate) const COMPACT_FADE_STEPS: usize = 10;
 /// The shade's strength at the foot (it was five layers of 0.15, 0.56 together).
 pub(crate) const COMPACT_FADE_ALPHA: f32 = 0.56;
 
-/// The unread badge: a neutral dark pill, 6 in from the corner, 20 high, "99+" past 99.
-pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {
+/// Rounded pill background of the unread badge (batched in the shape pass).
+pub(crate) fn draw_cover_badge_bg(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {
     let d = st.density;
     let mut buf = [0u8; 4];
     let text = badge_str(count, &mut buf);
@@ -435,7 +448,23 @@ pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
     let b = Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, (tw + 12.0 * d).max(22.0 * d), 20.0 * d);
     batch.rect(b, Rgba::hex(0x000000).with_alpha(0.75), 10.0 * d);
+}
+
+/// Text label of the unread badge (batched in the fast pass).
+pub(crate) fn draw_cover_badge_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {
+    let d = st.density;
+    let mut buf = [0u8; 4];
+    let text = badge_str(count, &mut buf);
+    let (em, weight) = (pal.px(Role::Badge, d), pal.weight(Role::Badge));
+    let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
+    let b = Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, (tw + 12.0 * d).max(22.0 * d), 20.0 * d);
     r.text(gl, batch, text, b.x + (b.w - tw) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(0xFFFFFF), weight);
+}
+
+/// The unread badge: a neutral dark pill, 6 in from the corner, 20 high, "99+" past 99.
+pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {
+    draw_cover_badge_bg(r, batch, st, pal, rect, count);
+    draw_cover_badge_text(gl, r, batch, st, pal, rect, count);
 }
 
 /// The tick on a cover while several are picked: filled when picked, else a ring on a dim disc.
@@ -578,11 +607,12 @@ pub(crate) fn draw_lifted_cover(gl: &manga_platform::Gl, r: &mut Renderer, batch
     if !pal.square {
         batch.glow(Rect::new(c.x, c.y + down * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(strength * shadow), 12.0 * d, soft * d);
     }
-    batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
-    draw_book_mark(batch, pal, c);
     let key = m.cover_key();
     if let Some(uv) = r.icon_uv(&key) {
         batch.image(c, uv, pal.r_cover * d, 1.0);
+    } else {
+        batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
+        draw_book_mark(batch, pal, c);
     }
     if st.settings.show_unread_badges && m.unread_count > 0 {
         draw_cover_badge(gl, r, batch, st, pal, c, m.unread_count);

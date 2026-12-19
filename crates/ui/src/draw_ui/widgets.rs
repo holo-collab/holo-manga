@@ -420,13 +420,13 @@ pub(super) fn draw_cover_or_request(
     key: &str,
     thumbnail_url: &str,
 ) {
-    batch.rect(rect, Rgba::hex(pal.card), radius);
-    if with_book_mark && pal.round {
-        crate::parts::draw_book_mark(batch, pal, rect);
-    }
     if let Some(uv) = r.icon_uv(key) {
         batch.image(rect, uv, radius, 1.0);
     } else {
+        batch.rect(rect, Rgba::hex(pal.card), radius);
+        if with_book_mark && pal.round {
+            crate::parts::draw_book_mark(batch, pal, rect);
+        }
         st.request_cover_if_needed(source_id, key, thumbnail_url);
     }
 }

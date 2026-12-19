@@ -882,22 +882,55 @@ pub(crate) fn draw_manga_grid(
     let phone_modern = pal.round;
     let picking = flow && st.selecting_titles();
 
-    for (i, item) in items.iter().enumerate() {
+    let cov_r = pal.r_cover * d;
+    let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(24);
+    for i in 0..items.len() {
         let rect = st.grid_card_rect(i, grid_top, comfortable);
         if rect.y + cell_h < cull_top || rect.y > clip_bot {
             continue;
         }
-        let cov_r = pal.r_cover * d;
+        visible.push((i, rect));
+    }
+
+    // Layer 1: All visible covers together so rounded covers batch into a single GPU draw call.
+    for &(i, rect) in &visible {
+        let item = &items[i];
         let key = item.cover_key();
         draw_cover_or_request(r, batch, st, pal, rect, cov_r, true, item.source_id, &key, &item.thumbnail_url);
+    }
 
+    // Layer 2: All rounded shapes (in-library dim, compact cover feet, unread badge pills, selection ticks)
+    // together so they batch into a single shape draw call.
+    for &(i, rect) in &visible {
+        let item = &items[i];
         if show_in_lib_badge && item.in_library {
             batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), cov_r);
         }
-
-        let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
         if phone_modern && !comfortable {
-            crate::library_draw::draw_cover_overlay_name(gl, r, batch, st, pal, rect, &item.title);
+            crate::library_draw::draw_cover_overlay_foot(batch, st, pal, rect);
+        }
+        if phone_modern && st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
+            crate::library_draw::draw_cover_badge_bg(r, batch, st, pal, rect, item.unread_count);
+        } else if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
+            let badge = item.unread_count.to_string();
+            let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
+            let inset = if pal.round { 7.0 * d } else { 0.0 };
+            batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
+        } else if show_in_lib_badge && item.in_library {
+            let inset = if pal.round { 7.0 * d } else { 0.0 };
+            batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
+        }
+        if picking {
+            crate::library_draw::draw_cover_tick(batch, st, pal, rect, st.title_selected(item.id));
+        }
+    }
+
+    // Layer 3: All flat fade strips, titles, and badge labels together in one fast draw call.
+    let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
+    for &(i, rect) in &visible {
+        let item = &items[i];
+        if phone_modern && !comfortable {
+            crate::library_draw::draw_cover_overlay_fade_and_text(gl, r, batch, st, pal, rect, &item.title);
         } else if phone_modern {
             crate::library_draw::draw_cover_name(gl, r, batch, st, pal, rect, &item.title);
         } else if comfortable {
@@ -922,20 +955,15 @@ pub(crate) fn draw_manga_grid(
         }
 
         if phone_modern && st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
-            crate::library_draw::draw_cover_badge(gl, r, batch, st, pal, rect, item.unread_count);
+            crate::library_draw::draw_cover_badge_text(gl, r, batch, st, pal, rect, item.unread_count);
         } else if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
             let inset = if pal.round { 7.0 * d } else { 0.0 };
-            batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, &badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
         } else if show_in_lib_badge && item.in_library {
             let inset = if pal.round { 7.0 * d } else { 0.0 };
-            batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, st.tr("In library"), rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), 64.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
-        }
-        if picking {
-            crate::library_draw::draw_cover_tick(batch, st, pal, rect, st.title_selected(item.id));
         }
     }
 
