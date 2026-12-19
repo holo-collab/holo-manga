@@ -22,7 +22,33 @@ impl StreamResponse {
 
 /// Streaming HTTP client (each hop applies jar cookies and strips sensitive headers across origins).
 pub trait Client: Send + Sync {
+    /// Whether this client can handle a transfer capped at `limit` bytes (buffered clients decline huge single-file streams).
+    fn accepts(&self, _limit: u64) -> bool {
+        true
+    }
     fn open(&self, req: &Request, limit: u64) -> Result<StreamResponse, String>;
+}
+
+/// Adapts a whole-response `Net` (Desktop OS HTTP/2 or Android OkHttp) as a `Client` for
+/// transfers up to `max_bytes` (manga pages, HLS playlists, HLS segments, subtitles).
+pub struct NetClient {
+    pub net: Arc<dyn Net>,
+    pub max_bytes: u64,
+}
+
+impl Client for NetClient {
+    fn accepts(&self, limit: u64) -> bool {
+        limit <= self.max_bytes
+    }
+
+    fn open(&self, req: &Request, _: u64) -> Result<StreamResponse, String> {
+        let r = self.net.send(req)?;
+        Ok(StreamResponse {
+            status: r.status,
+            headers: r.headers,
+            body: Box::new(io::Cursor::new(r.body)),
+        })
+    }
 }
 
 /// Single-hop `ureq` streaming client (no redirect following; wrapped by `JarClient` or `Downloads`).
@@ -62,13 +88,16 @@ impl Client for JarClient {
     fn open(&self, req: &Request, limit: u64) -> Result<StreamResponse, String> {
         let rust = RustClient(self.agent.clone());
         follow_redirects(req, limit, |hop, _| {
-            self.jar.apply(&hop.url, &mut hop.headers, now_ms());
-            rust.open(hop, limit)
+            let now = now_ms();
+            self.jar.apply(&hop.url, &mut hop.headers, now);
+            let answer = rust.open(hop, limit)?;
+            self.jar.absorb_set_cookies(&hop.url, &answer.headers, now);
+            Ok(answer)
         })
     }
 }
 
-/// iOS streaming client: chooses native `URLSession` vs `ureq` per hop using `RoutedNet`'s rule.
+/// Streaming client that chooses the OS HTTP/2 native stack vs `ureq` per hop using `RoutedNet`'s rule.
 pub struct Downloads {
     pub route: Arc<RoutedNet>,
     pub web: Arc<dyn Client>,
@@ -79,10 +108,14 @@ impl Client for Downloads {
     fn open(&self, req: &Request, limit: u64) -> Result<StreamResponse, String> {
         follow_redirects(req, limit, |hop, lim| {
             let now = now_ms();
-            let native = self.route.uses_native(&hop.url, now) && self.native.is_some();
+            let native = self.route.uses_native(&hop.url, now)
+                && self.native.as_ref().is_some_and(|n| n.accepts(lim));
             self.route.jar.apply(&hop.url, &mut hop.headers, now);
             let client = if native { self.native.as_ref().unwrap() } else { &self.web };
             let answer = client.open(hop, lim);
+            if let Ok(resp) = answer.as_ref() {
+                self.route.jar.absorb_set_cookies(&hop.url, &resp.headers, now);
+            }
             log::info!(
                 "download client {} status {}",
                 if native { "native" } else { "rust" },
@@ -238,6 +271,7 @@ pub fn fetch_with_jar(agent: &ureq::Agent, jar: &Jar, req: &Request) -> Result<V
             .iter()
             .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
             .collect();
+        jar.absorb_set_cookies(&url, &response_headers, now_ms());
         if matches!(status, 301 | 302 | 303 | 307 | 308)
             && let Some((_, loc)) = response_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"))
         {
@@ -362,5 +396,47 @@ mod tests {
         assert_eq!(resolve_url("https://a.example/x/y/z.m3u8", "/abs/seg.ts"), "https://a.example/abs/seg.ts");
         assert_eq!(resolve_url("https://a.example/x/y/z.m3u8", "//cdn.example/s.ts"), "https://cdn.example/s.ts");
         assert_eq!(resolve_url("https://a.example/x/y/z.m3u8", "seg.ts"), "https://a.example/x/y/seg.ts");
+    }
+
+    #[test]
+    fn downloads_uses_net_client_within_limit_and_absorbs_set_cookie() {
+        struct CountingNet(Mutex<Vec<Request>>);
+        impl Net for CountingNet {
+            fn send(&self, req: &Request) -> Result<Whole, String> {
+                self.0.lock().unwrap().push(req.clone());
+                Ok(Whole {
+                    status: 200,
+                    headers: vec![("Set-Cookie".into(), "cdn_tok=xyz; Path=/".into())],
+                    body: b"ok".to_vec(),
+                    ..Default::default()
+                })
+            }
+        }
+        let web = Arc::new(Fake(Mutex::default()));
+        let native_net = Arc::new(CountingNet(Mutex::default()));
+        let jar = Arc::new(Jar::new(None));
+        let route = Arc::new(RoutedNet {
+            web: web.clone(),
+            native: Some(native_net.clone()),
+            jar: jar.clone(),
+            prefer_native: true,
+        });
+        let dl = Downloads {
+            route,
+            web: web.clone(),
+            native: Some(Arc::new(NetClient { net: native_net.clone(), max_bytes: 1024 })),
+        };
+        let req = Request { method: "GET".into(), url: "https://cdn.example/page.jpg".into(), ..Default::default() };
+        let r1 = dl.open(&req, 512).unwrap();
+        assert_eq!(r1.status, 200);
+        // Oversized single-file download falls back to streaming web client instead of buffering.
+        let r2 = dl.open(&req, 4096).unwrap();
+        assert_eq!(r2.status, 206);
+        assert_eq!(native_net.0.lock().unwrap().len(), 1);
+        let web_reqs = web.0.lock().unwrap();
+        assert_eq!(web_reqs.len(), 1);
+        // Second hop received the runtime Set-Cookie absorbed from the first native hop!
+        let cookie = web_reqs[0].headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str());
+        assert_eq!(cookie, Some("cdn_tok=xyz"));
     }
 }

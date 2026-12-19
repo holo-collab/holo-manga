@@ -1164,10 +1164,9 @@ impl App {
             return as_is(headers);
         }
         if self.video_relay.as_ref().is_none_or(|r| !r.is_alive()) {
-            let Some(net) = native_net::Native::available() else { return as_is(headers) };
-            match relay::Relay::start(net) {
+            match relay::Relay::start(self.host.relay_net()) {
                 Ok(r) => {
-                    log::info!("video: web video goes to the player through the system's HTTP/2 stack");
+                    log::info!("video: web video goes to the player through the system's HTTP/2 stack and shared cookie jar");
                     self.video_relay = Some(std::sync::Arc::new(r));
                 }
                 Err(e) => {

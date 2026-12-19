@@ -34,7 +34,7 @@ class StreamProxy(
     /** The local address to play, or the plain words of why this address cannot be played. */
     class Prepared(val target: String, val problem: String?)
 
-    private class Session(val headers: Headers) {
+    private class Session(@Volatile var headers: Headers) {
         /** The stream being read ahead, by its playlist address, and each piece's place in it. */
         var ahead: ReadAhead? = null
         var aheadUrl: String? = null
@@ -84,7 +84,7 @@ class StreamProxy(
     private fun prepareKeeping(url: String, headers: Map<String, String>): Prepared {
         val port = ensureServer()
         val id = UUID.randomUUID().toString().replace("-", "")
-        val session = Session(Headers.Builder().apply { headers.forEach { (k, v) -> add(k, v) } }.build())
+        val session = Session(normalizeHeaders(headers))
         sessions[id] = session
         var kind = if (isPlaylistAddress(url)) null else probe(url, session)
         if (kind == StreamKind.WEB_PAGE) {
@@ -106,8 +106,7 @@ class StreamProxy(
 
     /** What [url] really is, from the first bytes of its answer; null when it did not answer well (the player will say why). */
     private fun probe(url: String, s: Session): StreamKind? = try {
-        val req = Request.Builder().url(url).headers(s.headers).header("Range", "bytes=0-${StreamKind.HEAD_BYTES - 1}").build()
-        probeClient.newCall(req).execute().use { r ->
+        executeWith403Recovery(probeClient, url, s, "bytes=0-${StreamKind.HEAD_BYTES - 1}", head = false).use { r ->
             if (!r.isSuccessful) {
                 Log.i(TAG, "first look at ${LogSafe.address(url)}: HTTP ${r.code}")
                 null
@@ -289,11 +288,7 @@ class StreamProxy(
                 return
             }
         }
-        val req = Request.Builder().url(upstream).headers(s.headers).apply {
-            if (range != null) header("Range", range)
-            if (method == "HEAD") head()
-        }.build()
-        client.newCall(req).execute().use { resp ->
+        executeWith403Recovery(client, upstream, s, range, head = method == "HEAD").use { resp ->
             val body = resp.body
             val type = resp.header("Content-Type").orEmpty()
             val isPlaylist = looksLikePlaylist(upstream) || type.contains("mpegurl", true) ||
@@ -323,6 +318,46 @@ class StreamProxy(
                 return
             }
             respond(out, resp.code, resp.message.ifEmpty { "OK" }, headers, if (method == "HEAD") null else body.byteStream())
+        }
+    }
+
+    private fun executeWith403Recovery(
+        httpClient: OkHttpClient,
+        upstream: String,
+        s: Session,
+        range: String?,
+        head: Boolean,
+    ): okhttp3.Response {
+        fun buildReq(hdrs: Headers): Request = Request.Builder().url(upstream).headers(hdrs).apply {
+            if (range != null) header("Range", range)
+            if (head) head()
+        }.build()
+
+        val initial = s.headers
+        val first = httpClient.newCall(buildReq(initial)).execute()
+        if (first.code != 403 || isChallengeResponse(first)) return first
+        val fallback = fallbackHeadersFor403(upstream, initial) ?: return first
+        first.close()
+        val retry = httpClient.newCall(buildReq(fallback)).execute()
+        if (retry.isSuccessful) {
+            Log.i(TAG, "403 recovery succeeded for ${LogSafe.address(upstream)} (HTTP ${retry.code})")
+            s.headers = fallback
+        }
+        return retry
+    }
+
+    private fun isChallengeResponse(resp: okhttp3.Response): Boolean {
+        if (resp.header("cf-mitigated")?.equals("challenge", ignoreCase = true) == true) return true
+        val ct = resp.header("Content-Type").orEmpty().lowercase()
+        if (!ct.contains("text/html")) return false
+        return try {
+            val pk = resp.body.source().peek()
+            pk.request(2048)
+            val head = pk.buffer.snapshot(minOf(2048L, pk.buffer.size).toInt()).utf8().lowercase()
+            head.contains("just a moment") || head.contains("cf-browser-verification") ||
+                head.contains("challenges.cloudflare.com") || head.contains("ddos-guard")
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -381,6 +416,49 @@ class StreamProxy(
 
     companion object {
         private const val TAG = "HoloRelay"
+
+        internal fun originOf(url: String): String? {
+            val u = url.toHttpUrlOrNull() ?: return null
+            val defaultPort = (u.scheme == "https" && u.port == 443) || (u.scheme == "http" && u.port == 80)
+            return if (defaultPort) "${u.scheme}://${u.host}" else "${u.scheme}://${u.host}:${u.port}"
+        }
+
+        internal fun normalizeHeaders(headers: Map<String, String>): Headers {
+            val b = Headers.Builder()
+            var hasAccept = false
+            var hasAcceptLang = false
+            for ((k, rawV) in headers) {
+                val v = if (k.equals("Origin", ignoreCase = true)) rawV.trimEnd('/') else rawV
+                if (k.equals("Accept", ignoreCase = true)) hasAccept = true
+                if (k.equals("Accept-Language", ignoreCase = true)) hasAcceptLang = true
+                b.add(k, v)
+            }
+            if (!hasAccept) b.add("Accept", "*/*")
+            if (!hasAcceptLang) b.add("Accept-Language", "en-US,en;q=0.9")
+            return b.build()
+        }
+
+        internal fun fallbackHeadersFor403(upstream: String, current: Headers): Headers? {
+            val referer = current["Referer"]?.takeIf { it.isNotBlank() }
+            val origin = current["Origin"]?.takeIf { it.isNotBlank() }
+            return when {
+                referer != null && origin == null -> {
+                    val refOrigin = originOf(referer) ?: return null
+                    current.newBuilder().set("Origin", refOrigin).build()
+                }
+                referer == null && origin == null -> {
+                    val selfOrigin = originOf(upstream) ?: return null
+                    current.newBuilder()
+                        .set("Referer", "$selfOrigin/")
+                        .set("Origin", selfOrigin)
+                        .build()
+                }
+                referer != null && origin != null -> {
+                    current.newBuilder().removeAll("Origin").build()
+                }
+                else -> null
+            }
+        }
 
         /**
          * Whether [u] points at a stream playlist: it ends in ".m3u8", or it is an extension's

@@ -325,10 +325,19 @@ impl Host {
 
     fn with_parts(data: &Path, engine: Engine, jar: Arc<Jar>, net: Arc<dyn Net>, pnet: Option<Arc<RoutedNet>>, send: Sender) -> Host {
         let _ = std::fs::create_dir_all(data);
-        let video: Arc<dyn episodes::Client> = Arc::new(episodes::JarClient {
-            agent: holo_js_host::video_agent(),
-            jar: jar.clone(),
-        });
+        let video: Arc<dyn episodes::Client> = match pnet.as_ref() {
+            Some(route) if route.native.is_some() => Arc::new(holo_ext_js::stream::Downloads {
+                route: route.clone(),
+                web: Arc::new(holo_ext_js::stream::RustClient(holo_js_host::video_agent())),
+                native: route.native.clone().map(|n| {
+                    Arc::new(holo_ext_js::stream::NetClient { net: n, max_bytes: 48 << 20 }) as Arc<dyn episodes::Client>
+                }),
+            }),
+            _ => Arc::new(episodes::JarClient {
+                agent: holo_js_host::video_agent(),
+                jar: jar.clone(),
+            }),
+        };
         let cfg = HostConfig {
             paths: HostPaths {
                 downloads: data.join("downloads"),
@@ -384,6 +393,11 @@ impl Host {
     /// The site cookie jar shared by extension requests, downloads, covers, and playback.
     pub fn site_cookies(&self) -> Arc<Jar> {
         self.core.site_cookies()
+    }
+
+    /// Network stack (`RoutedNet`: OS HTTP/2 + shared cookie `Jar` + fallback) for the local video relay.
+    pub fn relay_net(&self) -> Arc<dyn Net> {
+        self.extra.net.clone()
     }
 
     /// Stops cached extension instances so the next request starts fresh with newly earned cookies.

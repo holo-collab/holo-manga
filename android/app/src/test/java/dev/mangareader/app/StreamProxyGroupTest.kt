@@ -99,4 +99,51 @@ class StreamProxyGroupTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun recovers_from_403_when_cdn_requires_origin_matching_referer() {
+        val strict = ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val origins = CopyOnWriteArrayList<String?>()
+        Thread({
+            while (!strict.isClosed) {
+                val sock = try { strict.accept() } catch (_: Exception) { break }
+                Thread {
+                    sock.use {
+                        val r = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        val line = r.readLine() ?: return@use
+                        val path = line.split(" ")[1]
+                        var origin: String? = null
+                        while (true) {
+                            val l = r.readLine() ?: break
+                            if (l.isEmpty()) break
+                            if (l.startsWith("Origin:", ignoreCase = true)) origin = l.substringAfter(":").trim()
+                        }
+                        origins += origin
+                        val o = it.getOutputStream()
+                        if (origin != "https://site.example") {
+                            o.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied".toByteArray())
+                        } else {
+                            val body = if (path.endsWith(".m3u8")) "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n".toByteArray() else ByteArray(16) { 2 }
+                            o.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            o.write(body)
+                        }
+                        o.flush()
+                    }
+                }.start()
+            }
+        }, "test-strict-upstream").apply { isDaemon = true }.start()
+        try {
+            val strictUrl = "http://127.0.0.1:${strict.localPort}/strict.m3u8"
+            val p = proxy.prepare(strictUrl, mapOf("Referer" to "https://site.example/watch/1"))
+            val (code, text) = get(p.target)
+            assertEquals(200, code)
+            assertTrue(text.contains("#EXTINF"))
+            val piece = text.lines().first { it.startsWith("http") }
+            assertEquals(200, get(piece).first)
+            // First request lacked Origin -> 403 -> retry added Origin=https://site.example -> remembered for segment!
+            assertEquals(listOf(null, "https://site.example", "https://site.example"), origins)
+        } finally {
+            strict.close()
+        }
+    }
 }

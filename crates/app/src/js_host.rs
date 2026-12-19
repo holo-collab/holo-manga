@@ -56,10 +56,21 @@ impl AndroidJsHost {
         let engine = Engine::new(data.join("js-extensions"), net, opts)
             .with_js(qjs.clone())
             .with_js_module(qjs);
-        let video: Arc<dyn Client> = Arc::new(JarClient {
-            agent: holo_js_host::video_agent(),
-            jar: jar.clone(),
-        });
+        let video: Arc<dyn Client> = if let Some(native_net) = route.native.clone() {
+            Arc::new(holo_ext_js::stream::Downloads {
+                route: route.clone(),
+                web: Arc::new(holo_ext_js::stream::RustClient(holo_js_host::video_agent())),
+                native: Some(Arc::new(holo_ext_js::stream::NetClient {
+                    net: native_net,
+                    max_bytes: 32 << 20,
+                }) as Arc<dyn Client>),
+            })
+        } else {
+            Arc::new(JarClient {
+                agent: holo_js_host::video_agent(),
+                jar: jar.clone(),
+            })
+        };
         let cfg = HostConfig {
             paths: HostPaths {
                 downloads: data.join("downloads"),
