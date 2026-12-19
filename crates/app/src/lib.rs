@@ -639,6 +639,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut vsync_ok = true;
     // Frame timing for measuring on a phone; off unless `debug.holo.perf` is 1.
     let mut perf = perf::Perf::new();
+    let mut tier_guard: Option<manga_platform::AutoTierGuard> = None;
+    let mut gpu_key = String::new();
+    let mut last_present: Option<std::time::Instant> = None;
     loop {
         perf.poll_switch();
         let msgs: Vec<Msg> = {
@@ -1279,6 +1282,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // The next frame votes for it (a changed screen needs its vote again).
                     ui_hz = hz;
                     asked_hz = -1.0;
+                    if let Some(guard) = tier_guard.as_mut() {
+                        guard.set_refresh_hz(hz);
+                    }
                     dirty = true;
                 }
                 Msg::Insets { top, bottom } => {
@@ -1905,6 +1911,32 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     g.gl().finish(&view, (fw, fh));
                     g.gl().queue.present(frame);
                     perf.phase(perf::Phase::Swap);
+                    let now_p = std::time::Instant::now();
+                    let frame_ms = last_present.replace(now_p).map(|p| now_p.duration_since(p).as_secs_f32() * 1000.0);
+                    if tier_guard.is_none() && db.is_some() {
+                        let hz = if ui_hz > 1.0 { ui_hz } else { 60.0 };
+                        gpu_key = format!("{}@{}Hz", g.adapter_name(), hz.round() as u32);
+                        let static_q = draw_ui::tier_to_quality(g.gpu_tier());
+                        let chosen_q = state.apply_gpu_auto_tier(&gpu_key, static_q);
+                        tier_guard = Some(manga_platform::AutoTierGuard::new(draw_ui::quality_to_tier(chosen_q), hz));
+                        log::info!("Glass Auto GPU tier: gpu='{}' static={:?} effective={:?} hz={:.0}", g.adapter_name(), static_q, chosen_q, hz);
+                    }
+                    if state.settings.glass_quality == manga_core::model::GlassQuality::Auto
+                        && state.settings.frosted_glass
+                        && state.modern_look()
+                    {
+                        if let (Some(ms), Some(guard)) = (frame_ms, tier_guard.as_mut()) {
+                            if let Some(next_tier) = guard.observe(ms, state.is_actively_scrolling()) {
+                                let next_q = draw_ui::tier_to_quality(next_tier);
+                                log::warn!("Glass Auto runtime step-down: {:?} -> {:?} ({})", state.auto_glass_tier, next_q, gpu_key);
+                                if let Some(d) = db.as_ref() {
+                                    state.record_auto_tier_stepdown(&gpu_key, next_q, d);
+                                } else {
+                                    state.auto_glass_tier = next_q;
+                                }
+                            }
+                        }
+                    }
                     drew = true;
                     want_more = rend.wants_redraw() || (moving_now && !vsync_ok);
                 } else {

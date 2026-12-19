@@ -122,6 +122,22 @@ thread_local! {
     pub(crate) static OVER_FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub fn tier_to_quality(t: manga_platform::GlassTier) -> manga_core::model::GlassQuality {
+    match t {
+        manga_platform::GlassTier::Fake => manga_core::model::GlassQuality::Fast,
+        manga_platform::GlassTier::Lite => manga_core::model::GlassQuality::Lite,
+        manga_platform::GlassTier::Full => manga_core::model::GlassQuality::Full,
+    }
+}
+
+pub fn quality_to_tier(q: manga_core::model::GlassQuality) -> manga_platform::GlassTier {
+    match q {
+        manga_core::model::GlassQuality::Fast => manga_platform::GlassTier::Fake,
+        manga_core::model::GlassQuality::Lite => manga_platform::GlassTier::Lite,
+        manga_core::model::GlassQuality::Full | manga_core::model::GlassQuality::Auto => manga_platform::GlassTier::Full,
+    }
+}
+
 pub fn draw_app(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -129,6 +145,7 @@ pub fn draw_app(
     batch: &mut Batch,
     st: &mut AppState,
 ) {
+    r.glass_tier = quality_to_tier(st.effective_glass_quality());
     let modern = palette(st).round && !palette(st).square;
     let press_anim = modern;
     let down = press_anim && st.touch.active && !st.touch.moved;

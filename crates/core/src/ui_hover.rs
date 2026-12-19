@@ -1288,6 +1288,9 @@ impl AppState {
             if let Some(f) = &b.frosted {
                 self.push_clipped(out, at(f), "");
             }
+            if let Some(f) = &b.glass_quality {
+                self.push_clipped(out, at(f), "");
+            }
             if let Some(f) = &b.reduce {
                 self.push_clipped(out, at(f), "");
             }
@@ -1331,6 +1334,10 @@ impl AppState {
                     }
                 }
                 self.push_clipped(out, self.frosted_row_rect(), "");
+                let gq = self.glass_quality_row_rect();
+                if gq.h > 0.0 {
+                    self.push_clipped(out, gq, "");
+                }
                 self.push_clipped(out, self.reduce_row_rect(), "");
             }
         }

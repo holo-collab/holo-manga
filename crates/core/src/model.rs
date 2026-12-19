@@ -636,6 +636,65 @@ impl ThemeMode {
     }
 }
 
+/// Visual/performance tier for Modern Liquid Glass surfaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum GlassQuality {
+    /// Picks Full, Lite, or Fast automatically from GPU tier and runtime frame budget.
+    #[default]
+    Auto,
+    /// Complete Liquid Glass: adaptive backdrop capture, 9-tap Gaussian blur, optical refraction.
+    Full,
+    /// Ultra-lite 1/8-res scissored blur + 1-tap frosted sample + specular rim & press glow.
+    Lite,
+    /// Zero-pass fake translucent specular glass (0 captures, 0 blurs, locked 120 Hz on weak GPUs).
+    Fast,
+}
+
+impl GlassQuality {
+    pub const ALL: [GlassQuality; 4] = [
+        GlassQuality::Auto,
+        GlassQuality::Full,
+        GlassQuality::Lite,
+        GlassQuality::Fast,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GlassQuality::Auto => "auto",
+            GlassQuality::Full => "full",
+            GlassQuality::Lite => "lite",
+            GlassQuality::Fast => "fast",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "full" => GlassQuality::Full,
+            "lite" => GlassQuality::Lite,
+            "fast" | "fake" => GlassQuality::Fast,
+            _ => GlassQuality::Auto,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GlassQuality::Auto => "Auto",
+            GlassQuality::Full => "Full",
+            GlassQuality::Lite => "Lite",
+            GlassQuality::Fast => "Fast",
+        }
+    }
+
+    /// Lower quality rank (Fast=0, Lite=1, Full=2) for comparing effective resolved tiers.
+    pub fn rank(self) -> u8 {
+        match self {
+            GlassQuality::Fast => 0,
+            GlassQuality::Lite => 1,
+            GlassQuality::Full | GlassQuality::Auto => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     pub look: Look,
@@ -647,6 +706,15 @@ pub struct AppSettings {
     /// The glass switch was set by the user. Until it was, glass is on (it is part of
     /// Modern's look); after it, their choice stands.
     pub glass_chosen: bool,
+    /// Modern glass quality: Auto (GPU tier + runtime guard), Full, Lite, or Fast (zero-pass).
+    #[serde(default)]
+    pub glass_quality: GlassQuality,
+    /// Persisted GPU+Hz fingerprint for a runtime-learned Auto tier step-down.
+    #[serde(default)]
+    pub auto_glass_gpu: String,
+    /// Persisted runtime-learned Auto tier ("full", "lite", or "fast") for `auto_glass_gpu`.
+    #[serde(default)]
+    pub auto_glass_tier: String,
     /// Reduce motion: no bounce, no growing or sliding, only short fades. Until the person has
     /// set the switch themselves (`reduce_chosen`) the device's own setting decides.
     #[serde(default)]
@@ -858,6 +926,9 @@ impl Default for AppSettings {
             app_language: String::new(),
             frosted_glass: true,
             glass_chosen: false,
+            glass_quality: GlassQuality::Auto,
+            auto_glass_gpu: String::new(),
+            auto_glass_tier: String::new(),
             reduce_motion: false,
             big_screen: false,
             big_screen_chosen: false,

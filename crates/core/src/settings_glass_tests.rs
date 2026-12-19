@@ -662,8 +662,10 @@ fn each_destructive_data_row_reaches_its_own_action_and_nothing_else() {
 fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it() {
     let (db, mut st) = appearance(Look::Modern, false);
     let d = st.density;
-    let (f, r) = (st.frosted_row_rect(), st.reduce_row_rect());
-    assert_eq!(r.y, f.y + f.h, "the second row of the card Frosted glass starts");
+    let (f, gq, r) = (st.frosted_row_rect(), st.glass_quality_row_rect(), st.reduce_row_rect());
+    assert!(gq.h > 0.0, "Glass quality row appears under Frosted glass when on");
+    assert_eq!(gq.y, f.y + f.h, "Glass quality sits straight under Frosted glass");
+    assert_eq!(r.y, gq.y + gq.h, "Reduce motion sits under Glass quality inside the same card");
     assert_eq!((r.x, r.w, r.h), (f.x, f.w, f.h));
     let geom = st.appearance_geom();
     assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 28.0 * d, "the Library label sits under the card");
@@ -673,6 +675,11 @@ fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it()
     assert!(db.load_settings().reduce_motion, "kept");
     tap_rect(&mut st, &db, r);
     assert!(!st.reduced_motion());
+
+    // Turning Frosted glass off hides Glass quality and pulls Reduce motion straight under Frosted glass.
+    tap_rect(&mut st, &db, f);
+    assert_eq!(st.glass_quality_row_rect().h, 0.0);
+    assert_eq!(st.reduce_row_rect().y, f.y + f.h);
 }
 
 #[test]

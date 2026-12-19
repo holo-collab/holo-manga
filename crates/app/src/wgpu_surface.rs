@@ -23,6 +23,7 @@ pub struct WgpuSurface {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     adapter_name: String,
+    gpu_tier: manga_platform::GlassTier,
     backend: wgpu::Backend,
     gl: Gl,
     surface: Option<wgpu::Surface<'static>>,
@@ -136,21 +137,28 @@ fn try_init_backend(
     }));
     let config = configure_for(&adapter, &device, &surface, w, h, None)?;
     let adapter_name = info.name.clone();
+    let gpu_tier = manga_platform::classify_gpu(
+        &adapter_name,
+        info.device_type == wgpu::DeviceType::Cpu,
+        info.device_type == wgpu::DeviceType::DiscreteGpu,
+    );
     let backend = info.backend;
     let gl = Gl::new(device, queue, config.format);
     if saw_err.load(Ordering::Acquire) {
         return Err(format!("wgpu {backend:?} pipeline init failed on {adapter_name}"));
     }
     log::info!(
-        "Android wgpu ready: {} ({:?}, driver={})",
+        "Android wgpu ready: {} ({:?}, driver={}, glass_tier={:?})",
         adapter_name,
         backend,
-        info.driver_info
+        info.driver_info,
+        gpu_tier
     );
     Ok(WgpuSurface {
         instance,
         adapter,
         adapter_name,
+        gpu_tier,
         backend,
         gl,
         surface: Some(surface),
@@ -256,6 +264,14 @@ impl WgpuSurface {
 
     pub fn graphics_label(&self) -> String {
         format!("{:?} ({})", self.backend, self.adapter_name)
+    }
+
+    pub fn adapter_name(&self) -> &str {
+        &self.adapter_name
+    }
+
+    pub fn gpu_tier(&self) -> manga_platform::GlassTier {
+        self.gpu_tier
     }
 
     pub fn wgpu_host(&self) -> holo_rtx_player::engine::WgpuHost {

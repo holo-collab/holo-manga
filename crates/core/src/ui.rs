@@ -11,7 +11,7 @@ use crate::holo_translate;
 use crate::addons::{Addon, AddonsState, Feature, is_torrentio_source, torrentio_sources};
 use crate::db::MangaDb;
 use crate::model::{
-    AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
+    AppSettings, GlassQuality, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
     LibraryDisplay, LibraryFilter, LibrarySort, MangaItem, MediaKind, MigrateSourceSummary, PageInfo,
     ReaderMode, RepoExtension, SourceInfo, UpdateEntry,
 };
@@ -685,6 +685,8 @@ pub struct AppState {
     pub(crate) search_wait: Option<AppCmd>,
     /// The device asks for less motion (told by the host); the Appearance switch can override it.
     pub system_reduced: bool,
+    /// Effective glass tier chosen by Auto GPU detection + runtime guard (`Full`, `Lite`, or `Fast`).
+    pub auto_glass_tier: GlassQuality,
     /// The title menu that is shrinking back into its button after a tap closed it.
     pub menu_ghost: Option<MenuView>,
     /// The glass list from a control (a Settings row's) as it was, shrinking back after it closed.
@@ -1244,6 +1246,7 @@ impl AppState {
             search_shrink: false,
             search_wait: None,
             system_reduced: false,
+            auto_glass_tier: GlassQuality::Full,
             menu_ghost: None,
             pop_ghost: None,
             pop_sub_seen: None,

@@ -64,6 +64,7 @@ impl DataRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     Language,
+    GlassQuality,
     LibraryDisplay,
     GridColumns,
     UiScale,
@@ -212,10 +213,90 @@ impl AppState {
         glass_parts::row_min_dp(0)
     }
 
-    /// Where the Reduce motion row starts (dp from the top of the page): the second row of the
-    /// card it shares with Frosted glass, as tall as it.
+    /// The Glass quality row sits right under Frosted glass when Modern Frosted glass is on.
+    pub fn glass_quality_row_shown(&self) -> bool {
+        self.frosted_row_shown() && self.settings.frosted_glass
+    }
+
+    fn glass_quality_row_h(&self) -> f32 {
+        glass_parts::row_min_dp(1)
+    }
+
+    /// Effective Modern glass tier (`Full`, `Lite`, or `Fast`) taking Auto GPU tier into account.
+    pub fn effective_glass_quality(&self) -> GlassQuality {
+        match self.settings.glass_quality {
+            GlassQuality::Auto => match self.auto_glass_tier {
+                GlassQuality::Fast => GlassQuality::Fast,
+                GlassQuality::Lite => GlassQuality::Lite,
+                GlassQuality::Full | GlassQuality::Auto => GlassQuality::Full,
+            },
+            q => q,
+        }
+    }
+
+    /// Applies the startup GPU classification, respecting a persisted runtime step-down for the same GPU+Hz.
+    pub fn apply_gpu_auto_tier(&mut self, gpu_key: &str, static_tier: GlassQuality) -> GlassQuality {
+        let mut chosen = match static_tier {
+            GlassQuality::Fast | GlassQuality::Lite | GlassQuality::Full => static_tier,
+            GlassQuality::Auto => GlassQuality::Full,
+        };
+        if !gpu_key.is_empty() && self.settings.auto_glass_gpu == gpu_key && !self.settings.auto_glass_tier.is_empty() {
+            let learned = GlassQuality::from_str(&self.settings.auto_glass_tier);
+            if learned != GlassQuality::Auto && learned.rank() < chosen.rank() {
+                chosen = learned;
+            }
+        }
+        self.auto_glass_tier = chosen;
+        self.needs_redraw = true;
+        chosen
+    }
+
+    /// Records a runtime Auto tier step-down and persists it for this GPU+Hz.
+    pub fn record_auto_tier_stepdown(&mut self, gpu_key: &str, new_tier: GlassQuality, db: &MangaDb) {
+        let resolved = match new_tier {
+            GlassQuality::Fast | GlassQuality::Lite | GlassQuality::Full => new_tier,
+            GlassQuality::Auto => GlassQuality::Full,
+        };
+        self.auto_glass_tier = resolved;
+        if !gpu_key.is_empty() {
+            self.settings.auto_glass_gpu = gpu_key.to_string();
+            self.settings.auto_glass_tier = resolved.as_str().to_string();
+            let _ = db.save_settings(&self.settings);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// True while the user is actively dragging or a list/page fling is coasting (for runtime GPU guard).
+    pub fn is_actively_scrolling(&self) -> bool {
+        (self.touch.active && self.touch.moved)
+            || self.fling_vel.abs() > 25.0
+            || self.title_left_fling.abs() > 25.0
+    }
+
+    pub fn glass_quality_label(&self, q: GlassQuality) -> &'static str {
+        match q {
+            GlassQuality::Auto => self.tr("Auto"),
+            GlassQuality::Full => self.tr("Full"),
+            GlassQuality::Lite => self.tr("Lite"),
+            GlassQuality::Fast => self.tr("Fast"),
+        }
+    }
+
+    /// Label shown on the Glass quality row (e.g. "Auto (Full)", "Auto (Lite)", "Auto (Fast)", or manual tier).
+    pub fn glass_quality_value_label(&self) -> String {
+        if self.settings.glass_quality == GlassQuality::Auto {
+            format!("{} ({})", self.tr("Auto"), self.glass_quality_label(self.effective_glass_quality()))
+        } else {
+            self.glass_quality_label(self.settings.glass_quality).to_string()
+        }
+    }
+
+    /// Where the Reduce motion row starts (dp from the top of the page): under Frosted glass
+    /// (and Glass quality when Frosted glass is on), sharing the same grouped card.
     fn reduce_row_y(&self) -> f32 {
-        FROSTED_Y + if self.frosted_row_shown() { self.frosted_row_h() } else { 0.0 }
+        FROSTED_Y
+            + if self.frosted_row_shown() { self.frosted_row_h() } else { 0.0 }
+            + if self.glass_quality_row_shown() { self.glass_quality_row_h() } else { 0.0 }
     }
 
     /// Where Appearance's Library label sits (dp from the top of the page).
@@ -379,6 +460,20 @@ impl AppState {
         Rect::new(0.0, self.appearance_top() + self.look_cards_h() + Self::THEME_ROW_H * d, self.width, glass_parts::ROW_MIN_TWO_DP * d)
     }
 
+    /// The Glass quality pick-list row (Modern only, shown when Frosted glass is on).
+    pub fn glass_quality_row_rect(&self) -> Rect {
+        let d = self.density;
+        if !self.glass_quality_row_shown() || !self.modern() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        self.card_row_rect(Rect::new(
+            0.0,
+            self.appearance_top() + (FROSTED_Y + self.frosted_row_h()) * d,
+            self.width,
+            self.glass_quality_row_h() * d,
+        ))
+    }
+
     pub fn set_look(&mut self, look: Look, db: &MangaDb) {
         let look = if self.platform_lacks.contains(&Lacks::ModernLook) { Look::Classic } else { look };
         if self.settings.look != look {
@@ -422,6 +517,11 @@ impl AppState {
             }
             if self.frosted_row_rect().contains(x, y) {
                 self.toggle_frosted_glass(db);
+                return true;
+            }
+            let gq = self.glass_quality_row_rect();
+            if gq.h > 0.0 && gq.contains(x, y) {
+                self.open_choice(Choice::GlassQuality, gq);
                 return true;
             }
             if self.reduce_row_rect().contains(x, y) {
@@ -541,6 +641,10 @@ impl AppState {
                 names.extend(LANGUAGES.iter().map(|(_, name)| name.to_string()));
                 (names, LANGUAGES.iter().position(|(code, _)| *code == s.app_language).map_or(0, |i| i + 1))
             }
+            Choice::GlassQuality => (
+                GlassQuality::ALL.iter().map(|&v| self.glass_quality_label(v).to_string()).collect(),
+                pos(GlassQuality::ALL.iter().position(|v| *v == s.glass_quality)),
+            ),
             Choice::LibraryDisplay => (
                 LibraryDisplay::ALL.iter().map(|v| self.tr(v.label()).to_string()).collect(),
                 pos(LibraryDisplay::ALL.iter().position(|v| *v == s.library_display)),
@@ -639,7 +743,7 @@ impl AppState {
     }
 
     /// Opens the list for settings row `idx`, hanging from that row.
-    fn open_choice(&mut self, c: Choice, row: Rect) {
+    pub(crate) fn open_choice(&mut self, c: Choice, row: Rect) {
         self.choice_menu = Some((c, row));
     }
 
@@ -854,6 +958,10 @@ impl AppState {
                     n if n <= LANGUAGES.len() => LANGUAGES[n - 1].0.into(),
                     _ => return,
                 };
+                self.needs_redraw = true;
+            }
+            Choice::GlassQuality => {
+                self.settings.glass_quality = GlassQuality::ALL[i.min(GlassQuality::ALL.len() - 1)];
                 self.needs_redraw = true;
             }
             Choice::LibraryDisplay => self.settings.library_display = LibraryDisplay::ALL[i.min(2)],

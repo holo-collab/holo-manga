@@ -494,6 +494,8 @@ struct Gfx {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     adapter: wgpu::Adapter,
+    adapter_name: String,
+    gpu_tier: manga_platform::GlassTier,
     /// The window's ordinary format, and its HDR10 one if the screen takes it.
     sdr_format: wgpu::TextureFormat,
     hdr_format: Option<wgpu::TextureFormat>,
@@ -730,7 +732,13 @@ impl Gfx {
         });
         let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
-        log::info!("drawing with {} on {:?} (the window waited {} ms for it)", info.name, info.backend, window_made.elapsed().as_millis());
+        let adapter_name = info.name.clone();
+        let gpu_tier = manga_platform::classify_gpu(
+            &adapter_name,
+            info.device_type == wgpu::DeviceType::Cpu,
+            info.device_type == wgpu::DeviceType::DiscreteGpu,
+        );
+        log::info!("drawing with {} on {:?} (glass_tier={:?}, waited {} ms)", adapter_name, info.backend, gpu_tier, window_made.elapsed().as_millis());
         GRAPHICS_NAME.with(|n| *n.borrow_mut() = graphics_system_name(info.backend).to_string());
         let size = window.inner_size();
         let (config, caps) = manga_platform::gpu::unorm_surface_config(&adapter, &surface, size.width, size.height)
@@ -741,7 +749,7 @@ impl Gfx {
         let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
         let sdr_format = config.format;
-        Ok(Gfx { renderer, pages, hdr: None, gl, surface, config, adapter, sdr_format, hdr_format, window })
+        Ok(Gfx { renderer, pages, hdr: None, gl, surface, config, adapter, adapter_name, gpu_tier, sdr_format, hdr_format, window })
     }
 
     fn size(&self) -> (u32, u32) {
@@ -799,6 +807,9 @@ struct App {
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
+    tier_guard: Option<manga_platform::AutoTierGuard>,
+    gpu_key: String,
+    last_present: Option<Instant>,
     /// No graphics system could open the window: the program ends with a failure code.
     failed_to_start: bool,
     /// The window's pictures were said again after the first frame (Windows).
@@ -2220,6 +2231,21 @@ impl App {
             }
         }
         g.gl.queue.present(frame);
+        let now_p = Instant::now();
+        let frame_ms = self.last_present.replace(now_p).map(|p| now_p.duration_since(p).as_secs_f32() * 1000.0);
+        if self.script.is_empty()
+            && self.state.settings.glass_quality == manga_core::model::GlassQuality::Auto
+            && self.state.settings.frosted_glass
+            && self.state.modern_look()
+        {
+            if let (Some(ms), Some(guard)) = (frame_ms, self.tier_guard.as_mut()) {
+                if let Some(next_tier) = guard.observe(ms, self.state.is_actively_scrolling()) {
+                    let next_q = draw_ui::tier_to_quality(next_tier);
+                    log::warn!("Glass Auto runtime step-down: {:?} -> {:?} ({})", self.state.auto_glass_tier, next_q, self.gpu_key);
+                    self.state.record_auto_tier_stepdown(&self.gpu_key, next_q, &self.db);
+                }
+            }
+        }
         // The task bar asks a window for its picture just as it appears; while the window is busy
         // starting the graphics it can miss that and keep the plain program picture. Once the
         // first frame is up, say the pictures again.
@@ -2671,6 +2697,18 @@ impl ApplicationHandler<Msg> for App {
                 if self.secure_on {
                     hide_from_capture(&g.window, true);
                 }
+                let hz = g
+                    .window
+                    .current_monitor()
+                    .and_then(|m| m.refresh_rate_millihertz())
+                    .map(|m| m as f32 / 1000.0)
+                    .filter(|&h| h >= 24.0)
+                    .unwrap_or(60.0);
+                self.gpu_key = format!("{}@{}Hz", g.adapter_name, hz.round() as u32);
+                let static_q = draw_ui::tier_to_quality(g.gpu_tier);
+                let chosen_q = self.state.apply_gpu_auto_tier(&self.gpu_key, static_q);
+                self.tier_guard = Some(manga_platform::AutoTierGuard::new(draw_ui::quality_to_tier(chosen_q), hz));
+                log::info!("Glass Auto GPU tier: gpu='{}' static={:?} effective={:?} hz={:.0}", g.adapter_name, static_q, chosen_q, hz);
                 self.gfx = Some(g);
                 self.state.graphics_name = GRAPHICS_NAME.with(|n| n.borrow().clone());
                 // Opened with the window: on Wayland it starts up in the background and
@@ -3299,6 +3337,9 @@ fn main() {
         state,
         db,
         gfx: None,
+        tier_guard: None,
+        gpu_key: String::new(),
+        last_present: None,
         failed_to_start: false,
         #[cfg(windows)]
         pictures_resent: false,

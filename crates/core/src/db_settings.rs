@@ -4,7 +4,7 @@ use rusqlite::params;
 
 use crate::db::MangaDb;
 use crate::model::{
-    AppSettings, GiveWay, LibraryDisplay, LibrarySort, Look, MediaKind, ReaderMode, SmoothMethod, ThemeMode,
+    AppSettings, GiveWay, GlassQuality, LibraryDisplay, LibrarySort, Look, MediaKind, ReaderMode, SmoothMethod, ThemeMode,
 };
 
 fn parse_csv_strings(v: &str) -> Vec<String> {
@@ -50,6 +50,9 @@ impl MangaDb {
                         "theme_mode" => s.theme_mode = ThemeMode::from_str(&v),
                         "frosted_glass" => s.frosted_glass = v == "1",
                         "glass_chosen" => s.glass_chosen = v == "1",
+                        "glass_quality" => s.glass_quality = GlassQuality::from_str(&v),
+                        "auto_glass_gpu" => s.auto_glass_gpu = v,
+                        "auto_glass_tier" => s.auto_glass_tier = v,
                         "big_screen" => s.big_screen = v == "1",
                         "big_screen_chosen" => s.big_screen_chosen = v == "1",
                         "reduce_motion" => s.reduce_motion = v == "1",
@@ -197,6 +200,9 @@ impl MangaDb {
             put("theme_mode", s.theme_mode.as_str())?;
             put("frosted_glass", bool_str(s.frosted_glass))?;
             put("glass_chosen", bool_str(s.glass_chosen))?;
+            put("glass_quality", s.glass_quality.as_str())?;
+            put("auto_glass_gpu", &s.auto_glass_gpu)?;
+            put("auto_glass_tier", &s.auto_glass_tier)?;
             put("big_screen", bool_str(s.big_screen))?;
             put("big_screen_chosen", bool_str(s.big_screen_chosen))?;
             put("reduce_motion", bool_str(s.reduce_motion))?;

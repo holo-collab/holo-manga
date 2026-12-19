@@ -106,27 +106,54 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
         }
     }
-    // Frosted glass and Reduce motion: the rows of one card.
-    let mut rows: Vec<(Rect, &str, bool)> = Vec::with_capacity(2);
+    // Frosted glass, optional Glass quality, and Reduce motion: rows of one grouped card.
+    enum ToggleOrPick<'a> {
+        Switch(Rect, &'a str, bool),
+        Pick(Rect, &'a str, String),
+    }
+    impl ToggleOrPick<'_> {
+        fn rect(&self) -> Rect {
+            match self {
+                Self::Switch(r, _, _) | Self::Pick(r, _, _) => *r,
+            }
+        }
+    }
+    let mut rows: Vec<ToggleOrPick<'_>> = Vec::with_capacity(3);
     if st.frosted_row_shown() {
-        rows.push((st.frosted_row_rect(), st.tr("Frosted glass"), st.settings.frosted_glass));
+        rows.push(ToggleOrPick::Switch(st.frosted_row_rect(), st.tr("Frosted glass"), st.settings.frosted_glass));
+    }
+    if st.glass_quality_row_shown() {
+        rows.push(ToggleOrPick::Pick(st.glass_quality_row_rect(), st.tr("Glass quality"), st.glass_quality_value_label()));
     }
     if st.look_rows_shown() {
-        rows.push((st.reduce_row_rect(), st.tr("Reduce motion"), st.reduced_motion()));
+        rows.push(ToggleOrPick::Switch(st.reduce_row_rect(), st.tr("Reduce motion"), st.reduced_motion()));
     }
-    // Both rows are one card (the kit's grouped rows), a rule between them.
+    // Grouped rows share one card with rules between them.
     if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
-        crate::parts::draw_card(batch, pal, d, Rect::new(a.0.x, a.0.y, a.0.w, b.0.y + b.0.h - a.0.y));
+        let (ra, rb) = (a.rect(), b.rect());
+        crate::parts::draw_card(batch, pal, d, Rect::new(ra.x, ra.y, ra.w, rb.y + rb.h - ra.y));
     }
-    for (n, (f, name, on)) in rows.into_iter().enumerate() {
+    for (n, row) in rows.into_iter().enumerate() {
+        let f = row.rect();
         if n > 0 {
             crate::parts::draw_card_divider(batch, pal, d, f, f.y);
         }
-        let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
-        let (tb, _) = crate::parts::row_base(pal, f.h / d, 0);
-        r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        if let Some(e) = fg.end {
-            crate::parts::draw_switch(batch, pal, d, e, on);
+        match row {
+            ToggleOrPick::Switch(_, name, on) => {
+                let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
+                let (tb, _) = crate::parts::row_base(pal, f.h / d, 0);
+                r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                if let Some(e) = fg.end {
+                    crate::parts::draw_switch(batch, pal, d, e, on);
+                }
+            }
+            ToggleOrPick::Pick(_, name, value) => {
+                let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Glyph, d);
+                crate::parts::draw_row_text(gl, r, batch, pal, d, fg.text_x, f.y, fg.text_w, name, &value, 1, 0);
+                if let Some(e) = fg.end {
+                    crate::draw_ui::draw_row_updown(batch, pal, d, e);
+                }
+            }
         }
     }
     crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, st.tr("Library"));
@@ -393,18 +420,24 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 crate::parts::draw_segmented(gl, r, batch, pal, d, &o, &[modes[0].0, modes[1].0, modes[2].0], active);
             }
         }
-        // Frosted glass and Reduce motion draw as every other row does: the note wraps to the
-        // lines the row was made for.
+        // Frosted glass, optional Glass quality, and Reduce motion draw as every other row does.
         let toggles = st.appearance_toggle_rows();
-        let boxes: Vec<&Option<Rect>> = if st.frosted_row_shown() { vec![&b.frosted, &b.reduce] } else { vec![&b.reduce] };
-        for (k, (rect, (title, sub, kind))) in boxes.into_iter().zip(toggles.iter()).enumerate() {
+        let mut boxes: Vec<(&Option<Rect>, bool)> = Vec::with_capacity(3);
+        if st.frosted_row_shown() {
+            boxes.push((&b.frosted, false));
+        }
+        if st.glass_quality_row_shown() {
+            boxes.push((&b.glass_quality, true));
+        }
+        boxes.push((&b.reduce, false));
+        for (k, ((rect, pick), (title, sub, kind))) in boxes.into_iter().zip(toggles.iter()).enumerate() {
             let Some(f) = rect else { continue };
             let f = at(f);
             if f.y + f.h < hb || f.y > bottom {
                 continue;
             }
             let frame_inset = gp::SIDE_DP * d;
-            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, false, false);
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, pick, false);
             if k + 1 == toggles.len() {
                 crate::parts::draw_card_divider(batch, pal, d, f, f.y + f.h);
             }

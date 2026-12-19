@@ -134,6 +134,8 @@ struct Gfx {
     gl: Gl,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    adapter_name: String,
+    gpu_tier: manga_platform::GlassTier,
 }
 
 impl Gfx {
@@ -146,7 +148,13 @@ impl Gfx {
         let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }.map_err(|e| format!("can't draw into the view: {e}"))?;
         let (adapter, device, queue) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
         let info = adapter.get_info();
-        log::info!("drawing with {} on {:?}", info.name, info.backend);
+        let adapter_name = info.name.clone();
+        let gpu_tier = manga_platform::classify_gpu(
+            &adapter_name,
+            info.device_type == wgpu::DeviceType::Cpu,
+            info.device_type == wgpu::DeviceType::DiscreteGpu,
+        );
+        log::info!("drawing with {} on {:?} (glass_tier={:?})", adapter_name, info.backend, gpu_tier);
         let (config, _) = manga_platform::gpu::unorm_surface_config(&adapter, &surface, w, h)
             .ok_or("this graphics chip can't draw into the view")?;
         surface.configure(&device, &config);
@@ -154,7 +162,7 @@ impl Gfx {
         let gl = Gl::new(device, queue, config.format);
         let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
-        Ok(Gfx { renderer, pages, gl, surface, config })
+        Ok(Gfx { renderer, pages, gl, surface, config, adapter_name, gpu_tier })
     }
 
     fn resize(&mut self, (w, h): (u32, u32)) {
@@ -196,6 +204,9 @@ struct App {
     db: MangaDb,
     host: Host,
     gfx: Option<Gfx>,
+    tier_guard: Option<manga_platform::AutoTierGuard>,
+    gpu_key: String,
+    last_present: Option<Instant>,
     geo: Option<Geometry>,
     batch: Batch,
     dirty: bool,
@@ -1367,6 +1378,22 @@ impl App {
         g.gl.finish(&view, (w, h));
         let _ = g.pages.hdr_shown();
         g.gl.queue.present(frame);
+        let now_p = Instant::now();
+        let frame_ms = self.last_present.replace(now_p).map(|p| now_p.duration_since(p).as_secs_f32() * 1000.0);
+        if self.runner.is_none()
+            && self.script.is_empty()
+            && self.state.settings.glass_quality == manga_core::model::GlassQuality::Auto
+            && self.state.settings.frosted_glass
+            && self.state.modern_look()
+        {
+            if let (Some(ms), Some(guard)) = (frame_ms, self.tier_guard.as_mut()) {
+                if let Some(next_tier) = guard.observe(ms, self.state.is_actively_scrolling()) {
+                    let next_q = draw_ui::tier_to_quality(next_tier);
+                    log::warn!("Glass Auto runtime step-down: {:?} -> {:?} ({})", self.state.auto_glass_tier, next_q, self.gpu_key);
+                    self.state.record_auto_tier_stepdown(&self.gpu_key, next_q, &self.db);
+                }
+            }
+        }
         let work = started.elapsed();
         if self.stats.on && work.as_secs_f64() > 1.0 / 120.0 {
             log::info!("FRAME_OVER_BUDGET screen={:?} work_ms={:.3} acquire_ms={:.3} draw_ms={:.3} submit_ms={:.3} glyph_ms={:.3} font_ms={:.3}", self.state.screen,
@@ -1576,6 +1603,12 @@ impl App {
             match Gfx::new(ui.layer(), self.px()) {
                 Ok(g) => {
                     self.state.graphics_name = "Metal".to_string();
+                    let hz = 120.0f32;
+                    self.gpu_key = format!("{}@{}Hz", g.adapter_name, hz as u32);
+                    let static_q = draw_ui::tier_to_quality(g.gpu_tier);
+                    let chosen_q = self.state.apply_gpu_auto_tier(&self.gpu_key, static_q);
+                    self.tier_guard = Some(manga_platform::AutoTierGuard::new(draw_ui::quality_to_tier(chosen_q), hz));
+                    log::info!("Glass Auto GPU tier: gpu='{}' static={:?} effective={:?}", g.adapter_name, static_q, chosen_q);
                     self.gfx = Some(g);
                     self.clock0 = Instant::now();
                     log::info!("first frame: process age {:.2} s, memory {:.0} MB, heat {}", crate::probe::age_s(), crate::probe::footprint_mb(), crate::probe::thermal());
@@ -1956,6 +1989,9 @@ impl App {
             db,
             host: Host::new(&paths, Arc::new(uikit::wake)),
             gfx: None,
+            tier_guard: None,
+            gpu_key: String::new(),
+            last_present: None,
             geo: None,
             batch: Batch::new(),
             dirty: true,

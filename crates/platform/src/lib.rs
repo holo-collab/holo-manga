@@ -3,7 +3,7 @@
 
 #[cfg(target_os = "android")]
 pub use holo_glass_platform::gl_surface;
-pub use holo_glass_platform::{fonts, render};
+pub use holo_glass_platform::{AutoTierGuard, GlassTier, classify_gpu, fonts, render, tier};
 
 pub mod gpu;
 pub use gpu::Gl;

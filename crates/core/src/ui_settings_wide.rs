@@ -38,7 +38,9 @@ pub struct SecBox {
     pub theme: Option<(Rect, [Rect; 3])>,
     /// Appearance, Modern: the Frosted glass row.
     pub frosted: Option<Rect>,
-    /// Appearance, Modern: the Reduce motion row, right under Frosted glass.
+    /// Appearance, Modern: the Glass quality pick-list row, right under Frosted glass when on.
+    pub glass_quality: Option<Rect>,
+    /// Appearance, Modern: the Reduce motion row, right under Frosted glass / Glass quality.
     pub reduce: Option<Rect>,
 }
 
@@ -692,15 +694,18 @@ impl AppState {
         }
     }
 
-    /// The Frosted glass and Reduce motion rows of the wide Appearance card (Modern), as rows
-    /// the same wrap layout reads: the name, the note and a switch.
+    /// The Frosted glass, optional Glass quality, and Reduce motion rows of the wide Appearance
+    /// card (Modern), laid out with the same wrap layout as every other row.
     pub fn appearance_toggle_rows(&self) -> Vec<(String, String, SetRowKind)> {
-        let mut rows = Vec::with_capacity(2);
+        let mut rows = Vec::with_capacity(3);
         if !self.look_rows_shown() {
             return rows;
         }
         if self.frosted_row_shown() {
             rows.push((self.tr("Frosted glass").to_string(), String::new(), SetRowKind::Toggle(self.settings.frosted_glass)));
+        }
+        if self.glass_quality_row_shown() {
+            rows.push((self.tr("Glass quality").to_string(), String::new(), SetRowKind::Value(self.glass_quality_value_label())));
         }
         rows.push((self.tr("Reduce motion").to_string(), String::new(), SetRowKind::Toggle(self.reduced_motion())));
         rows
@@ -710,7 +715,17 @@ impl AppState {
     pub fn settings_wide_layout(&self) -> std::rc::Rc<SettingsWide> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.big_on(), self.content_left().to_bits()).hash(&mut h);
+        (
+            self.width.to_bits(),
+            self.density.to_bits(),
+            self.modern(),
+            self.desktop,
+            self.big_on(),
+            self.content_left().to_bits(),
+            self.settings.frosted_glass,
+            self.settings.glass_quality,
+            self.auto_glass_tier,
+        ).hash(&mut h);
         for sec in WIDE_SECTIONS {
             self.settings_row_total(sec).hash(&mut h);
         }
@@ -774,7 +789,7 @@ impl AppState {
             let card = Rect::new(card_x, y + above, col_w, card_hs[i]);
             let head = head_h(*sec);
             let rows: Vec<Rect> = layouts[i].iter().map(|&(t, h, _)| Rect::new(card.x, card.y + head + t, col_w, h)).collect();
-            let (mut look, mut theme, mut frosted, mut reduce) = (None, None, None, None);
+            let (mut look, mut theme, mut frosted, mut glass_quality, mut reduce) = (None, None, None, None, None);
             if *sec == SettingsSection::Appearance && !self.big_on() {
                 if modern {
                     let w = (col_w - 32.0 * d - 12.0 * d) * 0.5;
@@ -791,6 +806,9 @@ impl AppState {
                     if self.frosted_row_shown() {
                         frosted = at.next().map(|t| Rect::new(card.x, fy + t.0, col_w, t.1));
                     }
+                    if self.glass_quality_row_shown() {
+                        glass_quality = at.next().map(|t| Rect::new(card.x, fy + t.0, col_w, t.1));
+                    }
                     reduce = at.next().map(|t| Rect::new(card.x, fy + t.0, col_w, t.1));
                 } else {
                     let w = ((col_w - 48.0 * d) * 0.5).min(200.0 * d);
@@ -798,7 +816,7 @@ impl AppState {
                     look = Some([Rect::new(card.x + 16.0 * d, ly, w, lh), Rect::new(card.x + 32.0 * d + w, ly, w, lh)]);
                 }
             }
-            boxes.push(SecBox { sec: *sec, col: c, label, card, rows, look, theme, frosted, reduce });
+            boxes.push(SecBox { sec: *sec, col: c, label, card, rows, look, theme, frosted, glass_quality, reduce });
             ys[c] = card.y + card.h + between;
         }
         let bottom = ys.iter().fold(0.0_f32, |m, y| m.max(*y - between));
@@ -843,6 +861,13 @@ impl AppState {
         if b.frosted.is_some_and(|f| f.contains(x, ry)) {
             self.toggle_frosted_glass(db);
             return;
+        }
+        if let Some(gq) = b.glass_quality {
+            if gq.contains(x, ry) {
+                let scr = Rect::new(gq.x, self.header_bottom() - self.scroll_y + gq.y, gq.w, gq.h);
+                self.open_choice(Choice::GlassQuality, scr);
+                return;
+            }
         }
         if b.reduce.is_some_and(|f| f.contains(x, ry)) {
             self.toggle_reduce_motion(db);
