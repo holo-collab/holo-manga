@@ -425,6 +425,8 @@ pub struct AppState {
     pub detail_meta_ticket: u64,
     /// On-demand Title Info modal (multi-site ratings, details, characters, related, recommendations).
     pub title_info_modal: Option<crate::ui::TitleInfoModal>,
+    /// Interactive swipe-down-to-dismiss state shared across all grabber bottom sheets.
+    pub sheet_drag: SheetDrag,
     /// Opt-in weekly anime airing schedule state.
     pub airing_schedule: Option<Result<Vec<holo_track::AiringEntry>, String>>,
     /// Cached library-match IDs per airing entry, keyed by `(airing_ticket, anime_library_hash)`,
@@ -1148,6 +1150,7 @@ impl AppState {
             detail_meta_loading: false,
             detail_meta_ticket: 0,
             title_info_modal: None,
+            sheet_drag: SheetDrag::default(),
             airing_schedule: None,
             airing_matches_cache: std::cell::RefCell::new(None),
             airing_fetched_at: 0,
@@ -2547,7 +2550,7 @@ mod big_tabs_tests;
 mod big_review_tests;
 #[path = "ui_modal.rs"]
 mod ui_modal;
-pub use ui_modal::ModalKind;
+pub use ui_modal::{ModalKind, SheetDrag};
 #[cfg(any(test, feature = "samples"))]
 #[path = "modal_samples.rs"]
 pub mod modal_samples;

@@ -727,3 +727,146 @@ fn title_info_modal_carousels_have_smooth_inertial_free_scroll_and_zero_edge_dea
     assert!(st.title_info_modal.as_ref().unwrap().scroll_y > 0.0, "vertical scroll stays free over 1-item strip");
     st.on_touch(2, 320.0, ry - 180.0, 900, &db);
 }
+
+#[test]
+fn title_info_sheet_swipes_down_to_dismiss_from_grabber_and_body_top() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let d = 3.0;
+    let mut st = AppState::new(d);
+    st.width = 1206.0;
+    st.height = 2622.0;
+    st.top_ins = 147.0;
+    st.bot_ins = 102.0;
+    st.desktop = false;
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.settings.third_party_metadata = true;
+
+    let m = add_title(&db, 1, "/a/natsume7", "Natsume Season 7", 1, 1);
+    st.open_manga_detail(m, &db);
+    st.open_title_info_modal(&db);
+    st.title_info_modal.as_mut().unwrap().max_scroll = 900.0;
+    let f0 = st.title_info_frame().unwrap();
+    assert!(!f0.hung && f0.bar.is_some());
+
+    // 1. Short pull from body top springs cleanly back to rest (0.0) without dismissing.
+    let bx = f0.body.x + f0.body.w * 0.5;
+    let by = f0.body.y + 120.0 * d;
+    st.on_touch(0, bx, by, 0, &db);
+    st.on_touch(1, bx, by + 45.0 * d, 40, &db);
+    assert!(st.sheet_drag_offset(ModalKind::TitleInfo) > 20.0 * d, "sheet follows finger down");
+    assert!(st.title_info_frame().unwrap().panel.y > f0.panel.y, "panel shifts downward");
+    st.on_touch(2, bx, by + 45.0 * d, 200, &db); // rested release below threshold
+    assert!(st.title_info_modal.is_some(), "short drag must not dismiss");
+    assert!(st.needs_scroll_frame(), "spring-back animates");
+    for _ in 0..90 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    assert_eq!(st.sheet_drag_offset(ModalKind::TitleInfo), 0.0, "sprung cleanly back to 0");
+    assert!(!st.needs_scroll_frame(), "settled back to 0 idle wakes");
+
+    // 2. Dragging down inside body while scrolled down scrolls body toward 0 first (does not drag sheet).
+    st.title_info_modal.as_mut().unwrap().scroll_y = 400.0;
+    st.on_touch(0, bx, by, 500, &db);
+    st.on_touch(1, bx, by + 60.0 * d, 530, &db);
+    assert_eq!(st.sheet_drag_offset(ModalKind::TitleInfo), 0.0, "body scroll consumes drag while scroll_y > 0");
+    assert!(st.title_info_modal.as_ref().unwrap().scroll_y < 400.0);
+    st.on_touch(2, bx, by + 60.0 * d, 700, &db);
+
+    // 3. Dragging down on the grabber/header ALWAYS pulls the sheet down even when scrolled down, and dismisses.
+    st.title_info_modal.as_mut().unwrap().scroll_y = 400.0;
+    let gx = f0.head.x + f0.head.w * 0.5;
+    let gy = f0.head.y + 14.0 * d;
+    st.on_touch(0, gx, gy, 1000, &db);
+    st.on_touch(1, gx, gy + 80.0 * d, 1030, &db);
+    st.on_touch(1, gx, gy + 180.0 * d, 1060, &db);
+    assert!(st.sheet_drag_offset(ModalKind::TitleInfo) >= 150.0 * d, "grabber drags sheet even when scrolled");
+    assert_eq!(st.title_info_modal.as_ref().unwrap().scroll_y, 400.0, "body scroll untouched while dragging header");
+    st.on_touch(2, gx, gy + 180.0 * d, 1080, &db);
+    for _ in 0..90 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    assert!(st.title_info_modal.is_none(), "sheet dismissed cleanly after glide");
+    assert!(!st.needs_scroll_frame(), "zero idle wakes after dismiss");
+}
+
+#[test]
+fn all_phone_grabber_sheets_swipe_down_to_dismiss_and_desktop_panels_do_not() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let d = 2.0;
+
+    // 1. LibraryPanel on phone
+    let mut st = AppState::new(d);
+    st.width = 412.0 * d;
+    st.height = 915.0 * d;
+    st.desktop = false;
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.settings.third_party_metadata = true;
+    st.lib_sheet_open = true;
+    let p = st.lib_panel().unwrap();
+    assert!(p.bar.is_some());
+    let gx = p.panel.x + p.panel.w * 0.5;
+    let gy = p.panel.y + 14.0 * d;
+    st.on_touch(0, gx, gy, 0, &db);
+    st.on_touch(1, gx, gy + 160.0 * d, 40, &db);
+    assert!(st.sheet_drag_offset(ModalKind::LibraryPanel) > 100.0 * d);
+    st.on_touch(2, gx, gy + 160.0 * d, 60, &db);
+    for _ in 0..90 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    assert!(!st.lib_sheet_open, "LibraryPanel swiped down to dismiss");
+
+    // 2. DownloadSheet on phone
+    let m = add_title(&db, 1, "/m/test", "Test Manga", 0, 1);
+    st.open_manga_detail(m, &db);
+    st.title_menu = Some(TitleMenu::Download);
+    let dl = st.dl_sheet().unwrap();
+    assert!(dl.bar.is_some());
+    let gx = dl.sheet.x + dl.sheet.w * 0.5;
+    let gy = dl.sheet.y + 14.0 * d;
+    st.on_touch(0, gx, gy, 200, &db);
+    st.on_touch(1, gx, gy + 160.0 * d, 240, &db);
+    assert!(st.sheet_drag_offset(ModalKind::DownloadSheet) > 100.0 * d);
+    st.on_touch(2, gx, gy + 160.0 * d, 260, &db);
+    for _ in 0..90 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    assert_eq!(st.title_menu, None, "DownloadSheet swiped down to dismiss");
+
+    // 3. ReaderSheet on phone
+    st.screen = Screen::Reader;
+    st.reader_sheet_open = true;
+    let rr = st.reader_sheet_rect();
+    let gx = rr.x + rr.w * 0.5;
+    let gy = rr.y + 14.0 * d;
+    st.on_touch(0, gx, gy, 400, &db);
+    st.on_touch(1, gx, gy + 180.0 * d, 440, &db);
+    assert!(st.sheet_drag_offset(ModalKind::ReaderSheet) > 100.0 * d);
+    st.on_touch(2, gx, gy + 180.0 * d, 460, &db);
+    for _ in 0..90 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    assert!(!st.reader_sheet_open, "ReaderSheet swiped down to dismiss");
+
+    // 4. Desktop hung TitleInfo dialog does NOT swipe down (no grabber handle).
+    let mut desk = AppState::new(1.0);
+    desk.width = 1280.0;
+    desk.height = 800.0;
+    desk.desktop = true;
+    desk.settings.look = Look::Modern;
+    desk.settings.setup_done = true;
+    desk.settings.third_party_metadata = true;
+    let m2 = add_title(&db, 1, "/a/desk", "Desk Anime", 1, 1);
+    desk.open_manga_detail(m2, &db);
+    desk.open_title_info_modal(&db);
+    let df = desk.title_info_frame().unwrap();
+    assert!(df.hung);
+    let gx = df.head.x + df.head.w * 0.5;
+    let gy = df.head.y + 14.0;
+    desk.on_touch(0, gx, gy, 0, &db);
+    desk.on_touch(1, gx, gy + 200.0, 40, &db);
+    assert_eq!(desk.sheet_drag_offset(ModalKind::TitleInfo), 0.0, "hung desktop dialog does not drag down");
+    desk.on_touch(2, gx, gy + 200.0, 60, &db);
+    assert!(desk.title_info_modal.is_some());
+}

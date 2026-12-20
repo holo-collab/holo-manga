@@ -510,10 +510,14 @@ pub(crate) fn draw_title_info_modal(
     st: &mut AppState,
 ) {
     let Some(f) = st.title_info_frame() else { return };
+    if f.panel.y >= st.height {
+        return;
+    }
     let Some(tm) = st.title_info_modal.clone() else { return };
     let pal = palette(st);
     let d = st.density;
     let (wx0, ww) = st.question_window();
+    let drag_fade = 1.0 - st.sheet_drag_progress(manga_core::ui::ModalKind::TitleInfo) * 0.90;
 
     // 1. Scrim & modal frame (fast split-cap bottom sheet on phone, centered dialog on wide/desktop).
     let fill = if pal.round { control_glass(st) } else { Fill::Solid };
@@ -525,11 +529,31 @@ pub(crate) fn draw_title_info_modal(
         } else {
             // Only scrim the visible strip above the opaque phone sheet (avoids 1.8M hidden scrim pixels).
             let scrim_h = (f.panel.y + gp::SHEET_R_DP * d + 2.0 * d).min(st.height);
+            let scrim_from = batch.len();
             glass::draw_scrim(batch, pal, Rect::new(wx0, 0.0, ww, scrim_h));
+            if drag_fade < 0.999 {
+                let to = batch.len();
+                batch.map_range(scrim_from, to, |mut i| {
+                    for c in &mut i.color {
+                        *c *= drag_fade;
+                    }
+                    i
+                });
+            }
             draw_fast_sheet_frame(batch, pal, d, f.panel);
         }
     } else {
+        let scrim_from = batch.len();
         glass::draw_scrim(batch, pal, Rect::new(wx0, 0.0, ww, st.height));
+        if drag_fade < 0.999 {
+            let to = batch.len();
+            batch.map_range(scrim_from, to, |mut i| {
+                for c in &mut i.color {
+                    *c *= drag_fade;
+                }
+                i
+            });
+        }
         batch.rect(f.panel, Rgba::hex(pal.menu), 0.0);
         batch.outline(f.panel, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
@@ -788,12 +812,20 @@ pub(crate) fn draw_title_info_modal(
         };
         let gap = if f.hung { 12.0 * d } else { 10.0 * d };
         let tile_w = (inner_w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let tile_h = 78.0 * d;
+        let tile_h = 116.0 * d;
         let rows = meta.scores.len().div_ceil(cols);
         let grid_h = rows as f32 * (tile_h + gap) - gap;
         if in_view(y, y + grid_h) {
-            let (sem, score_em, mem) = (pal.px(Role::Meta, d), pal.px(Role::Heading, d), pal.px(Role::Badge, d));
+            let (sem, score_em, mem) = (pal.px(Role::Meta, d), 13.5 * d, pal.px(Role::Badge, d));
             let (sw, scw, mw) = (pal.weight(Role::Meta), pal.weight(Role::Heading), pal.weight(Role::Badge));
+            let dark = glass::is_dark(pal);
+            let ring_track = if dark {
+                Rgba::hex(0xFFFFFF).with_alpha(0.12)
+            } else {
+                Rgba::hex(0x000000).with_alpha(0.09)
+            };
+            let ring_dia = 50.0 * d;
+            let ring_stroke = 4.2 * d;
             // Layer 1: All visible rating tile cards together (1 contiguous shape batch).
             let mut vis_tiles: Vec<(usize, Rect)> = Vec::with_capacity(meta.scores.len());
             for i in 0..meta.scores.len() {
@@ -805,26 +837,43 @@ pub(crate) fn draw_title_info_modal(
                 draw_modal_card_clipped(batch, pal, d, tile, clip);
                 vis_tiles.push((i, tile));
             }
-            // Layer 2: All rating tile labels together (1 contiguous UI_FAST_WGSL glyph batch).
+            // Layer 2: All circular progress rings + labels together (1 contiguous R8 glyph-atlas batch).
             for (i, tile) in vis_tiles {
                 let sc = &meta.scores[i];
-                let tx = tile.x + 14.0 * d;
-                let tw = (tile.w - 28.0 * d).max(20.0);
+                let tw = (tile.w - 16.0 * d).max(20.0);
+                let cx = tile.x + tile.w * 0.5;
                 let meta_sub = match (sc.rank, sc.votes) {
                     (Some(rk), Some(v)) => format!("#{rk} \u{b7} {}", AppState::fmt_compact_count(v)),
                     (Some(rk), None) => format!("#{rk}"),
                     (None, Some(v)) => AppState::fmt_compact_count(v),
                     (None, None) => String::new(),
                 };
-                let score_txt = format!("\u{2605} {}", sc.display_score());
-                if meta_sub.is_empty() {
-                    // Vertically center 2-line score tiles so they never look bottom-empty next to 3-line tiles.
-                    r.text(gl, batch, &sc.site, tx, tile.y + 27.0 * d, sem, tw, sub, sw);
-                    r.text(gl, batch, &score_txt, tx, tile.y + 54.0 * d, score_em, tw, accent, scw);
+                let frac = (sc.score_x100 as f32 / 1000.0).clamp(0.0, 1.0);
+                let score_txt = sc.display_score();
+                let (site_base, rcy) = if meta_sub.is_empty() {
+                    (tile.y + 28.0 * d, tile.y + 68.0 * d)
                 } else {
-                    r.text(gl, batch, &sc.site, tx, tile.y + 21.0 * d, sem, tw, sub, sw);
-                    r.text(gl, batch, &score_txt, tx, tile.y + 46.0 * d, score_em, tw, accent, scw);
-                    r.text(gl, batch, &meta_sub, tx, tile.y + 65.0 * d, mem, tw, sub, mw);
+                    (tile.y + 21.0 * d, tile.y + 58.0 * d)
+                };
+                let site_w = r.measure(&sc.site, sem, tw, sw).min(tw);
+                r.text(gl, batch, &sc.site, cx - site_w * 0.5, site_base, sem, tw, sub, sw);
+                draw_cached_rating_ring(gl, r, batch, cx, rcy, ring_dia, ring_stroke, frac, ring_track, accent);
+                let inner_tw = (ring_dia - ring_stroke * 2.0 - 4.0 * d).max(16.0);
+                let num_w = r.measure(&score_txt, score_em, inner_tw, scw).min(inner_tw);
+                r.text(
+                    gl,
+                    batch,
+                    &score_txt,
+                    cx - num_w * 0.5,
+                    label_baseline(rcy - ring_dia * 0.5, ring_dia, score_em),
+                    score_em,
+                    inner_tw,
+                    ink,
+                    scw,
+                );
+                if !meta_sub.is_empty() {
+                    let sub_w = r.measure(&meta_sub, mem, tw, mw).min(tw);
+                    r.text(gl, batch, &meta_sub, cx - sub_w * 0.5, tile.y + 102.0 * d, mem, tw, sub, mw);
                 }
             }
         }
@@ -1225,6 +1274,96 @@ fn draw_fast_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, panel: Rect) 
         );
     }
     batch.rect(gp::sheet_grab(panel, d), Rgba::hex(pal.off).with_alpha(pal.off_alpha), 2.5 * d);
+}
+
+/// Cached circular progress bar (track + clockwise round-capped arc from 12 o'clock) in the R8
+/// glyph atlas: 2 GPU quads total with analytical sub-pixel antialiasing and zero segment seams.
+#[allow(clippy::too_many_arguments)]
+fn draw_cached_rating_ring(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    cx: f32,
+    cy: f32,
+    diameter: f32,
+    stroke: f32,
+    frac: f32,
+    track_col: Rgba,
+    arc_col: Rgba,
+) {
+    let d_px = diameter.round().max(16.0) as u32;
+    let box_px = d_px + 4;
+    let half = box_px as f32 * 0.5;
+    let half_s = (stroke * 0.5).max(1.0);
+    let r_mid = (d_px as f32 * 0.5 - half_s).max(2.0);
+    let x = (cx - half).round();
+    let y = (cy - half).round();
+    let stroke_q = (stroke * 10.0).round() as u64;
+
+    // 1. Full 360-degree track ring.
+    let track_key = 0x5241_5445_5452_0000u64 ^ (stroke_q << 16);
+    if !r.mask(gl, batch, track_key, box_px, box_px, x, y, track_col, || {
+        let mut out = vec![0u8; (box_px * box_px) as usize];
+        for py in 0..box_px {
+            let dy = py as f32 + 0.5 - half;
+            for px in 0..box_px {
+                let dx = px as f32 + 0.5 - half;
+                let dist = (dx.hypot(dy) - r_mid).abs();
+                let cov = (0.5 + half_s - dist).clamp(0.0, 1.0);
+                out[(py * box_px + px) as usize] = (cov * 255.0 + 0.5) as u8;
+            }
+        }
+        out
+    }) {
+        batch.outline(Rect::new(cx - diameter * 0.5, cy - diameter * 0.5, diameter, diameter), track_col, diameter * 0.5, stroke);
+    }
+
+    // 2. Clockwise progress arc starting at 12 o'clock with rounded end-caps.
+    let pct = (frac.clamp(0.0, 1.0) * 100.0).round() as u32;
+    if pct == 0 {
+        return;
+    }
+    let arc_frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
+    let arc_key = 0x5241_5445_4152_0000u64 ^ (stroke_q << 16) ^ (pct as u64);
+    if !r.mask(gl, batch, arc_key, box_px, box_px, x, y, arc_col, || {
+        let mut out = vec![0u8; (box_px * box_px) as usize];
+        let full = pct >= 100;
+        let sweep = arc_frac * std::f32::consts::TAU;
+        let end_a = sweep - std::f32::consts::FRAC_PI_2;
+        let (sx, sy) = (0.0f32, -r_mid);
+        let (ex, ey) = (r_mid * end_a.cos(), r_mid * end_a.sin());
+        for py in 0..box_px {
+            let dy = py as f32 + 0.5 - half;
+            for px in 0..box_px {
+                let dx = px as f32 + 0.5 - half;
+                let dist = if full {
+                    (dx.hypot(dy) - r_mid).abs()
+                } else {
+                    let mut theta = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+                    if theta < 0.0 {
+                        theta += std::f32::consts::TAU;
+                    }
+                    if theta <= sweep {
+                        (dx.hypot(dy) - r_mid).abs()
+                    } else {
+                        (dx - sx).hypot(dy - sy).min((dx - ex).hypot(dy - ey))
+                    }
+                };
+                let cov = (0.5 + half_s - dist).clamp(0.0, 1.0);
+                out[(py * box_px + px) as usize] = (cov * 255.0 + 0.5) as u8;
+            }
+        }
+        out
+    }) {
+        // Fallback if glyph atlas couldn't fit the mask.
+        let steps = ((pct as f32 * 0.36).ceil() as usize).max(4);
+        let sweep = arc_frac * std::f32::consts::TAU;
+        for s in 0..steps {
+            let a0 = -std::f32::consts::FRAC_PI_2 + sweep * (s as f32 / steps as f32);
+            let a1 = -std::f32::consts::FRAC_PI_2 + sweep * ((s + 1) as f32 / steps as f32);
+            batch.stroke(cx + r_mid * a0.cos(), cy + r_mid * a0.sin(), cx + r_mid * a1.cos(), cy + r_mid * a1.sin(), stroke, arc_col);
+        }
+    }
 }
 
 /// Cached 1-quad close (X) icon in the R8 glyph atlas (replaces ~40 overlapping SDF stroke circles).

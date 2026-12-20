@@ -206,13 +206,16 @@ impl AppState {
     /// glass panel in the middle of the page in the glass look.
     pub fn migrate_panel(&self) -> Rect {
         let d = self.density;
+        let drag = self.sheet_drag_offset(ModalKind::Migrate);
         if !self.pop_glass() {
             let h = 310.0 * d + self.bot_ins;
-            return Rect::new(0.0, self.height - h, self.width, h);
+            return Rect::new(0.0, self.height - h + drag, self.width, h);
         }
         // The kit's sheet along the bottom: its header (X, title, Migrate), the line saying where
         // to, then the three options.
-        gp::bottom_sheet(self.width, self.sheet_bottom(), (MIGRATE_SUB_DP + 3.0 * self.migrate_row_dp() + 12.0) * d, 520.0, d)
+        let mut r = gp::bottom_sheet(self.width, self.sheet_bottom(), (MIGRATE_SUB_DP + 3.0 * self.migrate_row_dp() + 12.0) * d, 520.0, d);
+        r.y += drag;
+        r
     }
 
     /// The Library sheet's places in Modern, with Frosted glass on or off (only what it is made
@@ -248,7 +251,8 @@ impl AppState {
             (panel, None, gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d), panel.y + head)
         } else {
             let head = (gp::SEG_H_DP + 8.0) * d;
-            let panel = gp::bottom_sheet(self.width, self.sheet_bottom(), head + body + 12.0 * d, 520.0, d);
+            let mut panel = gp::bottom_sheet(self.width, self.sheet_bottom(), head + body + 12.0 * d, 520.0, d);
+            panel.y += self.sheet_drag_offset(ModalKind::LibraryPanel);
             let tabs = gp::segmented(panel.x + 16.0 * d, panel.y + gp::SHEET_BAR_DP * d, panel.w - 32.0 * d, 3, d);
             (panel, Some(gp::sheet_bar(panel, d)), tabs, panel.y + gp::SHEET_BAR_DP * d + head)
         };
@@ -345,7 +349,8 @@ impl AppState {
                 // The pick's panel changes height as the versions arrive: still the same panel.
                 (kind, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             } else {
-                (kind, self.width.to_bits(), self.height.to_bits(), rect.x.to_bits(), rect.y.to_bits()).hash(&mut hs);
+                let rest_y = rect.y - self.sheet_drag_offset_for_panel(kind);
+                (kind, self.width.to_bits(), self.height.to_bits(), rect.x.to_bits(), rest_y.to_bits()).hash(&mut hs);
             }
             hs.finish()
         };

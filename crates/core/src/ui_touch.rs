@@ -220,6 +220,7 @@ impl AppState {
                     || m.rel_vel.abs() > 12.0
                     || m.rec_vel.abs() > 12.0
             })
+            || self.sheet_drag_animating()
             || self.motion.moving()
             || self.motion_goals_pending()
             || self.glass_press_goal() != self.motion.press[0].to
@@ -289,6 +290,7 @@ impl AppState {
         self.drop_settled_ghost();
         self.drop_settled_pop();
         self.step_pull_spring(dt);
+        self.step_sheet_drag(dt);
         if let Some(r) = self.reader.as_mut() {
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
                 r.page_drag_x *= (-18.0 * dt).exp();
@@ -579,6 +581,9 @@ impl AppState {
             }
         }
         let x = x - self.frame_shift();
+        if kind == 0 && self.sheet_drag.dismissing {
+            self.finish_sheet_dismiss_no_db();
+        }
         if self.toast_touch(kind, x, y, db) {
             return;
         }
@@ -682,6 +687,9 @@ impl AppState {
                         tm.rec_vel = 0.0;
                     }
                 }
+                if !self.seg_drag_active && !self.nav_drag_active {
+                    self.sheet_drag_begin(x, y);
+                }
                 self.media_swipe = None;
                 self.search_row_sideways = None;
                 self.touch.vel_x = 0.0;
@@ -753,50 +761,40 @@ impl AppState {
             // Whatever is open over the page keeps the drag: nothing under it scrolls, and the
             // lift after it is no tap (a computer's wheel is such a drag).
             1 if self.modal_open() => {
-                if self.touch.active && (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop {
+                if !self.touch.active {
+                    return;
+                }
+                let dx = x - self.touch.last_x;
+                let dy = y - self.touch.last_y;
+                if (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop {
                     self.touch.moved = true;
                     self.pressed = None;
                 }
-                // A list too long for its place follows the finger inside its box.
-                if self.touch.active && self.choice_menu.is_some() {
-                    let dy = y - self.touch.last_y;
-                    if self.touch.moved {
+                let dt = ((now_ms.saturating_sub(self.touch.last_ms)) as f32 / 1000.0).max(0.004);
+                self.touch.vel_x = self.touch.vel_x * 0.45 + (dx / dt) * 0.55;
+                self.touch.vel_y = self.touch.vel_y * 0.45 + (dy / dt) * 0.55;
+                self.touch.push_recent(x, y, now_ms);
+                // Interactive swipe-down-to-dismiss on any phone bottom sheet with a grabber handle.
+                let sheet_consumed = self.touch.moved && self.sheet_drag_move(self.touch.start_x, self.touch.start_y, x, y, dy);
+                if !sheet_consumed && self.touch.moved {
+                    // A list too long for its place follows the finger inside its box.
+                    if self.choice_menu.is_some() {
                         self.choice_scroll_by(-dy);
-                    }
-                    self.touch.last_y = y;
-                }
-                // On-demand Title Info modal: horizontal drag on carousels, vertical drag/wheel scrolls body with 120Hz fling.
-                if self.touch.active && self.choice_menu.is_none() && self.title_info_modal.is_some() {
-                    let dx = x - self.touch.last_x;
-                    let dy = y - self.touch.last_y;
-                    let dt = ((now_ms.saturating_sub(self.touch.last_ms)) as f32 / 1000.0).max(0.004);
-                    self.touch.vel_x = self.touch.vel_x * 0.45 + (dx / dt) * 0.55;
-                    self.touch.vel_y = self.touch.vel_y * 0.45 + (dy / dt) * 0.55;
-                    self.touch.push_recent(x, y, now_ms);
-                    if self.touch.moved {
+                    } else if self.title_info_modal.is_some() {
+                        // On-demand Title Info modal: horizontal drag on carousels, vertical drag scrolls body with 120Hz fling.
                         self.title_info_drag(x, y, dx, dy);
-                    }
-                    self.touch.last_x = x;
-                    self.touch.last_y = y;
-                    self.touch.last_ms = now_ms;
-                    self.last_frame = Instant::now();
-                }
-                // A long tracking sheet follows the finger.
-                if self.touch.active && self.choice_menu.is_none() && self.tracking_panel().is_some() {
-                    let dy = y - self.touch.last_y;
-                    if self.touch.moved {
+                    } else if self.tracking_panel().is_some() {
+                        // A long tracking sheet follows the finger.
                         self.tracking_scroll_by(-dy);
-                    }
-                    self.touch.last_y = y;
-                }
-                // A short screen's reader settings sheet follows the finger.
-                if self.touch.active && self.reader_sheet_open && self.screen == Screen::Reader {
-                    let dy = y - self.touch.last_y;
-                    if self.touch.moved {
+                    } else if self.reader_sheet_open && self.screen == Screen::Reader {
+                        // A short screen's reader settings sheet follows the finger.
                         self.reader_sheet_scroll = (self.reader_sheet_scroll - dy).clamp(0.0, self.reader_sheet_max_scroll());
                     }
-                    self.touch.last_y = y;
                 }
+                self.touch.last_x = x;
+                self.touch.last_y = y;
+                self.touch.last_ms = now_ms;
+                self.last_frame = Instant::now();
             }
             1 => {
                 if !self.touch.active || self.pinching {
@@ -975,6 +973,9 @@ impl AppState {
                     return;
                 }
                 if self.touch.moved && self.modal_open() {
+                    if self.sheet_drag_end(self.touch.vel_y, db) {
+                        return;
+                    }
                     if self.choice_menu.is_none() && self.title_info_modal.is_some() {
                         let d = self.density;
                         if matches!(modal_drag_mode, 4..=6) {
@@ -996,6 +997,10 @@ impl AppState {
                     } else if self.choice_menu.is_none() && self.tracking_panel().is_some() {
                         self.tracking_settle();
                     }
+                    return;
+                }
+                if self.sheet_drag.active || self.sheet_drag.y > 0.5 {
+                    let _ = self.sheet_drag_end(0.0, db);
                     return;
                 }
                 if self.media_swipe_finish(x, y, db) {

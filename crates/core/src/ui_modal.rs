@@ -10,6 +10,25 @@ use super::*;
 
 use holo_glass::modal::GESTURE_STRIP_DP;
 
+/// Interactive downward swipe-to-dismiss state shared by every bottom sheet that shows a grabber handle.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SheetDrag {
+    /// Which bottom sheet is currently being dragged or animating back/out.
+    pub kind: Option<ModalKind>,
+    /// Current downward visual translation in pixels (>= 0.0).
+    pub y: f32,
+    /// Vertical velocity (px/s) used for spring-back or dismiss glide.
+    pub vel: f32,
+    /// True when the touch started on the grabber/header bar (pulls sheet even when scrolled).
+    pub from_header: bool,
+    /// True once the gesture has committed to dragging the sheet vertically.
+    pub active: bool,
+    /// True while smoothly gliding off the bottom of the screen to dismiss after release.
+    pub dismissing: bool,
+    /// Panel height captured when dragging started (threshold & off-screen target).
+    pub panel_h: f32,
+}
+
 /// Everything the app can open over a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalKind {
@@ -174,7 +193,8 @@ impl AppState {
             }
             let d = self.density;
             let h = 372.0 * d + self.bot_ins;
-            return Some((ModalKind::LibraryPanel, Rect::new(0.0, self.height - h, self.width, h)));
+            let drag = self.sheet_drag_offset(ModalKind::LibraryPanel);
+            return Some((ModalKind::LibraryPanel, Rect::new(0.0, self.height - h + drag, self.width, h)));
         }
         if self.migrate_confirm.is_some() {
             return Some((ModalKind::Migrate, self.migrate_panel()));
@@ -269,5 +289,341 @@ impl AppState {
             r.strip_vel = 0.0;
             r.strip_pull_top = 0.0;
         }
+        if self.sheet_drag.active {
+            self.sheet_drag.active = false;
+            self.sheet_drag.from_header = false;
+            self.sheet_drag.vel = 0.0;
+        }
+    }
+
+    /// Current downward drag translation (px, >= 0) for `kind`, or 0 when another sheet is dragged.
+    pub fn sheet_drag_offset(&self, kind: ModalKind) -> f32 {
+        if self.sheet_drag.kind == Some(kind) { self.sheet_drag.y.max(0.0) } else { 0.0 }
+    }
+
+    /// Normalized `[0, 1]` swipe-down dismiss progress for fading the scrim behind `kind`.
+    pub fn sheet_drag_progress(&self, kind: ModalKind) -> f32 {
+        let off = self.sheet_drag_offset(kind);
+        if off <= 0.0 {
+            return 0.0;
+        }
+        (off / self.sheet_drag.panel_h.max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// Maps a `PanelKind` to its current downward drag translation (for keeping `PopView::key` stable).
+    pub(crate) fn sheet_drag_offset_for_panel(&self, panel: PanelKind) -> f32 {
+        match panel {
+            PanelKind::Library => self.sheet_drag_offset(ModalKind::LibraryPanel),
+            PanelKind::Download => self.sheet_drag_offset(ModalKind::DownloadSheet),
+            PanelKind::Migrate => self.sheet_drag_offset(ModalKind::Migrate),
+            PanelKind::ReaderSettings => self.sheet_drag_offset(ModalKind::ReaderSheet),
+            PanelKind::Jump => self.sheet_drag_offset(self.jump_modal_kind()),
+            PanelKind::PlayerSettings => 0.0,
+        }
+    }
+
+    /// The `ModalKind` currently represented by `jump_open`.
+    pub(crate) fn jump_modal_kind(&self) -> ModalKind {
+        if let Some(k) = self.pick_kind() {
+            k
+        } else if self.versions_open() {
+            ModalKind::Versions
+        } else if self.subtitles_open() {
+            ModalKind::Subtitles
+        } else {
+            ModalKind::Jump
+        }
+    }
+
+    /// True while a grabber sheet is springing back to rest or gliding off-screen to dismiss.
+    pub(crate) fn sheet_drag_animating(&self) -> bool {
+        self.sheet_drag.kind.is_some() && !self.sheet_drag.active && (self.sheet_drag.dismissing || self.sheet_drag.y > 0.0)
+    }
+
+    /// The topmost open phone bottom sheet that displays a grabber handle: `(kind, resting_panel, header_h)`.
+    /// Returns `None` when an alert/dialog/popover sits above it or when the panel is hung on a wide/desktop screen.
+    pub(crate) fn active_grabber_sheet(&self) -> Option<(ModalKind, Rect, f32)> {
+        if self.history_dialog_rects().is_some()
+            || self.torrentio_notice_rects().is_some()
+            || self.lan_qr_rects().is_some()
+            || self.offline_qr_rects().is_some()
+            || self.restore_dest_rects().is_some()
+            || self.offline_qr_restore_rects().is_some()
+            || self.ble_nearby_rects().is_some()
+            || self.tracking_alert_rects().is_some()
+            || self.addon_dialog_rects().is_some()
+            || self.choice_menu.is_some()
+            || self.cover_menu.is_some()
+        {
+            return None;
+        }
+        let d = self.density;
+        let rest_of = |panel: Rect, kind: ModalKind| {
+            let off = self.sheet_drag_offset(kind);
+            Rect::new(panel.x, panel.y - off, panel.w, panel.h)
+        };
+        if self.jump_open {
+            let l = self.jump_layout()?;
+            if !l.hung && l.bar.is_some() {
+                let kind = self.jump_modal_kind();
+                return Some((kind, rest_of(l.panel, kind), l.head.h.max(glass_parts::SHEET_BAR_DP * d)));
+            }
+            return None;
+        }
+        if self.screen == Screen::Player {
+            return None;
+        }
+        if self.screen == Screen::Reader {
+            if self.reader_sheet_open && !self.desktop {
+                let r = self.reader_sheet_rect();
+                return Some((ModalKind::ReaderSheet, rest_of(r, ModalKind::ReaderSheet), self.reader_sheet_head()));
+            }
+            return None;
+        }
+        if self.screen == Screen::MangaDetail && self.title_menu == Some(TitleMenu::Download) && !self.selecting_chapters() {
+            let s = self.dl_sheet()?;
+            if s.bar.is_some() || (!self.desk_title() && !self.pop_glass()) {
+                return Some((ModalKind::DownloadSheet, rest_of(s.sheet, ModalKind::DownloadSheet), glass_parts::SHEET_BAR_DP * d));
+            }
+            return None;
+        }
+        if let Some(f) = self.title_info_frame() {
+            if !f.hung {
+                return Some((ModalKind::TitleInfo, rest_of(f.panel, ModalKind::TitleInfo), f.head.h));
+            }
+            return None;
+        }
+        if let Some((kind, l)) = self.tracking_sheet_layout() {
+            if !l.hung && l.bar.is_some() {
+                return Some((kind, rest_of(l.panel, kind), l.head.h.max(glass_parts::SHEET_BAR_DP * d)));
+            }
+            return None;
+        }
+        if self.lib_sheet_open {
+            if let Some(p) = self.lib_panel() {
+                if p.bar.is_some() {
+                    return Some((ModalKind::LibraryPanel, rest_of(p.panel, ModalKind::LibraryPanel), glass_parts::SHEET_BAR_DP * d));
+                }
+                return None;
+            }
+            let h = 372.0 * d + self.bot_ins;
+            return Some((ModalKind::LibraryPanel, Rect::new(0.0, self.height - h, self.width, h), 48.0 * d));
+        }
+        if self.migrate_confirm.is_some() {
+            let r = self.migrate_panel();
+            return Some((ModalKind::Migrate, rest_of(r, ModalKind::Migrate), glass_parts::SHEET_BAR_DP * d));
+        }
+        None
+    }
+
+    fn sheet_scroll_y(&self, kind: ModalKind) -> f32 {
+        match kind {
+            ModalKind::TitleInfo => self.title_info_modal.as_ref().map_or(0.0, |m| m.scroll_y),
+            ModalKind::TrackSheet | ModalKind::TrackDetail | ModalKind::TrackSearch | ModalKind::TrackSignIn => self.tracking_scroll(),
+            ModalKind::ReaderSheet => self.reader_sheet_scroll,
+            ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList => self.jump_scroll,
+            _ => 0.0,
+        }
+    }
+
+    fn sheet_max_scroll(&self, kind: ModalKind) -> f32 {
+        match kind {
+            ModalKind::TitleInfo => self.title_info_modal.as_ref().map_or(0.0, |m| m.max_scroll),
+            ModalKind::TrackSheet | ModalKind::TrackDetail | ModalKind::TrackSearch | ModalKind::TrackSignIn => self.tracking_max_scroll(),
+            ModalKind::ReaderSheet => self.reader_sheet_max_scroll(),
+            ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList => self.jump_max_scroll(),
+            _ => 0.0,
+        }
+    }
+
+    /// Starts tracking a potential downward swipe-to-dismiss on touch-down.
+    pub(crate) fn sheet_drag_begin(&mut self, x: f32, y: f32) {
+        let Some((mk, rest_panel, head_h)) = self.active_grabber_sheet() else {
+            self.sheet_drag = SheetDrag::default();
+            return;
+        };
+        if self.sheet_drag.kind != Some(mk) {
+            self.sheet_drag = SheetDrag::default();
+        }
+        let cur_top = rest_panel.y + self.sheet_drag.y;
+        let hit_slop = 12.0 * self.density;
+        let on_sheet = x >= rest_panel.x
+            && x <= rest_panel.x + rest_panel.w
+            && y >= cur_top - hit_slop
+            && y <= cur_top + rest_panel.h;
+        if on_sheet {
+            self.sheet_drag.kind = Some(mk);
+            self.sheet_drag.panel_h = rest_panel.h;
+            self.sheet_drag.from_header = y <= cur_top + head_h;
+            self.sheet_drag.vel = 0.0;
+            self.sheet_drag.dismissing = false;
+            self.sheet_drag.active = self.sheet_drag.y > 0.5;
+        } else {
+            self.sheet_drag.active = false;
+            self.sheet_drag.from_header = false;
+        }
+    }
+
+    /// Feeds touch-move into the active grabber sheet. Returns `true` when the downward sheet drag
+    /// consumed this delta (suppressing inner list/body scroll).
+    pub(crate) fn sheet_drag_move(&mut self, start_x: f32, start_y: f32, x: f32, y: f32, dy: f32) -> bool {
+        let Some(mk) = self.sheet_drag.kind else {
+            return false;
+        };
+        if self.active_grabber_sheet().is_none_or(|(cur, _, _)| cur != mk) {
+            self.sheet_drag = SheetDrag::default();
+            return false;
+        }
+        if self.seg_drag_active {
+            return false;
+        }
+        if mk == ModalKind::TitleInfo && self.title_info_modal.as_ref().is_some_and(|tm| matches!(tm.carousel_drag, 4..=6)) {
+            return false;
+        }
+        if !self.sheet_drag.active {
+            let vertical = (y - start_y).abs() >= (x - start_x).abs() * 0.9;
+            let downward = dy > 0.0 && (!self.sheet_drag.from_header || (y - start_y) > 0.0);
+            let at_top = self.sheet_scroll_y(mk) <= 0.5;
+            if vertical && downward && (self.sheet_drag.from_header || at_top) {
+                self.sheet_drag.active = true;
+                if mk == ModalKind::TitleInfo {
+                    if let Some(tm) = self.title_info_modal.as_mut() {
+                        tm.carousel_drag = 0;
+                        tm.scroll_vel = 0.0;
+                    }
+                }
+            } else {
+                return false;
+            }
+        }
+        let next = self.sheet_drag.y + dy;
+        if next <= 0.0 {
+            self.sheet_drag.y = 0.0;
+            if !self.sheet_drag.from_header && self.sheet_max_scroll(mk) > 0.5 && dy < 0.0 {
+                // Reversed upward from the top of a scrollable sheet: smoothly hand back to body scroll.
+                self.sheet_drag.active = false;
+                return false;
+            }
+            return true;
+        }
+        self.sheet_drag.y = next;
+        true
+    }
+
+    /// Completes a sheet drag on touch-up: dismisses (gliding off-screen or immediately) when pulled
+    /// past threshold or flicked down, else springs smoothly back to rest. Returns `true` if a drag was handled.
+    pub(crate) fn sheet_drag_end(&mut self, vel_y: f32, db: &MangaDb) -> bool {
+        let Some(mk) = self.sheet_drag.kind else {
+            return false;
+        };
+        let was_active = std::mem::take(&mut self.sheet_drag.active);
+        self.sheet_drag.from_header = false;
+        if !was_active && self.sheet_drag.y <= 0.5 {
+            self.sheet_drag = SheetDrag::default();
+            return false;
+        }
+        if self.sheet_drag.y <= 0.5 {
+            self.sheet_drag = SheetDrag::default();
+            return was_active;
+        }
+        let d = self.density;
+        let thresh = (self.sheet_drag.panel_h * 0.24).clamp(72.0 * d, 150.0 * d);
+        let flick_down = vel_y >= 550.0 * d && self.sheet_drag.y >= 20.0 * d;
+        let flick_up = vel_y <= -300.0 * d;
+        let should_dismiss = !flick_up && (self.sheet_drag.y >= thresh || flick_down);
+        if should_dismiss {
+            let needs_db_close = matches!(mk, ModalKind::Versions)
+                && self.pre_pick.is_none()
+                && self.player.as_ref().is_some_and(|p| p.current.is_none() && !p.started);
+            if needs_db_close || self.reduced_motion() {
+                self.dismiss_grabber_sheet(mk, db);
+            } else {
+                self.sheet_drag.dismissing = true;
+                self.sheet_drag.vel = vel_y.max(2400.0 * d);
+            }
+        } else {
+            self.sheet_drag.dismissing = false;
+            self.sheet_drag.vel = vel_y.min(0.0);
+        }
+        true
+    }
+
+    /// Advances the sheet spring-back or slide-off-screen dismiss animation by `dt` seconds.
+    pub(crate) fn step_sheet_drag(&mut self, dt: f32) {
+        let Some(mk) = self.sheet_drag.kind else {
+            return;
+        };
+        if self.active_grabber_sheet().is_none_or(|(cur, _, _)| cur != mk) {
+            self.sheet_drag = SheetDrag::default();
+            return;
+        }
+        if self.sheet_drag.active {
+            return;
+        }
+        if self.sheet_drag.dismissing {
+            let d = self.density;
+            let target = self.sheet_drag.panel_h + 24.0 * d;
+            self.sheet_drag.vel = (self.sheet_drag.vel + 4200.0 * d * dt).max(2400.0 * d);
+            self.sheet_drag.y += self.sheet_drag.vel * dt;
+            if self.sheet_drag.y >= target {
+                self.finish_sheet_dismiss_no_db();
+            }
+        } else if self.sheet_drag.y > 0.0 {
+            // Critically damped spring (zeta ~ 1.0) snaps back crisply with zero bounce.
+            let acc = -380.0 * self.sheet_drag.y - 39.0 * self.sheet_drag.vel;
+            self.sheet_drag.vel += acc * dt;
+            self.sheet_drag.y += self.sheet_drag.vel * dt;
+            if self.sheet_drag.y <= 0.5 && self.sheet_drag.vel.abs() < 25.0 * self.density || self.sheet_drag.y < 0.0 {
+                self.sheet_drag = SheetDrag::default();
+            }
+        } else {
+            self.sheet_drag = SheetDrag::default();
+        }
+    }
+
+    /// Immediately finishes an in-flight swipe-down dismiss without needing `&MangaDb`.
+    pub(crate) fn finish_sheet_dismiss_no_db(&mut self) {
+        let Some(mk) = self.sheet_drag.kind else {
+            self.sheet_drag = SheetDrag::default();
+            return;
+        };
+        match mk {
+            ModalKind::TitleInfo => self.close_title_info_modal(),
+            ModalKind::TrackSheet | ModalKind::TrackDetail | ModalKind::TrackSearch | ModalKind::TrackSignIn => {
+                self.tracking_panel_dismiss();
+            }
+            ModalKind::LibraryPanel => self.lib_sheet_open = false,
+            ModalKind::ReaderSheet => self.reader_sheet_open = false,
+            ModalKind::DownloadSheet => self.close_title_menu(),
+            ModalKind::Migrate => self.migrate_confirm = None,
+            ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList => {
+                self.close_jump_list();
+            }
+            _ => {}
+        }
+        self.clear_swiped_pop_ghost();
+        self.sheet_drag = SheetDrag::default();
+    }
+
+    fn dismiss_grabber_sheet(&mut self, mk: ModalKind, db: &MangaDb) {
+        match mk {
+            ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList => {
+                self.dismiss_jump_list(db);
+                self.clear_swiped_pop_ghost();
+                self.sheet_drag = SheetDrag::default();
+            }
+            _ => {
+                self.sheet_drag.kind = Some(mk);
+                self.finish_sheet_dismiss_no_db();
+            }
+        }
+    }
+
+    /// Prevents a swiped-down `grow` panel from teleporting back to its anchor button to replay a shrink ghost.
+    fn clear_swiped_pop_ghost(&mut self) {
+        self.pop_ghost = None;
+        self.motion.pop.x = 0.0;
+        self.motion.pop.to = 0.0;
+        self.motion.pop.v = 0.0;
     }
 }

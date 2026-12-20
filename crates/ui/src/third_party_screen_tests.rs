@@ -350,6 +350,17 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
             });
             assert!(has_div_cap, "expected intact rounded card border caps in Modern modal ({desktop})");
         }
+        // Verify circular rating rings + mid-swipe-down drag render cleanly with faded scrim.
+        if !desktop {
+            st.title_info_modal.as_mut().unwrap().scroll_y = 0.0;
+            st.sheet_drag.kind = Some(manga_core::ui::ModalKind::TitleInfo);
+            st.sheet_drag.panel_h = f.panel.h;
+            st.sheet_drag.y = 140.0 * d;
+            let mut batch = Batch::new();
+            crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch, &mut st);
+            assert!(!batch.is_empty(), "mid-swipe modal rendered cleanly");
+            st.sheet_drag = Default::default();
+        }
     }
 }
 

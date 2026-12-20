@@ -716,10 +716,14 @@ fn draw_reader_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, grown: bool) {
     let Some(reader) = st.reader.as_ref() else { return };
     let d = st.density;
-    if !grown {
-        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
-    }
     let p = st.reader_sheet_rect();
+    if p.y >= st.height {
+        return;
+    }
+    if !grown {
+        let fade = 1.0 - st.sheet_drag_progress(manga_core::ui::ModalKind::ReaderSheet) * 0.90;
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45 * fade), 0.0);
+    }
     let modern = st.modern();
     let rpal = crate::media_draw::media_pal(st);
     let (accent, ink, soft) = if modern {

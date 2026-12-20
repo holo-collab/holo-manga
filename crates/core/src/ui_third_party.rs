@@ -630,7 +630,8 @@ impl AppState {
             Some(TitleInfoFrame { panel, bar: None, head, close, refresh, body, hung: true })
         } else {
             let ph = (self.height * 0.88).min(self.height - self.top_ins - 16.0 * d).max(320.0 * d);
-            let panel = Rect::new(x0, self.height - ph, ww, ph);
+            let drag = self.sheet_drag_offset(ModalKind::TitleInfo);
+            let panel = Rect::new(x0, self.height - ph + drag, ww, ph);
             let mut bar = gp::sheet_bar(panel, d);
             let head = Rect::new(panel.x, panel.y, panel.w, gp::SHEET_BAR_DP * d);
             let close = bar.close;

@@ -266,7 +266,8 @@ impl AppState {
             let h = natural.min(max);
             let full = (gp::list_chrome_dp(true) * d + 1.0e6 * d).min(max);
             let h = self.pick_h.map_or(h, |e| e.max(h).min(full));
-            (Rect::new(self.left_ins + (avail - w) * 0.5, self.sheet_bottom() - h, w, h), true)
+            let drag = self.sheet_drag_offset(self.jump_modal_kind());
+            (Rect::new(self.left_ins + (avail - w) * 0.5, self.sheet_bottom() - h + drag, w, h), true)
         };
         let f = gp::list_frame(panel, sheet, d);
         Some(JumpLayout { panel, bar: f.bar, head: f.head, list: f.list, row_h, hung, anchor })
@@ -381,6 +382,7 @@ impl AppState {
             0 => {
                 let gliding = self.jump_vel.abs() > STOP_NOT_TAP * self.density;
                 self.jump_vel = 0.0;
+                self.sheet_drag_begin(x, y);
                 self.jump_touch = Some(JumpTouch { x0: x, y0: y, last_y: y, last_ms: now_ms, stopped_glide: gliding, ..Default::default() });
             }
             1 => {
@@ -389,9 +391,13 @@ impl AppState {
                     t.moved = true;
                 }
                 if t.moved {
+                    let dy = y - t.last_y;
                     let dt = (now_ms.saturating_sub(t.last_ms) as f32 / 1000.0).max(0.004);
-                    t.vel = t.vel * 0.45 + ((y - t.last_y) / dt) * 0.55;
-                    self.jump_scroll_by(-(y - t.last_y));
+                    t.vel = t.vel * 0.45 + (dy / dt) * 0.55;
+                    if !self.sheet_drag_move(t.x0, t.y0, x, y, dy) {
+                        self.jump_scroll_by(-dy);
+                    }
+                    self.last_frame = Instant::now();
                 }
                 t.last_y = y;
                 t.last_ms = now_ms;
@@ -401,12 +407,27 @@ impl AppState {
                 let Some(t) = self.jump_touch.take() else { return true };
                 if t.moved {
                     let rested = now_ms.saturating_sub(t.last_ms) > 100;
+                    let vel = if rested { 0.0 } else { t.vel };
+                    if self.sheet_drag_end(vel, db) {
+                        self.last_frame = Instant::now();
+                        return true;
+                    }
                     self.jump_vel = if rested { 0.0 } else { fling_after(t.vel, 0.0, self.density) };
-                } else if !t.stopped_glide {
-                    self.jump_tap(x, y, now_ms, db);
+                } else {
+                    if self.sheet_drag_end(0.0, db) {
+                        self.last_frame = Instant::now();
+                        return true;
+                    }
+                    if !t.stopped_glide {
+                        self.jump_tap(x, y, now_ms, db);
+                    }
                 }
             }
-            _ => self.jump_touch = None,
+            _ => {
+                self.jump_touch = None;
+                self.sheet_drag.active = false;
+                self.sheet_drag.from_header = false;
+            }
         }
         true
     }

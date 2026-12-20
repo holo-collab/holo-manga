@@ -1522,7 +1522,8 @@ impl AppState {
         let lift = self.bot_ins;
         if self.modern() && !self.desk_title() {
             // Modern on a phone: the kit's sheet, 8 in from the sides with its header on top.
-            let sheet = gp::bottom_sheet(self.width, self.height - lift - gp::SHEET_BOTTOM_DP * d, rows_h + 8.0 * d, 520.0, d);
+            let mut sheet = gp::bottom_sheet(self.width, self.height - lift - gp::SHEET_BOTTOM_DP * d, rows_h + 8.0 * d, 520.0, d);
+            sheet.y += self.sheet_drag_offset(ModalKind::DownloadSheet);
             let bar = gp::sheet_bar(sheet, d);
             let top = sheet.y + gp::SHEET_BAR_DP * d;
             let mut rows = [Rect::default(); 5];
@@ -1548,6 +1549,8 @@ impl AppState {
                 y = if above >= self.top_ins + 8.0 * d { above } else { (limit - sheet.h).max(8.0 * d) };
             }
             sheet = Rect::new(x, y, w, sheet.h);
+        } else {
+            sheet.y += self.sheet_drag_offset(ModalKind::DownloadSheet);
         }
         let top = gp::sheet_rows_top(sheet, d);
         let mut rows = [Rect::default(); 5];

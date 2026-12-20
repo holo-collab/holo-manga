@@ -16,11 +16,25 @@ use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
 
 pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    let (Some(p), Some((_, l))) = (st.tracking_panel(), st.tracking_sheet_layout()) else { return };
+    let (Some(p), Some((mk, l))) = (st.tracking_panel(), st.tracking_sheet_layout()) else { return };
+    if l.panel.y >= st.height {
+        return;
+    }
     let pal = palette(st);
     let d = st.density;
     let (x0, ww) = st.question_window();
+    let scrim_from = batch.len();
     glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
+    let drag_fade = 1.0 - st.sheet_drag_progress(mk) * 0.90;
+    if drag_fade < 0.999 {
+        let to = batch.len();
+        batch.map_range(scrim_from, to, |mut i| {
+            for c in &mut i.color {
+                *c *= drag_fade;
+            }
+            i
+        });
+    }
     let hung = l.hung;
     if pal.round {
         if hung {

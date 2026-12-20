@@ -149,7 +149,8 @@ impl AppState {
         let bottom = self.height - self.bot_ins - 8.0 * d;
         let max_h = (bottom - (self.top_ins + 8.0 * d)).max(self.reader_sheet_head() + 44.0 * d);
         let h = nat_h.min(max_h);
-        Rect::new(self.left_ins + (avail - w) * 0.5, bottom - h, w, h)
+        let drag = self.sheet_drag_offset(ModalKind::ReaderSheet);
+        Rect::new(self.left_ins + (avail - w) * 0.5, bottom - h + drag, w, h)
     }
 
     pub fn reader_sheet_max_scroll(&self) -> f32 {

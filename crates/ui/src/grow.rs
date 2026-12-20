@@ -104,7 +104,17 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState, view: &PopView, from: usi
     if view.dim {
         let mut t = Batch::new();
         glass::draw_scrim(&mut t, frame.pal, Rect::new(0.0, 0.0, st.width, st.height));
-        let a = st.motion.pop.x.clamp(0.0, 1.0);
+        let drag_fade = view.panel.map_or(1.0, |pk| {
+            let mk = match pk {
+                PanelKind::Migrate => Some(manga_core::ui::ModalKind::Migrate),
+                PanelKind::Library => Some(manga_core::ui::ModalKind::LibraryPanel),
+                PanelKind::Download => Some(manga_core::ui::ModalKind::DownloadSheet),
+                PanelKind::ReaderSettings => Some(manga_core::ui::ModalKind::ReaderSheet),
+                _ => None,
+            };
+            mk.map_or(1.0, |m| 1.0 - st.sheet_drag_progress(m) * 0.90)
+        });
+        let a = st.motion.pop.x.clamp(0.0, 1.0) * drag_fade;
         before.extend(t.range(0, t.len()).iter().map(|i| {
             let mut i = *i;
             for c in &mut i.color {
