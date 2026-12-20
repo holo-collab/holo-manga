@@ -109,7 +109,7 @@ static AVAssetDownloadURLSession *session_for_headers(NSDictionary *hdr, const c
     NSString *key = [NSString stringWithFormat:@"%016llx", (unsigned long long)fnv1a_64(raw_headers)];
     AVAssetDownloadURLSession *existing = hls.headerSessions[key];
     if (existing) return existing;
-    NSString *ident = [NSString stringWithFormat:@"%@.hls.%@", NSBundle.mainBundle.bundleIdentifier ?: @"app.hollocollab.manga", key];
+    NSString *ident = [NSString stringWithFormat:@"%@.hls.%@", NSBundle.mainBundle.bundleIdentifier ?: @"app.holocollab.manga", key];
     NSURLSessionConfiguration *c = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:ident];
     c.sessionSendsLaunchEvents = YES;
     c.HTTPAdditionalHeaders = hdr;

@@ -637,13 +637,13 @@ mod tests {
         st.converted_extensions = true;
         st.settings.setup_done = true;
 
-        // Privacy policy row is always present and opens https://hollocollab.app/privacy.
+        // Privacy policy row is always present and opens https://holocollab.app/privacy.
         let about = st.settings_rows(crate::ui::SettingsSection::About);
         let pp_idx = about.iter().position(|r| r.0 == "Privacy policy").expect("Privacy policy row");
         st.settings_row_tap(crate::ui::SettingsSection::About, pp_idx, &db);
         let cmds = st.take_cmds();
         assert!(
-            cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::OpenInBrowser { url } if url.0 == "https://hollocollab.app/privacy")),
+            cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::OpenInBrowser { url } if url.0 == "https://holocollab.app/privacy")),
             "expected privacy policy OpenInBrowser, got {cmds:?}"
         );
 

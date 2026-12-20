@@ -3,13 +3,13 @@
 #
 #   tools/bundle-ios.sh sim [samples]     -> target/ios/sim/HoloManga.app  (for the Simulator)
 #   tools/bundle-ios.sh device [samples]  -> target/ios/device/HoloManga.app (links only; not signed for a phone)
-#   HOLO_APPSTORE=1 tools/bundle-ios.sh device -> App Store compliant bundle + .ipa (app.hollocollab.manga)
+#   HOLO_APPSTORE=1 tools/bundle-ios.sh device -> App Store compliant bundle + .ipa (app.holocollab.manga)
 #
 # IOS_MIN        the lowest iOS version the app says it runs on (default 15.0, 16.0 for the phone build); also the target
 #                the Rust code and the linker are built for.
 # IOS_FONTS      a folder with Roboto-{Light,Regular,Medium,Bold}.ttf (and any wide-coverage font,
 #                for Japanese) to pack beside the program: an app can't read the system's font files.
-# IOS_BUNDLE_ID  the app's identifier (default dev.holomanga.ios.probe, or app.hollocollab.manga when HOLO_APPSTORE=1).
+# IOS_BUNDLE_ID  the app's identifier (default dev.holomanga.ios.probe, or app.holocollab.manga when HOLO_APPSTORE=1).
 # HOLO_APPSTORE  set to 1 for Apple App Store Connect submission (enables --features appstore, numeric versions,
 #                PrivacyInfo.xcprivacy, DT* keys, binary static scan, and .ipa packaging).
 # HOLO_VERSION   numeric CFBundleShortVersionString override (default: numeric prefix of Cargo.toml version).
@@ -31,7 +31,7 @@ fi
 # The phone build uses MetalFX (iOS 16 and later); the Simulator build stays at 15 (or 16 for App Store).
 case $kind in device) min=${IOS_MIN:-16.0} ;; *) min=${IOS_MIN:-15.0} ;; esac
 if [ "$appstore" = "1" ]; then
-    id=${IOS_BUNDLE_ID:-app.hollocollab.manga}
+    id=${IOS_BUNDLE_ID:-app.holocollab.manga}
 else
     id=${IOS_BUNDLE_ID:-dev.holomanga.ios.probe}
 fi

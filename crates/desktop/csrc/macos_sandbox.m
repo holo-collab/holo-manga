@@ -67,7 +67,7 @@ static void ensure_wifi_monitor(void) {
     dispatch_once(&once, ^{
         nw_path_monitor_t mon = nw_path_monitor_create_with_type(nw_interface_type_wifi);
         if (!mon) return;
-        dispatch_queue_t q = dispatch_queue_create("app.hollocollab.manga.wifi", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_t q = dispatch_queue_create("app.holocollab.manga.wifi", DISPATCH_QUEUE_SERIAL);
         nw_path_monitor_set_update_handler(mon, ^(nw_path_t path) {
             nw_path_status_t st = nw_path_get_status(path);
             atomic_store(&g_wifi_state, st == nw_path_status_satisfied ? 1 : 0);

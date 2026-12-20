@@ -420,7 +420,7 @@ impl AppState {
             }
             7 => {
                 self.cmds.push(AppCmd::OpenInBrowser {
-                    url: Secret("https://hollocollab.app/privacy".into()),
+                    url: Secret("https://holocollab.app/privacy".into()),
                 });
             }
             _ => {}

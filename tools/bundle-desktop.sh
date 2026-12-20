@@ -9,7 +9,7 @@
 #                                         (on a Mac with Apple silicon and Xcode's command
 #                                         line tools)
 #   HOLO_APPSTORE=1 tools/bundle-desktop.sh macos -> dist/appstore/Holo Manga.app + HoloManga-MacAppStore.pkg
-#                                         (Mac App Store App Sandbox build, bundle ID app.hollocollab.manga)
+#                                         (Mac App Store App Sandbox build, bundle ID app.holocollab.manga)
 set -euo pipefail
 os=${1:-linux}
 appstore=${HOLO_APPSTORE:-0}
@@ -154,7 +154,7 @@ if [ "$os" = macos ]; then
         echo "== Holo Manga.app (Mac App Store / App Sandbox)"
         short_ver=${HOLO_VERSION:-$num_ver}
         build_ver=${HOLO_BUILD_NUMBER:-1}
-        bundle_id=${MACOS_BUNDLE_ID:-app.hollocollab.manga}
+        bundle_id=${MACOS_BUNDLE_ID:-app.holocollab.manga}
         app="$root/dist/appstore/Holo Manga.app"
     else
         echo "== Holo Manga.app and the disk image"
