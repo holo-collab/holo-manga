@@ -127,6 +127,67 @@ impl SmoothMethod {
     }
 }
 
+/// One-hand landscape video player mode on mobile phones (Option C+ bed-safe layout).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerOneHand {
+    #[default]
+    Off,
+    Right,
+    Left,
+}
+
+impl PlayerOneHand {
+    pub const ALL: [PlayerOneHand; 3] = [PlayerOneHand::Off, PlayerOneHand::Right, PlayerOneHand::Left];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlayerOneHand::Off => "off",
+            PlayerOneHand::Right => "right",
+            PlayerOneHand::Left => "left",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "right" => PlayerOneHand::Right,
+            "left" => PlayerOneHand::Left,
+            _ => PlayerOneHand::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayerOneHand::Off => "Off",
+            PlayerOneHand::Right => "Right hand",
+            PlayerOneHand::Left => "Left hand",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            PlayerOneHand::Off => "Off",
+            PlayerOneHand::Right => "Right",
+            PlayerOneHand::Left => "Left",
+        }
+    }
+
+    pub fn flipped(self) -> Self {
+        match self {
+            PlayerOneHand::Right => PlayerOneHand::Left,
+            PlayerOneHand::Left => PlayerOneHand::Right,
+            PlayerOneHand::Off => PlayerOneHand::Off,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            PlayerOneHand::Off => PlayerOneHand::Right,
+            PlayerOneHand::Right => PlayerOneHand::Left,
+            PlayerOneHand::Left => PlayerOneHand::Off,
+        }
+    }
+}
+
 /// The picture settings a playing video was set up with, as far as the player's host cares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoLook {
@@ -834,6 +895,8 @@ pub struct AppSettings {
     pub player_gives_way: GiveWay,
     /// Desktop with an NVIDIA RTX card: turn video into HDR with RTX Video HDR.
     pub player_rtx_hdr: bool,
+    /// Phone landscape: bed-safe one-hand controls anchored to the right or left thumb corner.
+    pub player_one_hand: PlayerOneHand,
     /// Translation: the language to translate into ("English" or "Indonesian").
     pub translate_language: String,
     /// Translation: titles whose pages are read as a chosen script ("ja", "ko", "zh", "latin"), by title id.
@@ -997,6 +1060,7 @@ impl Default for AppSettings {
             player_smooth_method: SmoothMethod::Automatic,
             player_gives_way: GiveWay::Sharpness,
             player_rtx_hdr: false,
+            player_one_hand: PlayerOneHand::Off,
             npu_upscale: false,
             npu_model_realesrgan: true,
             sharpen_rtx: false,

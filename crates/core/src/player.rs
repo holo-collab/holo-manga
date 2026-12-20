@@ -132,9 +132,15 @@ pub enum Drag {
     None,
     Seek { start_pos: i64 },
     Brightness { start: f32 },
+    /// Dragging the HUD-only brightness micro-slider in one-hand mode.
+    BrightnessBar { start: f32 },
     Volume { start: f32 },
     SeekBar,
     Drawer { last_y: f32 },
+    /// Holding the Bed Lock pill to unlock (0.5s).
+    UnlockHold,
+    /// Touch landed inside the one-hand palm-rejection bezel strip: ignore completely (no tap or gesture).
+    PalmIgnored,
     /// A drag that does nothing (up or down on the desktop).
     Done,
 }
@@ -165,6 +171,8 @@ pub enum PlayerPanel {
     SmoothMethod,
     /// Modern: the settings button's list, which leads to the others.
     Menu,
+    /// Phone: choose Off / Right hand / Left hand one-hand controls right inside the player.
+    OneHand,
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +201,8 @@ pub struct PlayerState {
     pub locked: bool,
     /// When locked, the unlock button shows until this time.
     pub lock_hint_until: u64,
+    /// Epoch ms when the finger started holding the one-hand Bed Lock unlock pill (`None` when not held).
+    pub unlock_hold_start: Option<u64>,
     pub drawer_open: bool,
     pub drawer_scroll: f32,
     /// What the side panel lists while it's open.
@@ -301,6 +311,7 @@ impl PlayerState {
             osd_until: 0,
             locked: false,
             lock_hint_until: 0,
+            unlock_hold_start: None,
             drawer_open: false,
             drawer_scroll: 0.0,
             panel: PlayerPanel::Quality,

@@ -91,6 +91,9 @@ impl AppState {
                 out.push((self.tr("Quality").to_string(), false, Some(PanelAct::Open(PlayerPanel::Quality))));
                 out.push((self.tr("Speed").to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
                 out.push((self.tr("Picture").to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
+                if !self.desktop {
+                    out.push((self.tr("One-hand controls").to_string(), false, Some(PanelAct::Open(PlayerPanel::OneHand))));
+                }
                 if self.modern() && !self.player_shows_subs_button() {
                     out.push((self.tr("Subtitles").to_string(), false, Some(PanelAct::OpenSubtitles)));
                 }
@@ -159,6 +162,13 @@ impl AppState {
                     out.push((label, (p.speed - s).abs() < 0.01, Some(PanelAct::Speed(s))));
                 }
             }
+            PlayerPanel::OneHand => {
+                out.push((self.tr("One-hand controls").to_string(), false, None));
+                let (names, cur) = self.choice_options(Choice::PlayerOneHand);
+                for (i, n) in names.into_iter().enumerate() {
+                    out.push((n, i == cur, Some(PanelAct::Pick(Choice::PlayerOneHand, i))));
+                }
+            }
         }
         out
     }
@@ -173,6 +183,7 @@ impl AppState {
             PanelAct::Open(PlayerPanel::SmoothMethod) => {
                 Some(self.choice_options(Choice::PlayerSmoothMethod)).map(|(n, i)| n.get(i).cloned().unwrap_or_default())
             }
+            PanelAct::Open(PlayerPanel::OneHand) => Some(self.tr(self.settings.player_one_hand.short_label()).to_string()),
             PanelAct::RtxHdr => Some(if self.settings.player_rtx_hdr { self.tr("On") } else { self.tr("Off") }.to_string()),
             _ => None,
         }
@@ -308,16 +319,25 @@ impl AppState {
         match pick {
             Some(PanelAct::OpenEpisodes) => self.open_jump_list(),
             Some(PanelAct::Lock) => {
+                let hint_ms = if self.player_one_hand_side().is_some() { 2_500 } else { 2_000 };
                 if let Some(p) = self.player.as_mut() {
                     p.locked = true;
                     p.osd_visible = false;
-                    p.lock_hint_until = now + 2_000;
+                    p.unlock_hold_start = None;
+                    p.lock_hint_until = now + hint_ms;
                 }
             }
             Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
             Some(PanelAct::ToggleClip) => self.player_toggle_clip(now),
             Some(PanelAct::Open(_)) => {}
+            Some(PanelAct::Pick(Choice::PlayerOneHand, i)) => {
+                self.apply_choice(Choice::PlayerOneHand, i, db);
+                if let Some(p) = self.player.as_mut() {
+                    p.osd_visible = true;
+                    p.osd_until = now + ui_player::OSD_MS;
+                }
+            }
             Some(PanelAct::Pick(c, i)) => self.player_look_pick(c, i, db),
             Some(PanelAct::NeedsAddon(a)) => self.needs_addon(a, db),
             Some(PanelAct::RtxHdr) => {

@@ -4,7 +4,7 @@ use rusqlite::params;
 
 use crate::db::MangaDb;
 use crate::model::{
-    AppSettings, GiveWay, GlassQuality, LibraryDisplay, LibrarySort, Look, MediaKind, ReaderMode, SmoothMethod, ThemeMode,
+    AppSettings, GiveWay, GlassQuality, LibraryDisplay, LibrarySort, Look, MediaKind, PlayerOneHand, ReaderMode, SmoothMethod, ThemeMode,
 };
 
 fn parse_csv_strings(v: &str) -> Vec<String> {
@@ -112,6 +112,7 @@ impl MangaDb {
                         "player_watched_pct" => s.player_watched_pct = v.parse().unwrap_or(90).clamp(50, 100),
                         "player_subs_on" => s.player_subs_on = v == "1",
                         "player_rtx_hdr" => s.player_rtx_hdr = v == "1",
+                        "player_one_hand" => s.player_one_hand = PlayerOneHand::from_str(&v),
                         "player_smooth" => {
                             // "1" is the old on/off switch.
                             s.player_smooth = match v.as_str() {
@@ -266,6 +267,7 @@ impl MangaDb {
             put("player_smooth_method", s.player_smooth_method.key())?;
             put("player_gives_way", s.player_gives_way.key())?;
             put("player_rtx_hdr", bool_str(s.player_rtx_hdr))?;
+            put("player_one_hand", s.player_one_hand.as_str())?;
             put("npu_upscale", bool_str(s.npu_upscale))?;
             put("npu_model_realesrgan", bool_str(s.npu_model_realesrgan))?;
             put("sharpen_rtx", bool_str(s.sharpen_rtx))?;

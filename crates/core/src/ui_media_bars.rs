@@ -382,7 +382,7 @@ impl AppState {
 
     /// The player shows its episode list button when the title has more than one episode.
     pub fn player_shows_list(&self) -> bool {
-        self.modern() && self.player.as_ref().is_some_and(|p| p.episodes.len() > 1)
+        self.modern() && self.player_one_hand_side().is_none() && self.player.as_ref().is_some_and(|p| p.episodes.len() > 1)
     }
 
     /// The episode list button: left of the rotate button on a phone, of the subtitles button on a
@@ -430,6 +430,9 @@ impl AppState {
     /// "Skip intro", at the right end of the bottom bar (above it on a narrow, upright screen): only in Modern, only when the
     /// episode's intro is known, and only until the intro is over.
     pub fn player_skip_intro_rect(&self) -> Option<Rect> {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.skip_intro;
+        }
         if !self.modern() {
             return None;
         }

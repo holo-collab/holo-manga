@@ -8,6 +8,64 @@ const DOUBLE_TAP_MS: u64 = 300;
 const LONG_PRESS_MS: u64 = 380;
 const BOOST_SPEED: f32 = 2.0;
 
+/// Outer bezel palm-rejection dead zone on the active grip edge (Option C+ bed-safe layout).
+pub const ONE_HAND_PALM_DP: f32 = 28.0;
+/// Hold duration (ms) on the Bed Lock pill to unlock in one-hand mode.
+pub const BED_UNLOCK_HOLD_MS: u64 = 500;
+/// Duration (ms) the Bed Lock unlock pill stays visible after locking or tapping.
+pub(crate) const BED_LOCK_HINT_MS: u64 = 2_500;
+
+/// Complete Option C+ one-hand landscape geometry (mirrored identically for Right and Left hands).
+#[derive(Clone, Copy, Debug)]
+pub struct OneHandRects {
+    pub side: crate::model::PlayerOneHand,
+    /// Outer grip-edge palm-rejection strip (touches starting here are ignored).
+    pub palm_strip: Rect,
+    /// Top isolated circular Back button.
+    pub back: Rect,
+    /// Top compact Episode pill (`Ep X · Title`), separated from Back by 10 dp.
+    pub ep_pill: Rect,
+    /// Compact HUD-only Brightness micro-slider pill (`☀ ━━●━━`).
+    pub bri_pill: Rect,
+    /// Draggable track region inside `bri_pill`.
+    pub bri_track: Rect,
+    /// Utility glass pill holding `[CC] · ⇄ · 🔒 · ⚙` (mirrored on Left).
+    pub util_pill: Rect,
+    /// Optional Subtitles button inside `util_pill`.
+    pub cc: Option<Rect>,
+    /// 1-tap `⇄` side-flip button inside `util_pill`.
+    pub flip: Rect,
+    /// Bed Lock `🔒` button inside `util_pill`.
+    pub lock: Rect,
+    /// Settings `⚙` button inside `util_pill`.
+    pub settings: Rect,
+    /// Playback capsule holding `↺10 · ▶︎/⏸ · ↻10`.
+    pub play_capsule: Rect,
+    pub skip_back: Rect,
+    pub play: Rect,
+    pub skip_fwd: Rect,
+    /// Compact bottom scrubber pill holding `12:34 · ━━●━━ · 24:00`.
+    pub seek_pill: Rect,
+    /// Draggable track region inside `seek_pill`.
+    pub seek_track: Rect,
+    /// Left-aligned X positions of elapsed and total time inside `seek_pill`.
+    pub time_cur_x: f32,
+    pub time_tot_x: f32,
+    pub time_w: f32,
+    /// Optional Skip Intro pill docked directly above the pod.
+    pub skip_intro: Option<Rect>,
+    /// Bed Lock hold-to-unlock pill anchored in the active thumb corner.
+    pub unlock_pill: Rect,
+}
+
+fn brightness_target(track: Rect, x: f32) -> f32 {
+    ((x - track.x) / track.w.max(1.0)).clamp(0.02, 1.0)
+}
+
+fn pad_rect(r: Rect, pad: f32) -> Rect {
+    Rect::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad)
+}
+
 /// How far above the bottom controls the subtitle's bottom edge stands, in dp.
 pub const PLAYER_SUB_GAP_DP: f32 = 12.0;
 /// The player's note pill: its height and the room kept around it, in dp.
@@ -37,6 +95,158 @@ impl AppState {
     /// The viewer turned the player upright with the rotate button.
     pub fn player_upright(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.upright_lock == Some(true))
+    }
+
+    /// Active one-hand side (`Some(Right)` or `Some(Left)`) on landscape mobile screens when enabled.
+    pub fn player_one_hand_side(&self) -> Option<crate::model::PlayerOneHand> {
+        if self.desktop || self.width <= self.height {
+            return None;
+        }
+        match self.settings.player_one_hand {
+            crate::model::PlayerOneHand::Off => None,
+            side => Some(side),
+        }
+    }
+
+    /// Complete Option C+ one-hand landscape geometry, or `None` when normal layout is active.
+    pub fn player_one_hand_rects(&self) -> Option<OneHandRects> {
+        let side = self.player_one_hand_side()?;
+        let d = self.density;
+        let is_right = side == crate::model::PlayerOneHand::Right;
+        let safe_active = if is_right { self.right_ins } else { self.left_ins };
+        let safe_other = if is_right { self.left_ins } else { self.right_ins };
+        // Always clear at least 28 dp from the physical edge (palm dead zone) AND 12 dp past notch/cutout.
+        let palm_edge = (safe_active + 12.0 * d).max(ONE_HAND_PALM_DP * d);
+        let palm_strip = if is_right {
+            Rect::new(self.width - palm_edge, 0.0, palm_edge, self.height)
+        } else {
+            Rect::new(0.0, 0.0, palm_edge, self.height)
+        };
+        let anchor_x = if is_right { self.width - palm_edge } else { palm_edge };
+        let avail_w = (self.width - palm_edge - safe_other - 16.0 * d).max(200.0 * d);
+        let place_x = |w: f32, inset: f32| -> f32 {
+            if is_right { anchor_x - inset - w } else { anchor_x + inset }
+        };
+
+        // Top isolated cluster: standalone Back disc + 10 dp gap + compact Episode pill.
+        let top_y = self.top_ins + 14.0 * d;
+        let back_s = 40.0 * d;
+        let back = Rect::new(place_x(back_s, 0.0), top_y, back_s, back_s);
+        let ep_h = 36.0 * d;
+        let ep_w = (224.0 * d).min((avail_w - back_s - 18.0 * d).max(120.0 * d));
+        let ep_pill = Rect::new(place_x(ep_w, back_s + 10.0 * d), top_y + (back_s - ep_h) * 0.5, ep_w, ep_h);
+
+        // Bottom thumb-corner pod (3 compact rows).
+        let bottom_edge = self.height - (14.0 * d).max(self.bot_ins + 6.0 * d);
+
+        // Row 3: Mini seek pill.
+        let seek_w = (272.0 * d).min(avail_w);
+        let seek_h = 36.0 * d;
+        let seek_pill = Rect::new(place_x(seek_w, 0.0), bottom_edge - seek_h, seek_w, seek_h);
+        let time_w = self.player_time_w();
+        let pad_x = 14.0 * d;
+        let time_cur_x = seek_pill.x + pad_x;
+        let time_tot_x = seek_pill.x + seek_pill.w - pad_x - time_w;
+        let track_x0 = time_cur_x + time_w + 10.0 * d;
+        let track_x1 = time_tot_x - 10.0 * d;
+        let seek_track = Rect::new(track_x0, seek_pill.y, (track_x1 - track_x0).max(40.0 * d), seek_pill.h);
+
+        // Row 2: Playback capsule (skip back, accent play/pause disc, skip forward).
+        let play_cap_w = 176.0 * d;
+        let play_cap_h = 64.0 * d;
+        let play_capsule = Rect::new(place_x(play_cap_w, 0.0), seek_pill.y - 10.0 * d - play_cap_h, play_cap_w, play_cap_h);
+        let play_s = 52.0 * d;
+        let skip_s = 42.0 * d;
+        let skip_back = Rect::new(play_capsule.x + 10.0 * d, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
+        let play = Rect::new(skip_back.x + skip_s + 10.0 * d, play_capsule.y + (play_cap_h - play_s) * 0.5, play_s, play_s);
+        let skip_fwd = Rect::new(play.x + play_s + 10.0 * d, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
+
+        // Row 1: Utility pill ([CC] · ⇄ · 🔒 · ⚙) + Brightness micro-slider pill (☀ ━━●━━).
+        let row1_h = 38.0 * d;
+        let row1_y = play_capsule.y - 10.0 * d - row1_h;
+        let show_cc = !self.player_narrow_bar();
+        let slot_w = 36.0 * d;
+        let util_pad = 6.0 * d;
+        let n_slots = if show_cc { 4 } else { 3 };
+        let util_w = n_slots as f32 * slot_w + 2.0 * util_pad;
+        let util_pill = Rect::new(place_x(util_w, 0.0), row1_y, util_w, row1_h);
+        let slot = |outer_idx: usize| -> Rect {
+            let sx = if is_right {
+                util_pill.x + util_pill.w - util_pad - (outer_idx + 1) as f32 * slot_w
+            } else {
+                util_pill.x + util_pad + outer_idx as f32 * slot_w
+            };
+            Rect::new(sx, row1_y, slot_w, row1_h)
+        };
+        let settings = slot(0);
+        let lock = slot(1);
+        let flip = slot(2);
+        let cc = show_cc.then(|| slot(3));
+
+        let bri_w = (118.0 * d).min((avail_w - util_w - 10.0 * d).max(84.0 * d));
+        let bri_pill = Rect::new(place_x(bri_w, util_w + 10.0 * d), row1_y, bri_w, row1_h);
+        let bri_track = Rect::new(bri_pill.x + 30.0 * d, row1_y, (bri_pill.w - 42.0 * d).max(32.0 * d), row1_h);
+
+        // Optional Skip Intro pill docked directly above the utility row.
+        let skip_intro = self
+            .player
+            .as_ref()
+            .and_then(|p| p.intro_ms.filter(|&(_, end)| p.position_ms < end))
+            .map(|_| {
+                let w = 108.0 * d;
+                let h = 38.0 * d;
+                Rect::new(place_x(w, 0.0), row1_y - 10.0 * d - h, w, h)
+            });
+
+        // Bed Lock hold-to-unlock pill in the active thumb corner.
+        let ul_w = (192.0 * d).min(avail_w);
+        let ul_h = 50.0 * d;
+        let unlock_pill = Rect::new(place_x(ul_w, 0.0), bottom_edge - ul_h, ul_w, ul_h);
+
+        Some(OneHandRects {
+            side,
+            palm_strip,
+            back,
+            ep_pill,
+            bri_pill,
+            bri_track,
+            util_pill,
+            cc,
+            flip,
+            lock,
+            settings,
+            play_capsule,
+            skip_back,
+            play,
+            skip_fwd,
+            seek_pill,
+            seek_track,
+            time_cur_x,
+            time_tot_x,
+            time_w,
+            skip_intro,
+            unlock_pill,
+        })
+    }
+
+    /// Hold-to-unlock progress in `0.0..=1.0` while pressing the Bed Lock pill (`0.0` at rest).
+    pub fn player_unlock_hold_progress(&self) -> f32 {
+        let Some(p) = self.player.as_ref() else { return 0.0 };
+        if !p.locked || p.drag != Drag::UnlockHold {
+            return 0.0;
+        }
+        let Some(start) = p.unlock_hold_start else { return 0.0 };
+        (self.clock_ms.saturating_sub(start) as f32 / BED_UNLOCK_HOLD_MS as f32).clamp(0.0, 1.0)
+    }
+
+    /// True while a finger is actively holding the one-hand Bed Lock pill.
+    pub fn player_unlock_holding(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.locked && p.drag == Drag::UnlockHold && p.unlock_hold_start.is_some())
+    }
+
+    /// True while a finger is dragging the HUD-only brightness slider in one-hand mode.
+    pub fn player_brightness_held(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, Drag::BrightnessBar { .. }))
     }
 
     /// Geometry of the floating top-center recording pill while a clip is actively recording.
@@ -152,7 +362,7 @@ impl AppState {
     /// The rotate button is always on the bar of a phone (an upright phone needs it most). On a
     /// narrow bar it is the Subtitles button that gives way (see `player_shows_subs_button`).
     pub fn player_rotate_on_bar(&self) -> bool {
-        self.player_shows_rotate()
+        self.player_shows_rotate() && self.player_one_hand_side().is_none()
     }
 
     /// The rotate button: the first of the small buttons, left of subtitles (Classic's old row:
@@ -191,6 +401,9 @@ impl AppState {
     // ---- Layout (shared with drawing) ----
 
     pub fn player_back_rect(&self) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.back;
+        }
         let d = self.density;
         if self.modern() {
             return self.player_top_back();
@@ -204,6 +417,9 @@ impl AppState {
     }
 
     pub fn player_lock_rect(&self) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return if self.player_locked() { oh.unlock_pill } else { oh.lock };
+        }
         let d = self.density;
         if self.modern() {
             let bar = self.player_top_bar();
@@ -244,6 +460,9 @@ impl AppState {
     /// Modern: the settings button, last in the top bar. It opens the list that holds quality,
     /// speed, the episode list, the episode steps and the lock. Classic has no such button.
     pub fn player_settings_rect(&self) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.settings;
+        }
         if !self.modern() {
             return Rect::new(0.0, 0.0, 0.0, 0.0);
         }
@@ -254,6 +473,9 @@ impl AppState {
     /// The CC button left of the quality button (Modern: left of the settings button); in
     /// Classic only when the video has subtitle tracks.
     pub fn player_subs_rect(&self) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.cc.unwrap_or_else(|| Rect::new(0.0, 0.0, 0.0, 0.0));
+        }
         let d = self.density;
         if self.modern() {
             if !self.player_shows_subs_button() {
@@ -340,12 +562,18 @@ impl AppState {
     }
 
     pub fn player_play_rect(&self) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.play;
+        }
         let d = self.density;
         Rect::new(self.width * 0.5 - 36.0 * d, self.height * 0.5 - 36.0 * d, 72.0 * d, 72.0 * d)
     }
 
     /// −skip (`dir` < 0) or +skip button beside play.
     pub fn player_skip_rect(&self, dir: i32) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return if dir < 0 { oh.skip_back } else { oh.skip_fwd };
+        }
         let d = self.density;
         // Modern: 40 between the buttons, the play button 72 across and the others 56.
         let off = if self.modern() { 104.0 } else { 150.0 } * d * dir.signum() as f32;
@@ -354,6 +582,9 @@ impl AppState {
 
     /// The seek bar's touch strip; the line runs along its middle.
     pub fn player_seekbar_rect(&self) -> Rect {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.seek_track;
+        }
         if self.modern() {
             return self.player_seekbar_modern();
         }
@@ -377,6 +608,9 @@ impl AppState {
     /// The top edge of the lowest controls on the player (the bottom bar, and in Classic the
     /// episode buttons above it when they show).
     pub fn player_controls_top(&self) -> f32 {
+        if let Some(oh) = self.player_one_hand_rects() {
+            return oh.seek_pill.y;
+        }
         let d = self.density;
         if self.modern() {
             let mut top = self.player_bottom_bar().y;
@@ -451,14 +685,17 @@ impl AppState {
     pub fn player_drawer_rect(&self) -> Rect {
         let d = self.density;
         let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let left_hand = self.player_one_hand_side() == Some(crate::model::PlayerOneHand::Left);
         let w = (360.0 * d).min(avail * 0.85);
         if self.modern() {
-            // A glass panel 16 in from the edges (clear of side safe areas), like the bars.
-            let (right, top) = (self.right_ins + 16.0 * d, self.top_ins + 16.0 * d);
+            // A glass panel 16 in from the edges (clear of side safe areas), anchored to the active thumb side.
+            let top = self.top_ins + 16.0 * d;
             let w = (360.0 * d).min((avail - 32.0 * d).max(1.0));
-            return Rect::new(self.width - right - w, top, w, (self.height - self.bot_ins - 16.0 * d - top).max(1.0));
+            let x = if left_hand { self.left_ins + 16.0 * d } else { self.width - self.right_ins - 16.0 * d - w };
+            return Rect::new(x, top, w, (self.height - self.bot_ins - 16.0 * d - top).max(1.0));
         }
-        Rect::new(self.width - self.right_ins - w, 0.0, w, self.height)
+        let x = if left_hand { self.left_ins } else { self.width - self.right_ins - w };
+        Rect::new(x, 0.0, w, self.height)
     }
 
     pub fn player_drawer_row_rect(&self, i: usize) -> Rect {
@@ -572,12 +809,14 @@ impl AppState {
         let Some(p) = self.player.as_ref() else { return false };
         let osd_countdown = p.osd_visible && p.playing && p.error.is_none() && !p.drawer_open && !self.jump_open && p.down.is_none();
         let lock_hint = p.locked && self.clock_ms < p.lock_hint_until;
+        let unlock_hold = p.locked && p.drag == Drag::UnlockHold && p.unlock_hold_start.is_some();
         let long_press = p.down.is_some() && !p.moved && !p.boosted && !p.locked && !p.drawer_open && p.playing && p.drag == Drag::None;
         osd_countdown
             || long_press
             || p.hud.is_some()
             || p.note.is_some()
             || lock_hint
+            || unlock_hold
             || (p.torrent_hash.is_some() && (p.loading || p.buffering))
     }
 
@@ -610,7 +849,9 @@ impl AppState {
         if let Some((_, until)) = p.note.as_ref() {
             push(*until);
         }
-        if p.locked && self.clock_ms < p.lock_hint_until {
+        if p.locked && p.drag == Drag::UnlockHold && p.unlock_hold_start.is_some() {
+            push(self.clock_ms.saturating_add(16));
+        } else if p.locked && self.clock_ms < p.lock_hint_until {
             push(p.lock_hint_until);
         }
         if p.torrent_hash.is_some() && (p.loading || p.buffering) {
@@ -636,6 +877,20 @@ impl AppState {
         self.torrent_poll(now);
         let jump = self.jump_open;
         let Some(p) = self.player.as_mut() else { return };
+        if p.locked
+            && p.drag == Drag::UnlockHold
+            && let Some(start) = p.unlock_hold_start
+        {
+            p.lock_hint_until = now + BED_LOCK_HINT_MS;
+            if now >= start.saturating_add(BED_UNLOCK_HOLD_MS) {
+                p.locked = false;
+                p.unlock_hold_start = None;
+                p.drag = Drag::Done;
+                p.osd_visible = true;
+                p.osd_until = now + OSD_MS;
+                self.needs_redraw = true;
+            }
+        }
         if p.note.as_ref().is_some_and(|(_, until)| now >= *until) {
             p.note = None;
         }
@@ -680,7 +935,7 @@ impl AppState {
                     }
                     // A brightness or volume drag the system took away goes back to where it began.
                     match p.drag {
-                        Drag::Brightness { start } => {
+                        Drag::Brightness { start } | Drag::BrightnessBar { start } => {
                             p.brightness = start;
                             p.hud = None;
                             self.cmds.push(AppCmd::SetBrightness { frac: start });
@@ -692,6 +947,7 @@ impl AppState {
                         }
                         _ => {}
                     }
+                    p.unlock_hold_start = None;
                     p.drag = Drag::None;
                     if p.boosted {
                         p.boosted = false;
@@ -712,29 +968,58 @@ impl AppState {
     fn player_down(&mut self, x: f32, y: f32, now: u64) {
         let bar = self.player_seekbar_rect();
         let drawer = self.player_drawer_rect();
+        let one_hand = self.player_one_hand_rects();
         // A finger that goes down in the strip the phone keeps for its Back gesture is the
         // phone's: no seek, no brightness, no volume, no time bar.
         let in_strip = self.in_gesture_strip(x);
+        // Option C+ bed-safe palm-rejection bezel strip on the active hand side.
+        let in_palm = one_hand.is_some_and(|oh| x >= oh.palm_strip.x && x <= oh.palm_strip.x + oh.palm_strip.w);
         // With the "can't play" card up the time bar is not drawn, so it does not seek either.
         let failed = self.player_failed();
         let Some(p) = self.player.as_mut() else { return };
         p.down = Some((x, y, now));
         p.moved = false;
         p.drag = Drag::None;
-        if in_strip && !(p.drawer_open && drawer.contains(x, y)) {
-            p.drag = Drag::Done;
-        } else if p.drawer_open && drawer.contains(x, y) {
+        p.unlock_hold_start = None;
+        if p.drawer_open && drawer.contains(x, y) {
             p.drag = Drag::Drawer { last_y: y };
-        } else if p.osd_visible && !p.locked && !p.drawer_open && !failed && bar.contains(x, y) && p.duration_ms > 0 {
-            p.drag = Drag::SeekBar;
-            let t = seekbar_target(bar, x, p.duration_ms);
-            p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
+        } else if in_palm {
+            p.drag = Drag::PalmIgnored;
+        } else if in_strip {
+            p.drag = Drag::Done;
+        } else if p.locked {
+            if let Some(oh) = one_hand
+                && now < p.lock_hint_until
+                && oh.unlock_pill.contains(x, y)
+            {
+                p.drag = Drag::UnlockHold;
+                p.unlock_hold_start = Some(now);
+                p.lock_hint_until = now + BED_LOCK_HINT_MS;
+                self.needs_redraw = true;
+            }
+        } else if p.osd_visible && !p.drawer_open && !failed {
+            if let Some(oh) = one_hand
+                && oh.bri_pill.contains(x, y)
+            {
+                p.drag = Drag::BrightnessBar { start: p.brightness };
+                let frac = brightness_target(oh.bri_track, x);
+                p.brightness = frac;
+                p.hud = Some((Hud::Brightness(frac), now + 900));
+                p.osd_until = now + OSD_MS;
+                self.cmds.push(AppCmd::SetBrightness { frac });
+            } else if (one_hand.is_some_and(|oh| oh.seek_pill.contains(x, y)) || bar.contains(x, y)) && p.duration_ms > 0 {
+                p.drag = Drag::SeekBar;
+                let t = seekbar_target(bar, x, p.duration_ms);
+                p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
+                p.osd_until = now + OSD_MS;
+            }
         }
     }
 
     fn player_move(&mut self, x: f32, y: f32, now: u64) {
         let (w, h, d) = (self.width, self.height, self.density);
         let bar = self.player_seekbar_rect();
+        let one_hand = self.player_one_hand_rects();
         let max_scroll = self.player_drawer_max_scroll();
         let Some(p) = self.player.as_mut() else { return };
         let Some((dx0, dy0, _)) = p.down else { return };
@@ -743,6 +1028,24 @@ impl AppState {
             p.moved = true;
         }
         match p.drag {
+            Drag::PalmIgnored => return,
+            Drag::UnlockHold => {
+                if one_hand.is_some_and(|oh| !pad_rect(oh.unlock_pill, 16.0 * d).contains(x, y)) {
+                    p.unlock_hold_start = None;
+                    p.drag = Drag::Done;
+                }
+                return;
+            }
+            Drag::BrightnessBar { .. } => {
+                if let Some(oh) = one_hand {
+                    let frac = brightness_target(oh.bri_track, x);
+                    p.brightness = frac;
+                    p.hud = Some((Hud::Brightness(frac), now + 900));
+                    p.osd_until = now + OSD_MS;
+                    self.cmds.push(AppCmd::SetBrightness { frac });
+                }
+                return;
+            }
             Drag::Drawer { last_y } => {
                 p.drawer_scroll = (p.drawer_scroll - (y - last_y)).max(0.0);
                 p.drawer_scroll = p.drawer_scroll.min(max_scroll);
@@ -752,6 +1055,7 @@ impl AppState {
             Drag::SeekBar => {
                 let t = seekbar_target(bar, x, p.duration_ms);
                 p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
+                p.osd_until = now + OSD_MS;
                 return;
             }
             _ => {}
@@ -763,12 +1067,17 @@ impl AppState {
         let edge = 56.0 * d;
         let from_edge = dy0 < edge || dy0 > h - edge;
         let desktop = self.desktop;
-        if p.drag == Drag::None && !from_edge && dx.hypot(dy) >= 16.0 * d {
-            p.drag = if dx.abs() > dy.abs() * 1.2 && p.duration_ms > 0 {
+        let slop = if one_hand.is_some() { 24.0 } else { 16.0 } * d;
+        let axis_ratio = if one_hand.is_some() { 1.5 } else { 1.2 };
+        if p.drag == Drag::None && !from_edge && dx.hypot(dy) >= slop {
+            p.drag = if dx.abs() > dy.abs() * axis_ratio && p.duration_ms > 0 {
                 Drag::Seek { start_pos: p.position_ms }
             } else if desktop {
                 // A computer has no brightness swipe; the volume is on the keys and wheel.
                 Drag::Done
+            } else if one_hand.is_some() {
+                // One-hand bed mode: vertical swipe is always Volume-only (brightness lives inside the HUD).
+                Drag::Volume { start: p.volume }
             } else if dx0 < w * 0.5 {
                 Drag::Brightness { start: p.brightness }
             } else {
@@ -799,10 +1108,12 @@ impl AppState {
     }
 
     fn player_up(&mut self, x: f32, y: f32, now: u64, db: &MangaDb) {
+        let one_hand_active = self.player_one_hand_side().is_some();
         let Some(p) = self.player.as_mut() else { return };
         p.down = None;
         let drag = p.drag;
         p.drag = Drag::None;
+        p.unlock_hold_start = None;
         if p.boosted {
             p.boosted = false;
             p.hud = None;
@@ -811,7 +1122,31 @@ impl AppState {
             return;
         }
         match drag {
-            Drag::Seek { .. } | Drag::SeekBar => {
+            Drag::PalmIgnored => return,
+            Drag::UnlockHold => {
+                // Released before the 0.5s Bed Lock hold finished: stay locked and keep hint up briefly.
+                p.lock_hint_until = now + BED_LOCK_HINT_MS;
+                return;
+            }
+            Drag::BrightnessBar { .. } => {
+                p.osd_until = now + OSD_MS;
+                return;
+            }
+            Drag::Seek { start_pos } => {
+                if let Some((Hud::Seek { target_ms, .. }, _)) = p.hud {
+                    if one_hand_active && (target_ms - start_pos).abs() < 1_000 {
+                        // Bed-safe drag-back to ±0s cancels seek cleanly.
+                        p.hud = None;
+                        return;
+                    }
+                    p.position_ms = target_ms;
+                    p.hud = Some((Hud::Seek { target_ms, delta_ms: 0 }, now + 700));
+                    p.osd_until = now + OSD_MS;
+                    self.cmds.push(AppCmd::SeekPlayer { ms: target_ms });
+                }
+                return;
+            }
+            Drag::SeekBar => {
                 if let Some((Hud::Seek { target_ms, .. }, _)) = p.hud {
                     p.position_ms = target_ms;
                     p.hud = Some((Hud::Seek { target_ms, delta_ms: 0 }, now + 700));
@@ -905,9 +1240,15 @@ impl AppState {
         };
         let (desktop, show_lock) = (self.desktop, self.player_shows_lock());
         let skip_hidden = self.player_skip_hidden();
+        let one_hand = self.player_one_hand_rects();
         let Some(p) = self.player.as_mut() else { return };
 
         if p.locked {
+            if one_hand.is_some() {
+                // Bed Lock in one-hand mode requires holding the unlock pill for 0.5s; a tap only wakes the hint.
+                p.lock_hint_until = now + BED_LOCK_HINT_MS;
+                return;
+            }
             if lock.contains(x, y) {
                 p.locked = false;
                 p.osd_visible = true;
@@ -950,7 +1291,20 @@ impl AppState {
         }
 
         // Second tap of a double tap on the left or right of the picture: skip.
-        if let Some((tx, at, osd_before)) = p.last_tap
+        // Never intercept an intentional tap on a visible one-hand HUD control right after waking the HUD.
+        let hit_one_hand_ctl = p.osd_visible
+            && one_hand.is_some_and(|oh| {
+                oh.back.contains(x, y)
+                    || oh.ep_pill.contains(x, y)
+                    || oh.util_pill.contains(x, y)
+                    || (!failed
+                        && (oh.play_capsule.contains(x, y)
+                            || oh.seek_pill.contains(x, y)
+                            || oh.bri_pill.contains(x, y)
+                            || oh.skip_intro.is_some_and(|r| r.contains(x, y))))
+            });
+        if !hit_one_hand_ctl
+            && let Some((tx, at, osd_before)) = p.last_tap
             && !desktop
             && now.saturating_sub(at) <= DOUBLE_TAP_MS
         {
@@ -969,6 +1323,72 @@ impl AppState {
 
         if p.osd_visible {
             p.osd_until = now + OSD_MS;
+            if let Some(oh) = one_hand {
+                if oh.back.contains(x, y) {
+                    self.close_player(db);
+                    return;
+                }
+                if oh.flip.contains(x, y) {
+                    self.settings.player_one_hand = oh.side.flipped();
+                    let _ = db.save_settings(&self.settings);
+                    self.needs_redraw = true;
+                    return;
+                }
+                if oh.lock.contains(x, y) {
+                    p.locked = true;
+                    p.osd_visible = false;
+                    p.unlock_hold_start = None;
+                    p.lock_hint_until = now + BED_LOCK_HINT_MS;
+                    return;
+                }
+                if oh.cc.is_some_and(|r| r.contains(x, y)) {
+                    self.open_subtitles_list();
+                    return;
+                }
+                if oh.settings.contains(x, y) {
+                    p.drawer_open = true;
+                    p.panel = PlayerPanel::Menu;
+                    p.drawer_scroll = 0.0;
+                    return;
+                }
+                if oh.ep_pill.contains(x, y) {
+                    if p.episodes.len() > 1 {
+                        self.open_jump_list();
+                    }
+                    return;
+                }
+                if !failed {
+                    if let (Some(r), Some((_, end))) = (oh.skip_intro, p.intro_ms)
+                        && r.contains(x, y)
+                    {
+                        p.position_ms = end.clamp(0, p.duration_ms.max(end));
+                        p.hud = Some((Hud::Seek { target_ms: end, delta_ms: 0 }, now + 800));
+                        self.cmds.push(AppCmd::SeekPlayer { ms: end });
+                        return;
+                    }
+                    if oh.play.contains(x, y) {
+                        let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
+                        p.playing = !p.playing;
+                        self.cmds.push(cmd);
+                        return;
+                    }
+                    for (r, s) in [(oh.skip_back, -1i64), (oh.skip_fwd, 1)] {
+                        if r.contains(x, y) {
+                            let target = (p.position_ms + s * skip_ms).clamp(0, p.duration_ms.max(0));
+                            p.position_ms = target;
+                            p.hud = Some((Hud::Seek { target_ms: target, delta_ms: s * skip_ms }, now + 800));
+                            self.cmds.push(AppCmd::SeekPlayer { ms: target });
+                            return;
+                        }
+                    }
+                    if oh.play_capsule.contains(x, y) || oh.seek_pill.contains(x, y) || oh.bri_pill.contains(x, y) {
+                        return;
+                    }
+                }
+                if oh.util_pill.contains(x, y) {
+                    return;
+                }
+            } else {
             if back.contains(x, y) {
                 self.close_player(db);
                 return;
@@ -1043,6 +1463,7 @@ impl AppState {
             if !modern && p.has_prev_episode() && prev.contains(x, y) {
                 self.player_prev_episode(db);
                 return;
+            }
             }
         }
 

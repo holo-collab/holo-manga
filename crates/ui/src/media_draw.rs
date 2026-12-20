@@ -279,6 +279,10 @@ pub(crate) fn speed_text(s: f32) -> Cow<'static, str> {
 /// `shown_ms` is the time on the slider (the finger's, while it is dragging).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, episode: &str, busy: bool, failed: bool, playing: bool, shown_ms: i64) {
+    if let Some(oh) = st.player_one_hand_rects() {
+        draw_player_one_hand_controls(gl, r, batch, st, oh, title, episode, busy, failed, playing, shown_ms);
+        return;
+    }
     let Some(p) = st.player.as_ref() else { return };
     let (d, pal, fill) = (st.density, media_pal(st), bar_fill(st, false));
     let inks = media_inks(st);
@@ -379,11 +383,275 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
 }
 
-/// The unlock button that shows for a moment when a touch lands on a locked player.
-pub(crate) fn draw_unlock_hint(batch: &mut Batch, st: &AppState) {
-    let d = st.density;
-    let l = st.player_lock_rect();
+/// Draws a crisp sun icon (`☀`) for the one-hand HUD-only brightness slider.
+fn draw_sun_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    batch.circle(cx, cy, 3.1 * d, col);
+    let r0 = 5.0 * d;
+    let r1 = 7.2 * d;
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let (c, s) = (a.cos(), a.sin());
+        batch.stroke(cx + c * r0, cy + s * r0, cx + c * r1, cy + s * r1, 1.45 * d, col);
+    }
+}
+
+/// Draws crisp opposed horizontal arrows (`⇄`) for the 1-tap Right/Left side-flip button.
+fn draw_swap_arrows(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    let w = 1.75 * d;
+    let half = 6.2 * d;
+    let dy = 3.1 * d;
+    let head = 2.8 * d;
+    // Top arrow pointing right.
+    let yt = cy - dy;
+    batch.stroke(cx - half, yt, cx + half, yt, w, col);
+    batch.stroke(cx + half - head, yt - head, cx + half, yt, w, col);
+    batch.stroke(cx + half - head, yt + head, cx + half, yt, w, col);
+    // Bottom arrow pointing left.
+    let yb = cy + dy;
+    batch.stroke(cx + half, yb, cx - half, yb, w, col);
+    batch.stroke(cx - half + head, yb - head, cx - half, yb, w, col);
+    batch.stroke(cx - half + head, yb + head, cx - half, yb, w, col);
+}
+
+/// Draws a circular arc around `(cx, cy)` starting from 12 o'clock clockwise over `frac` (`0..=1`).
+fn draw_arc_ring(batch: &mut Batch, cx: f32, cy: f32, radius: f32, stroke: f32, frac: f32, col: Rgba) {
+    let frac = frac.clamp(0.0, 1.0);
+    if frac <= 0.002 {
+        return;
+    }
+    let segs = ((frac * 32.0).ceil() as usize).max(2);
+    let start = -std::f32::consts::FRAC_PI_2;
+    let sweep = std::f32::consts::TAU * frac;
+    for i in 0..segs {
+        let a0 = start + sweep * (i as f32 / segs as f32);
+        let a1 = start + sweep * ((i + 1) as f32 / segs as f32);
+        batch.stroke(
+            cx + radius * a0.cos(),
+            cy + radius * a0.sin(),
+            cx + radius * a1.cos(),
+            cy + radius * a1.sin(),
+            stroke,
+            col,
+        );
+    }
+}
+
+/// Compact pill slider (brightness or mini seek bar) inside the Option C+ corner pod.
+fn draw_compact_slider(batch: &mut Batch, d: f32, flat: bool, track_box: Rect, frac: f32, fill_col: Rgba, held: bool) {
+    let cy = track_box.y + track_box.h * 0.5;
+    let frac = frac.clamp(0.0, 1.0);
+    let th = if flat { 5.0 * d } else { 4.0 * d };
+    let tr = if flat { 0.0 } else { th * 0.5 };
+    let track = Rect::new(track_box.x, cy - th * 0.5, track_box.w, th);
+    batch.rect(track, Rgba::hex(0xFFFFFF).with_alpha(if flat { 0.24 } else { 0.26 }), tr);
+    let fill_w = (track.w * frac).clamp(0.0, track.w);
+    if fill_w > 0.5 {
+        batch.rect(Rect::new(track.x, track.y, fill_w, track.h), fill_col, tr);
+    }
+    let knob_r = (if held { 7.4 } else { 5.8 }) * d;
+    let kx = (track.x + fill_w).clamp(track.x + knob_r, (track.x + track.w - knob_r).max(track.x + knob_r));
+    if flat {
+        let kw = 10.0 * d;
+        let kh = 18.0 * d;
+        batch.rect(Rect::new(kx - kw * 0.5, cy - kh * 0.5, kw, kh), fill_col, 0.0);
+    } else {
+        batch.circle(kx, cy + 1.0 * d, knob_r + 1.2 * d, Rgba::hex(0x000000).with_alpha(0.32));
+        batch.circle(kx, cy, knob_r, Rgba::hex(0xFFFFFF));
+    }
+}
+
+/// Option C+ bed-safe one-hand landscape controls: isolated top Back + Episode pill, and a compact
+/// bottom thumb-corner pod (Brightness + Utility pill, Playback capsule, Mini seek pill).
+#[allow(clippy::too_many_arguments)]
+fn draw_player_one_hand_controls(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    oh: manga_core::ui::OneHandRects,
+    title: &str,
+    episode: &str,
+    busy: bool,
+    failed: bool,
+    playing: bool,
+    shown_ms: i64,
+) {
+    let Some(p) = st.player.as_ref() else { return };
+    let (d, pal, fill) = (st.density, media_pal(st), bar_fill(st, false));
+    let (ink, soft) = media_inks(st);
     let flat = st.classic_flat();
+    let accent = Rgba::hex(if flat { pal.accent } else { READER_MAIN });
+
+    // Top isolated cluster: standalone Back disc separated from compact Episode pill.
+    glass::draw_capsule(batch, pal, d, oh.back, fill, 0);
+    let (bx, by) = mid(oh.back);
+    glass::draw_back_chevron(batch, bx, by, d, ink);
+
+    glass::draw_capsule(batch, pal, d, oh.ep_pill, fill, 0);
+    let ep_label: Cow<'_, str> = match (!episode.is_empty(), !title.is_empty()) {
+        (true, true) => format!("{episode} · {title}").into(),
+        (false, true) => title.into(),
+        (true, false) => episode.into(),
+        (false, false) => "".into(),
+    };
+    if !ep_label.is_empty() {
+        let em = 12.5 * d;
+        let pad = 12.0 * d;
+        r.text(
+            gl,
+            batch,
+            &ep_label,
+            oh.ep_pill.x + pad,
+            label_baseline(oh.ep_pill.y, oh.ep_pill.h, em),
+            em,
+            (oh.ep_pill.w - 2.0 * pad).max(24.0 * d),
+            ink,
+            Weight::Medium,
+        );
+    }
+
+    // Row 1: Utility glass pill ([CC] · ⇄ · 🔒 · ⚙) and HUD-only Brightness micro-slider pill.
+    glass::draw_capsule(batch, pal, d, oh.util_pill, fill, 0);
+    if let Some(cc) = oh.cc {
+        let on = p.sub_track.is_some() || p.file_sub.is_some();
+        if on {
+            lit(batch, pal, cc, d);
+        }
+        let col = if on { accent } else { ink };
+        let (cx, cy) = mid(cc);
+        let box_r = Rect::new(cx - 10.5 * d, cy - 7.5 * d, 21.0 * d, 15.0 * d);
+        batch.outline(box_r, col.with_alpha(if on { 0.95 } else { 0.85 }), if flat { 0.0 } else { 3.5 * d }, 1.4 * d);
+        let em = 9.0 * d;
+        let lw = r.measure("CC", em, box_r.w, Weight::Bold);
+        r.text(gl, batch, "CC", cx - lw * 0.5, label_baseline(box_r.y, box_r.h, em), em, box_r.w, col, Weight::Bold);
+    }
+    // 1-tap Right/Left side-flip button with subtle accent disc.
+    {
+        let (fx, fy) = mid(oh.flip);
+        let disc = Rect::new(fx - 14.0 * d, fy - 14.0 * d, 28.0 * d, 28.0 * d);
+        batch.rect(disc, accent.with_alpha(0.22), if flat { 0.0 } else { 14.0 * d });
+        draw_swap_arrows(batch, fx, fy, d, accent);
+    }
+    // Bed Lock button.
+    {
+        let (lx, ly) = mid(oh.lock);
+        glass::draw_line_icon(batch, LineIcon::Lock, lx, ly, 17.5 * d, ink);
+    }
+    // Settings button.
+    {
+        let open = p.drawer_open && p.panel == manga_core::player::PlayerPanel::Menu;
+        if open {
+            lit(batch, pal, oh.settings, d);
+        }
+        let (sx, sy) = mid(oh.settings);
+        glass::draw_line_icon(batch, LineIcon::Sliders, sx, sy, 17.5 * d, if open { accent } else { ink });
+    }
+
+    if failed {
+        return;
+    }
+
+    // HUD-only Brightness micro-slider pill (amber sun + amber bar + white knob).
+    glass::draw_capsule(batch, pal, d, oh.bri_pill, fill, 0);
+    let bri_amber = Rgba::hex(0xFFD60A);
+    draw_sun_icon(batch, oh.bri_pill.x + 15.5 * d, oh.bri_pill.y + oh.bri_pill.h * 0.5, d, bri_amber);
+    draw_compact_slider(batch, d, flat, oh.bri_track, p.brightness, bri_amber, st.player_brightness_held());
+
+    // Optional Skip Intro pill docked right above the utility row.
+    if let Some(b) = oh.skip_intro {
+        batch.rect(b, accent, if flat { 0.0 } else { b.h * 0.5 });
+        let em = pal.px(Role::Button, d);
+        let w = r.measure(st.tr("Skip intro"), em, b.w, pal.weight(Role::Button));
+        r.text(
+            gl,
+            batch,
+            st.tr("Skip intro"),
+            b.x + (b.w - w) * 0.5,
+            label_baseline(b.y, b.h, em),
+            em,
+            b.w,
+            Rgba::hex(if flat { pal.on_main } else { 0xFFFFFF }),
+            pal.weight(Role::Button),
+        );
+    }
+
+    // Row 2: Frosted playback capsule (`↺10` · blue accent `▶︎/⏸` disc · `↻10`).
+    glass::draw_capsule(batch, pal, d, oh.play_capsule, fill, 0);
+    for (btn, dir) in [(oh.skip_back, -1), (oh.skip_fwd, 1)] {
+        batch.rect(btn, Rgba::hex(0xFFFFFF).with_alpha(0.11), if flat { 0.0 } else { btn.h * 0.5 });
+        let (cx, cy) = mid(btn);
+        glass::draw_line_icon(batch, if dir < 0 { LineIcon::SkipPrev } else { LineIcon::SkipNext }, cx, cy - 5.0 * d, 16.5 * d, ink);
+        let mut buf = [0u8; 8];
+        let secs = small_num(&mut buf, st.settings.player_skip_s.max(1) as i64);
+        let em = 10.0 * d;
+        let lw = r.measure(secs, em, btn.w, Weight::Medium);
+        r.text(gl, batch, secs, cx - lw * 0.5, cy + 13.5 * d, em, btn.w, soft, Weight::Medium);
+    }
+    {
+        let disc_col = if busy { accent.with_alpha(0.45) } else { accent };
+        batch.rect(oh.play, disc_col, if flat { 0.0 } else { oh.play.h * 0.5 });
+        let (cx, cy) = mid(oh.play);
+        let play_ink = Rgba::hex(if flat { pal.on_main } else { 0xFFFFFF }).with_alpha(if busy { 0.65 } else { 1.0 });
+        if playing {
+            glass::draw_line_icon(batch, LineIcon::Pause, cx, cy, 24.0 * d, play_ink);
+        } else {
+            glass::draw_line_icon(batch, LineIcon::Play, cx + 1.5 * d, cy, 24.0 * d, play_ink);
+        }
+    }
+
+    // Row 3: Compact mini seek pill (`12:34 · ━━●━━ · 24:00`).
+    glass::draw_capsule(batch, pal, d, oh.seek_pill, fill, 0);
+    let em = 12.0 * d;
+    let base = label_baseline(oh.seek_pill.y, oh.seek_pill.h, em);
+    r.text(gl, batch, &p.clock_text.0, oh.time_cur_x, base, em, oh.time_w + 10.0 * d, soft, Weight::Medium);
+    r.text(gl, batch, &p.clock_text.1, oh.time_tot_x, base, em, oh.time_w + 10.0 * d, soft, Weight::Medium);
+    let frac = if p.duration_ms > 0 { (shown_ms as f32 / p.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let seek_col = Rgba::hex(if flat { pal.accent } else { READER_SLIDER });
+    draw_compact_slider(batch, d, flat, oh.seek_track, frac, seek_col, st.player_seek_held());
+}
+
+/// The unlock button that shows for a moment when a touch lands on a locked player.
+pub(crate) fn draw_unlock_hint(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let flat = st.classic_flat();
+    if let Some(oh) = st.player_one_hand_rects() {
+        let pal = media_pal(st);
+        let fill = bar_fill(st, false);
+        let (ink, soft) = media_inks(st);
+        let pill = oh.unlock_pill;
+        let holding = st.player_unlock_holding();
+        let progress = st.player_unlock_hold_progress();
+        if holding {
+            // Smoothly animate the hold ring ONLY while a finger is actively pressed.
+            st.indicator_drawn = true;
+        }
+        glass::draw_capsule(batch, pal, d, pill, fill, 0);
+        if holding {
+            let rim = Rgba::hex(if flat { pal.accent } else { READER_SLIDER }).with_alpha(0.55);
+            batch.outline(pill, rim, if flat { 0.0 } else { pill.h * 0.5 }, 1.2 * d);
+        }
+        let cx = pill.x + 25.0 * d;
+        let cy = pill.y + pill.h * 0.5;
+        let ring_r = 15.0 * d;
+        batch.circle(cx, cy, ring_r, Rgba::hex(0xFFFFFF).with_alpha(0.09));
+        draw_arc_ring(batch, cx, cy, ring_r, 2.2 * d, 1.0, Rgba::hex(0xFFFFFF).with_alpha(0.22));
+        if progress > 0.0 {
+            let arc_col = Rgba::hex(if flat { pal.accent } else { READER_SLIDER });
+            draw_arc_ring(batch, cx, cy, ring_r, 2.8 * d, progress, arc_col);
+        }
+        glass::draw_line_icon(batch, LineIcon::Lock, cx, cy, 15.5 * d, ink);
+
+        let tx = pill.x + 48.0 * d;
+        let room = (pill.w - 58.0 * d).max(40.0 * d);
+        let em1 = 12.5 * d;
+        let em2 = 10.5 * d;
+        let top_line = Rect::new(tx, pill.y + 7.0 * d, room, 18.0 * d);
+        let sub_line = Rect::new(tx, pill.y + 25.0 * d, room, 16.0 * d);
+        r.text(gl, batch, st.tr("Screen Locked"), top_line.x, label_baseline(top_line.y, top_line.h, em1), em1, room, ink, Weight::Bold);
+        r.text(gl, batch, st.tr("Hold 0.5s to unlock"), sub_line.x, label_baseline(sub_line.y, sub_line.h, em2), em2, room, soft, Weight::Regular);
+        return;
+    }
+    let l = st.player_lock_rect();
     batch.rect(l, Rgba::hex(if flat { media_pal(st).main } else { READER_MAIN }), l.h * 0.5);
     let (cx, cy) = mid(l);
     glass::draw_line_icon(batch, LineIcon::Lock, cx, cy, 20.0 * d, Rgba::hex(if flat { media_pal(st).on_main } else { 0xFFFFFF }));
@@ -468,7 +736,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                         PlayerPanel::Quality => quality.to_string().into(),
                         PlayerPanel::Speed => speed_text(p.speed),
                         PlayerPanel::Look => "".into(),
-                        PlayerPanel::Upscaler | PlayerPanel::Smooth | PlayerPanel::SmoothMethod => st.player_panel_value(act).unwrap_or_default().into(),
+                        PlayerPanel::Upscaler | PlayerPanel::Smooth | PlayerPanel::SmoothMethod | PlayerPanel::OneHand => st.player_panel_value(act).unwrap_or_default().into(),
                         _ => "".into(),
                     };
                     line(row, &label, false, Some(v), None, false, true, false);

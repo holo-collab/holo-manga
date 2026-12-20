@@ -1634,3 +1634,246 @@ fn html_only_title_description_reports_zero_lines_without_spinning() {
     st.set_desc_lines_measured(0);
     assert_eq!(st.title_desc_total_lines(), 0);
 }
+
+#[test]
+fn one_hand_setting_persists_and_hides_on_desktop_and_portrait() {
+    use crate::model::PlayerOneHand;
+    let (db, mut st) = playing_state();
+    assert_eq!(st.settings.player_one_hand, PlayerOneHand::Off);
+    assert!(st.player_one_hand_side().is_none());
+    assert!(st.player_one_hand_row().is_some(), "phone shows One-hand controls in Player settings");
+
+    st.settings.player_one_hand = PlayerOneHand::Right;
+    db.save_settings(&st.settings).unwrap();
+    let loaded = db.load_settings();
+    assert_eq!(loaded.player_one_hand, PlayerOneHand::Right);
+    assert_eq!(st.player_one_hand_side(), Some(PlayerOneHand::Right));
+
+    // Portrait falls back cleanly to normal portrait layout.
+    let (lw, lh) = (st.width, st.height);
+    (st.width, st.height) = (1080.0, 1920.0);
+    assert!(st.player_one_hand_side().is_none());
+    assert!(st.player_one_hand_rects().is_none());
+    (st.width, st.height) = (lw, lh);
+
+    // Desktop never activates one-hand controls and hides the phone-only setting row.
+    st.desktop = true;
+    assert!(st.player_one_hand_side().is_none());
+    assert!(st.player_one_hand_row().is_none());
+}
+
+#[test]
+fn one_hand_layout_clears_palm_zone_mirrors_sides_and_docks_drawer() {
+    use crate::model::PlayerOneHand;
+    let (_, mut st) = playing_state();
+    st.player.as_mut().unwrap().intro_ms = Some((50_000, 140_000));
+
+    // Test both compact 16:9 Android phone (SH_04H) and notched iPhone landscape.
+    let screens = [
+        ("SH_04H", 1920.0f32, 1080.0f32, 3.0f32, 0.0f32, 0.0f32, 0.0f32),
+        ("iPhone", 2532.0, 1170.0, 3.0, 141.0, 141.0, 63.0),
+    ];
+    for (name, w, h, d, li, ri, bi) in screens {
+        st.width = w;
+        st.height = h;
+        st.density = d;
+        st.left_ins = li;
+        st.right_ins = ri;
+        st.bot_ins = bi;
+
+        for side in [PlayerOneHand::Right, PlayerOneHand::Left] {
+            st.settings.player_one_hand = side;
+            let oh = st.player_one_hand_rects().expect("one-hand rects active");
+            assert!(oh.palm_strip.w >= ONE_HAND_PALM_DP * d - 0.1, "{name} {side:?}: >= 28dp palm zone");
+            // Top cluster strictly above Skip Intro, which is above Utility, Playback, Seek.
+            let intro = oh.skip_intro.expect("skip intro rect");
+            assert!(oh.back.y + oh.back.h < intro.y, "{name} {side:?}: back clears skip intro");
+            assert!(intro.y + intro.h < oh.util_pill.y, "{name} {side:?}: skip intro clears util");
+            assert!(oh.util_pill.y + oh.util_pill.h < oh.play_capsule.y, "{name} {side:?}: util clears play");
+            assert!(oh.play_capsule.y + oh.play_capsule.h < oh.seek_pill.y, "{name} {side:?}: play clears seek");
+            assert!(oh.seek_pill.y + oh.seek_pill.h <= h - bi, "{name} {side:?}: seek clears bottom inset");
+
+            // All interactive controls stay completely outside the palm rejection dead zone.
+            for r in [oh.back, oh.ep_pill, oh.bri_pill, oh.util_pill, oh.play_capsule, oh.seek_pill, oh.unlock_pill] {
+                if side == PlayerOneHand::Right {
+                    assert!(r.x + r.w <= oh.palm_strip.x + 0.5, "{name} Right: control clears palm strip");
+                } else {
+                    assert!(r.x >= oh.palm_strip.x + oh.palm_strip.w - 0.5, "{name} Left: control clears palm strip");
+                }
+            }
+            // Drawer anchors on the active thumb side.
+            let dr = st.player_drawer_rect();
+            if side == PlayerOneHand::Left {
+                assert!(dr.x < w * 0.25, "{name} Left: drawer docks on left side");
+            } else {
+                assert!(dr.x + dr.w > w * 0.75, "{name} Right: drawer docks on right side");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_hand_guardrails_palm_zone_tap_to_wake_flip_and_menu() {
+    use crate::model::PlayerOneHand;
+    use crate::player::PlayerPanel;
+    let (db, mut st) = playing_state();
+    st.width = 1920.0;
+    st.height = 1080.0;
+    st.density = 3.0;
+    st.settings.player_one_hand = PlayerOneHand::Right;
+    st.player.as_mut().unwrap().osd_visible = false;
+    let oh = st.player_one_hand_rects().unwrap();
+
+    // 1. Touch inside 28 dp right palm bezel is 100% ignored (no HUD wake, no 2x boost, no drag).
+    let px = oh.palm_strip.x + oh.palm_strip.w * 0.5;
+    st.on_touch(0, px, 540.0, 1_000, &db);
+    st.player_tick(1_600);
+    assert!(!st.player.as_ref().unwrap().boosted, "palm rest must never trigger 2x speed boost");
+    st.on_touch(2, px, 540.0, 1_650, &db);
+    assert!(!st.player.as_ref().unwrap().osd_visible, "palm tap must never wake HUD");
+
+    // 2. First tap on bare video (right side, outside palm zone) wakes HUD without pausing.
+    let wake_x = oh.play.x + oh.play.w * 0.5;
+    let wake_y = oh.play.y + oh.play.h * 0.5;
+    tap(&mut st, &db, wake_x, wake_y, 2_000);
+    assert!(st.player.as_ref().unwrap().osd_visible, "tap wakes HUD");
+    assert!(st.player.as_ref().unwrap().playing, "first tap must not trigger pause button");
+
+    // 3. Immediate tap (180ms later) on visible Play/Pause button pauses instead of double-tap skipping!
+    st.cmds.clear();
+    tap(&mut st, &db, wake_x, wake_y, 2_180);
+    assert!(!st.player.as_ref().unwrap().playing, "tapping visible pause button must pause immediately");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { .. })), "must not misfire double-tap skip");
+
+    // 4. 1-tap ⇄ flip switches Right -> Left and persists to DB.
+    tap(&mut st, &db, oh.flip.x + oh.flip.w * 0.5, oh.flip.y + oh.flip.h * 0.5, 2_600);
+    assert_eq!(st.settings.player_one_hand, PlayerOneHand::Left);
+    assert_eq!(db.load_settings().player_one_hand, PlayerOneHand::Left);
+
+    // 5. Opening Settings -> One-hand controls subpanel switches back to Off cleanly.
+    let oh_left = st.player_one_hand_rects().unwrap();
+    tap(&mut st, &db, oh_left.settings.x + oh_left.settings.w * 0.5, oh_left.settings.y + oh_left.settings.h * 0.5, 3_000);
+    assert!(st.player.as_ref().unwrap().drawer_open);
+    assert_eq!(st.player.as_ref().unwrap().panel, PlayerPanel::Menu);
+    let idx = st
+        .player_panel_items()
+        .iter()
+        .position(|(_, _, act)| *act == Some(PanelAct::Open(PlayerPanel::OneHand)))
+        .expect("One-hand controls row in player menu");
+    let row = st.player_drawer_row_rect(idx);
+    tap(&mut st, &db, row.x + row.w * 0.5, row.y + row.h * 0.5, 3_300);
+    assert_eq!(st.player.as_ref().unwrap().panel, PlayerPanel::OneHand);
+    let off_idx = st
+        .player_panel_items()
+        .iter()
+        .position(|(_, _, act)| *act == Some(PanelAct::Pick(Choice::PlayerOneHand, 0)))
+        .expect("Off choice in OneHand panel");
+    let off_row = st.player_drawer_row_rect(off_idx);
+    tap(&mut st, &db, off_row.x + off_row.w * 0.5, off_row.y + off_row.h * 0.5, 3_600);
+    assert_eq!(st.settings.player_one_hand, PlayerOneHand::Off);
+    assert!(st.player.as_ref().unwrap().osd_visible);
+}
+
+#[test]
+fn one_hand_gestures_volume_only_brightness_slider_and_bed_seek_cancel() {
+    use crate::model::PlayerOneHand;
+    let (db, mut st) = playing_state();
+    st.width = 1920.0;
+    st.height = 1080.0;
+    st.density = 3.0;
+    st.settings.player_one_hand = PlayerOneHand::Right;
+    st.player.as_mut().unwrap().osd_visible = false;
+    st.on_player_levels(0.5, 0.4);
+    st.cmds.clear();
+
+    // 1. Vertical swipe on the LEFT side adjusts Volume ONLY (never Brightness).
+    st.on_touch(0, 400.0, 600.0, 1_000, &db);
+    st.on_touch(1, 400.0, 400.0, 1_050, &db);
+    st.on_touch(2, 400.0, 400.0, 1_100, &db);
+    assert!(st.player.as_ref().unwrap().volume > 0.6, "vertical swipe adjusts volume");
+    assert!((st.player.as_ref().unwrap().brightness - 0.4).abs() < 0.001, "vertical swipe must not change brightness");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { .. })));
+
+    // 2. Small horizontal wobble (18 dp < 24 dp slop) does not seek.
+    st.cmds.clear();
+    st.on_touch(0, 900.0, 500.0, 2_000, &db);
+    st.on_touch(1, 900.0 + 18.0 * 3.0, 500.0, 2_050, &db);
+    st.on_touch(2, 900.0 + 18.0 * 3.0, 500.0, 2_100, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { .. })), "< 24dp drag must not seek");
+
+    // 3. Bed-safe seek (> 24 dp horizontal), then drag back to ±0s -> cancels cleanly with no SeekPlayer.
+    st.cmds.clear();
+    st.on_touch(0, 900.0, 500.0, 3_000, &db);
+    st.on_touch(1, 1_200.0, 500.0, 3_050, &db);
+    st.on_touch(1, 905.0, 500.0, 3_100, &db);
+    st.on_touch(2, 905.0, 500.0, 3_150, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { .. })), "drag back to ~0s cancels seek");
+    assert_eq!(st.player.as_ref().unwrap().position_ms, 60_000);
+
+    // 4. Intentional horizontal seek (> 1s delta) commits cleanly.
+    st.cmds.clear();
+    st.on_touch(0, 900.0, 500.0, 4_000, &db);
+    st.on_touch(1, 1_280.0, 500.0, 4_050, &db);
+    st.on_touch(2, 1_280.0, 500.0, 4_100, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms } if *ms > 70_000)));
+
+    // 5. HUD-only Brightness micro-slider pill updates brightness smoothly.
+    st.player.as_mut().unwrap().osd_visible = true;
+    let oh = st.player_one_hand_rects().unwrap();
+    st.cmds.clear();
+    let target_x = oh.bri_track.x + oh.bri_track.w * 0.8;
+    let mid_y = oh.bri_pill.y + oh.bri_pill.h * 0.5;
+    st.on_touch(0, target_x, mid_y, 5_000, &db);
+    st.on_touch(2, target_x, mid_y, 5_050, &db);
+    assert!((st.player.as_ref().unwrap().brightness - 0.8).abs() < 0.05);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { frac } if (*frac - 0.8).abs() < 0.05)));
+}
+
+#[test]
+fn one_hand_bed_lock_requires_half_second_hold_and_stays_idle_at_rest() {
+    use crate::model::PlayerOneHand;
+    let (db, mut st) = playing_state();
+    st.width = 1920.0;
+    st.height = 1080.0;
+    st.density = 3.0;
+    st.settings.player_one_hand = PlayerOneHand::Right;
+    st.player.as_mut().unwrap().osd_visible = true;
+    let oh = st.player_one_hand_rects().unwrap();
+
+    // Tap Bed Lock button -> locks screen and hides OSD.
+    tap(&mut st, &db, oh.lock.x + oh.lock.w * 0.5, oh.lock.y + oh.lock.h * 0.5, 1_000);
+    assert!(st.player.as_ref().unwrap().locked);
+    assert!(!st.player.as_ref().unwrap().osd_visible);
+
+    // Wait for lock hint to expire -> must be 100% idle (0 timer ticks).
+    st.clock_ms = 5_000;
+    assert!(!st.player_wants_tick());
+    assert_eq!(st.player_tick_wake_ms(), None);
+
+    // Single tap on unlock pill wakes hint but does NOT unlock!
+    let (ux, uy) = (oh.unlock_pill.x + oh.unlock_pill.w * 0.5, oh.unlock_pill.y + oh.unlock_pill.h * 0.5);
+    tap(&mut st, &db, ux, uy, 6_000);
+    assert!(st.player.as_ref().unwrap().locked, "single tap must never unlock Bed Lock");
+
+    // Short hold (300ms < 500ms) advances progress ring, then releasing stays LOCKED.
+    st.clock_ms = 6_200;
+    st.on_touch(0, ux, uy, 6_200, &db);
+    assert!(st.player_unlock_holding());
+    assert!(st.player_wants_tick());
+    st.clock_ms = 6_500;
+    st.player_tick(6_500);
+    assert!(st.player_unlock_hold_progress() >= 0.55 && st.player_unlock_hold_progress() < 1.0);
+    assert!(st.player.as_ref().unwrap().locked);
+    st.on_touch(2, ux, uy, 6_500, &db);
+    assert!(st.player.as_ref().unwrap().locked, "releasing before 0.5s must stay locked");
+    assert_eq!(st.player_unlock_hold_progress(), 0.0);
+
+    // Full 500ms hold unlocks cleanly and restores OSD.
+    st.clock_ms = 7_000;
+    st.on_touch(0, ux, uy, 7_000, &db);
+    st.clock_ms = 7_500;
+    st.player_tick(7_500);
+    assert!(!st.player.as_ref().unwrap().locked, "holding 0.5s unlocks Bed Lock");
+    assert!(st.player.as_ref().unwrap().osd_visible);
+    st.on_touch(2, ux, uy, 7_520, &db);
+}

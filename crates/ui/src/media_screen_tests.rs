@@ -358,3 +358,58 @@ fn the_reader_loading_page_follows_the_kit_in_modern_and_stays_flat_in_classic()
         }
     }
 }
+
+/// Option C+ bed-safe one-hand landscape player: Right-hand, Left-hand, Bed Lock 0.5s hold ring,
+/// and Classic flat mode. With `MEDIA_SHOTS` saves `player-onehand-<variant>.rgba` (1688x780).
+#[test]
+fn the_player_one_hand_bed_mode_renders_cleanly() {
+    use manga_core::model::PlayerOneHand;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (w, h) = (1688.0f32, 780.0f32);
+    for (name, look, side, locked) in [
+        ("player-onehand-right", Look::Modern, PlayerOneHand::Right, false),
+        ("player-onehand-left", Look::Modern, PlayerOneHand::Left, false),
+        ("player-onehand-bedlock", Look::Modern, PlayerOneHand::Right, true),
+        ("player-onehand-classic", Look::Classic, PlayerOneHand::Right, false),
+    ] {
+        let mut st = player_state(look, true, None, false);
+        st.settings.player_one_hand = side;
+        st.left_ins = 47.0 * D;
+        st.right_ins = 47.0 * D;
+        st.bot_ins = 21.0 * D;
+        st.clock_ms = 10_325;
+        if let Some(p) = st.player.as_mut() {
+            p.brightness = 0.68;
+            if locked {
+                p.locked = true;
+                p.osd_visible = false;
+                p.lock_hint_until = 12_500;
+                p.drag = manga_core::player::Drag::UnlockHold;
+                p.unlock_hold_start = Some(10_000);
+            }
+        }
+        for _ in 0..90 {
+            st.advance_motion_ms(16.0);
+        }
+        let mut batch = Batch::new();
+        let mut px = Vec::new();
+        for _ in 0..30 {
+            let mut scene = Batch::new();
+            scene.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x1B2330), 0.0);
+            scene.rect(Rect::new(0.0, h - 300.0, w, 300.0), Rgba::hex(0x243041), 0.0);
+            scene.circle(1060.0, 260.0, 120.0, Rgba::hex(0x3A4A60));
+            scene.rect(Rect::new(280.0, 240.0, 180.0, 380.0), Rgba::hex(0x2C394C), 90.0);
+            r.begin_frame();
+            r.draw_layer(&gl, &mut scene, (1688, 780), true);
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            px = gl.capture((1688, 780));
+            if !r.wants_redraw() {
+                break;
+            }
+        }
+        save(name, &px);
+    }
+}

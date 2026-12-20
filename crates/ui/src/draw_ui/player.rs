@@ -89,7 +89,7 @@ pub(super) fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
 
     if locked && lock_hint && modern {
-        crate::media_draw::draw_unlock_hint(batch, st);
+        crate::media_draw::draw_unlock_hint(gl, r, batch, st);
     } else if locked && lock_hint {
         let l = st.player_lock_rect();
         batch.rect(Rect::new(l.x - l.w * 0.1, l.y - l.h * 0.1, l.w * 1.2, l.h * 1.2), Rgba::hex(0x33B5E5).with_alpha(0.85), 0.0);
@@ -356,8 +356,15 @@ fn draw_player_hud_pills(
     if let Some(hd) = hud {
         let text = match hd {
             Hud::Seek { target_ms, delta_ms } => {
-                let sign = if delta_ms >= 0 { "+" } else { "−" };
-                format!("{}  ({}{}s)", fmt_ms(target_ms), sign, delta_ms.abs() / 1000)
+                let bed_cancel = st.player_one_hand_side().is_some()
+                    && st.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, manga_core::player::Drag::Seek { .. }))
+                    && delta_ms.abs() < 1_000;
+                if bed_cancel {
+                    format!("{}  ({})", fmt_ms(target_ms), st.tr("Cancel"))
+                } else {
+                    let sign = if delta_ms >= 0 { "+" } else { "−" };
+                    format!("{}  ({}{}s)", fmt_ms(target_ms), sign, delta_ms.abs() / 1000)
+                }
             }
             Hud::Brightness(v) => st.tr("Brightness  {percent}%").replace("{percent}", &((v * 100.0).round() as i32).to_string()),
             Hud::Volume(v) => st.tr("Volume  {percent}%").replace("{percent}", &((v * 100.0).round() as i32).to_string()),

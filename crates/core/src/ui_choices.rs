@@ -82,6 +82,7 @@ pub enum Choice {
     PlayerSmooth,
     PlayerSmoothMethod,
     PlayerGivesWay,
+    PlayerOneHand,
     TranslatePages,
     TranslateKind,
     TranslateEffort,
@@ -565,6 +566,7 @@ impl AppState {
                 5 => Some(Choice::PlayerSmooth),
                 i if Some(i) == self.player_method_row() => Some(Choice::PlayerSmoothMethod),
                 i if Some(i) == self.player_gives_way_row() => Some(Choice::PlayerGivesWay),
+                i if Some(i) == self.player_one_hand_row() => Some(Choice::PlayerOneHand),
                 _ => None,
             },
             SettingsSection::Translation if idx == ui_translate::TR_PAGES => Some(Choice::TranslatePages),
@@ -609,6 +611,11 @@ impl AppState {
     /// The player settings row of RTX HDR: after the method row when that shows.
     pub fn player_hdr_row(&self) -> usize {
         6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some())
+    }
+
+    /// Phone-only Player settings row for one-hand landscape controls (never shifts desktop rows).
+    pub fn player_one_hand_row(&self) -> Option<usize> {
+        (!self.desktop).then_some(6)
     }
 
     /// The page upscalers this device has, by name.
@@ -715,6 +722,10 @@ impl AppState {
             Choice::PlayerGivesWay => (
                 vec![self.tr("Keep sharpness").to_string(), self.tr("Keep smooth motion").to_string()],
                 pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
+            ),
+            Choice::PlayerOneHand => (
+                crate::model::PlayerOneHand::ALL.iter().map(|v| self.tr(v.label()).to_string()).collect(),
+                pos(crate::model::PlayerOneHand::ALL.iter().position(|v| *v == s.player_one_hand)),
             ),
             Choice::TranslatePages => (
                 ui_translate::PAGES_CHOICES.iter().map(|n| n.to_string()).collect(),
@@ -1031,6 +1042,10 @@ impl AppState {
             }
             Choice::PlayerGivesWay => {
                 self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
+            }
+            Choice::PlayerOneHand => {
+                self.settings.player_one_hand = crate::model::PlayerOneHand::ALL[i.min(crate::model::PlayerOneHand::ALL.len() - 1)];
+                self.needs_redraw = true;
             }
             Choice::TranslatePages => {
                 self.settings.translate_pages = ui_translate::PAGES_CHOICES[i.min(ui_translate::PAGES_CHOICES.len() - 1)];

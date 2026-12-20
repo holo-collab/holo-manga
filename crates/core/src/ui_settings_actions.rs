@@ -33,6 +33,9 @@ impl AppState {
                 }
             }
             i if i == self.player_hdr_row() && self.desktop && self.rtx_hdr => self.toggle_rtx_hdr(db),
+            i if Some(i) == self.player_one_hand_row() => {
+                self.settings.player_one_hand = self.settings.player_one_hand.next();
+            }
             _ => return,
         }
         let _ = db.save_settings(&self.settings);

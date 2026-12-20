@@ -532,6 +532,13 @@ impl AppState {
                 if self.desktop && self.rtx_hdr {
                     rows.push(("NVIDIA RTX HDR", self.rtx_hdr_note(), SetRowKind::Toggle(self.settings.player_rtx_hdr)));
                 }
+                if self.player_one_hand_row().is_some() {
+                    rows.push((
+                        "One-hand controls",
+                        String::new(),
+                        SetRowKind::Value(self.tr(self.settings.player_one_hand.label()).into()),
+                    ));
+                }
                 rows
             }
             SettingsSection::Browse => vec![
