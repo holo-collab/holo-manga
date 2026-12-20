@@ -94,19 +94,23 @@ pub struct TitleInfoModal {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub scroll_vel: f32,
+    pub score_scroll: f32,
     pub char_scroll: f32,
     pub rel_scroll: f32,
     pub rec_scroll: f32,
+    pub score_vel: f32,
     pub char_vel: f32,
     pub rel_vel: f32,
     pub rec_vel: f32,
     /// Horizontal carousel drag state inside modal:
-    /// 0=none, 1=char cand, 2=rel cand, 3=rec cand, 4=char active, 5=rel active, 6=rec active, 7=vertical.
+    /// 0=none, 1=char cand, 2=rel cand, 3=rec cand, 4=score cand,
+    /// 11=char active, 12=rel active, 13=rec active, 14=score active, 15=vertical.
     pub carousel_drag: u8,
     pub desc_expanded: bool,
     pub error: Option<String>,
     pub not_found: bool,
     /// Screen-space (post-scroll) rects recorded during draw for exact tap & horizontal drag hit testing.
+    pub score_rect: Option<Rect>,
     pub char_rect: Option<Rect>,
     pub rel_rect: Option<Rect>,
     pub rec_rect: Option<Rect>,
@@ -159,6 +163,10 @@ impl Default for DiscoverState {
 }
 
 /// Carousel layout constants inside the Title Info modal.
+pub const MODAL_SCORE_SLOT_W_DP: f32 = 84.0;
+pub const MODAL_SCORE_GAP_DP: f32 = 8.0;
+pub const MODAL_SCORE_PAD_X_DP: f32 = 12.0;
+
 pub const MODAL_CHAR_CARD_W_DP: f32 = 100.0;
 pub const MODAL_CHAR_IMG_H_DP: f32 = 126.0;
 pub const MODAL_CHAR_GAP_DP: f32 = 12.0;
@@ -685,6 +693,14 @@ impl AppState {
                     }
                     return true;
                 }
+                4 => {
+                    let n = self.detail_meta.as_ref().map_or(0, |m| m.scores.len());
+                    let max = self.score_carousel_max(n, avail);
+                    if let Some(tm) = self.title_info_modal.as_mut() {
+                        tm.score_scroll = (tm.score_scroll - dx).clamp(0.0, max);
+                    }
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -703,6 +719,11 @@ impl AppState {
         self.carousel_max_for(count, MODAL_CHAR_CARD_W_DP, MODAL_CHAR_GAP_DP, avail_w)
     }
 
+    pub fn score_carousel_max(&self, count: usize, avail_w: f32) -> f32 {
+        let inner = (avail_w - 2.0 * MODAL_SCORE_PAD_X_DP * self.density).max(40.0);
+        self.carousel_max_for(count, MODAL_SCORE_SLOT_W_DP, MODAL_SCORE_GAP_DP, inner)
+    }
+
     fn carousel_max_for(&self, count: usize, card_w_dp: f32, gap_dp: f32, avail_w: f32) -> f32 {
         if count == 0 {
             return 0.0;
@@ -713,7 +734,8 @@ impl AppState {
         (total - avail_w).max(0.0)
     }
 
-    /// Maximum horizontal scroll distance for modal carousel `kind` (`1`=Characters, `2`=Related, `3`=Recommendations).
+    /// Maximum horizontal scroll distance for modal carousel `kind`
+    /// (`1`=Characters, `2`=Related, `3`=Recommendations, `4`=Ratings ring strip).
     pub(crate) fn title_info_carousel_max(&self, kind: u8) -> f32 {
         let Some(f) = self.title_info_frame() else { return 0.0 };
         let side_pad = if f.hung { 24.0 } else { gp::SIDE_DP };
@@ -731,6 +753,10 @@ impl AppState {
                 let n = self.detail_meta.as_ref().map_or(0, |m| m.recommendations.len());
                 self.title_carousel_max(n, avail)
             }
+            4 => {
+                let n = self.detail_meta.as_ref().map_or(0, |m| m.scores.len());
+                self.score_carousel_max(n, avail)
+            }
             _ => 0.0,
         }
     }
@@ -743,7 +769,9 @@ impl AppState {
             return 0;
         }
         let in_band = |r: Rect| y >= r.y && y <= r.y + r.h;
-        if tm.char_rect.is_some_and(in_band) {
+        if tm.score_rect.is_some_and(in_band) {
+            4
+        } else if tm.char_rect.is_some_and(in_band) {
             1
         } else if tm.rel_rect.is_some_and(in_band) {
             2
@@ -760,13 +788,13 @@ impl AppState {
         let Some(drag) = self.title_info_modal.as_ref().map(|tm| tm.carousel_drag) else { return false };
         let mut mode = drag;
         let mut first_commit = false;
-        if matches!(mode, 1..=3) {
+        if matches!(mode, 1..=4) {
             let max = self.title_info_carousel_max(mode);
             if max > 0.5 && (x - self.touch.start_x).abs() > (y - self.touch.start_y).abs() {
-                mode += 3;
+                mode += 10;
                 first_commit = true;
             } else {
-                mode = 7;
+                mode = 15;
             }
             if let Some(tm) = self.title_info_modal.as_mut() {
                 tm.carousel_drag = mode;
@@ -774,24 +802,31 @@ impl AppState {
         }
         let step_dx = if first_commit { x - self.touch.start_x } else { dx };
         match mode {
-            4 => {
+            11 => {
                 let max = self.title_info_carousel_max(1);
                 if let Some(tm) = self.title_info_modal.as_mut() {
                     tm.char_scroll = (tm.char_scroll - step_dx).clamp(0.0, max);
                 }
                 true
             }
-            5 => {
+            12 => {
                 let max = self.title_info_carousel_max(2);
                 if let Some(tm) = self.title_info_modal.as_mut() {
                     tm.rel_scroll = (tm.rel_scroll - step_dx).clamp(0.0, max);
                 }
                 true
             }
-            6 => {
+            13 => {
                 let max = self.title_info_carousel_max(3);
                 if let Some(tm) = self.title_info_modal.as_mut() {
                     tm.rec_scroll = (tm.rec_scroll - step_dx).clamp(0.0, max);
+                }
+                true
+            }
+            14 => {
+                let max = self.title_info_carousel_max(4);
+                if let Some(tm) = self.title_info_modal.as_mut() {
+                    tm.score_scroll = (tm.score_scroll - step_dx).clamp(0.0, max);
                 }
                 true
             }
@@ -808,6 +843,7 @@ impl AppState {
             return;
         }
         let d = self.density;
+        let max_s = self.title_info_carousel_max(4);
         let max_c = self.title_info_carousel_max(1);
         let max_r = self.title_info_carousel_max(2);
         let max_rec = self.title_info_carousel_max(3);
@@ -823,6 +859,7 @@ impl AppState {
                 *vel = 0.0;
             }
         };
+        step_one(&mut tm.score_scroll, &mut tm.score_vel, max_s);
         step_one(&mut tm.char_scroll, &mut tm.char_vel, max_c);
         step_one(&mut tm.rel_scroll, &mut tm.rel_vel, max_r);
         step_one(&mut tm.rec_scroll, &mut tm.rec_vel, max_rec);

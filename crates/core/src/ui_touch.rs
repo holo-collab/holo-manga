@@ -216,6 +216,7 @@ impl AppState {
             || (self.cat_strip_slides() && self.cat_scroll_vel.abs() > 12.0)
             || self.title_info_modal.as_ref().is_some_and(|m| {
                 m.scroll_vel.abs() > 12.0
+                    || m.score_vel.abs() > 12.0
                     || m.char_vel.abs() > 12.0
                     || m.rel_vel.abs() > 12.0
                     || m.rec_vel.abs() > 12.0
@@ -679,9 +680,11 @@ impl AppState {
                             1 => tm.char_vel,
                             2 => tm.rel_vel,
                             3 => tm.rec_vel,
+                            4 => tm.score_vel,
                             _ => 0.0,
                         };
                         tm.scroll_vel = 0.0;
+                        tm.score_vel = 0.0;
                         tm.char_vel = 0.0;
                         tm.rel_vel = 0.0;
                         tm.rec_vel = 0.0;
@@ -978,13 +981,14 @@ impl AppState {
                     }
                     if self.choice_menu.is_none() && self.title_info_modal.is_some() {
                         let d = self.density;
-                        if matches!(modal_drag_mode, 4..=6) {
+                        if matches!(modal_drag_mode, 11..=14) {
                             let v = fling_after(self.touch.vel_x, self.touch.prev_h_fling_vel, d);
                             if let Some(tm) = self.title_info_modal.as_mut() {
                                 match modal_drag_mode {
-                                    4 => tm.char_vel = v,
-                                    5 => tm.rel_vel = v,
-                                    6 => tm.rec_vel = v,
+                                    11 => tm.char_vel = v,
+                                    12 => tm.rel_vel = v,
+                                    13 => tm.rec_vel = v,
+                                    14 => tm.score_vel = v,
                                     _ => {}
                                 }
                             }

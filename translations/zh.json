@@ -1040,6 +1040,7 @@
   "Synced up to Ep. {n} from {tracker}": "已从 {tracker} 同步至第 {n} 集",
   "Synced with server": "已与服务器同步",
   "Syncing...": "正在同步...",
+  "Synopsis": "简介",
   "System": "跟随系统",
   "System default": "跟随系统",
   "Tag": "标签",

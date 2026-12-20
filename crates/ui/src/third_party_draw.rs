@@ -9,7 +9,8 @@ use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_core::ui::{
     AiringRow, AppState, DETAIL_CAROUSEL_CARD_W_DP, DETAIL_CAROUSEL_COVER_H_DP,
     DETAIL_CAROUSEL_GAP_DP, DETAIL_CAROUSEL_TEXT_H_DP, MODAL_CHAR_CARD_W_DP, MODAL_CHAR_GAP_DP,
-    MODAL_CHAR_IMG_H_DP, MODAL_CHAR_TEXT_H_DP,
+    MODAL_CHAR_IMG_H_DP, MODAL_CHAR_TEXT_H_DP, MODAL_SCORE_GAP_DP, MODAL_SCORE_PAD_X_DP,
+    MODAL_SCORE_SLOT_W_DP,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -516,8 +517,34 @@ pub(crate) fn draw_title_info_modal(
     let Some(tm) = st.title_info_modal.clone() else { return };
     let pal = palette(st);
     let d = st.density;
+    let dark = glass::is_dark(pal);
     let (wx0, ww) = st.question_window();
     let drag_fade = 1.0 - st.sheet_drag_progress(manga_core::ui::ModalKind::TitleInfo) * 0.90;
+    let panel_bg = if pal.round { pal.glass } else { pal.menu };
+    let meta_opt = st.detail_meta.clone();
+
+    // Tonal surface tokens for Modern Editorial Sheet (pre-blended opaque fills: zero outline double-draw,
+    // zero alpha overdraw, zero blur passes).
+    let tonal_card = if dark {
+        blend_rgb(panel_bg, 0xFFFFFF, 0.058)
+    } else {
+        blend_rgb(panel_bg, 0x000000, 0.045)
+    };
+    let tonal_chip = if dark {
+        blend_rgb(panel_bg, 0xFFFFFF, 0.095)
+    } else {
+        blend_rgb(panel_bg, 0x000000, 0.058)
+    };
+    let hairline = if dark {
+        Rgba::hex(0xFFFFFF).with_alpha(0.08)
+    } else {
+        Rgba::hex(0x000000).with_alpha(0.08)
+    };
+    let body_ink = if pal.round {
+        blend_rgb(panel_bg, pal.text, 0.84)
+    } else {
+        Rgba::hex(pal.sub)
+    };
 
     // 1. Scrim & modal frame (fast split-cap bottom sheet on phone, centered dialog on wide/desktop).
     let fill = if pal.round { control_glass(st) } else { Fill::Solid };
@@ -558,52 +585,182 @@ pub(crate) fn draw_title_info_modal(
         batch.outline(f.panel, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
 
-    // 2. Modal header bar: title + Refresh button + Close (X) button + crisp bottom divider.
+    let mut asks: Vec<(i64, String, String)> = Vec::new();
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
     let accent = Rgba::hex(pal.accent);
     let modal_title = st.tr("More info");
-    crate::grow::flat_lenses(|| {
-        if let Some(bar) = f.bar {
-            // Lightweight symmetric Close (X) and Refresh circular buttons (no glass_flat/shadow_a/stroke dots).
-            if pal.round && !pal.square {
-                let dark = glass::is_dark(pal);
-                let disc = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.09) } else { Rgba::hex(0x000000).with_alpha(0.06) };
-                let rim = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.14) } else { Rgba::hex(0x000000).with_alpha(0.05) };
-                let r_btn = bar.close.h * 0.5;
-                batch.rect(bar.close, disc, r_btn);
-                batch.outline(bar.close, rim, r_btn, d);
-                batch.rect(f.refresh, disc, f.refresh.h * 0.5);
-                batch.outline(f.refresh, rim, f.refresh.h * 0.5, d);
+    let sticky_t = if !pal.round || meta_opt.is_none() {
+        1.0
+    } else {
+        ((tm.scroll_y - 42.0 * d) / (54.0 * d)).clamp(0.0, 1.0)
+    };
+    let ban_vis = (1.0 - tm.scroll_y / (130.0 * d)).clamp(0.0, 1.0);
+    let mut banner_drawn = false;
+
+    // 1b. Full-bleed atmospheric top hero banner in Modern: flows smoothly behind the grabber & floating
+    // controls into the sheet's rounded top corners and dissolves via 1 analytical fade_y quad.
+    if pal.round {
+        if let Some(meta) = meta_opt.as_ref() {
+            if !meta.banner_url.is_empty() && ban_vis > 0.01 {
+                let bkey = format!("meta_banw:{}", meta.anilist_id);
+                if let Some(uv) = r.icon_uv(&bkey) {
+                    let banner_h = (f.head.h + 156.0 * d).min((f.panel.h - 2.0 * d).max(1.0));
+                    let brect = Rect::new(
+                        f.panel.x + d,
+                        f.panel.y + d,
+                        (f.panel.w - 2.0 * d).max(1.0),
+                        banner_h,
+                    );
+                    let outer_r = (if f.hung { pal.r_card } else { gp::SHEET_R_DP }) * d;
+                    let r_in = (outer_r - d).max(0.0).min(brect.w * 0.5).min(brect.h * 0.5);
+                    let base_op = if dark { 0.34 } else { 0.22 };
+                    draw_clipped_image_cover(
+                        batch,
+                        brect,
+                        uv,
+                        3.0,
+                        r_in,
+                        base_op * ban_vis,
+                        (brect.y, brect.y + brect.h),
+                    );
+                    // Single analytical smoothstep dissolve into opaque panel_bg over the lower 66%.
+                    batch.fade_y(
+                        Rect::new(brect.x, brect.y + banner_h * 0.34, brect.w, banner_h * 0.66),
+                        Rgba::hex(panel_bg),
+                        false,
+                    );
+                    banner_drawn = true;
+                } else {
+                    asks.push((TRACKER_COVERS_SOURCE_ID, bkey, meta.banner_url.clone()));
+                }
             }
-            let close_col = if pal.round { glass::glass_ink(pal, false) } else { sub };
-            draw_cached_cross(gl, r, batch, bar.close.x + bar.close.w * 0.5, bar.close.y + bar.close.h * 0.5, d, close_col);
-            let em = pal.px(Role::Heading, d);
-            let w = pal.weight(Role::Heading);
-            r.text(gl, batch, modal_title, bar.title_x, label_baseline(bar.close.y, bar.close.h, em), em, bar.title_w, ink, w);
-        } else {
-            let hem = pal.px(Role::Heading, d);
-            let hw = pal.weight(Role::Heading);
-            let tx = f.head.x + 24.0 * d;
-            let tw = (f.refresh.x - 12.0 * d - tx).max(40.0);
-            r.text(gl, batch, modal_title, tx, label_baseline(f.head.y, f.head.h, hem), hem, tw, ink, hw);
-            draw_cached_cross(gl, r, batch, f.close.x + f.close.w * 0.5, f.close.y + f.close.h * 0.5, d, sub);
         }
-        // Subtle full-width divider separating the header bar from the scrollable body.
-        batch.rect(Rect::new(f.head.x + d, f.head.y + f.head.h - d, (f.head.w - 2.0 * d).max(1.0), d), Rgba::hex(pal.div), 0.0);
-        // Refresh button (spinning while fetching, cached R8 glyph at rest)
-        let rcx = f.refresh.x + f.refresh.w * 0.5;
-        let rcy = f.refresh.y + f.refresh.h * 0.5;
-        let refresh_col = if f.bar.is_some() && pal.round { glass::glass_ink(pal, false) } else { sub };
-        if st.detail_meta_loading {
-            let ph = st.spin_phase();
-            draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rcx, rcy, 18.0 * d);
+    }
+
+    // 2. Modal header bar: floating translucent X & Refresh discs over the full-bleed hero in Modern
+    // (transitioning smoothly to a centered/left sticky title + whisper hairline on scroll); flat chrome in Classic.
+    crate::grow::flat_lenses(|| {
+        if pal.round {
+            let over_banner = banner_drawn && sticky_t < 0.99;
+            let b_blend = if over_banner { 1.0 - sticky_t } else { 0.0 };
+            let disc = if dark {
+                Rgba([
+                    0.08 * b_blend + 1.0 * (1.0 - b_blend),
+                    0.08 * b_blend + 1.0 * (1.0 - b_blend),
+                    0.09 * b_blend + 1.0 * (1.0 - b_blend),
+                    0.62 * b_blend + 0.09 * (1.0 - b_blend),
+                ])
+            } else {
+                Rgba([
+                    1.0 * b_blend,
+                    1.0 * b_blend,
+                    1.0 * b_blend,
+                    0.84 * b_blend + 0.055 * (1.0 - b_blend),
+                ])
+            };
+            let rim = if dark {
+                Rgba::hex(0xFFFFFF).with_alpha(0.14 * b_blend + 0.11 * (1.0 - b_blend))
+            } else {
+                Rgba::hex(0x000000).with_alpha(0.08 * b_blend + 0.05 * (1.0 - b_blend))
+            };
+            // Sleek 36 dp visual discs centered inside the accessible 44 dp / 40 dp tap hit rects.
+            let vis_circle = |hit: Rect| -> Rect {
+                let dia = (36.0 * d).min(hit.w).min(hit.h);
+                Rect::new(hit.x + (hit.w - dia) * 0.5, hit.y + (hit.h - dia) * 0.5, dia, dia)
+            };
+            let close_vis = vis_circle(f.close);
+            let ref_vis = vis_circle(f.refresh);
+            if !pal.square {
+                batch.rect(close_vis, disc, close_vis.h * 0.5);
+                batch.outline(close_vis, rim, close_vis.h * 0.5, d);
+                batch.rect(ref_vis, disc, ref_vis.h * 0.5);
+                batch.outline(ref_vis, rim, ref_vis.h * 0.5, d);
+            }
+            let ctl_col = glass::glass_ink(pal, false);
+            draw_cached_cross(
+                gl,
+                r,
+                batch,
+                f.close.x + f.close.w * 0.5,
+                f.close.y + f.close.h * 0.5,
+                d,
+                ctl_col,
+            );
+            let rcx = f.refresh.x + f.refresh.w * 0.5;
+            let rcy = f.refresh.y + f.refresh.h * 0.5;
+            if st.detail_meta_loading {
+                let ph = st.spin_phase();
+                draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rcx, rcy, 17.0 * d);
+            } else {
+                glass::draw_line_icon_cached(gl, r, batch, LineIcon::Retry, rcx, rcy, 17.0 * d, ctl_col);
+            }
+
+            // Sticky scrolled header title (or "More info" while loading/empty) + whisper bottom hairline.
+            if sticky_t > 0.01 {
+                let header_txt = match meta_opt.as_ref() {
+                    Some(m) if !m.title.is_empty() => m.title.as_str(),
+                    Some(_) => tm.title.as_str(),
+                    None => modal_title,
+                };
+                let t_col = Rgba([ink.0[0], ink.0[1], ink.0[2], ink.0[3] * sticky_t]);
+                if f.bar.is_some() {
+                    let em = pal.px(Role::RowTitle, d);
+                    let w = pal.weight(Role::Heading);
+                    let left_lim = close_vis.x + close_vis.w + 10.0 * d;
+                    let right_lim = ref_vis.x - 10.0 * d;
+                    let room = (right_lim - left_lim).max(40.0);
+                    let tw = r.measure(header_txt, em, room, w).min(room);
+                    let tx = (f.head.x + (f.head.w - tw) * 0.5).clamp(left_lim, (right_lim - tw).max(left_lim));
+                    r.text(gl, batch, header_txt, tx, label_baseline(close_vis.y, close_vis.h, em), em, room, t_col, w);
+                } else {
+                    let em = pal.px(Role::Heading, d);
+                    let w = pal.weight(Role::Heading);
+                    let tx = f.head.x + 24.0 * d;
+                    let room = (ref_vis.x - 12.0 * d - tx).max(40.0);
+                    r.text(gl, batch, header_txt, tx, label_baseline(f.head.y, f.head.h, em), em, room, t_col, w);
+                }
+                if meta_opt.is_some() {
+                    let line_c = Rgba([hairline.0[0], hairline.0[1], hairline.0[2], hairline.0[3] * sticky_t]);
+                    batch.rect(
+                        Rect::new(f.head.x + d, f.head.y + f.head.h - d, (f.head.w - 2.0 * d).max(1.0), d),
+                        line_c,
+                        0.0,
+                    );
+                }
+            }
+            // Keep grabber pill crisp above the full-bleed hero banner on phone sheets.
+            if !f.hung {
+                batch.rect(gp::sheet_grab(f.panel, d), Rgba::hex(pal.off).with_alpha(pal.off_alpha), 2.5 * d);
+            }
         } else {
-            glass::draw_line_icon_cached(gl, r, batch, LineIcon::Retry, rcx, rcy, 18.0 * d, refresh_col);
+            if let Some(bar) = f.bar {
+                draw_cached_cross(gl, r, batch, bar.close.x + bar.close.w * 0.5, bar.close.y + bar.close.h * 0.5, d, sub);
+                let em = pal.px(Role::Heading, d);
+                let w = pal.weight(Role::Heading);
+                r.text(gl, batch, modal_title, bar.title_x, label_baseline(bar.close.y, bar.close.h, em), em, bar.title_w, ink, w);
+            } else {
+                let hem = pal.px(Role::Heading, d);
+                let hw = pal.weight(Role::Heading);
+                let tx = f.head.x + 24.0 * d;
+                let tw = (f.refresh.x - 12.0 * d - tx).max(40.0);
+                r.text(gl, batch, modal_title, tx, label_baseline(f.head.y, f.head.h, hem), hem, tw, ink, hw);
+                draw_cached_cross(gl, r, batch, f.close.x + f.close.w * 0.5, f.close.y + f.close.h * 0.5, d, sub);
+            }
+            batch.rect(Rect::new(f.head.x + d, f.head.y + f.head.h - d, (f.head.w - 2.0 * d).max(1.0), d), Rgba::hex(pal.div), 0.0);
+            let rcx = f.refresh.x + f.refresh.w * 0.5;
+            let rcy = f.refresh.y + f.refresh.h * 0.5;
+            if st.detail_meta_loading {
+                let ph = st.spin_phase();
+                draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rcx, rcy, 18.0 * d);
+            } else {
+                glass::draw_line_icon_cached(gl, r, batch, LineIcon::Retry, rcx, rcy, 18.0 * d, sub);
+            }
         }
     });
 
     // Clear hit rects for this frame; repopulate below.
+    let mut score_rect: Option<Rect> = None;
     let mut char_rect: Option<Rect> = None;
     let mut rel_rect: Option<Rect> = None;
     let mut rec_rect: Option<Rect> = None;
@@ -617,7 +774,6 @@ pub(crate) fn draw_title_info_modal(
     let inner_w = (body.w - 2.0 * pad).max(80.0);
     let body_from = batch.len();
 
-    let meta_opt = st.detail_meta.clone();
     if meta_opt.is_none() && st.detail_meta_loading {
         let ph = st.spin_phase();
         let cy = body.y + body.h * 0.36;
@@ -629,6 +785,7 @@ pub(crate) fn draw_title_info_modal(
         batch.clip_y(body_from, body.y, body.y + body.h);
         if let Some(m) = st.title_info_modal.as_mut() {
             m.max_scroll = 0.0;
+            m.score_rect = None;
             m.char_rect = None;
             m.rel_rect = None;
             m.rec_rect = None;
@@ -655,6 +812,7 @@ pub(crate) fn draw_title_info_modal(
         batch.clip_y(body_from, body.y, body.y + body.h);
         if let Some(m) = st.title_info_modal.as_mut() {
             m.max_scroll = 0.0;
+            m.score_rect = None;
             m.char_rect = None;
             m.rel_rect = None;
             m.rec_rect = None;
@@ -665,37 +823,42 @@ pub(crate) fn draw_title_info_modal(
     }
 
     let meta = meta_opt.unwrap();
-    let mut asks: Vec<(i64, String, String)> = Vec::new();
     let clip = (body.y, body.y + body.h);
     let vis_margin = 32.0 * d;
     let in_view = |top: f32, bot: f32| bot >= clip.0 - vis_margin && top <= clip.1 + vis_margin;
-    let panel_bg = if pal.round { pal.glass } else { pal.menu };
-    let sec_head_step = 30.0 * d; // 20 dp heading + 10 dp clean gap before section content
-    let sec_gap = 24.0 * d;
+    let sec_head_step = 28.0 * d;
+    let sec_gap = if pal.round { 20.0 * d } else { 24.0 * d };
     let mut y = body.y - tm.scroll_y;
     let content_start_y = y;
 
-    // ---- Section 1: Hero banner + cover + title summary ----
-    let hero_top_pad = if f.hung { 20.0 * d } else { 18.0 * d };
-    let cov_w = 84.0 * d;
-    let cov_h = 126.0 * d;
-    let banner_h = hero_top_pad + cov_h + 20.0 * d;
-    if !meta.banner_url.is_empty() && in_view(y, y + banner_h) {
-        let bkey = format!("meta_banw:{}", meta.anilist_id);
-        if let Some(uv) = r.icon_uv(&bkey) {
-            let brect = Rect::new(body.x + d, y, (body.w - 2.0 * d).max(1.0), banner_h);
-            // Wide 3:1 banner drawn with aspect-preserving object-fit: cover so faces/art never stretch.
-            draw_clipped_image_cover(batch, brect, uv, 3.0, 0.0, 0.26, clip);
-            // Single analytical GPU smoothstep fade into panel background over the lower 62% of the banner.
-            batch.fade_y(Rect::new(brect.x, y + banner_h * 0.38, brect.w, banner_h * 0.62), Rgba::hex(panel_bg), false);
-        } else {
-            asks.push((TRACKER_COVERS_SOURCE_ID, bkey, meta.banner_url.clone()));
+    // ---- Section 1: Hero cover + title summary (+ integrated tonal genres in Modern) ----
+    let hero_top_pad = if pal.round {
+        if f.hung { 8.0 * d } else { 4.0 * d }
+    } else if f.hung {
+        20.0 * d
+    } else {
+        18.0 * d
+    };
+    let cov_w = if pal.round { 80.0 * d } else { 84.0 * d };
+    let cov_h = if pal.round { 118.0 * d } else { 126.0 * d };
+    // Classic draws the banner inside the body; Modern already drew it full-bleed under the floating header.
+    if !pal.round && !meta.banner_url.is_empty() {
+        let banner_h = hero_top_pad + cov_h + 20.0 * d;
+        if in_view(y, y + banner_h) {
+            let bkey = format!("meta_banw:{}", meta.anilist_id);
+            if let Some(uv) = r.icon_uv(&bkey) {
+                let brect = Rect::new(body.x + d, y, (body.w - 2.0 * d).max(1.0), banner_h);
+                draw_clipped_image_cover(batch, brect, uv, 3.0, 0.0, 0.26, clip);
+                batch.fade_y(Rect::new(brect.x, y + banner_h * 0.38, brect.w, banner_h * 0.62), Rgba::hex(panel_bg), false);
+            } else {
+                asks.push((TRACKER_COVERS_SOURCE_ID, bkey, meta.banner_url.clone()));
+            }
         }
     }
 
     y += hero_top_pad;
     let cov = Rect::new(x0, y, cov_w, cov_h);
-    let hx = cov.x + cov.w + 16.0 * d;
+    let hx = cov.x + cov.w + 15.0 * d;
     let hw = (x0 + inner_w - hx).max(60.0);
     let display_title = if !meta.title.is_empty() { meta.title.as_str() } else { tm.title.as_str() };
     let (hem, hweight) = (pal.px(Role::Heading, d), pal.weight(Role::Heading));
@@ -732,7 +895,16 @@ pub(crate) fn draw_title_info_modal(
     }
     let has_airing = anime && meta.next_airing_ep.is_some() && meta.next_airing_at.is_some();
 
-    let mut hy = cov.y + 4.0 * d;
+    // Vertically balance the metadata block alongside the cover in Modern.
+    let meta_block_h = title_lines.len() as f32 * 24.0 * d
+        + if has_native { 22.0 * d } else { 0.0 }
+        + if !summary_parts.is_empty() { 24.0 * d } else { 0.0 }
+        + if has_airing { 32.0 * d } else { 0.0 };
+    let mut hy = if pal.round && meta_block_h < cov.h {
+        cov.y + (cov.h - meta_block_h) * 0.5
+    } else {
+        cov.y + 4.0 * d
+    };
     let hero_visible = in_view(cov.y, cov.y + cov.h + 40.0 * d);
     if hero_visible {
         let drawn_local = !tm.cover_key.is_empty() && draw_clipped_cover_thumb(r, batch, pal, cov, pal.r_cover * d, &tm.cover_key, clip);
@@ -765,7 +937,8 @@ pub(crate) fn draw_title_info_modal(
         hy += 5.0 * d;
         if hero_visible {
             let mem = pal.px(Role::Meta, d);
-            r.text(gl, batch, &summary_parts.join(" \u{b7} "), hx, hy + 13.0 * d, mem, hw, sub, pal.weight(Role::Meta));
+            let sum_col = if pal.round { blend_rgb(panel_bg, pal.text, 0.74) } else { sub };
+            r.text(gl, batch, &summary_parts.join(" \u{b7} "), hx, hy + 13.0 * d, mem, hw, sum_col, pal.weight(Role::Meta));
         }
         hy += 19.0 * d;
     }
@@ -785,24 +958,161 @@ pub(crate) fn draw_title_info_modal(
         }
         hy += bh;
     }
-    y = (cov.y + cov.h).max(hy) + sec_gap;
+    y = (cov.y + cov.h).max(hy);
+
+    // Modern integrates Genre pills right into the Hero masthead as borderless soft tonal chips
+    // (1 single batch.rect per pill, zero outline passes, zero orphaned pill strip below Details).
+    if pal.round && !meta.genres.is_empty() {
+        y += 12.0 * d;
+        let (cem, cw_w) = (pal.px(Role::Badge, d), pal.weight(Role::Chip));
+        let chip_h = 26.0 * d;
+        let chip_gap = 7.0 * d;
+        let mut cx = x0;
+        let mut cy = y;
+        let mut vis_chips: Vec<(Rect, &str)> = Vec::with_capacity(meta.genres.len());
+        for g in &meta.genres {
+            let gw = (r.measure(g, cem, inner_w, cw_w) + 22.0 * d).min(inner_w);
+            if cx > x0 && cx + gw > x0 + inner_w + 0.5 {
+                cx = x0;
+                cy += chip_h + chip_gap;
+            }
+            let chip = Rect::new(cx, cy, gw, chip_h);
+            if in_view(chip.y, chip.y + chip.h) {
+                draw_modal_pill_clipped(batch, pal, d, chip, tonal_chip, None, clip);
+                vis_chips.push((chip, g.as_str()));
+            }
+            cx += gw + chip_gap;
+        }
+        for (chip, g) in vis_chips {
+            r.text(gl, batch, g, chip.x + 11.0 * d, label_baseline(chip.y, chip.h, cem), cem, chip.w - 18.0 * d, ink, cw_w);
+        }
+        y = cy + chip_h;
+    }
+    y += sec_gap;
 
     // ---- Section 2: Multi-Site Ratings ----
+    let score_count_lbl = if !meta.scores.is_empty() {
+        Some(meta.scores.len().to_string())
+    } else {
+        None
+    };
     if in_view(y, y + sec_head_step) {
-        draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Ratings"), !meta.scores_complete, clip);
+        draw_modal_section_heading(
+            gl,
+            r,
+            batch,
+            st,
+            pal,
+            x0,
+            y,
+            inner_w,
+            st.tr("Ratings"),
+            score_count_lbl.as_deref(),
+            !meta.scores_complete,
+            clip,
+        );
     }
     y += sec_head_step;
 
+    let mut max_score_scroll = 0.0_f32;
     if meta.scores.is_empty() {
         let card = Rect::new(x0, y, inner_w, 54.0 * d);
         if in_view(card.y, card.y + card.h) {
-            draw_modal_card_clipped(batch, pal, d, card, clip);
+            if pal.round {
+                draw_modal_tonal_card_clipped(batch, pal, d, card, tonal_card, clip);
+            } else {
+                draw_modal_card_clipped(batch, pal, d, card, clip);
+            }
             let msg = if meta.scores_complete { st.tr("No ratings yet") } else { st.tr("Loading ratings\u{2026}") };
             let dem = pal.px(Role::RowDesc, d);
             r.text(gl, batch, msg, card.x + 16.0 * d, label_baseline(card.y, card.h, dem), dem, card.w - 32.0 * d, sub, pal.weight(Role::RowDesc));
         }
         y += card.h + sec_gap;
+    } else if pal.round {
+        // Modern Editorial Sheet: single borderless elevated tonal card with a perfectly baseline-aligned
+        // horizontal circular-ring strip (evenly distributed when all fit; smooth 120 Hz free-scroll when overflowing).
+        let card_h = 112.0 * d;
+        let card = Rect::new(x0, y, inner_w, card_h);
+        score_rect = Some(card);
+        let pad_x = MODAL_SCORE_PAD_X_DP * d;
+        let slot_w = MODAL_SCORE_SLOT_W_DP * d;
+        let gap = MODAL_SCORE_GAP_DP * d;
+        let n = meta.scores.len();
+        let avail_inner = (card.w - 2.0 * pad_x).max(40.0);
+        let total_w = n as f32 * slot_w + n.saturating_sub(1) as f32 * gap;
+        max_score_scroll = (total_w - avail_inner).max(0.0);
+        let cur_score_scroll = tm.score_scroll.clamp(0.0, max_score_scroll);
+        if in_view(card.y, card.y + card.h) {
+            // Layer 1: Single borderless tonal card (1 rect when unclipped, split-cap when clipped).
+            draw_modal_tonal_card_clipped(batch, pal, d, card, tonal_card, clip);
+
+            // Layer 2: All circular progress rings & labels in 1 contiguous R8 glyph-atlas batch,
+            // strictly X-clipped inside the card padding so peeking rings clip cleanly at the edge.
+            let clip_x = (card.x + 10.0 * d, card.x + card.w - 10.0 * d);
+            let (sem, score_em, mem) = (pal.px(Role::Badge, d), 12.5 * d, pal.px(Role::Badge, d));
+            let (sw, scw, mw) = (pal.weight(Role::Meta), pal.weight(Role::Heading), pal.weight(Role::Badge));
+            let ring_track = if dark {
+                Rgba::hex(0xFFFFFF).with_alpha(0.11)
+            } else {
+                Rgba::hex(0x000000).with_alpha(0.085)
+            };
+            let dash_col = Rgba([sub.0[0], sub.0[1], sub.0[2], sub.0[3] * 0.48]);
+            let ring_dia = 46.0 * d;
+            let ring_stroke = 4.0 * d;
+            let (eff_slot_w, step, start_x) = if max_score_scroll <= 0.5 {
+                let sw_even = avail_inner / n.max(1) as f32;
+                (sw_even, sw_even, card.x + pad_x)
+            } else {
+                (slot_w, slot_w + gap, card.x + pad_x - cur_score_scroll)
+            };
+            let site_base = card.y + 22.0 * d;
+            let rcy = card.y + 56.0 * d;
+            let sub_base = card.y + 98.0 * d;
+            let rings_from = batch.len();
+            for (i, sc) in meta.scores.iter().enumerate() {
+                let sx = start_x + i as f32 * step;
+                if sx + eff_slot_w <= clip_x.0 || sx >= clip_x.1 {
+                    continue;
+                }
+                let cx = sx + eff_slot_w * 0.5;
+                let tw = (eff_slot_w - 6.0 * d).max(20.0);
+                let frac = (sc.score_x100 as f32 / 1000.0).clamp(0.0, 1.0);
+                let score_txt = sc.display_score();
+                let site_w = r.measure(&sc.site, sem, tw, sw).min(tw);
+                r.text(gl, batch, &sc.site, cx - site_w * 0.5, site_base, sem, tw, sub, sw);
+                draw_cached_rating_ring(gl, r, batch, cx, rcy, ring_dia, ring_stroke, frac, ring_track, accent);
+                let inner_tw = (ring_dia - ring_stroke * 2.0 - 4.0 * d).max(16.0);
+                let num_w = r.measure(&score_txt, score_em, inner_tw, scw).min(inner_tw);
+                r.text(
+                    gl,
+                    batch,
+                    &score_txt,
+                    cx - num_w * 0.5,
+                    label_baseline(rcy - ring_dia * 0.5, ring_dia, score_em),
+                    score_em,
+                    inner_tw,
+                    ink,
+                    scw,
+                );
+                let meta_sub = match (sc.rank, sc.votes) {
+                    (Some(rk), Some(v)) => format!("#{rk} \u{b7} {}", AppState::fmt_compact_count(v)),
+                    (Some(rk), None) => format!("#{rk}"),
+                    (None, Some(v)) => AppState::fmt_compact_count(v),
+                    (None, None) => String::new(),
+                };
+                if meta_sub.is_empty() {
+                    let dw = r.measure("\u{2014}", mem, tw, mw).min(tw);
+                    r.text(gl, batch, "\u{2014}", cx - dw * 0.5, sub_base, mem, tw, dash_col, mw);
+                } else {
+                    let sub_w = r.measure(&meta_sub, mem, tw, mw).min(tw);
+                    r.text(gl, batch, &meta_sub, cx - sub_w * 0.5, sub_base, mem, tw, sub, mw);
+                }
+            }
+            clip_batch_x(batch, rings_from, clip_x.0, clip_x.1);
+        }
+        y += card.h + sec_gap;
     } else {
+        // Classic: crisp flat tile grid with consistent ring centerline across all tiles.
         let cols: usize = if inner_w / d >= 540.0 {
             4
         } else if inner_w / d >= 390.0 {
@@ -818,15 +1128,9 @@ pub(crate) fn draw_title_info_modal(
         if in_view(y, y + grid_h) {
             let (sem, score_em, mem) = (pal.px(Role::Meta, d), 13.5 * d, pal.px(Role::Badge, d));
             let (sw, scw, mw) = (pal.weight(Role::Meta), pal.weight(Role::Heading), pal.weight(Role::Badge));
-            let dark = glass::is_dark(pal);
-            let ring_track = if dark {
-                Rgba::hex(0xFFFFFF).with_alpha(0.12)
-            } else {
-                Rgba::hex(0x000000).with_alpha(0.09)
-            };
+            let ring_track = Rgba::hex(0xFFFFFF).with_alpha(0.12);
             let ring_dia = 50.0 * d;
             let ring_stroke = 4.2 * d;
-            // Layer 1: All visible rating tile cards together (1 contiguous shape batch).
             let mut vis_tiles: Vec<(usize, Rect)> = Vec::with_capacity(meta.scores.len());
             for i in 0..meta.scores.len() {
                 let (col, row) = (i % cols, i / cols);
@@ -837,7 +1141,6 @@ pub(crate) fn draw_title_info_modal(
                 draw_modal_card_clipped(batch, pal, d, tile, clip);
                 vis_tiles.push((i, tile));
             }
-            // Layer 2: All circular progress rings + labels together (1 contiguous R8 glyph-atlas batch).
             for (i, tile) in vis_tiles {
                 let sc = &meta.scores[i];
                 let tw = (tile.w - 16.0 * d).max(20.0);
@@ -850,11 +1153,8 @@ pub(crate) fn draw_title_info_modal(
                 };
                 let frac = (sc.score_x100 as f32 / 1000.0).clamp(0.0, 1.0);
                 let score_txt = sc.display_score();
-                let (site_base, rcy) = if meta_sub.is_empty() {
-                    (tile.y + 28.0 * d, tile.y + 68.0 * d)
-                } else {
-                    (tile.y + 21.0 * d, tile.y + 58.0 * d)
-                };
+                let site_base = tile.y + 21.0 * d;
+                let rcy = tile.y + 58.0 * d;
                 let site_w = r.measure(&sc.site, sem, tw, sw).min(tw);
                 r.text(gl, batch, &sc.site, cx - site_w * 0.5, site_base, sem, tw, sub, sw);
                 draw_cached_rating_ring(gl, r, batch, cx, rcy, ring_dia, ring_stroke, frac, ring_track, accent);
@@ -880,7 +1180,7 @@ pub(crate) fn draw_title_info_modal(
         y += grid_h + sec_gap;
     }
 
-    // ---- Section 3: Details (facts grid + genres + synopsis) ----
+    // ---- Section 3 & 4: Synopsis & Details ----
     let mut facts: Vec<(&str, String)> = Vec::new();
     if !meta.format.is_empty() {
         facts.push((st.tr("Format"), meta.format.clone()));
@@ -922,9 +1222,101 @@ pub(crate) fn draw_title_info_modal(
             .map(|m| manga_core::model::plain_description(&m.description))
             .unwrap_or_default()
     };
-    if !facts.is_empty() || !meta.genres.is_empty() || !desc_text.trim().is_empty() {
+    let clean_desc = desc_text.trim().replace('\n', " ");
+
+    if pal.round {
+        // Modern Editorial Sheet order: Synopsis right below Ratings (visible on initial screen),
+        // followed by a grouped hairline Details card.
+        if !clean_desc.is_empty() {
+            if in_view(y, y + sec_head_step) {
+                draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Synopsis"), None, false, clip);
+            }
+            y += sec_head_step;
+            let (bem, bweight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
+            let wrap_w = inner_w - 32.0 * d;
+            let wrap_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                0x4D4F_4441_4C44u64.hash(&mut h);
+                clean_desc.hash(&mut h);
+                wrap_w.to_bits().hash(&mut h);
+                bem.to_bits().hash(&mut h);
+                h.finish()
+            };
+            let all_lines = match st.wrap_get(wrap_key) {
+                Some(lines) => lines,
+                None => st.wrap_put(wrap_key, wrap_lines(r, &clean_desc, bem, wrap_w, 30, bweight)),
+            };
+            let collapsed_cap = if f.hung { 5 } else { 4 };
+            let max_show = if tm.desc_expanded { all_lines.len() } else { all_lines.len().min(collapsed_cap) };
+            let folds = all_lines.len() > collapsed_cap;
+            let lh = 21.0 * d;
+            let pad_y = 15.0 * d;
+            let extra_hint = if folds { 26.0 * d } else { 0.0 };
+            let card_h = pad_y * 2.0 + max_show as f32 * lh + extra_hint;
+            let card = Rect::new(x0, y, inner_w, card_h);
+            if in_view(card.y, card.y + card.h) {
+                draw_modal_tonal_card_clipped(batch, pal, d, card, tonal_card, clip);
+                for (li, ln) in all_lines.iter().take(max_show).enumerate() {
+                    let ly = card.y + pad_y + (li as f32 + 0.80) * lh;
+                    if in_view(ly - lh, ly + 8.0 * d) {
+                        r.text(gl, batch, ln, card.x + 16.0 * d, ly, bem, card.w - 32.0 * d, body_ink, bweight);
+                    }
+                }
+                if folds {
+                    let lbl = if tm.desc_expanded { st.tr("Show less") } else { st.tr("Show more") };
+                    let mem = pal.px(Role::Meta, d);
+                    r.text(gl, batch, lbl, card.x + 16.0 * d, card.y + card.h - 14.0 * d, mem, card.w - 32.0 * d, accent, pal.weight(Role::SectionLabel));
+                }
+            }
+            if folds {
+                desc_rect = Some(card);
+            }
+            y += card_h + sec_gap;
+        }
+
+        if !facts.is_empty() {
+            if in_view(y, y + sec_head_step) {
+                draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Details"), None, false, clip);
+            }
+            y += sec_head_step;
+            let fcols: usize = if inner_w / d >= 500.0 { 3 } else { 2 };
+            let frows = facts.len().div_ceil(fcols);
+            let pad_x = 16.0 * d;
+            let pad_y = 6.0 * d;
+            let col_gap = 16.0 * d;
+            let row_h = 54.0 * d;
+            let card_h = pad_y * 2.0 + frows as f32 * row_h;
+            let card = Rect::new(x0, y, inner_w, card_h);
+            if in_view(card.y, card.y + card.h) {
+                draw_modal_tonal_card_clipped(batch, pal, d, card, tonal_card, clip);
+                // Crisp 1 dp inset horizontal hairlines between paired rows (flat UI_FAST_WGSL quads).
+                for rw in 1..frows {
+                    let div_y = (card.y + pad_y + rw as f32 * row_h).round();
+                    if div_y >= clip.0 && div_y + d <= clip.1 {
+                        batch.rect(Rect::new(card.x + pad_x, div_y, (card.w - 2.0 * pad_x).max(1.0), d), hairline, 0.0);
+                    }
+                }
+                let col_w = (inner_w - pad_x * 2.0 - col_gap * (fcols as f32 - 1.0)) / fcols as f32;
+                let (lem, vem) = (pal.px(Role::Badge, d), pal.px(Role::RowTitle, d));
+                let (lw, vw) = (pal.weight(Role::Meta), pal.weight(Role::RowTitle));
+                for (i, (lbl, val)) in facts.iter().enumerate() {
+                    let (c, rw) = (i % fcols, i / fcols);
+                    let fx = card.x + pad_x + c as f32 * (col_w + col_gap);
+                    let fy = card.y + pad_y + rw as f32 * row_h + 7.0 * d;
+                    if !in_view(fy, fy + 44.0 * d) {
+                        continue;
+                    }
+                    r.text(gl, batch, lbl, fx, fy + 13.0 * d, lem, col_w, sub, lw);
+                    r.text(gl, batch, val, fx, fy + 34.0 * d, vem, col_w, ink, vw);
+                }
+            }
+            y += card_h + sec_gap;
+        }
+    } else if !facts.is_empty() || !meta.genres.is_empty() || !clean_desc.is_empty() {
+        // Classic: preserve flat Details + Genres + Synopsis stack.
         if in_view(y, y + sec_head_step) {
-            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Details"), false, clip);
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Details"), None, false, clip);
         }
         y += sec_head_step;
 
@@ -956,7 +1348,6 @@ pub(crate) fn draw_title_info_modal(
             y += card_h + 14.0 * d;
         }
 
-        // Genre chips (batched: all pill shapes first, then all text glyphs in one UI_FAST_WGSL draw).
         if !meta.genres.is_empty() {
             let (cem, cw_w) = (pal.px(Role::Chip, d), pal.weight(Role::Chip));
             let chip_h = 30.0 * d;
@@ -983,8 +1374,6 @@ pub(crate) fn draw_title_info_modal(
             y = cy + chip_h + 14.0 * d;
         }
 
-        // Synopsis / description (tap to expand/collapse; wrapped lines cached in AppState for 120Hz scrolling)
-        let clean_desc = desc_text.trim().replace('\n', " ");
         if !clean_desc.is_empty() {
             let (bem, bweight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
             let wrap_w = inner_w - 32.0 * d;
@@ -1031,10 +1420,11 @@ pub(crate) fn draw_title_info_modal(
         }
     }
 
-    // ---- Section 4: Characters carousel ----
+    // ---- Section 5: Characters carousel ----
     if !meta.characters.is_empty() {
+        let count_s = meta.characters.len().to_string();
         if in_view(y, y + sec_head_step) {
-            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Characters"), false, clip);
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Characters"), Some(&count_s), false, clip);
         }
         y += sec_head_step;
         let strip_h = (MODAL_CHAR_IMG_H_DP + MODAL_CHAR_TEXT_H_DP) * d;
@@ -1083,10 +1473,11 @@ pub(crate) fn draw_title_info_modal(
         y += strip_h + sec_gap;
     }
 
-    // ---- Section 5: Related carousel ----
+    // ---- Section 6: Related carousel ----
     if !meta.relations.is_empty() {
+        let count_s = meta.relations.len().to_string();
         if in_view(y, y + sec_head_step) {
-            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Related"), false, clip);
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Related"), Some(&count_s), false, clip);
         }
         y += sec_head_step;
         let strip_h = (DETAIL_CAROUSEL_COVER_H_DP + DETAIL_CAROUSEL_TEXT_H_DP) * d;
@@ -1123,10 +1514,11 @@ pub(crate) fn draw_title_info_modal(
         y += strip_h + sec_gap;
     }
 
-    // ---- Section 6: Recommendations carousel ----
+    // ---- Section 7: Recommendations carousel ----
     if !meta.recommendations.is_empty() {
+        let count_s = meta.recommendations.len().to_string();
         if in_view(y, y + sec_head_step) {
-            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Recommendations"), false, clip);
+            draw_modal_section_heading(gl, r, batch, st, pal, x0, y, inner_w, st.tr("Recommendations"), Some(&count_s), false, clip);
         }
         y += sec_head_step;
         let strip_h = (DETAIL_CAROUSEL_COVER_H_DP + DETAIL_CAROUSEL_TEXT_H_DP) * d;
@@ -1188,6 +1580,10 @@ pub(crate) fn draw_title_info_modal(
         if m.scroll_y > max_scroll {
             m.scroll_y = max_scroll;
         }
+        if m.score_scroll > max_score_scroll {
+            m.score_scroll = max_score_scroll;
+        }
+        m.score_rect = score_rect;
         m.char_rect = char_rect;
         m.rel_rect = rel_rect;
         m.rec_rect = rec_rect;
@@ -1212,7 +1608,7 @@ fn translate_status<'a>(st: &'a AppState, s: &'a str) -> &'a str {
 
 /// Inner card radius inside the Title Info modal (concentric with the 28 dp sheet/dialog rim,
 /// preventing bulbous 26 dp outer-card curves from colliding with tile labels).
-const MODAL_CARD_R_DP: f32 = 14.0;
+const MODAL_CARD_R_DP: f32 = 16.0;
 
 /// Pre-blends `over` at `alpha` onto opaque `base`, returning an opaque sRGB colour.
 fn blend_rgb(base: u32, over: u32, alpha: f32) -> Rgba {
@@ -1447,6 +1843,55 @@ fn clip_batch_x(batch: &mut Batch, from: usize, x0: f32, x1: f32) {
         }
         i
     });
+}
+
+/// Draws a borderless elevated tonal card strictly inside vertical bounds `clip = (top, bottom)`:
+/// single-pass opaque fill with split-cap `UI_FAST_WGSL` middle (half the SDF work of bordered cards).
+fn draw_modal_tonal_card_clipped(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Rgba, clip: (f32, f32)) {
+    let vis_top = rect.y.max(clip.0);
+    let vis_bot = (rect.y + rect.h).min(clip.1);
+    if vis_bot <= vis_top {
+        return;
+    }
+    let clip_top = rect.y < clip.0 - 0.1;
+    let clip_bot = rect.y + rect.h > clip.1 + 0.1;
+    let vis = Rect::new(rect.x, vis_top, rect.w, vis_bot - vis_top);
+    if !pal.round || pal.square || (clip_top && clip_bot) {
+        batch.rect(vis, fill, 0.0);
+        return;
+    }
+    let r = (MODAL_CARD_R_DP * d).min(rect.w * 0.5).min(rect.h * 0.5);
+    let cap_h = (r * 2.0).ceil();
+    if !clip_top && !clip_bot && rect.h <= cap_h * 2.0 + 48.0 * d {
+        batch.rect(vis, fill, r);
+        return;
+    }
+    if vis.h <= cap_h + 2.0 {
+        let rt = if clip_top { 0.0 } else { r.min(vis.h * 0.5) };
+        let rb = if clip_bot { 0.0 } else { r.min(vis.h * 0.5) };
+        batch.rect_tb(vis, fill, rt, rb);
+        return;
+    }
+    let mid_y0 = if !clip_top {
+        let cap_end = (rect.y + cap_h).round().min(vis_bot);
+        let ch = cap_end - rect.y;
+        batch.rect_tb(Rect::new(rect.x, rect.y, rect.w, ch), fill, r.min(ch * 0.5), 0.0);
+        cap_end
+    } else {
+        vis_top
+    };
+    let mid_y1 = if !clip_bot {
+        (rect.y + rect.h - cap_h).round().max(mid_y0)
+    } else {
+        vis_bot
+    };
+    if mid_y1 > mid_y0 + 0.1 {
+        batch.rect(Rect::new(rect.x, mid_y0, rect.w, mid_y1 - mid_y0), fill, 0.0);
+    }
+    if !clip_bot && vis_bot > mid_y1 + 0.1 {
+        let ch = vis_bot - mid_y1;
+        batch.rect_tb(Rect::new(rect.x, mid_y1, rect.w, ch), fill, 0.0, r.min(ch * 0.5));
+    }
 }
 
 /// Draws a card strictly inside vertical bounds `clip = (top, bottom)` with intact borders on every
@@ -1790,17 +2235,27 @@ fn draw_modal_section_heading(
     y: f32,
     inner_w: f32,
     label: &str,
+    count: Option<&str>,
     spinning: bool,
     clip: (f32, f32),
 ) {
     let d = st.density;
     let em = pal.px(Role::SectionLabel, d);
-    let w = pal.weight(Role::SectionLabel);
-    r.text(gl, batch, label, x0 + 2.0 * d, label_baseline(y, gp::LABEL_H_DP * d, em), em, inner_w - 28.0 * d, Rgba::hex(pal.sub), w);
+    let w = if pal.round { pal.weight(Role::Heading) } else { pal.weight(Role::SectionLabel) };
+    let head_col = if pal.round { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub) };
+    let base_y = label_baseline(y, gp::LABEL_H_DP * d, em);
+    let count_room = if count.is_some() { 48.0 * d } else { 28.0 * d };
+    r.text(gl, batch, label, x0 + 2.0 * d, base_y, em, (inner_w - count_room).max(40.0), head_col, w);
     if spinning && y >= clip.0 && y + gp::LABEL_H_DP * d <= clip.1 {
-        let lw = r.measure(label, em, inner_w - 28.0 * d, w);
+        let lw = r.measure(label, em, inner_w - count_room, w);
         let ph = st.spin_phase();
         draw_spinner(batch, pal, &mut st.indicator_drawn, ph, x0 + lw + 18.0 * d, y + gp::LABEL_H_DP * 0.5 * d, 14.0 * d);
+    }
+    if let Some(cnt) = count.filter(|c| !c.is_empty() && pal.round) {
+        let cem = pal.px(Role::Meta, d);
+        let cw = pal.weight(Role::Meta);
+        let c_w = r.measure(cnt, cem, 44.0 * d, cw).min(44.0 * d);
+        r.text(gl, batch, cnt, x0 + inner_w - c_w - 2.0 * d, base_y, cem, 44.0 * d, Rgba::hex(pal.sub), cw);
     }
 }
 
@@ -1859,26 +2314,68 @@ fn draw_modal_carousel(
         }
     }
 
-    // Layer 2: All visible role badge pills strictly 2D-clipped inside the carousel box.
-    let mut badges: Vec<(Rect, &str)> = Vec::with_capacity(visible.len());
+    // Layer 2: Role overlays strictly 2D-clipped inside the carousel box.
+    // Modern uses a sleek bottom gradient scrim matching library compact covers; Classic keeps flat pills.
+    let mut badges: Vec<(f32, f32, f32, &str)> = Vec::with_capacity(visible.len());
     for &(i, cx) in &visible {
         let card = &cards[i];
         if let Some(badge) = card.badge.as_deref() {
-            let max_bw = (card_w - 12.0 * d).max(20.0);
-            let pill_w = (r.measure(badge, bem, max_bw, bw) + 12.0 * d).min(max_bw);
-            let pill_h = 18.0 * d;
-            let pill = Rect::new(cx + 6.0 * d, rect.y + cover_h - pill_h - 6.0 * d, pill_w, pill_h);
-            if pill.x + pill.w > clip_x.0 && pill.x < clip_x.1 && pill.y + pill.h > clip.0 && pill.y < clip.1 {
-                draw_modal_pill_clipped_2d(batch, pal, d, pill, Rgba::hex(0x000000).with_alpha(0.70), None, Some(clip_x), clip);
-                badges.push((pill, badge));
+            if pal.round && !pal.square {
+                let vis_left = cx.max(clip_x.0);
+                let vis_right = (cx + card_w).min(clip_x.1);
+                let scrim_h = 36.0 * d;
+                let scrim_top = (rect.y + cover_h - scrim_h).max(clip.0);
+                let scrim_bot = (rect.y + cover_h).min(clip.1);
+                if vis_right > vis_left && scrim_bot > scrim_top {
+                    let clipped_x = cx < clip_x.0 - 0.1 || cx + card_w > clip_x.1 + 0.1;
+                    let clip_bot = rect.y + cover_h > clip.1 + 0.1;
+                    let scrim_alpha = 0.72;
+                    if !clipped_x && !clip_bot {
+                        let foot = (cov_r * 1.5).min(scrim_bot - scrim_top).max(1.0);
+                        let foot_y = (scrim_bot - foot).round();
+                        let foot_h = (scrim_bot - foot_y).max(1.0);
+                        if foot_y > scrim_top + 0.5 {
+                            batch.fade_y(
+                                Rect::new(vis_left, scrim_top, vis_right - vis_left, foot_y - scrim_top),
+                                Rgba::hex(0x000000).with_alpha(scrim_alpha),
+                                false,
+                            );
+                        }
+                        batch.rect_tb(
+                            Rect::new(vis_left, foot_y, vis_right - vis_left, foot_h),
+                            Rgba::hex(0x000000).with_alpha(scrim_alpha),
+                            0.0,
+                            cov_r.min(foot_h),
+                        );
+                    } else {
+                        batch.fade_y(
+                            Rect::new(vis_left, scrim_top, vis_right - vis_left, scrim_bot - scrim_top),
+                            Rgba::hex(0x000000).with_alpha(scrim_alpha),
+                            false,
+                        );
+                    }
+                    let text_y = rect.y + cover_h - 7.0 * d;
+                    if text_y - bem <= clip.1 && text_y >= clip.0 {
+                        badges.push((cx + 7.0 * d, text_y, (card_w - 14.0 * d).max(16.0), badge));
+                    }
+                }
+            } else {
+                let max_bw = (card_w - 12.0 * d).max(20.0);
+                let pill_w = (r.measure(badge, bem, max_bw, bw) + 12.0 * d).min(max_bw);
+                let pill_h = 18.0 * d;
+                let pill = Rect::new(cx + 6.0 * d, rect.y + cover_h - pill_h - 6.0 * d, pill_w, pill_h);
+                if pill.x + pill.w > clip_x.0 && pill.x < clip_x.1 && pill.y + pill.h > clip.0 && pill.y < clip.1 {
+                    draw_modal_pill_clipped_2d(batch, pal, d, pill, Rgba::hex(0x000000).with_alpha(0.70), None, Some(clip_x), clip);
+                    badges.push((pill.x + 6.0 * d, label_baseline(pill.y, pill.h, bem), pill.w - 10.0 * d, badge));
+                }
             }
         }
     }
 
-    // Layer 3: All badge labels + card titles + subtitles in 1 UI_FAST_WGSL glyph batch, X-clipped to box.
+    // Layer 3: All role labels + card titles + subtitles in 1 UI_FAST_WGSL glyph batch, X-clipped to box.
     let txt_from = batch.len();
-    for (pill, badge) in badges {
-        r.text(gl, batch, badge, pill.x + 6.0 * d, label_baseline(pill.y, pill.h, bem), bem, pill.w - 10.0 * d, Rgba::hex(0xFFFFFF), bw);
+    for (bx, by, max_w, badge) in badges {
+        r.text(gl, batch, badge, bx, by, bem, max_w, Rgba::hex(0xFFFFFF), bw);
     }
     let ty = rect.y + cover_h + 8.0 * d;
     if ty <= clip.1 + 4.0 * d && ty + 40.0 * d >= clip.0 - 4.0 * d {

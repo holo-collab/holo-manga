@@ -279,6 +279,7 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
         for frac in [0.0_f32, 0.12, 0.35, 0.68, 1.0] {
             let tm = st.title_info_modal.as_mut().unwrap();
             tm.scroll_y = max_s * frac;
+            tm.score_scroll = 48.0 * d;
             tm.char_scroll = 64.0 * d;
             tm.rel_scroll = 52.0 * d;
             tm.rec_scroll = 78.0 * d;
@@ -289,7 +290,7 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
             let box_x1 = f.body.x + f.body.w - side_pad;
             let car_rects: Vec<manga_draw::Rect> = {
                 let m = st.title_info_modal.as_ref().unwrap();
-                [m.char_rect, m.rel_rect, m.rec_rect].into_iter().flatten().collect()
+                [m.score_rect, m.char_rect, m.rel_rect, m.rec_rect].into_iter().flatten().collect()
             };
             for inst in batch.instances() {
                 if inst.color[3] <= 0.0001 || inst.rect[2] <= 0.0 || inst.rect[3] <= 0.0 {
@@ -334,21 +335,34 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
                 }
             }
         }
-        // Verify partially-clipped cards (top visible, bottom clipped; and top clipped, bottom visible)
-        // preserve their unclipped horizontal rounded border instead of dropping it.
+        // Verify Modern Editorial Sheet uses borderless elevated tonal cards (zero hollow wireframe borders)
+        // and records a valid horizontal score_rect for the Ratings circular-ring strip.
         if look == Look::Modern {
-            let div_col = manga_draw::Rgba::hex(crate::palette::palette(&st).div).premul();
-            st.title_info_modal.as_mut().unwrap().scroll_y = max_s * 0.25;
+            st.title_info_modal.as_mut().unwrap().scroll_y = 0.0;
             let mut batch = Batch::new();
             crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch, &mut st);
-            let has_div_cap = batch.instances().iter().any(|i| {
-                (i.color[0] - div_col[0]).abs() < 0.02
-                    && (i.color[1] - div_col[1]).abs() < 0.02
-                    && (i.color[2] - div_col[2]).abs() < 0.02
+            assert!(
+                st.title_info_modal.as_ref().unwrap().score_rect.is_some(),
+                "expected Modern horizontal ratings ring card score_rect ({desktop})"
+            );
+            let pal = crate::palette::palette(&st);
+            let dark_m = crate::glass::is_dark(pal);
+            let over = if dark_m { 0xFFFFFFu32 } else { 0x000000u32 };
+            let alpha = if dark_m { 0.058_f32 } else { 0.045_f32 };
+            let mix = |sh: u32| {
+                let b = ((pal.glass >> sh) & 0xFF) as f32 / 255.0;
+                let o = ((over >> sh) & 0xFF) as f32 / 255.0;
+                b * (1.0 - alpha) + o * alpha
+            };
+            let tonal = [mix(16), mix(8), mix(0)];
+            let has_tonal_card = batch.instances().iter().any(|i| {
+                (i.color[0] - tonal[0]).abs() < 0.02
+                    && (i.color[1] - tonal[1]).abs() < 0.02
+                    && (i.color[2] - tonal[2]).abs() < 0.02
                     && i.rect[2] >= 100.0 * d
-                    && i.rect[3] >= 10.0 * d
+                    && i.rect[3] >= 20.0 * d
             });
-            assert!(has_div_cap, "expected intact rounded card border caps in Modern modal ({desktop})");
+            assert!(has_tonal_card, "expected borderless elevated tonal cards in Modern Editorial modal ({desktop})");
         }
         // Verify circular rating rings + mid-swipe-down drag render cleanly with faded scrim.
         if !desktop {

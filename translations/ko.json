@@ -1040,6 +1040,7 @@
   "Synced up to Ep. {n} from {tracker}": "{tracker}에서 {n}화까지 동기화됨",
   "Synced with server": "서버와 동기화됨",
   "Syncing...": "동기화 중...",
+  "Synopsis": "줄거리",
   "System": "시스템",
   "System default": "시스템 기본값",
   "Tag": "태그",

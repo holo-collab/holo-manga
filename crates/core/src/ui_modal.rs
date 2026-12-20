@@ -267,6 +267,7 @@ impl AppState {
         if let Some(tm) = self.title_info_modal.as_mut() {
             tm.carousel_drag = 0;
             tm.scroll_vel = 0.0;
+            tm.score_vel = 0.0;
             tm.char_vel = 0.0;
             tm.rel_vel = 0.0;
             tm.rec_vel = 0.0;
@@ -477,7 +478,7 @@ impl AppState {
         if self.seg_drag_active {
             return false;
         }
-        if mk == ModalKind::TitleInfo && self.title_info_modal.as_ref().is_some_and(|tm| matches!(tm.carousel_drag, 4..=6)) {
+        if mk == ModalKind::TitleInfo && self.title_info_modal.as_ref().is_some_and(|tm| matches!(tm.carousel_drag, 11..=14)) {
             return false;
         }
         if !self.sheet_drag.active {

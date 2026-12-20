@@ -870,3 +870,69 @@ fn all_phone_grabber_sheets_swipe_down_to_dismiss_and_desktop_panels_do_not() {
     desk.on_touch(2, gx, gy + 200.0, 60, &db);
     assert!(desk.title_info_modal.is_some());
 }
+
+#[test]
+fn title_info_ratings_strip_free_scroll_and_wheel_work_without_triggering_dismiss() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let d = 3.0;
+    let mut st = AppState::new(d);
+    st.width = 1170.0; // 390 dp iPhone
+    st.height = 2532.0;
+    st.desktop = false;
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.settings.third_party_metadata = true;
+
+    let m = add_title(&db, 1, "/a/frieren", "Sousou no Frieren", 1, 1);
+    st.open_manga_detail(m.clone(), &db);
+    st.open_title_info_modal(&db);
+    let ticket = st.detail_meta_ticket;
+    st.on_tracking_event(
+        Event::TitleMeta {
+            ticket,
+            manga_id: m.id,
+            result: Ok(Some(TitleMetadata {
+                anilist_id: 154587,
+                title: "Sousou no Frieren".into(),
+                scores: (1..=6)
+                    .map(|i| holo_track::extras::SiteScore { site: format!("Site {i}"), score_x100: 840 + i * 5, votes: Some(12_000), rank: Some(i) })
+                    .collect(),
+                scores_complete: true,
+                fetched_at: st.tracking_now(),
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+    let f = st.title_info_frame().unwrap();
+    let sy = f.body.y + 190.0 * d;
+    {
+        let tm = st.title_info_modal.as_mut().unwrap();
+        tm.max_scroll = 900.0;
+        tm.score_rect = Some(Rect::new(f.body.x + 16.0 * d, sy, f.body.w - 32.0 * d, 112.0 * d));
+    }
+    let max_s = st.title_info_carousel_max(4);
+    assert!(max_s > 100.0, "6 score sites must overflow 390 dp phone card: max_s={max_s}");
+
+    // 1. Horizontal swipe on Ratings strip glides smoothly and never triggers sheet swipe-down-to-dismiss.
+    let mid_y = sy + 56.0 * d;
+    st.on_touch(0, 900.0, mid_y, 0, &db);
+    st.on_touch(1, 780.0, mid_y + 4.0, 16, &db);
+    st.on_touch(1, 660.0, mid_y + 8.0, 32, &db);
+    assert_eq!(st.sheet_drag_offset(ModalKind::TitleInfo), 0.0, "horizontal ratings drag must not pull sheet down");
+    st.on_touch_up_with_vel(660.0, mid_y + 8.0, -2400.0, 0.0, 40, &db);
+    let at_lift = st.title_info_modal.as_ref().unwrap().score_scroll;
+    assert!(at_lift > 150.0, "ratings strip dragged smoothly: {at_lift}");
+    assert!(st.title_info_modal.as_ref().unwrap().score_vel.abs() > 800.0, "inertial fling launched");
+    for _ in 0..240 {
+        st.step_scroll_by(1.0 / 120.0);
+    }
+    let settled = st.title_info_modal.as_ref().unwrap().score_scroll;
+    assert!(settled > at_lift + 50.0 && settled <= max_s + 0.5, "glided cleanly: {at_lift} -> {settled} (max {max_s})");
+    assert_eq!(st.title_info_modal.as_ref().unwrap().score_vel, 0.0);
+    assert!(!st.needs_scroll_frame(), "zero idle wakes after settle");
+
+    // 2. Horizontal wheel / trackpad scrolls Ratings strip directly.
+    assert!(st.title_info_wheel(f.body.x + 200.0, mid_y, 120.0, 0.0));
+    assert!(st.title_info_modal.as_ref().unwrap().score_scroll < settled);
+}
