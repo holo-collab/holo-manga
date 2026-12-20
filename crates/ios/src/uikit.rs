@@ -72,8 +72,11 @@ static SYSTEM_DIRTY: AtomicBool = AtomicBool::new(true);
 /// the player is open; all four orientations on iPad (and Split View / Stage Manager).
 static ORIENTATIONS: AtomicUsize = AtomicUsize::new(PORTRAIT);
 static IS_PAD: AtomicBool = AtomicBool::new(false);
+static IS_UNFOLDED: AtomicBool = AtomicBool::new(false);
+static VERTICAL_BAR_DISABLED: AtomicBool = AtomicBool::new(false);
 const PORTRAIT: usize = 2;
 const LANDSCAPE: usize = 24;
+const PORTRAIT_AND_LANDSCAPE: usize = PORTRAIT | LANDSCAPE;
 const ALL_ORIENTATIONS: usize = 30;
 static STATUS_STYLE: AtomicIsize = AtomicIsize::new(0);
 /// The status bar is hidden (the reader with its bars away).
@@ -224,10 +227,19 @@ define_class!(
             UIInterfaceOrientationMask(ORIENTATIONS.load(Ordering::Relaxed))
         }
 
-        /// Turns freely on iPad, and on iPhone whenever landscape is allowed (video player).
+        /// Turns freely on iPad, unfolded iPhone Duo, and on iPhone whenever landscape is allowed (video player).
         #[unsafe(method(shouldAutorotate))]
         fn should_autorotate(&self) -> bool {
-            IS_PAD.load(Ordering::Relaxed) || ORIENTATIONS.load(Ordering::Relaxed) != PORTRAIT
+            IS_PAD.load(Ordering::Relaxed)
+                || IS_UNFOLDED.load(Ordering::Relaxed)
+                || ORIENTATIONS.load(Ordering::Relaxed) != PORTRAIT
+        }
+
+        /// iOS 27.1+ iPhone Duo: keep Automatic vertical bar for normal browsing/reading,
+        /// disable only in fullscreen video player per Apple's HIG.
+        #[unsafe(method(preferredVerticalBarBehavior))]
+        fn vertical_bar_behavior(&self) -> isize {
+            if VERTICAL_BAR_DISABLED.load(Ordering::Relaxed) { 1 } else { 0 }
         }
 
         #[unsafe(method(prefersStatusBarHidden))]
@@ -435,7 +447,7 @@ pub fn with_ui<R>(f: impl FnOnce(&Ui) -> R) -> Option<R> {
     Some(f(&ui))
 }
 
-/// The view's size, scale and safe area in points.
+/// The view's size, scale, safe area in points, and iPhone Duo vertical-bar / hinge state.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Geometry {
     pub w: f32,
@@ -445,6 +457,14 @@ pub struct Geometry {
     pub bottom: f32,
     pub left: f32,
     pub right: f32,
+    /// `UITraitCollection.verticalBarEdge`: 0 = Unspecified, 1 = Leading, 2 = Trailing.
+    pub vertical_bar_edge: u8,
+    pub hinge: crate::hinge::HingeStatus,
+}
+
+extern "C" fn on_hinge_or_vertical_bar_change() {
+    SYSTEM_DIRTY.store(true, Ordering::Release);
+    post(Ev::Wake);
 }
 
 fn color(rgb: u32) -> Retained<UIColor> {
@@ -514,6 +534,7 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     let edge = unsafe { UIScreenEdgePanGestureRecognizer::initWithTarget_action(UIScreenEdgePanGestureRecognizer::alloc(mtm), Some(&ticker), Some(sel!(edged:))) };
     edge.setEdges(UIRectEdge::Left);
     view.addGestureRecognizer(&edge);
+    crate::hinge::attach(Retained::as_ptr(&view) as *mut c_void, on_hinge_or_vertical_bar_change);
     window.setRootViewController(Some(&vc));
     window.makeKeyAndVisible();
 
@@ -572,7 +593,47 @@ impl Ui {
         if self.view.contentScaleFactor() != scale {
             self.view.setContentScaleFactor(scale);
         }
-        Geometry { w: b.size.width as f32, h: b.size.height as f32, scale: scale as f32, top: i.top as f32, bottom: i.bottom as f32, left: i.left as f32, right: i.right as f32 }
+        let vertical_bar_edge = crate::hinge::vertical_bar_edge(Retained::as_ptr(&self.view) as *mut c_void);
+        let (hinge, _) = crate::hinge::state();
+        Geometry { w: b.size.width as f32, h: b.size.height as f32, scale: scale as f32, top: i.top as f32, bottom: i.bottom as f32, left: i.left as f32, right: i.right as f32, vertical_bar_edge, hinge }
+    }
+
+    pub fn is_pad(&self) -> bool {
+        IS_PAD.load(Ordering::Relaxed)
+    }
+
+    /// Updates supported orientations when an iPhone Duo folds or unfolds outside the video player.
+    pub fn set_unfolded_rotation(&self, unfolded: bool, in_player: bool) {
+        let prev = IS_UNFOLDED.swap(unfolded, Ordering::Relaxed);
+        if IS_PAD.load(Ordering::Relaxed) || in_player || prev == unfolded {
+            return;
+        }
+        let mask = if unfolded { PORTRAIT_AND_LANDSCAPE } else { PORTRAIT };
+        ORIENTATIONS.store(mask, Ordering::Relaxed);
+        let _: () = unsafe { msg_send![&*self.vc, setNeedsUpdateOfSupportedInterfaceOrientations] };
+        if !unfolded {
+            self.request_orientations(PORTRAIT);
+        }
+    }
+
+    /// Toggles `UIVerticalBarBehaviorDisabled` on iPhone Duo (used for fullscreen video player).
+    pub fn set_vertical_bar_disabled(&self, disabled: bool) {
+        if VERTICAL_BAR_DISABLED.swap(disabled, Ordering::Relaxed) != disabled {
+            crate::hinge::update_vertical_bar_config(Retained::as_ptr(&self.vc) as *mut c_void);
+        }
+    }
+
+    fn request_orientations(&self, want: usize) {
+        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.view, window] };
+        let scene: Option<Retained<AnyObject>> = window.and_then(|w| unsafe { msg_send![&*w, windowScene] });
+        let (Some(scene), Some(class)) = (scene, AnyClass::get(c"UIWindowSceneGeometryPreferencesIOS")) else { return };
+        let prefs: Retained<AnyObject> = unsafe {
+            let a: *mut AnyObject = msg_send![class, alloc];
+            let o: *mut AnyObject = msg_send![a, initWithInterfaceOrientations: want];
+            Retained::from_raw(o).expect("preferences")
+        };
+        let handler = block2::RcBlock::new(|e: *mut AnyObject| log::info!("turning the screen was refused: {}", !e.is_null()));
+        let _: () = unsafe { msg_send![&*scene, requestGeometryUpdateWithPreferences: &*prefs, errorHandler: &*handler] };
     }
 
     /// The layer the drawing engine draws into.
@@ -658,39 +719,33 @@ impl Ui {
     }
 
     /// Turns the screen for the video player as Android's `PlayerOrientation` does:
-    /// - On iPhone: player opens in landscape, rotate button toggles portrait/landscape, closing returns upright.
-    /// - On iPad: opening/closing keeps all 4 orientations freely unless the user taps the explicit rotate button.
+    /// - On folded iPhone: player opens in landscape, rotate button toggles portrait/landscape, closing returns upright.
+    /// - On iPad / unfolded iPhone Duo: opening/closing keeps all orientations freely unless the user taps the explicit rotate button.
     pub fn turn_for_player(&self, sideways: Option<bool>, explicit_lock: bool) {
         let is_pad = IS_PAD.load(Ordering::Relaxed);
-        if is_pad && !explicit_lock {
+        let is_unfolded = IS_UNFOLDED.load(Ordering::Relaxed);
+        let free_rot = is_pad || is_unfolded;
+        let free_mask = if is_pad { ALL_ORIENTATIONS } else { PORTRAIT_AND_LANDSCAPE };
+        if free_rot && !explicit_lock {
             if sideways.is_none() {
-                ORIENTATIONS.store(ALL_ORIENTATIONS, Ordering::Relaxed);
+                ORIENTATIONS.store(free_mask, Ordering::Relaxed);
                 let _: () = unsafe { msg_send![&*self.vc, setNeedsUpdateOfSupportedInterfaceOrientations] };
             }
             return;
         }
         let (mask, want) = if sideways == Some(true) {
             (LANDSCAPE, LANDSCAPE)
-        } else if is_pad && sideways.is_none() {
-            (ALL_ORIENTATIONS, ALL_ORIENTATIONS)
+        } else if free_rot && sideways.is_none() {
+            (free_mask, free_mask)
         } else {
             (PORTRAIT, PORTRAIT)
         };
         ORIENTATIONS.store(mask, Ordering::Relaxed);
         let _: () = unsafe { msg_send![&*self.vc, setNeedsUpdateOfSupportedInterfaceOrientations] };
-        if is_pad && sideways.is_none() {
+        if free_rot && sideways.is_none() {
             return;
         }
-        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.view, window] };
-        let scene: Option<Retained<AnyObject>> = window.and_then(|w| unsafe { msg_send![&*w, windowScene] });
-        let (Some(scene), Some(class)) = (scene, AnyClass::get(c"UIWindowSceneGeometryPreferencesIOS")) else { return };
-        let prefs: Retained<AnyObject> = unsafe {
-            let a: *mut AnyObject = msg_send![class, alloc];
-            let o: *mut AnyObject = msg_send![a, initWithInterfaceOrientations: want];
-            Retained::from_raw(o).expect("preferences")
-        };
-        let handler = block2::RcBlock::new(|e: *mut AnyObject| log::info!("turning the screen was refused: {}", !e.is_null()));
-        let _: () = unsafe { msg_send![&*scene, requestGeometryUpdateWithPreferences: &*prefs, errorHandler: &*handler] };
+        self.request_orientations(want);
     }
 
     /// Puts text on the pasteboard.

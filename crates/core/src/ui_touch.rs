@@ -504,7 +504,7 @@ impl AppState {
         let side = self.side_frame();
         if side > 0.0 {
             if kind == 0 {
-                self.side_press = x < side;
+                self.side_press = self.point_in_side_strip(x, y);
                 self.nav_drag_active = self.side_press && self.can_scrub_glass_rail(x, y);
                 self.nav_drag_scrubbed = false;
                 self.nav_drag_place = None;

@@ -18,6 +18,13 @@ use crate::model::{
 use crate::security::{self, VaultKey};
 
 
+pub const VERTICAL_BAR_NONE: u8 = 0;
+pub const VERTICAL_BAR_LEADING: u8 = 1;
+pub const VERTICAL_BAR_TRAILING: u8 = 2;
+/// Top clearance (dp) on iPhone Duo's vertical-bar edge so the upright navigation rail never
+/// collides with Apple's vertical status bar (camera pill + clock + signal/battery gauge).
+pub const DUO_STATUS_CLEAR_DP: f32 = 156.0;
+
 #[path = "ui_types.rs"]
 mod ui_types;
 pub use ui_types::*;
@@ -253,6 +260,9 @@ pub struct AppState {
     pub top_ins: f32,
     pub left_ins: f32,
     pub right_ins: f32,
+    /// Apple iPhone Duo (iOS 27.1+) vertical bar edge from `UITraitCollection.verticalBarEdge`:
+    /// 0 = Unspecified, 1 = Leading (left edge), 2 = Trailing (right edge).
+    pub vertical_bar_edge: u8,
     /// The top inset the host set, kept apart from what `fit_frame` wrote over it, and the
     /// value `fit_frame` last wrote, so a changed `top_ins` is known to come from the host.
     host_top_ins: f32,
@@ -1044,6 +1054,7 @@ impl AppState {
             top_ins: 0.0,
             left_ins: 0.0,
             right_ins: 0.0,
+            vertical_bar_edge: VERTICAL_BAR_NONE,
             host_top_ins: 0.0,
             host_bot_ins: 0.0,
             fit_bot_ins: 0.0,

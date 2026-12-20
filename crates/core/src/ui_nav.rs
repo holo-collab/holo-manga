@@ -22,15 +22,16 @@ impl AppState {
         // A phone's box is placed on the screen, so it needs the rail's shift; a computer's
         // window adds its side panel itself.
         let shift = if self.desktop { 0.0 } else { self.frame_shift() };
+        let right_pad = if self.desktop { 0.0 } else { self.page_right_edge() };
         let (top_px, height_px, left_px, right_px) = match (self.search_field_rect(), self.search_clear_rect()) {
             // The Search page's pill: the box sits between its magnifier and its cross.
-            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d + shift).round() as i32, (self.width - c.x).round() as i32),
+            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d + shift).round() as i32, (self.width - c.x + right_pad).round() as i32),
             _ => (
                 (self.top_ins + 4.0 * d).round() as i32,
                 (46.0 * d).round() as i32,
                 // Modern: between Back's round button and the cross (each 44 dp, 16 from the edge).
                 (self.content_left() + shift + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
-                (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
+                (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset() + right_pad).round() as i32,
             ),
         };
         let cmd = AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px };

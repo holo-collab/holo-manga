@@ -26,7 +26,7 @@ impl AppState {
     pub fn hover_spot_at(&self, x: f32, y: f32) -> Option<HoverSpot> {
         let d = self.density;
         let side = self.side_frame();
-        if side > 0.0 && x < side && self.title_info_modal.is_none() {
+        if side > 0.0 && self.point_in_side_strip(x, y) && self.title_info_modal.is_none() {
             if self.rail_on() {
                 // The upright bar has no words, so a hover names the tab it is over.
                 let tab = self.rail_tab_at(x, y)?;
@@ -65,7 +65,7 @@ impl AppState {
         let (d, cx) = (self.density, rect.x + rect.w * 0.5);
         // The side panel's rows are separate pills, not rows of one card: always round. So are
         // the rows of the two-column page's list.
-        if cx < self.side_frame() + self.pane_left() {
+        if self.point_in_side_strip(cx, rect.y + rect.h * 0.5) || cx < self.page_left_edge() + self.pane_left() {
             return (true, true);
         }
         let next_to = |y: f32| {

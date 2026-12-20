@@ -357,14 +357,19 @@ fn draw_app_frame(
     draw_overlay_pass(gl, r, batch, st);
     let over_to = batch.len();
     let side = st.side_frame();
-    if side > 0.0 {
-        let shift = st.frame_shift();
-        batch.shift_x(0, shift);
-        fill_gutters(batch, st, side, shift - side);
-        if st.desktop {
-            draw_sidebar(gl, r, batch, st, st.home_tab(), side);
-        } else {
-            draw_glass_rail(gl, r, batch, st, st.bar_tab().unwrap_or_else(|| st.home_tab()));
+    let shift = st.frame_shift();
+    let right_edge = st.page_right_edge();
+    if side > 0.0 || shift > 0.0 || right_edge > 0.0 {
+        if shift > 0.0 {
+            batch.shift_x(0, shift);
+        }
+        fill_gutters(batch, st, shift);
+        if side > 0.0 {
+            if st.desktop {
+                draw_sidebar(gl, r, batch, st, st.home_tab(), side);
+            } else {
+                draw_glass_rail(gl, r, batch, st, st.bar_tab().unwrap_or_else(|| st.home_tab()));
+            }
         }
         batch.move_to_end(over, over_to);
     }
@@ -635,15 +640,17 @@ fn grey_patch_wanted(batch: &Batch, st: &AppState) -> bool {
     manga_platform::render::glass_under(batch.instances(), at, 90.0 * st.density).is_none()
 }
 
-/// A list page is narrower than the room beside the sidebar: the strips left and right of its
-/// column get the page colour and the header band's colour and line.
-fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
+/// A list page is narrower than the room beside the sidebar, or has horizontal safe areas /
+/// trailing vertical bar strip: the strips left and right of its column get the page colour and
+/// (in Classic) the header band's colour and line.
+fn fill_gutters(batch: &mut Batch, st: &AppState, shift: f32) {
     let pal = palette(st);
     let d = st.density;
     let ww = st.window_w();
     let hb = st.header_bottom();
-    let right = side + inset + st.width;
-    for (x, w) in [(side, inset - st.pane_left()), (right, ww - right)] {
+    let left_end = (shift - st.pane_left()).max(0.0);
+    let right = shift + st.width;
+    for (x, w) in [(0.0, left_end), (right, ww - right)] {
         if w <= 0.5 {
             continue;
         }

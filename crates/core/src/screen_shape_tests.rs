@@ -18,35 +18,39 @@ struct Shape {
     desktop: bool,
     iphone: bool,
     landscape: bool,
+    vbar: u8,
 }
 
 const SHAPES: &[Shape] = &[
-    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "phone", w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-15", w: 393.0, h: 852.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-16-pro", w: 402.0, h: 874.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-11", w: 414.0, h: 896.0, d: 2.0, top: 48.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "iphone-14-plus", w: 428.0, h: 926.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-15-pro-max", w: 430.0, h: 932.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "ipad-mini-port", w: 744.0, h: 1133.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "ipad-pro-11-port", w: 834.0, h: 1194.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "ipad-pro-11-land", w: 1194.0, h: 834.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "ipad-pro-13-land", w: 1376.0, h: 1032.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "android-tab-port", w: 800.0, h: 1280.0, d: 2.0, top: 24.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-tab-land", w: 1280.0, h: 800.0, d: 2.0, top: 24.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "desktop", w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false, landscape: false },
-    Shape { name: "iphone-se-land", w: 667.0, h: 375.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true },
-    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true },
+    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "phone", w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-15", w: 393.0, h: 852.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-16-pro", w: 402.0, h: 874.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-11", w: 414.0, h: 896.0, d: 2.0, top: 48.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "iphone-14-plus", w: 428.0, h: 926.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-15-pro-max", w: 430.0, h: 932.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-duo-cover", w: 466.0, h: 678.0, d: 3.0, top: 0.0, bot: 21.0, left: 0.0, right: 84.0, desktop: false, iphone: true, landscape: false, vbar: VERTICAL_BAR_TRAILING },
+    Shape { name: "iphone-duo-unfolded-port", w: 669.0, h: 951.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-duo-unfolded-land", w: 951.0, h: 669.0, d: 3.0, top: 24.0, bot: 21.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "ipad-mini-port", w: 744.0, h: 1133.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "ipad-pro-11-port", w: 834.0, h: 1194.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "ipad-pro-11-land", w: 1194.0, h: 834.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "ipad-pro-13-land", w: 1376.0, h: 1032.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "android-tab-port", w: 800.0, h: 1280.0, d: 2.0, top: 24.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-tab-land", w: 1280.0, h: 800.0, d: 2.0, top: 24.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "desktop", w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "iphone-se-land", w: 667.0, h: 375.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true, vbar: 0 },
+    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true, vbar: 0 },
 ];
 
 fn configure(st: &mut AppState, s: &Shape, look: Look) {
@@ -57,6 +61,7 @@ fn configure(st: &mut AppState, s: &Shape, look: Look) {
     st.bot_ins = s.bot * s.d;
     st.left_ins = s.left * s.d;
     st.right_ins = s.right * s.d;
+    st.vertical_bar_edge = s.vbar;
     st.desktop = s.desktop;
     st.settings.look = look;
     st.settings.frosted_glass = true;
@@ -75,8 +80,11 @@ fn check_safe_rect(errs: &mut Vec<String>, ctx: &str, label: &str, r: Rect, st: 
         return;
     }
     let eps = 0.5;
-    if r.x < st.left_ins - eps || r.x + r.w > st.width - st.right_ins + eps {
-        errs.push(format!("{ctx} [{label}] x={:.1}..{:.1} violates horizontal safe area [{:.1}..{:.1}] (w={:.1})", r.x, r.x + r.w, st.left_ins, st.width - st.right_ins, st.width));
+    let shift = if matches!(st.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) { 0.0 } else { st.frame_shift() };
+    let wx = r.x + shift;
+    let win_w = st.window_w();
+    if wx < st.left_ins - eps || wx + r.w > win_w - st.right_ins + eps {
+        errs.push(format!("{ctx} [{label}] x={:.1}..{:.1} violates horizontal safe area [{:.1}..{:.1}] (win_w={:.1})", wx, wx + r.w, st.left_ins, win_w - st.right_ins, win_w));
     }
     if r.y < st.top_ins - eps || r.y + r.h > st.height - st.bot_ins + eps {
         errs.push(format!("{ctx} [{label}] y={:.1}..{:.1} violates vertical safe area [{:.1}..{:.1}] (h={:.1})", r.y, r.y + r.h, st.top_ins, st.height - st.bot_ins, st.height));
@@ -406,7 +414,8 @@ fn check_step2_shapes<'a>(shapes: impl Iterator<Item = &'a Shape>) -> Vec<String
                     if name == "Secure address lookup" || name == "Secure lookup service" {
                         found += 1;
                         let r = st.settings_row_rect(SettingsSection::Library, i);
-                        if r.x < st.left_ins - 0.5 || r.x + r.w > st.width - st.right_ins + 0.5 {
+                        let wx = r.x + st.frame_shift();
+                        if wx < st.left_ins - 0.5 || wx + r.w > st.window_w() - st.right_ins + 0.5 {
                             errs.push(format!("{ctx}: row {name:?} rect {r:?} violates horizontal safe area"));
                         }
                     }
@@ -463,7 +472,8 @@ fn check_step2_shapes<'a>(shapes: impl Iterator<Item = &'a Shape>) -> Vec<String
                     check_safe_rect(&mut errs, &ctx, "header.lead", lead, &st);
                 }
                 for row in st.addon_rows() {
-                    if row.card.x < st.left_ins - 0.5 || row.card.x + row.card.w > st.width - st.right_ins + 0.5 {
+                    let wx = row.card.x + st.frame_shift();
+                    if wx < st.left_ins - 0.5 || wx + row.card.w > st.window_w() - st.right_ins + 0.5 {
                         errs.push(format!("{ctx}: addon card {:?} violates horizontal safe area", row.card));
                     }
                     if row.card.y < st.header_bottom() - 0.5 {

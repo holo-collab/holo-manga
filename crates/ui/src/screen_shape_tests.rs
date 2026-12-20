@@ -5,7 +5,7 @@
 use manga_core::db::MangaDb;
 use manga_core::model::{Look, MangaItem, SourceInfo, ThemeMode};
 use manga_core::ui::modal_samples::{modal_sample, SampleSetup};
-use manga_core::ui::{AppState, Lacks, MainTab, ModalKind, Screen, SettingsSection, SetupPage, SetupRestored, ToastAction};
+use manga_core::ui::{AppState, Lacks, MainTab, ModalKind, Screen, SettingsSection, SetupPage, SetupRestored, ToastAction, VERTICAL_BAR_TRAILING};
 use manga_draw::batch::{Batch, Instance, KIND_GLYPH, KIND_SHAPE};
 use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
@@ -26,50 +26,57 @@ struct Shape {
     desktop: bool,
     iphone: bool,
     landscape: bool,
+    vbar: u8,
 }
 
 const PORTRAIT_SHAPES: &[Shape] = &[
-    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "desktop", w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false, landscape: false },
+    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-duo-cover", w: 466.0, h: 678.0, d: 3.0, top: 0.0, bot: 21.0, left: 0.0, right: 84.0, desktop: false, iphone: true, landscape: false, vbar: VERTICAL_BAR_TRAILING },
+    Shape { name: "iphone-duo-unfolded-port", w: 669.0, h: 951.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-duo-unfolded-land", w: 951.0, h: 669.0, d: 3.0, top: 24.0, bot: 21.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "desktop", w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false, landscape: false, vbar: 0 },
 ];
 
 const LANDSCAPE_SHAPES: &[Shape] = &[
-    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true },
-    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true },
+    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true, vbar: 0 },
+    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true, vbar: 0 },
 ];
 
 const ALL_IPHONE_SHAPES: &[Shape] = &[
-    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-15", w: 393.0, h: 852.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-16-pro", w: 402.0, h: 874.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-11", w: 414.0, h: 896.0, d: 2.0, top: 48.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-14-plus", w: 428.0, h: 926.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-15-pro-max", w: 430.0, h: 932.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
-    Shape { name: "iphone-se-land", w: 667.0, h: 375.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true },
-    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true },
+    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-15", w: 393.0, h: 852.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-16-pro", w: 402.0, h: 874.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-11", w: 414.0, h: 896.0, d: 2.0, top: 48.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-14-plus", w: 428.0, h: 926.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-15-pro-max", w: 430.0, h: 932.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-duo-cover", w: 466.0, h: 678.0, d: 3.0, top: 0.0, bot: 21.0, left: 0.0, right: 84.0, desktop: false, iphone: true, landscape: false, vbar: VERTICAL_BAR_TRAILING },
+    Shape { name: "iphone-duo-unfolded-port", w: 669.0, h: 951.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-duo-unfolded-land", w: 951.0, h: 669.0, d: 3.0, top: 24.0, bot: 21.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false, vbar: 0 },
+    Shape { name: "iphone-se-land", w: 667.0, h: 375.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
+    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true, vbar: 0 },
 ];
 
 const ALL_ANDROID_SHAPES: &[Shape] = &[
-    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "phone", w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
-    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true },
-    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true },
+    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "phone", w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false, vbar: 0 },
+    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true, vbar: 0 },
+    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true, vbar: 0 },
 ];
 
 fn configure(st: &mut AppState, s: &Shape, look: Look, dark: bool) {
@@ -80,6 +87,7 @@ fn configure(st: &mut AppState, s: &Shape, look: Look, dark: bool) {
     st.bot_ins = s.bot * s.d;
     st.left_ins = s.left * s.d;
     st.right_ins = s.right * s.d;
+    st.vertical_bar_edge = s.vbar;
     st.desktop = s.desktop;
     st.settings.look = look;
     st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };

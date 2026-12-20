@@ -85,11 +85,55 @@ impl AppState {
     }
 
     /// Modern on a phone or tablet whose screen is wide enough (580 dp and over) for the side
-    /// rail instead of the floating bar: 900 dp and over, a screen too low for the bar, or the
-    /// tall Fold with `unfolded_rail` on. Measured on the whole screen, not the page beside the rail.
+    /// rail instead of the floating bar: 900 dp and over, a screen too low for the bar, the tall
+    /// Fold with `unfolded_rail` on, or an iPhone Duo cover screen exposing a vertical bar edge.
+    /// Measured on the whole screen, not the page beside the rail.
     pub fn phone_rail_layout(&self) -> bool {
+        if !self.modern() || self.desktop {
+            return false;
+        }
+        if self.vertical_bar_edge != VERTICAL_BAR_NONE {
+            return true;
+        }
         let w = self.window_w() / self.density.max(1.0);
-        self.modern() && !self.desktop && w >= 580.0 && (w >= 900.0 || self.too_low_for_bar() || self.unfolded_rail)
+        w >= 580.0 && (w >= 900.0 || self.too_low_for_bar() || self.unfolded_rail)
+    }
+
+    /// True when the upright glass rail sits inside iPhone Duo's system vertical bar strip.
+    pub fn rail_on_vertical_bar(&self) -> bool {
+        self.rail_on() && self.vertical_bar_edge != VERTICAL_BAR_NONE
+    }
+
+    /// True when the upright glass rail sits on the trailing (right) edge (iPhone Duo Cover LTR).
+    pub fn rail_on_right(&self) -> bool {
+        self.rail_on() && self.vertical_bar_edge == VERTICAL_BAR_TRAILING
+    }
+
+    /// The full-height strip occupied by the touch glass rail in window coordinates.
+    pub fn rail_strip_rect(&self) -> Rect {
+        let side = self.side_frame();
+        if self.rail_on_right() {
+            Rect::new((self.window_w() - side).max(0.0), 0.0, side, self.height)
+        } else if self.vertical_bar_edge == VERTICAL_BAR_LEADING && self.rail_on() {
+            Rect::new(0.0, 0.0, side, self.height)
+        } else {
+            Rect::new(self.left_ins, 0.0, side, self.height)
+        }
+    }
+
+    /// True when window coordinate `(x, y)` lies inside the sidebar / rail strip.
+    pub fn point_in_side_strip(&self, x: f32, y: f32) -> bool {
+        let side = self.side_frame();
+        if side <= 0.0 {
+            return false;
+        }
+        if self.desktop {
+            x < side
+        } else if self.rail_on() {
+            self.rail_strip_rect().contains(x, y)
+        } else {
+            false
+        }
     }
 
     /// The rail is beside this page: the layout has it (`phone_rail_layout`), the host has told
@@ -136,16 +180,20 @@ impl AppState {
         }
     }
 
-    /// Modern's rail on an unfolded phone: Apple's upright tab bar, one capsule 48 dp wide, 10 dp
-    /// in from the strip's edges, only as tall as its five tabs (50 dp each, 5 dp of padding
-    /// at both ends), in the middle of the screen's height. When the five do not fit, it takes
-    /// the height there is, 8 dp from the safe edges, and the tabs shrink to fit.
+    /// Modern's rail on an unfolded phone or iPhone Duo cover screen: Apple's upright tab bar,
+    /// one capsule 48 dp wide, centred inside its strip (left edge when unfolded/tablet or
+    /// `Leading`, trailing right edge under the vertical status bar on iPhone Duo cover screen),
+    /// only as tall as its five tabs (50 dp each, 5 dp of padding at both ends). When the five
+    /// do not fit, it takes the height there is, 8 dp from the safe edges, and the tabs shrink.
     pub fn rail_panel_rect(&self) -> Rect {
         let d = self.density;
-        let top = self.top_ins + 8.0 * d;
+        let top_clear = if self.rail_on_vertical_bar() { DUO_STATUS_CLEAR_DP * d } else { 0.0 };
+        let top = (self.top_ins + 8.0 * d).max(top_clear);
         let avail = (self.height - self.bot_ins - 8.0 * d - top).max(1.0);
         let h = (self.rail_item_h() * MainTab::ALL.len() as f32 + 2.0 * RAIL_BAR_PAD_DP * d).min(avail);
-        Rect::new((RAIL_GLASS_W_DP - RAIL_BAR_W_DP) * 0.5 * d, top + (avail - h) * 0.5, RAIL_BAR_W_DP * d, h.max(1.0))
+        let strip = self.rail_strip_rect();
+        let bar_w = RAIL_BAR_W_DP * d;
+        Rect::new(strip.x + (strip.w - bar_w) * 0.5, top + (avail - h) * 0.5, bar_w, h.max(1.0))
     }
 
     /// Tab `i`'s slot in the rail: as wide as the bar, 50 dp tall.
@@ -181,7 +229,9 @@ impl AppState {
     /// One tab of the rail: 50 dp, less when the screen is short.
     fn rail_item_h(&self) -> f32 {
         let d = self.density;
-        let avail = (self.height - self.bot_ins - 8.0 * d - (self.top_ins + 8.0 * d)).max(1.0);
+        let top_clear = if self.rail_on_vertical_bar() { DUO_STATUS_CLEAR_DP * d } else { 0.0 };
+        let top = (self.top_ins + 8.0 * d).max(top_clear);
+        let avail = (self.height - self.bot_ins - 8.0 * d - top).max(1.0);
         (RAIL_TAB_H_DP * d).min((avail - 2.0 * RAIL_BAR_PAD_DP * d) / MainTab::ALL.len() as f32)
     }
 
@@ -222,8 +272,17 @@ impl AppState {
             return 0.0;
         }
         if !self.desktop {
-            // A phone or tablet with the glass rail: the same frame, the rail's strip.
-            return if self.rail_on() { RAIL_GLASS_W_DP * self.density } else { 0.0 };
+            // A phone or tablet with the glass rail: the rail's strip width.
+            // On iPhone Duo's vertical-bar edge, match the system's vertical bar inset when wider.
+            if !self.rail_on() {
+                return 0.0;
+            }
+            let min_w = RAIL_GLASS_W_DP * self.density;
+            return match self.vertical_bar_edge {
+                VERTICAL_BAR_TRAILING => self.right_ins.max(min_w),
+                VERTICAL_BAR_LEADING => self.left_ins.max(min_w),
+                _ => min_w,
+            };
         }
         if self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
             return 0.0;
@@ -265,9 +324,43 @@ impl AppState {
         self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
     }
 
-    /// The room a page and its column share: the window less the panel and the right gap.
+    /// How much horizontal space is reserved on the left edge of the window before page content.
+    pub fn page_left_edge(&self) -> f32 {
+        if self.desktop {
+            return self.side_frame();
+        }
+        if !self.rail_screen() {
+            return 0.0;
+        }
+        if self.rail_on_right() {
+            self.left_ins
+        } else if self.vertical_bar_edge == VERTICAL_BAR_LEADING && self.rail_on() {
+            self.side_frame()
+        } else if self.rail_on() {
+            self.left_ins + self.side_frame()
+        } else {
+            self.left_ins
+        }
+    }
+
+    /// How much horizontal space is reserved on the right edge of the window after page content.
+    pub fn page_right_edge(&self) -> f32 {
+        if self.desktop {
+            return self.desk_right_gap();
+        }
+        if !self.rail_screen() {
+            return 0.0;
+        }
+        if self.rail_on_right() {
+            self.side_frame()
+        } else {
+            self.right_ins
+        }
+    }
+
+    /// The room a page and its column share: the window less left/right strips & safe areas.
     fn frame_room(&self) -> f32 {
-        self.window_width - self.side_frame() - self.desk_right_gap()
+        (self.window_width - self.page_left_edge() - self.page_right_edge()).max(1.0)
     }
 
     /// Modern on a computer's window gives the top of every page 23 dp above its 54 dp header
@@ -366,10 +459,10 @@ impl AppState {
         ui_flow::page_width(self.frame_room(), self.density, self.modern(), self.desk_page_cap_dp())
     }
 
-    /// Where a page's own left edge is in the window: past the sidebar and the column's gutter.
+    /// Where a page's own left edge is in the window: past the left strip and the column's gutter.
     /// Drawing shifts by it, and every position coming in is moved back by it.
     pub fn frame_shift(&self) -> f32 {
-        self.side_frame() + self.col_inset() + self.pane_left()
+        self.page_left_edge() + self.col_inset() + self.pane_left()
     }
 
     /// Gives the page its width: the window less the sidebar and the column's gutters.

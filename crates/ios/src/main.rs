@@ -48,6 +48,8 @@ mod app;
 #[cfg(target_os = "ios")]
 mod bench;
 #[cfg(target_os = "ios")]
+mod hinge;
+#[cfg(target_os = "ios")]
 mod probe;
 #[cfg(target_os = "ios")]
 mod picker;

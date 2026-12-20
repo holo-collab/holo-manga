@@ -612,6 +612,16 @@ impl App {
         if self.geo != Some(g) {
             let scale_changed = self.geo.is_none_or(|o| o.scale != g.scale || o.w != g.w);
             self.geo = Some(g);
+            log::info!(
+                "geometry {:.1}x{:.1} pt @{:.0}x safe=(t={:.1},b={:.1},l={:.1},r={:.1}) vbar={} hinge={:?}",
+                g.w, g.h, g.scale, g.top, g.bottom, g.left, g.right, g.vertical_bar_edge, g.hinge
+            );
+            let unfolded = g.hinge.unfolded() || g.w.min(g.h) >= 580.0;
+            ui.set_unfolded_rotation(unfolded, self.state.screen == Screen::Player);
+            if ui.is_pad() || g.hinge.present() || g.vertical_bar_edge != 0 || unfolded {
+                self.state.platform_lacks.retain(|l| *l != manga_core::ui::Lacks::Unfolding);
+            }
+            self.state.vertical_bar_edge = g.vertical_bar_edge;
             ui.set_scale(g.scale as f64);
             let px = self.px();
             if let Some(gfx) = self.gfx.as_mut() {
@@ -659,6 +669,7 @@ impl App {
             self.status = Some(want);
             ui.set_status_bar(want.0, want.1);
         }
+        ui.set_vertical_bar_disabled(self.state.screen == Screen::Player);
     }
 
     /// The requests the app made of the phone.
@@ -1359,13 +1370,19 @@ impl App {
         }
         let started = Instant::now();
         let (w, h) = self.px();
-        let (top, bottom, left, right) = self.geo.map_or((0.0, 0.0, 0.0, 0.0), |g| (g.top * g.scale, g.bottom * g.scale, g.left * g.scale, g.right * g.scale));
+        let (top, bottom, left, right) = self.geo.map_or((0.0, 0.0, 0.0, 0.0), |g| {
+            // When iPhone Duo moves the status bar to the vertical-bar edge, safeAreaInsets.top
+            // drops to 0; keep a gentle 12 pt cushion so headers sit cleanly inside the curved bezel.
+            let top_pt = if g.vertical_bar_edge != 0 { g.top.max(12.0) } else { g.top };
+            (top_pt * g.scale, g.bottom * g.scale, g.left * g.scale, g.right * g.scale)
+        });
         let Some(g) = self.gfx.as_mut() else { return };
         g.resize((w, h));
         self.state.top_ins = top;
         self.state.bot_ins = bottom;
         self.state.left_ins = left;
         self.state.right_ins = right;
+        self.state.vertical_bar_edge = self.geo.map_or(0, |g| g.vertical_bar_edge);
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         let frame = match g.surface.get_current_texture() {

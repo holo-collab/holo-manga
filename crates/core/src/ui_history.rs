@@ -626,7 +626,7 @@ impl AppState {
     /// question is one box centred in the whole window with the dim over all of it, never
     /// centred in the pane the page happens to use.
     pub fn question_window(&self) -> (f32, f32) {
-        (-self.frame_shift(), self.window_w())
+        (self.left_ins - self.frame_shift(), (self.window_w() - self.left_ins - self.right_ins).max(1.0))
     }
 
     /// The room (dp) a question's words have: the box is the window less 32 dp at each side, at

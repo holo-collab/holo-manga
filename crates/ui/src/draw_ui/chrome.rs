@@ -85,7 +85,7 @@ fn prepare_nav_lens(
     let lift = manga_core::motion::lift_nav((container.x, container.y, container.w, container.h), st.tab_mark_lifting());
     let rest_a = fade * (1.0 - manga_core::motion::sstep(0.0, 0.25, lift));
     if rest_a > 0.003 {
-        batch.rect(mark, rest_color.with_alpha(rest_a), rest_radius);
+        batch.rect(mark, rest_color.with_alpha(rest_color.0[3] * rest_a), rest_radius);
     }
     (lift > glass::MARK_LIFT_MIN).then_some(NavLensState { mark, lift, fade })
 }
@@ -910,13 +910,13 @@ pub(super) fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     r.text(gl, batch, &note, panel.x + if modern { 24.0 } else { 20.0 } * d, foot + if modern && !square { 28.0 } else { 32.0 } * d, pal.px(Role::Meta, d), (panel.w - 48.0 * d).max(20.0), Rgba::hex(glass::field_hint_ink(pal)), pal.weight(Role::Meta));
 }
 
-/// Modern's rail on an unfolded phone: Apple's upright tab bar.
+/// Modern's rail on an unfolded phone or iPhone Duo cover screen: Apple's upright tab bar.
 pub(super) fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     let pal = palette(st);
     let d = st.density;
-    let rail_w = st.side_frame().max(st.nav_rail_width());
+    let strip = st.rail_strip_rect();
     let panel = st.rail_panel_rect();
-    batch.rect(Rect::new(0.0, 0.0, rail_w.ceil(), st.height), Rgba::hex(bg(st)), 0.0);
+    batch.rect(Rect::new(strip.x.floor(), 0.0, strip.w.ceil(), st.height), Rgba::hex(bg(st)), 0.0);
     draw_flat_glass_panel(batch, st, pal, d, panel, panel.w * 0.5, 0.06, None);
 
     let place = st.tab_mark_place();

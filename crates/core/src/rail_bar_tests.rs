@@ -216,3 +216,66 @@ fn on_a_short_screen_the_bar_takes_the_height_there_is_and_its_tabs_still_fit_in
         assert!(m.y + m.h <= p.y + p.h + 0.01 && m.y >= p.y - 0.01, "{h} dp: the mark inside the bar");
     }
 }
+
+#[test]
+fn iphone_duo_cover_puts_vertical_rail_on_trailing_or_leading_edge_clear_of_status_bar() {
+    let d = 3.0;
+    // Trailing vertical bar (iPhone Duo cover screen default: 466 x 678 pt @ 3x, right_ins = 84 pt)
+    let (db, mut st) = shape(466.0 * d, 678.0 * d, d, Screen::Main(MainTab::Library));
+    st.top_ins = 0.0;
+    st.bot_ins = 21.0 * d;
+    st.left_ins = 0.0;
+    st.right_ins = 84.0 * d;
+    st.vertical_bar_edge = VERTICAL_BAR_TRAILING;
+    st.set_window_width(466.0 * d);
+    st.fit_frame();
+
+    assert!(st.rail_on() && st.rail_on_right() && st.rail_on_vertical_bar() && !st.floating_bar());
+    assert!(close(st.frame_shift(), 0.0), "content starts at x=0 when rail is trailing");
+    assert!(close(st.side_frame(), 84.0 * d), "trailing strip matches right_ins (84 dp)");
+    assert!(close(st.width, (466.0 - 84.0) * d), "content width excludes trailing vertical bar");
+    let p = st.rail_panel_rect();
+    assert!(p.x >= st.width, "rail sits to the right of page content: {p:?} vs w={}", st.width);
+    assert!(p.x + p.w <= st.window_w(), "rail stays inside window");
+    assert!(p.y >= DUO_STATUS_CLEAR_DP * d - 0.01, "rail clears Apple vertical status bar: y={} dp", p.y / d);
+    assert!(p.y + p.h <= st.height - st.bot_ins, "rail clears bottom safe area");
+
+    // Every tab on the trailing rail responds to taps and hover.
+    for (i, tab) in MainTab::ALL.iter().enumerate().rev() {
+        let t = st.rail_tab_rect(i);
+        st.switch_main_tab(if *tab == MainTab::More { MainTab::Library } else { MainTab::More }, &db);
+        tap(&mut st, &db, t.x + t.w * 0.5, t.y + t.h * 0.5);
+        assert_eq!(st.screen, Screen::Main(*tab), "trailing rail tab {i}");
+        let spot = st.hover_spot_at(t.x + t.w * 0.5, t.y + t.h * 0.5).expect("hover spot on trailing rail");
+        assert_eq!(spot.tip, tab.label());
+    }
+
+    // Leading vertical bar mirror (RTL / left-handed)
+    st.left_ins = 84.0 * d;
+    st.right_ins = 0.0;
+    st.vertical_bar_edge = VERTICAL_BAR_LEADING;
+    st.set_window_width(466.0 * d);
+    st.fit_frame();
+    assert!(st.rail_on() && !st.rail_on_right() && st.rail_on_vertical_bar());
+    assert!(close(st.frame_shift(), 84.0 * d));
+    assert!(close(st.width, (466.0 - 84.0) * d));
+    let lp = st.rail_panel_rect();
+    assert!(lp.x >= 0.0 && lp.x + lp.w <= st.frame_shift() && lp.y >= DUO_STATUS_CLEAR_DP * d - 0.01);
+    let t2 = st.rail_tab_rect(2);
+    tap(&mut st, &db, t2.x + t2.w * 0.5, t2.y + t2.h * 0.5);
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+
+    // Unfold to inner display (669 x 951 pt portrait -> 951 x 669 pt landscape): rail moves to left, wide touch activates.
+    st.top_ins = 50.0 * d;
+    st.bot_ins = 34.0 * d;
+    st.left_ins = 0.0;
+    st.right_ins = 0.0;
+    st.vertical_bar_edge = VERTICAL_BAR_NONE;
+    st.height = 951.0 * d;
+    st.set_window_width(669.0 * d);
+    st.fit_frame();
+    assert!(st.rail_on() && !st.rail_on_right() && st.wide_touch() && st.is_unfolded_wide());
+    assert!(close(st.side_frame(), RAIL_GLASS_W_DP * d));
+    assert!(close(st.frame_shift(), RAIL_GLASS_W_DP * d));
+    assert!(close(st.width, (669.0 - RAIL_GLASS_W_DP) * d));
+}

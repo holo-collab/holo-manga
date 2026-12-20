@@ -310,11 +310,18 @@ impl AppState {
     /// The same, sized for a 1- or 2-line `title`.
     pub fn text_box_rects_titled(&self, title: &str, message: &str, height: f32) -> gp::TextDialog {
         let d = self.density;
-        let w = self.window_w();
+        let w = (self.window_w() - self.left_ins - self.right_ins).max(1.0);
         let room_dp = (w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
         let title_lines = self.dialog_title_lines(title, room_dp);
         let lines = if message.is_empty() { 0 } else { self.dialog_lines(message, room_dp, Self::TEXT_BOX_MAX_LINES) };
-        gp::text_dialog_lines_in_titled(w, height, title_lines, lines, d, self.box_btn_pad_dp())
+        let mut t = gp::text_dialog_lines_in_titled(w, height, title_lines, lines, d, self.box_btn_pad_dp());
+        if self.left_ins > 0.0 {
+            t.panel.x += self.left_ins;
+            t.field.x += self.left_ins;
+            t.cancel.x += self.left_ins;
+            t.ok.x += self.left_ins;
+        }
+        t
     }
 
     /// Where the box and its parts are: the alert's own places, kept clear of the status bar
