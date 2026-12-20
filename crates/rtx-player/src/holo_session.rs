@@ -41,19 +41,23 @@ impl Av1Decoder {
 }
 
 const MAX_VIDEO_QUEUE: usize = 6;
-const MAX_VIDEO_QUEUE_HARD: usize = 12;
+const MAX_VIDEO_QUEUE_HARD: usize = 32;
+const AUDIO_FLOOR_MS: i64 = 650;
 const MAX_AUDIO_QUEUE_MS: i64 = 2000;
 
 /// Resolution- and platform-aware decoded video queue caps `(soft, hard)`.
-/// Caps 4K+ frame buffering tightly on mobile (especially 4 GB iPhones where Jetsam limits
-/// app memory and each 4K 10-bit `IOSurface` holds ~25 MB).
+/// Keeps steady-state buffering tight at `soft` once audio has a healthy cushion (`AUDIO_FLOOR_MS`),
+/// while allowing temporary expansion up to `hard` when audio runs low so coarsely interleaved
+/// streams (e.g. AnimePahe's 11-12 video-frame bursts per audio chunk) never starve audio.
 pub(crate) fn video_queue_limits(w: u32, h: u32) -> (usize, usize) {
     let pixels = u64::from(w) * u64::from(h);
     let is_uhd = pixels > 2_500_000;
     if cfg!(target_os = "ios") {
-        if is_uhd { (2, 4) } else { (4, 8) }
+        if is_uhd { (2, 10) } else { (6, 28) }
     } else if cfg!(target_os = "android") {
-        if is_uhd { (3, 6) } else { (MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD) }
+        if is_uhd { (3, 12) } else { (MAX_VIDEO_QUEUE, 28) }
+    } else if is_uhd {
+        (MAX_VIDEO_QUEUE, 24)
     } else {
         (MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD)
     }
@@ -687,11 +691,11 @@ impl HoloSession {
                     drain_to_pool(&mut q, &self.pool);
                     q.eof = false;
                 }
-                self.pipe.cv.notify_all();
                 if let Some(fg) = stage.frames.as_mut() {
                     fg.have_prev = false;
                 }
                 let _ = self.cmd_tx.send(DemuxCmd::Seek(target, sgen));
+                self.pipe.cv.notify_all();
                 eff.seeked = true;
             }
             Ctl::Speed(s) => {
@@ -744,11 +748,10 @@ impl HoloSession {
                     self.pipe.video_gen.store(sgen, Ordering::Release);
                     drain_to_pool(&mut q, &self.pool);
                     q.eof = false;
-                    drop(q);
-                    self.pipe.cv.notify_all();
                     eff.audio_seeked = true;
                 }
                 let _ = self.cmd_tx.send(DemuxCmd::SelectAudio(aid, pos, sgen));
+                self.pipe.cv.notify_all();
                 self.emit_tracks(note);
             }
             Ctl::Size(w, h) => {
@@ -1325,7 +1328,7 @@ pub(crate) fn demux_main(
                     state.has_ext_audio,
                 )
             {
-                let (guard, _) = state.pipe.cv.wait_timeout(q, Duration::from_millis(12)).unwrap();
+                let (guard, _) = state.pipe.cv.wait_timeout(q, Duration::from_millis(100)).unwrap();
                 q = guard;
                 if let Ok(cmd) = cmd_rx.try_recv() {
                     drop(q);
@@ -1346,7 +1349,7 @@ pub(crate) fn demux_main(
         {
             let q = state.pipe.queue.lock().unwrap();
             if !should_read_primary_video(q.frames.len(), max_q, max_q_hard, state.has_ext_audio) {
-                let _ = state.pipe.cv.wait_timeout(q, Duration::from_millis(12));
+                let _ = state.pipe.cv.wait_timeout(q, Duration::from_millis(100));
                 continue;
             }
         }
@@ -1612,7 +1615,7 @@ fn should_wait_backpressure(
     if has_ext_audio {
         q_len >= max_q && (!need_audio || ext_audio_eof || audio_queued_ms >= MAX_AUDIO_QUEUE_MS)
     } else {
-        (q_len >= max_q && (!need_audio || audio_queued_ms >= MAX_AUDIO_QUEUE_MS)) || q_len >= max_q_hard
+        (q_len >= max_q && (!need_audio || audio_queued_ms >= AUDIO_FLOOR_MS)) || q_len >= max_q_hard
     }
 }
 
@@ -1708,10 +1711,23 @@ mod tests {
         // Once external audio hits EOF or fills up, wait cleanly.
         assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, 0, true, true, true));
         assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, MAX_AUDIO_QUEUE_MS, true, false, true));
-        // Interleaved audio keeps reading until MAX_VIDEO_QUEUE_HARD, then stops.
+        // Interleaved audio keeps reading past soft cap while audio < AUDIO_FLOOR_MS, pauses at soft cap once healthy.
+        assert!(!should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, AUDIO_FLOOR_MS - 1, true, false, false));
+        assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, AUDIO_FLOOR_MS, true, false, false));
         assert!(should_read_primary_video(MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, false));
         assert!(!should_read_primary_video(MAX_VIDEO_QUEUE_HARD, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, false));
         assert!(should_wait_backpressure(false, MAX_VIDEO_QUEUE_HARD, MAX_VIDEO_QUEUE, MAX_VIDEO_QUEUE_HARD, 0, true, false, false));
+    }
+
+    #[test]
+    fn video_queue_limits_bridge_coarsely_interleaved_1080p_streams() {
+        // Coarsely interleaved HLS/MP4 streams (e.g. AnimePahe) routinely emit 11-12 consecutive
+        // video frames (~0.5s) before the next audio burst; hard cap must exceed that with headroom.
+        let (soft, hard) = video_queue_limits(1920, 1080);
+        assert!(soft >= 4 && soft <= 8, "soft={soft}");
+        assert!(hard >= 24, "hard={hard} must easily bridge 12+ frame video bursts without starving audio");
+        assert!(!should_wait_backpressure(false, 12, soft, hard, 0, true, false, false));
+        assert!(should_wait_backpressure(false, soft, soft, hard, AUDIO_FLOOR_MS, true, false, false));
     }
 
     #[test]

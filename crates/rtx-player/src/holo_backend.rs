@@ -310,7 +310,7 @@ pub(crate) fn run(
         }
 
         // 3. Check demuxer errors or queue status.
-        let (demux_eof, demux_err, next_pts_ms, q_empty) = session.queue_status();
+        let (demux_eof, demux_err, mut next_pts_ms, q_empty) = session.queue_status();
         if let Some(err) = demux_err {
             break Err(err);
         }
@@ -332,7 +332,10 @@ pub(crate) fn run(
         };
 
         let popped = if should_pop {
-            let f = session.pipe.queue.lock().unwrap().frames.pop_front();
+            let mut q = session.pipe.queue.lock().unwrap();
+            let f = q.frames.pop_front();
+            next_pts_ms = q.frames.front().map(DecodedVideo::pts_ms);
+            drop(q);
             session.pipe.cv.notify_all();
             f
         } else {

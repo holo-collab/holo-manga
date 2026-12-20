@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// Maximum upstream range request size. Fast CDNs ramp up to this; slow/throttled MP4 CDNs
 /// stay near `FIRST_CHUNK`..`MIN_CHUNK` so FFmpeg's 15s read timeout never fires waiting for 8 MiB.
 const CHUNK: u64 = 8 << 20;
-const FIRST_CHUNK: u64 = 256 << 10;
+const FIRST_CHUNK: u64 = 1 << 20;
 const MIN_CHUNK: u64 = 128 << 10;
 const TARGET_CHUNK_MS: u64 = 2_500;
 const MAX_SESSIONS: usize = 6;

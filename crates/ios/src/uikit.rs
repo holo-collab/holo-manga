@@ -252,9 +252,8 @@ define_class!(
             let period = target - link.timestamp();
             with_ui(|ui| {
                 let hz = if period > 0.0 { (1.0 / period).round() as u32 } else { 0 };
-                let pref = if ui.link_video_mode.get() { 30 } else { 120 };
                 if ui.link_hz.replace(hz) != hz {
-                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz={pref}", period * 1000.0);
+                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz=120", period * 1000.0);
                 }
             });
             crate::app::tick_frame((target * 1e9) as i64, period as f32);
@@ -631,21 +630,22 @@ impl Ui {
         self.link.setPaused(!on || !is_active());
     }
 
-    /// Switches ProMotion pacing between video playback (24–60 Hz, preferring 30 Hz so OLED drops
-    /// out of 120 Hz during passive playback) and interactive 120 Hz UI/touch/scrolling.
+    /// Switches ProMotion pacing between passive video playback (allowing LTPO down to 24 Hz while
+    /// preserving 120 Hz slot precision so 23.976/24/30/60 fps frames avoid 3:2 pulldown judder)
+    /// and interactive 30–120 Hz UI/touch/scrolling.
     pub fn set_video_pacing(&self, video_only: bool) {
         if self.link_video_mode.replace(video_only) == video_only {
             return;
         }
         let range = if video_only {
-            CAFrameRateRange::new(24.0, 60.0, 30.0)
+            CAFrameRateRange::new(24.0, 120.0, 120.0)
         } else {
             CAFrameRateRange::new(30.0, 120.0, 120.0)
         };
         self.link.setPreferredFrameRateRange(range);
         log::info!(
             "DISPLAY_LINK pacing={}",
-            if video_only { "video(24-60,pref=30)" } else { "ui(30-120,pref=120)" }
+            if video_only { "video(24-120,pref=120)" } else { "ui(30-120,pref=120)" }
         );
     }
 
