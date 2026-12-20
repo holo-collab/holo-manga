@@ -2219,7 +2219,7 @@ mod wording_tests;
 mod ui_select;
 #[path = "ui_reader_sheet.rs"]
 mod ui_reader_sheet;
-pub use ui_player::{BED_UNLOCK_HOLD_MS, ClipPillRects, ONE_HAND_PALM_DP, OneHandRects};
+pub use ui_player::{BED_UNLOCK_HOLD_MS, ClipPillRects, ONE_HAND_PALM_DP, OneHandFocus, OneHandRects};
 pub use ui_reader_sheet::{CropBarRects, CropHandle, ReaderCropState, SheetRow};
 #[cfg(test)]
 #[path = "title_bar_tests.rs"]

@@ -1685,16 +1685,28 @@ fn one_hand_layout_clears_palm_zone_mirrors_sides_and_docks_drawer() {
             st.settings.player_one_hand = side;
             let oh = st.player_one_hand_rects().expect("one-hand rects active");
             assert!(oh.palm_strip.w >= ONE_HAND_PALM_DP * d - 0.1, "{name} {side:?}: >= 28dp palm zone");
-            // Top cluster strictly above Skip Intro, which is above Utility, Playback, Seek.
+            // Top cluster strictly above Vertical Trio -> Playback -> Utility, clearing bottom subtitle zone.
+            assert!(oh.back.y + oh.back.h < oh.vol_card.y, "{name} {side:?}: back clears vertical trio");
+            assert!((oh.vol_card.y - oh.bri_card.y).abs() < 0.5 && (oh.bri_card.y - oh.seek_card.y).abs() < 0.5);
+            assert!(oh.vol_card.y + oh.vol_card.h < oh.play_capsule.y, "{name} {side:?}: vertical trio clears play");
+            assert!(oh.play_capsule.y + oh.play_capsule.h < oh.util_pill.y, "{name} {side:?}: play clears util");
+            let sub_clear_dp = (h - (oh.util_pill.y + oh.util_pill.h)) / d;
+            assert!(sub_clear_dp >= 50.0, "{name} {side:?}: clears bottom subtitle band ({sub_clear_dp}dp)");
+            // Skip Intro sits beside Utility without overlapping any pod row.
             let intro = oh.skip_intro.expect("skip intro rect");
-            assert!(oh.back.y + oh.back.h < intro.y, "{name} {side:?}: back clears skip intro");
-            assert!(intro.y + intro.h < oh.util_pill.y, "{name} {side:?}: skip intro clears util");
-            assert!(oh.util_pill.y + oh.util_pill.h < oh.play_capsule.y, "{name} {side:?}: util clears play");
-            assert!(oh.play_capsule.y + oh.play_capsule.h < oh.seek_pill.y, "{name} {side:?}: play clears seek");
-            assert!(oh.seek_pill.y + oh.seek_pill.h <= h - bi, "{name} {side:?}: seek clears bottom inset");
+            assert!((intro.y - oh.util_pill.y).abs() < 0.5, "{name} {side:?}: skip intro aligns with utility row");
+            if side == PlayerOneHand::Left {
+                assert!(intro.x > oh.util_pill.x + oh.util_pill.w + 4.0 * d, "{name} Left: skip intro clears util");
+                assert!(oh.vol_card.x < oh.bri_card.x && oh.bri_card.x < oh.seek_card.x, "Left order: Vol · Bri · Seek");
+            } else {
+                assert!(intro.x + intro.w < oh.util_pill.x - 4.0 * d, "{name} Right: skip intro clears util");
+                assert!(oh.seek_card.x < oh.bri_card.x && oh.bri_card.x < oh.vol_card.x, "Right mirror: Seek · Bri · Vol");
+            }
+            // Subtitles stay put at the bottom in one-hand mode (no upward jump into controls).
+            assert_eq!(st.player_subtitle_lift(h - bi), 0.0, "{name} {side:?}: subtitles stay anchored at bottom");
 
             // All interactive controls stay completely outside the palm rejection dead zone.
-            for r in [oh.back, oh.ep_pill, oh.bri_pill, oh.util_pill, oh.play_capsule, oh.seek_pill, oh.unlock_pill] {
+            for r in [oh.back, oh.ep_pill, oh.vol_card, oh.bri_card, oh.seek_card, oh.play_capsule, oh.util_pill, oh.unlock_pill] {
                 if side == PlayerOneHand::Right {
                     assert!(r.x + r.w <= oh.palm_strip.x + 0.5, "{name} Right: control clears palm strip");
                 } else {
@@ -1775,8 +1787,9 @@ fn one_hand_guardrails_palm_zone_tap_to_wake_flip_and_menu() {
 }
 
 #[test]
-fn one_hand_gestures_volume_only_brightness_slider_and_bed_seek_cancel() {
+fn one_hand_gestures_volume_only_and_vertical_hold_to_expand_precision_focus() {
     use crate::model::PlayerOneHand;
+    use crate::ui::OneHandFocus;
     let (db, mut st) = playing_state();
     st.width = 1920.0;
     st.height = 1080.0;
@@ -1786,7 +1799,7 @@ fn one_hand_gestures_volume_only_brightness_slider_and_bed_seek_cancel() {
     st.on_player_levels(0.5, 0.4);
     st.cmds.clear();
 
-    // 1. Vertical swipe on the LEFT side adjusts Volume ONLY (never Brightness).
+    // 1. Bare-video vertical swipe on the LEFT side adjusts Volume ONLY (never Brightness).
     st.on_touch(0, 400.0, 600.0, 1_000, &db);
     st.on_touch(1, 400.0, 400.0, 1_050, &db);
     st.on_touch(2, 400.0, 400.0, 1_100, &db);
@@ -1817,16 +1830,57 @@ fn one_hand_gestures_volume_only_brightness_slider_and_bed_seek_cancel() {
     st.on_touch(2, 1_280.0, 500.0, 4_100, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms } if *ms > 70_000)));
 
-    // 5. HUD-only Brightness micro-slider pill updates brightness smoothly.
+    // 5. Hold-to-Expand Focus on Brightness: zero jump on press, dragging up reaches 100%, release exits Focus.
     st.player.as_mut().unwrap().osd_visible = true;
+    st.on_player_levels(0.55, 0.40);
     let oh = st.player_one_hand_rects().unwrap();
     st.cmds.clear();
-    let target_x = oh.bri_track.x + oh.bri_track.w * 0.8;
-    let mid_y = oh.bri_pill.y + oh.bri_pill.h * 0.5;
-    st.on_touch(0, target_x, mid_y, 5_000, &db);
-    st.on_touch(2, target_x, mid_y, 5_050, &db);
-    assert!((st.player.as_ref().unwrap().brightness - 0.8).abs() < 0.05);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { frac } if (*frac - 0.8).abs() < 0.05)));
+    let bx = oh.bri_card.x + oh.bri_card.w * 0.5;
+    let by = oh.bri_card.y + oh.bri_card.h * 0.7;
+    st.on_touch(0, bx, by, 5_000, &db);
+    assert_eq!(st.player_one_hand_focus(), Some(OneHandFocus::Brightness));
+    assert!((st.player.as_ref().unwrap().brightness - 0.40).abs() < 0.001, "zero jump on press");
+    assert!(st.cmds.is_empty(), "press without movement must not emit spurious brightness jump");
+    let bri_track = oh.focus_track(OneHandFocus::Brightness, st.density);
+    assert!(bri_track.h > oh.bri_track.h * 2.0, "focus rail expands >2x taller for precision");
+    st.on_touch(1, bx, bri_track.y, 5_050, &db);
+    assert!((st.player.as_ref().unwrap().brightness - 1.0).abs() < 0.01, "dragging to top reaches 100%");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { frac } if *frac > 0.99)));
+    st.on_touch(2, bx, bri_track.y, 5_100, &db);
+    assert_eq!(st.player_one_hand_focus(), None, "release collapses immediately back to rest");
+
+    // 6. Hold-to-Expand Focus on Volume: drag down reduces volume cleanly, touch cancel reverts to start.
+    st.cmds.clear();
+    let vx = oh.vol_card.x + oh.vol_card.w * 0.5;
+    let vy = oh.vol_card.y + oh.vol_card.h * 0.5;
+    st.on_touch(0, vx, vy, 5_500, &db);
+    assert_eq!(st.player_one_hand_focus(), Some(OneHandFocus::Volume));
+    let vol_track = oh.focus_track(OneHandFocus::Volume, st.density);
+    st.on_touch(1, vx, vol_track.y + vol_track.h, 5_550, &db);
+    assert!(st.player.as_ref().unwrap().volume < 0.02, "dragging to bottom mutes cleanly");
+    st.on_touch(3, vx, vol_track.y + vol_track.h, 5_600, &db); // OS cancel
+    assert!((st.player.as_ref().unwrap().volume - 0.55).abs() < 0.01, "cancel restores starting volume");
+    assert_eq!(st.player_one_hand_focus(), None);
+
+    // 7. Hold-to-Expand Focus on Timeline: press + release with 0 move does NOT seek; drag up scrubs & commits.
+    st.player.as_mut().unwrap().position_ms = 60_000;
+    st.player.as_mut().unwrap().duration_ms = 600_000;
+    st.cmds.clear();
+    let sx = oh.seek_card.x + oh.seek_card.w * 0.5;
+    let sy = oh.seek_card.y + oh.seek_card.h * 0.6;
+    st.on_touch(0, sx, sy, 6_000, &db);
+    assert_eq!(st.player_one_hand_focus(), Some(OneHandFocus::Timeline));
+    st.on_touch(2, sx, sy, 6_050, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { .. })), "zero-move hold must not emit SeekPlayer");
+    assert_eq!(st.player_one_hand_focus(), None);
+
+    st.on_touch(0, sx, sy, 6_200, &db);
+    let seek_track = oh.focus_track(OneHandFocus::Timeline, st.density);
+    st.on_touch(1, sx, seek_track.y + seek_track.h * 0.25, 6_250, &db);
+    st.on_touch(2, sx, seek_track.y + seek_track.h * 0.25, 6_300, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms } if *ms > 120_000)), "dragging timeline up seeks forward");
+    assert!(st.player.as_ref().unwrap().position_ms > 120_000);
+    assert_eq!(st.player_one_hand_focus(), None);
 }
 
 #[test]
@@ -1879,8 +1933,9 @@ fn one_hand_bed_lock_requires_half_second_hold_and_stays_idle_at_rest() {
 }
 
 #[test]
-fn one_hand_pod_is_raised_wider_flush_and_clears_top_on_compact_and_tall_phones() {
+fn one_hand_upper_mid_vertical_pod_aligns_flush_and_clears_subtitles_on_compact_and_tall_phones() {
     use crate::model::PlayerOneHand;
+    use crate::ui::OneHandFocus;
     let (_db, mut st) = playing_state();
     st.settings.player_one_hand = PlayerOneHand::Left;
     st.player.as_mut().unwrap().intro_ms = Some((0, 90_000));
@@ -1893,14 +1948,21 @@ fn one_hand_pod_is_raised_wider_flush_and_clears_top_on_compact_and_tall_phones(
     st.right_ins = 62.0 * 3.0;
     st.bot_ins = 21.0 * 3.0;
     let tall = st.player_one_hand_rects().unwrap();
-    let bot_gap_dp = (st.height - (tall.seek_pill.y + tall.seek_pill.h)) / st.density;
-    assert!(bot_gap_dp >= 50.0, "pod lifted cleanly above bottom edge: {bot_gap_dp}dp");
-    assert!((tall.seek_pill.w / st.density - 332.0).abs() < 1.0, "widened seek pill: {}dp", tall.seek_pill.w / st.density);
-    assert!((tall.play_capsule.w / st.density - 212.0).abs() < 1.0, "widened play capsule: {}dp", tall.play_capsule.w / st.density);
-    let row1_right = tall.bri_pill.x + tall.bri_pill.w;
-    let seek_right = tall.seek_pill.x + tall.seek_pill.w;
-    assert!((row1_right - seek_right).abs() < 1.5, "Row 1 must align flush with widened seek pill");
-    assert!(tall.skip_intro.unwrap().y > tall.back.y + tall.back.h + 40.0 * st.density);
+    let bot_gap_dp = (st.height - (tall.util_pill.y + tall.util_pill.h)) / st.density;
+    assert!(bot_gap_dp >= 90.0, "tall phone leaves >=90dp clear for bottom subtitles: {bot_gap_dp}dp");
+    let top_gap_dp = (tall.vol_card.y - (tall.back.y + tall.back.h)) / st.density;
+    assert!((top_gap_dp - 10.0).abs() < 1.0, "vertical trio sits directly below top bar: {top_gap_dp}dp");
+    // All 3 rows align flush left & right.
+    assert!((tall.vol_card.x - tall.play_capsule.x).abs() < 1.0);
+    assert!((tall.play_capsule.x - tall.util_pill.x).abs() < 1.0);
+    assert!(((tall.seek_card.x + tall.seek_card.w) - (tall.play_capsule.x + tall.play_capsule.w)).abs() < 1.5);
+    assert!(((tall.play_capsule.x + tall.play_capsule.w) - (tall.util_pill.x + tall.util_pill.w)).abs() < 1.5);
+    // Focus card expands well past rest card height and stays clear of subtitles & palm strip.
+    let fc = tall.focus_card(OneHandFocus::Timeline, st.density);
+    assert!(fc.h > tall.seek_card.h * 2.0, "focus card >2x taller than rest card");
+    assert!(fc.x >= tall.palm_strip.x + tall.palm_strip.w - 0.5);
+    let callout = tall.focus_callout(OneHandFocus::Timeline, st.density, st.width);
+    assert!(callout.x > fc.x + fc.w && callout.x + callout.w < st.width);
 
     // Compact 360dp phone (SH_04H landscape: 1920x1080 @ 3x -> 640x360 dp).
     st.width = 1920.0;
@@ -1909,6 +1971,7 @@ fn one_hand_pod_is_raised_wider_flush_and_clears_top_on_compact_and_tall_phones(
     st.right_ins = 0.0;
     st.bot_ins = 0.0;
     let compact = st.player_one_hand_rects().unwrap();
-    let top_clear_dp = (compact.skip_intro.unwrap().y - (compact.back.y + compact.back.h)) / st.density;
-    assert!(top_clear_dp >= 40.0, "compact phone keeps >=40dp gap below top cluster even with Skip Intro: {top_clear_dp}dp");
+    let compact_bot_dp = (st.height - (compact.util_pill.y + compact.util_pill.h)) / st.density;
+    assert!(compact_bot_dp >= 50.0, "compact phone keeps >=50dp bottom subtitle clearance: {compact_bot_dp}dp");
+    assert!(compact.vol_card.h >= 120.0 * st.density, "compact vertical bars stay tall & grabbable");
 }

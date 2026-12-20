@@ -353,7 +353,10 @@ fn draw_player_hud_pills(
     let pill_fill = if modern { Rgba::hex(rpal.glass).with_alpha(rpal.glass_alpha) } else { Rgba::hex(0x000000).with_alpha(0.65) };
     let pill_ink = Rgba::hex(if modern { crate::palette::READER_INK } else { 0xF5F5F5 });
 
-    if let Some(hd) = hud {
+    let in_oh_focus = st.player_one_hand_focus().is_some();
+    if let Some(hd) = hud
+        && !(in_oh_focus && matches!(hd, Hud::Seek { .. } | Hud::Brightness(_) | Hud::Volume(_)))
+    {
         let text = match hd {
             Hud::Seek { target_ms, delta_ms } => {
                 let bed_cancel = st.player_one_hand_side().is_some()

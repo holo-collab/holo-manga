@@ -359,21 +359,25 @@ fn the_reader_loading_page_follows_the_kit_in_modern_and_stays_flat_in_classic()
     }
 }
 
-/// Option C+ bed-safe one-hand landscape player: Right-hand, Left-hand, Bed Lock 0.5s hold ring,
-/// and Classic flat mode. With `MEDIA_SHOTS` saves `player-onehand-<variant>.rgba` (1688x780).
+/// Vertical Bar + Dot bed-safe one-hand landscape player: Modern Left/Right, Classic Left,
+/// Hold-to-Expand Timeline & Brightness Focus Modes, and Bed Lock 0.5s hold ring.
+/// With `MEDIA_SHOTS` saves `player-onehand-<variant>.rgba` (1688x780).
 #[test]
 fn the_player_one_hand_bed_mode_renders_cleanly() {
     use manga_core::model::PlayerOneHand;
+    use manga_core::player::{Drag, Hud};
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
     let (w, h) = (1688.0f32, 780.0f32);
-    for (name, look, side, locked) in [
-        ("player-onehand-right", Look::Modern, PlayerOneHand::Right, false),
-        ("player-onehand-left", Look::Modern, PlayerOneHand::Left, false),
-        ("player-onehand-bedlock", Look::Modern, PlayerOneHand::Right, true),
-        ("player-onehand-classic", Look::Classic, PlayerOneHand::Right, false),
+    for (name, look, side, mode) in [
+        ("player-onehand-left", Look::Modern, PlayerOneHand::Left, 0u8),
+        ("player-onehand-right", Look::Modern, PlayerOneHand::Right, 0u8),
+        ("player-onehand-classic", Look::Classic, PlayerOneHand::Left, 0u8),
+        ("player-onehand-focus-timeline", Look::Modern, PlayerOneHand::Left, 1u8),
+        ("player-onehand-focus-brightness", Look::Classic, PlayerOneHand::Right, 2u8),
+        ("player-onehand-bedlock", Look::Modern, PlayerOneHand::Right, 3u8),
     ] {
         let mut st = player_state(look, true, None, false);
         st.settings.player_one_hand = side;
@@ -382,13 +386,27 @@ fn the_player_one_hand_bed_mode_renders_cleanly() {
         st.bot_ins = 21.0 * D;
         st.clock_ms = 10_325;
         if let Some(p) = st.player.as_mut() {
-            p.brightness = 0.68;
-            if locked {
-                p.locked = true;
-                p.osd_visible = false;
-                p.lock_hint_until = 12_500;
-                p.drag = manga_core::player::Drag::UnlockHold;
-                p.unlock_hold_start = Some(10_000);
+            p.volume = 0.64;
+            p.brightness = 0.72;
+            match mode {
+                1 => {
+                    p.down = Some((360.0, 320.0, 10_000));
+                    p.drag = Drag::SeekBar { start_pos: 1_000_000, start_y: 320.0 };
+                    p.hud = Some((Hud::Seek { target_ms: 1_024_000, delta_ms: 24_000 }, 12_000));
+                }
+                2 => {
+                    p.brightness = 0.78;
+                    p.down = Some((1_300.0, 320.0, 10_000));
+                    p.drag = Drag::BrightnessBar { start: 0.72, start_y: 320.0 };
+                }
+                3 => {
+                    p.locked = true;
+                    p.osd_visible = false;
+                    p.lock_hint_until = 12_500;
+                    p.drag = Drag::UnlockHold;
+                    p.unlock_hold_start = Some(10_000);
+                }
+                _ => {}
             }
         }
         for _ in 0..90 {

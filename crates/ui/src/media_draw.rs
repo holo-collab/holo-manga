@@ -436,32 +436,279 @@ fn draw_arc_ring(batch: &mut Batch, cx: f32, cy: f32, radius: f32, stroke: f32, 
     }
 }
 
-/// Compact pill slider (brightness or mini seek bar) inside the Option C+ corner pod.
-fn draw_compact_slider(batch: &mut Batch, d: f32, flat: bool, track_box: Rect, frac: f32, fill_col: Rgba, held: bool) {
-    let cy = track_box.y + track_box.h * 0.5;
-    let frac = frac.clamp(0.0, 1.0);
-    let th = if flat { 5.0 * d } else { 4.0 * d };
-    let tr = if flat { 0.0 } else { th * 0.5 };
-    let track = Rect::new(track_box.x, cy - th * 0.5, track_box.w, th);
-    batch.rect(track, Rgba::hex(0xFFFFFF).with_alpha(if flat { 0.24 } else { 0.26 }), tr);
-    let fill_w = (track.w * frac).clamp(0.0, track.w);
-    if fill_w > 0.5 {
-        batch.rect(Rect::new(track.x, track.y, fill_w, track.h), fill_col, tr);
+/// Draws a crisp speaker icon (`🔊` / `🔇`) for the one-hand vertical Volume bar.
+fn draw_speaker_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, level: f32, col: Rgba) {
+    // Speaker body + flared cone.
+    batch.rect(Rect::new(cx - 6.6 * d, cy - 2.4 * d, 3.0 * d, 4.8 * d), col, 0.6 * d);
+    for step in 0..=4 {
+        let t = step as f32 / 4.0;
+        let x = cx - 3.6 * d + t * 3.8 * d;
+        let half = (2.4 + t * 3.1) * d;
+        batch.stroke(x, cy - half, x, cy + half, 1.3 * d, col);
     }
-    let knob_r = (if held { 7.4 } else { 5.8 }) * d;
-    let kx = (track.x + fill_w).clamp(track.x + knob_r, (track.x + track.w - knob_r).max(track.x + knob_r));
-    if flat {
-        let kw = 10.0 * d;
-        let kh = 18.0 * d;
-        batch.rect(Rect::new(kx - kw * 0.5, cy - kh * 0.5, kw, kh), fill_col, 0.0);
-    } else {
-        batch.circle(kx, cy + 1.0 * d, knob_r + 1.2 * d, Rgba::hex(0x000000).with_alpha(0.32));
-        batch.circle(kx, cy, knob_r, Rgba::hex(0xFFFFFF));
+    if level <= 0.005 {
+        // Muted cross.
+        let x0 = cx + 2.5 * d;
+        let x1 = cx + 6.7 * d;
+        let y0 = cy - 2.2 * d;
+        let y1 = cy + 2.2 * d;
+        batch.stroke(x0, y0, x1, y1, 1.45 * d, col);
+        batch.stroke(x0, y1, x1, y0, 1.45 * d, col);
+        return;
+    }
+    // Sound wave arcs (1 wave for low volume, 2 waves for medium/high).
+    let draw_wave = |batch: &mut Batch, radius: f32, half_deg: f32| {
+        let segs = 4usize;
+        let rad = half_deg.to_radians();
+        for i in 0..segs {
+            let a0 = -rad + 2.0 * rad * (i as f32 / segs as f32);
+            let a1 = -rad + 2.0 * rad * ((i + 1) as f32 / segs as f32);
+            batch.stroke(
+                cx + 0.6 * d + radius * a0.cos(),
+                cy + radius * a0.sin(),
+                cx + 0.6 * d + radius * a1.cos(),
+                cy + radius * a1.sin(),
+                1.35 * d,
+                col,
+            );
+        }
+    };
+    draw_wave(batch, 3.4 * d, 42.0);
+    if level > 0.45 {
+        draw_wave(batch, 5.9 * d, 48.0);
     }
 }
 
-/// Option C+ bed-safe one-hand landscape controls: isolated top Back + Episode pill, and a compact
-/// bottom thumb-corner pod (Brightness + Utility pill, Playback capsule, Mini seek pill).
+/// Slim vertical track + dot (Modern Glass) or crisp flat bar-thumb (Classic Flat).
+/// Bottom = `0.0`, Top = `1.0`. Draws precision ruler ticks in Focus Mode.
+#[allow(clippy::too_many_arguments)]
+fn draw_vertical_slider(
+    batch: &mut Batch,
+    d: f32,
+    flat: bool,
+    track_box: Rect,
+    frac: f32,
+    fill_col: Rgba,
+    focused: bool,
+    ticks_on_right: bool,
+) {
+    let frac = frac.clamp(0.0, 1.0);
+    let cx = track_box.x + track_box.w * 0.5;
+    let y0 = track_box.y;
+    let h = track_box.h.max(1.0);
+    let y1 = y0 + h;
+    let tw = if focused {
+        if flat { 6.5 } else { 6.0 }
+    } else if flat {
+        5.0
+    } else {
+        4.0
+    } * d;
+    let tr = if flat { 0.0 } else { tw * 0.5 };
+    // Unfilled vertical track.
+    batch.rect(Rect::new(cx - tw * 0.5, y0, tw, h), Rgba::hex(0xFFFFFF).with_alpha(if flat { 0.22 } else { 0.24 }), tr);
+    // Active filled segment growing upward from bottom.
+    let fill_h = (h * frac).clamp(0.0, h);
+    if fill_h > 0.5 {
+        batch.rect(Rect::new(cx - tw * 0.5, y1 - fill_h, tw, fill_h), fill_col, tr);
+    }
+    // Subtle precision ruler ticks in Hold-to-Expand Focus Mode.
+    if focused {
+        for k in 1..=7 {
+            let t = k as f32 / 8.0;
+            let ty = y1 - h * t;
+            let major = k % 2 == 0;
+            let tick_w = (if major { 8.0 } else { 4.8 }) * d;
+            let alpha = if major { 0.42 } else { 0.22 };
+            let tick_off = if flat { 16.0 } else { 13.5 } * d;
+            let tx0 = if ticks_on_right { cx + tick_off } else { cx - tick_off - tick_w };
+            batch.stroke(tx0, ty, tx0 + tick_w, ty, 1.2 * d, Rgba::hex(0xFFFFFF).with_alpha(alpha));
+        }
+    }
+    // Dot knob (Modern Glass) or crisp flat bar-thumb (Classic Flat).
+    let knob_r = (if focused { 9.2 } else { 5.8 }) * d;
+    let ky = (y1 - fill_h).clamp(y0 + knob_r, (y1 - knob_r).max(y0 + knob_r));
+    if flat {
+        let kw = (if focused { 24.0 } else { 18.0 }) * d;
+        let kh = (if focused { 8.0 } else { 6.0 }) * d;
+        if focused {
+            batch.rect(
+                Rect::new(cx - kw * 0.5 - 2.0 * d, ky - kh * 0.5 - 2.0 * d, kw + 4.0 * d, kh + 4.0 * d),
+                fill_col.with_alpha(0.32),
+                0.0,
+            );
+        }
+        batch.rect(Rect::new(cx - kw * 0.5, ky - kh * 0.5, kw, kh), fill_col, 0.0);
+        if focused {
+            batch.rect(Rect::new(cx - kw * 0.28, ky - 1.1 * d, kw * 0.56, 2.2 * d), Rgba::hex(0xFFFFFF).with_alpha(0.88), 0.0);
+        }
+    } else {
+        if focused {
+            batch.circle(cx, ky, knob_r + 5.0 * d, fill_col.with_alpha(0.28));
+        }
+        batch.circle(cx, ky + 1.2 * d, knob_r + 1.0 * d, Rgba::hex(0x000000).with_alpha(0.34));
+        batch.circle(cx, ky, knob_r + 0.8 * d, fill_col.with_alpha(if focused { 0.92 } else { 0.65 }));
+        batch.circle(cx, ky, (knob_r - 0.9 * d).max(2.0 * d), Rgba::hex(0xFFFFFF));
+    }
+}
+
+/// Formats a signed seek delta (e.g. `"+0:12"` or `"−1:05"`) for Timeline Focus readout.
+fn fmt_signed_delta(delta_ms: i64) -> String {
+    let secs = (delta_ms.abs() + 500) / 1000;
+    let sign = if delta_ms >= 0 { "+" } else { "−" };
+    let h = secs / 3600;
+    let m = (secs / 60) % 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{sign}{h}:{m:02}:{s:02}")
+    } else {
+        format!("{sign}{m}:{s:02}")
+    }
+}
+
+/// Draws a centered compact text label inside a box.
+#[allow(clippy::too_many_arguments)]
+fn draw_box_label(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    text: &str,
+    box_r: Rect,
+    em: f32,
+    col: Rgba,
+    weight: Weight,
+) {
+    let w = r.measure(text, em, box_r.w, weight);
+    let x = box_r.x + ((box_r.w - w) * 0.5).max(2.0);
+    r.text(gl, batch, text, x, label_baseline(box_r.y, box_r.h, em), em, box_r.w, col, weight);
+}
+
+/// Hold-to-Expand Precision Focus Mode: hides every other OSD control and stretches ONLY the held
+/// vertical bar (Volume, Brightness, or Timeline) to ~80% height with a floating side readout.
+#[allow(clippy::too_many_arguments)]
+fn draw_player_one_hand_focus(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    oh: manga_core::ui::OneHandRects,
+    focus: manga_core::ui::OneHandFocus,
+    shown_ms: i64,
+) {
+    use manga_core::player::Hud;
+    use manga_core::ui::OneHandFocus;
+
+    let Some(p) = st.player.as_ref() else { return };
+    let (d, pal, fill) = (st.density, media_pal(st), bar_fill(st, false));
+    let (ink, soft) = media_inks(st);
+    let flat = st.classic_flat();
+    let is_right = oh.side == manga_core::model::PlayerOneHand::Right;
+
+    let card = oh.focus_card(focus, d);
+    let track = oh.focus_track(focus, d);
+    let callout = oh.focus_callout(focus, d, st.width);
+    let card_r = if flat { 0.0 } else { 22.0 * d };
+
+    let (frac, accent_col) = match focus {
+        OneHandFocus::Volume => (p.volume.clamp(0.0, 1.0), Rgba::hex(if flat { pal.accent } else { 0x0A84FF })),
+        OneHandFocus::Brightness => (p.brightness.clamp(0.0, 1.0), Rgba::hex(0xFFD60A)),
+        OneHandFocus::Timeline => {
+            let f = if p.duration_ms > 0 { (shown_ms as f32 / p.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+            (f, Rgba::hex(if flat { pal.accent } else { 0x38BDF8 }))
+        }
+    };
+
+    // Expanded vertical rail backdrop + glowing accent rim.
+    glass::glass_surface(batch, pal, d, card, card_r, fill, 0, true);
+    batch.outline(card, accent_col.with_alpha(if flat { 0.78 } else { 0.55 }), card_r, if flat { 1.5 * d } else { 1.25 * d });
+
+    // Top live readout inside the expanded card.
+    let top_band = Rect::new(card.x + 4.0 * d, card.y + 4.0 * d, card.w - 8.0 * d, 26.0 * d);
+    match focus {
+        OneHandFocus::Volume => {
+            let txt = format!("{}%", (p.volume * 100.0).round() as i32);
+            draw_box_label(gl, r, batch, &txt, top_band, 12.0 * d, ink, Weight::Bold);
+        }
+        OneHandFocus::Brightness => {
+            let txt = format!("{}%", (p.brightness * 100.0).round() as i32);
+            draw_box_label(gl, r, batch, &txt, top_band, 12.0 * d, ink, Weight::Bold);
+        }
+        OneHandFocus::Timeline => {
+            draw_box_label(gl, r, batch, &p.clock_text.0, top_band, 11.5 * d, ink, Weight::Bold);
+        }
+    }
+
+    // Tall precision vertical bar + dot + ruler ticks facing the callout side.
+    draw_vertical_slider(batch, d, flat, track, frac, accent_col, true, !is_right);
+
+    // Bottom icon or total duration inside the expanded card.
+    let bot_band = Rect::new(card.x + 4.0 * d, card.y + card.h - 30.0 * d, card.w - 8.0 * d, 26.0 * d);
+    let (bcx, bcy) = mid(bot_band);
+    match focus {
+        OneHandFocus::Volume => draw_speaker_icon(batch, bcx, bcy, d, p.volume, accent_col),
+        OneHandFocus::Brightness => draw_sun_icon(batch, bcx, bcy, d, accent_col),
+        OneHandFocus::Timeline => draw_box_label(gl, r, batch, &p.clock_text.1, bot_band, 11.0 * d, soft, Weight::Medium),
+    }
+
+    // Floating side readout callout positioned cleanly toward screen center (never covered by thumb).
+    let call_r = if flat { 0.0 } else { 18.0 * d };
+    glass::glass_surface(batch, pal, d, callout, call_r, fill, 0, true);
+    batch.outline(callout, Rgba::hex(0xFFFFFF).with_alpha(if flat { 0.20 } else { 0.14 }), call_r, d);
+
+    let pad_x = 14.0 * d;
+    let inner_w = (callout.w - 2.0 * pad_x).max(40.0 * d);
+    let line1 = Rect::new(callout.x + pad_x, callout.y + 12.0 * d, inner_w, 26.0 * d);
+    let line2 = Rect::new(callout.x + pad_x, callout.y + 40.0 * d, inner_w, 18.0 * d);
+    let line3 = Rect::new(callout.x + pad_x, callout.y + 59.0 * d, inner_w, 16.0 * d);
+
+    match focus {
+        OneHandFocus::Timeline => {
+            let em_big = 20.0 * d;
+            let cur_w = r.measure(&p.clock_text.0, em_big, inner_w, Weight::Bold);
+            r.text(gl, batch, &p.clock_text.0, line1.x, label_baseline(line1.y, line1.h, em_big), em_big, inner_w, ink, Weight::Bold);
+            let tot = format!(" / {}", p.clock_text.1);
+            let rem_w = (inner_w - cur_w).max(0.0);
+            if rem_w > 24.0 * d {
+                r.text(gl, batch, &tot, line1.x + cur_w, label_baseline(line1.y + 2.0 * d, line1.h, 12.0 * d), 12.0 * d, rem_w, soft, Weight::Medium);
+            }
+            let delta_ms = match p.hud {
+                Some((Hud::Seek { delta_ms, .. }, _)) => delta_ms,
+                _ => 0,
+            };
+            let sub_txt = if delta_ms.abs() >= 500 {
+                format!("{} · {}", fmt_signed_delta(delta_ms), st.tr("Precision Scrub"))
+            } else {
+                st.tr("Precision Scrub").to_string()
+            };
+            r.text(gl, batch, &sub_txt, line2.x, label_baseline(line2.y, line2.h, 11.5 * d), 11.5 * d, inner_w, accent_col, Weight::Bold);
+        }
+        OneHandFocus::Brightness => {
+            let pct = format!("{}%", (p.brightness * 100.0).round() as i32);
+            r.text(gl, batch, &pct, line1.x, label_baseline(line1.y, line1.h, 21.0 * d), 21.0 * d, inner_w, ink, Weight::Bold);
+            r.text(gl, batch, st.tr("Brightness"), line2.x, label_baseline(line2.y, line2.h, 12.0 * d), 12.0 * d, inner_w, accent_col, Weight::Bold);
+        }
+        OneHandFocus::Volume => {
+            let pct = format!("{}%", (p.volume * 100.0).round() as i32);
+            r.text(gl, batch, &pct, line1.x, label_baseline(line1.y, line1.h, 21.0 * d), 21.0 * d, inner_w, ink, Weight::Bold);
+            r.text(gl, batch, st.tr("Volume"), line2.x, label_baseline(line2.y, line2.h, 12.0 * d), 12.0 * d, inner_w, accent_col, Weight::Bold);
+        }
+    }
+    r.text(
+        gl,
+        batch,
+        st.tr("Slide up/down · Release to return"),
+        line3.x,
+        label_baseline(line3.y, line3.h, 10.0 * d),
+        10.0 * d,
+        inner_w,
+        soft.with_alpha(0.82),
+        Weight::Regular,
+    );
+}
+
+/// Vertical Bar + Dot bed-safe one-hand landscape controls: isolated top Back + Episode pill,
+/// upper-mid vertical trio (Volume · Brightness · Timeline), Playback capsule, and Utility pill,
+/// leaving bottom subtitles unobstructed. Holding any vertical bar enters Hold-to-Expand Focus Mode.
 #[allow(clippy::too_many_arguments)]
 fn draw_player_one_hand_controls(
     gl: &manga_platform::Gl,
@@ -476,11 +723,19 @@ fn draw_player_one_hand_controls(
     playing: bool,
     shown_ms: i64,
 ) {
+    if !failed
+        && let Some(focus) = st.player_one_hand_focus()
+    {
+        draw_player_one_hand_focus(gl, r, batch, st, oh, focus, shown_ms);
+        return;
+    }
+
     let Some(p) = st.player.as_ref() else { return };
     let (d, pal, fill) = (st.density, media_pal(st), bar_fill(st, false));
     let (ink, soft) = media_inks(st);
     let flat = st.classic_flat();
     let accent = Rgba::hex(if flat { pal.accent } else { READER_MAIN });
+    let card_r = if flat { 0.0 } else { 18.0 * d };
 
     // Top isolated cluster: standalone Back disc separated from compact Episode pill.
     glass::draw_capsule(batch, pal, d, oh.back, fill, 0);
@@ -510,7 +765,81 @@ fn draw_player_one_hand_controls(
         );
     }
 
-    // Row 1: Utility glass pill ([CC] · ⇄ · 🔒 · ⚙) and HUD-only Brightness micro-slider pill.
+    if !failed {
+        // Row 1: Upper-mid Vertical Bar + Dot Trio (Volume · Brightness · Timeline).
+        let vol_col = Rgba::hex(if flat { pal.accent } else { 0x0A84FF });
+        let bri_col = Rgba::hex(0xFFD60A);
+        let seek_col = Rgba::hex(if flat { pal.accent } else { 0x38BDF8 });
+
+        // 1a. Volume vertical bar + dot.
+        glass::glass_surface(batch, pal, d, oh.vol_card, card_r, fill, 0, true);
+        let vol_top = Rect::new(oh.vol_card.x + 2.0 * d, oh.vol_card.y + 3.0 * d, oh.vol_card.w - 4.0 * d, 20.0 * d);
+        let vol_pct = format!("{}%", (p.volume * 100.0).round() as i32);
+        draw_box_label(gl, r, batch, &vol_pct, vol_top, 10.5 * d, soft, Weight::Medium);
+        draw_vertical_slider(batch, d, flat, oh.vol_track, p.volume, vol_col, false, true);
+        draw_speaker_icon(batch, oh.vol_card.x + oh.vol_card.w * 0.5, oh.vol_card.y + oh.vol_card.h - 13.0 * d, d, p.volume, ink);
+
+        // 1b. Brightness vertical bar + dot.
+        glass::glass_surface(batch, pal, d, oh.bri_card, card_r, fill, 0, true);
+        let bri_top = Rect::new(oh.bri_card.x + 2.0 * d, oh.bri_card.y + 3.0 * d, oh.bri_card.w - 4.0 * d, 20.0 * d);
+        let bri_pct = format!("{}%", (p.brightness * 100.0).round() as i32);
+        draw_box_label(gl, r, batch, &bri_pct, bri_top, 10.5 * d, soft, Weight::Medium);
+        draw_vertical_slider(batch, d, flat, oh.bri_track, p.brightness, bri_col, false, true);
+        draw_sun_icon(batch, oh.bri_card.x + oh.bri_card.w * 0.5, oh.bri_card.y + oh.bri_card.h - 13.0 * d, d, bri_col);
+
+        // 1c. Timeline vertical bar + dot.
+        glass::glass_surface(batch, pal, d, oh.seek_card, card_r, fill, 0, true);
+        let seek_top = Rect::new(oh.seek_card.x + 2.0 * d, oh.seek_card.y + 3.0 * d, oh.seek_card.w - 4.0 * d, 20.0 * d);
+        let seek_bot = Rect::new(oh.seek_card.x + 2.0 * d, oh.seek_card.y + oh.seek_card.h - 23.0 * d, oh.seek_card.w - 4.0 * d, 20.0 * d);
+        draw_box_label(gl, r, batch, &p.clock_text.0, seek_top, 10.5 * d, ink, Weight::Bold);
+        let frac = if p.duration_ms > 0 { (shown_ms as f32 / p.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+        draw_vertical_slider(batch, d, flat, oh.seek_track, frac, seek_col, false, true);
+        draw_box_label(gl, r, batch, &p.clock_text.1, seek_bot, 10.0 * d, soft, Weight::Medium);
+
+        // Row 2: Frosted playback capsule (`↺10` · accent `▶︎/⏸` disc · `↻10`) directly underneath.
+        glass::draw_capsule(batch, pal, d, oh.play_capsule, fill, 0);
+        for (btn, dir) in [(oh.skip_back, -1), (oh.skip_fwd, 1)] {
+            batch.rect(btn, Rgba::hex(0xFFFFFF).with_alpha(0.11), if flat { 0.0 } else { btn.h * 0.5 });
+            let (cx, cy) = mid(btn);
+            glass::draw_line_icon(batch, if dir < 0 { LineIcon::SkipPrev } else { LineIcon::SkipNext }, cx, cy - 4.5 * d, 15.0 * d, ink);
+            let mut buf = [0u8; 8];
+            let secs = small_num(&mut buf, st.settings.player_skip_s.max(1) as i64);
+            let em = 9.5 * d;
+            let lw = r.measure(secs, em, btn.w, Weight::Medium);
+            r.text(gl, batch, secs, cx - lw * 0.5, cy + 12.5 * d, em, btn.w, soft, Weight::Medium);
+        }
+        {
+            let disc_col = if busy { accent.with_alpha(0.45) } else { accent };
+            batch.rect(oh.play, disc_col, if flat { 0.0 } else { oh.play.h * 0.5 });
+            let (cx, cy) = mid(oh.play);
+            let play_ink = Rgba::hex(if flat { pal.on_main } else { 0xFFFFFF }).with_alpha(if busy { 0.65 } else { 1.0 });
+            if playing {
+                glass::draw_line_icon(batch, LineIcon::Pause, cx, cy, 22.0 * d, play_ink);
+            } else {
+                glass::draw_line_icon(batch, LineIcon::Play, cx + 1.5 * d, cy, 22.0 * d, play_ink);
+            }
+        }
+
+        // Optional Skip Intro pill docked cleanly beside the bottom utility row.
+        if let Some(b) = oh.skip_intro {
+            batch.rect(b, accent, if flat { 0.0 } else { b.h * 0.5 });
+            let em = pal.px(Role::Button, d);
+            let w = r.measure(st.tr("Skip intro"), em, b.w, pal.weight(Role::Button));
+            r.text(
+                gl,
+                batch,
+                st.tr("Skip intro"),
+                b.x + (b.w - w) * 0.5,
+                label_baseline(b.y, b.h, em),
+                em,
+                b.w,
+                Rgba::hex(if flat { pal.on_main } else { 0xFFFFFF }),
+                pal.weight(Role::Button),
+            );
+        }
+    }
+
+    // Row 3: Utility pill (`Settings · Lock · Flip · [CC]`) flush underneath playback.
     glass::draw_capsule(batch, pal, d, oh.util_pill, fill, 0);
     if let Some(cc) = oh.cc {
         let on = p.sub_track.is_some() || p.file_sub.is_some();
@@ -528,14 +857,14 @@ fn draw_player_one_hand_controls(
     // 1-tap Right/Left side-flip button with subtle accent disc.
     {
         let (fx, fy) = mid(oh.flip);
-        let disc = Rect::new(fx - 14.0 * d, fy - 14.0 * d, 28.0 * d, 28.0 * d);
-        batch.rect(disc, accent.with_alpha(0.22), if flat { 0.0 } else { 14.0 * d });
+        let disc = Rect::new(fx - 13.5 * d, fy - 13.5 * d, 27.0 * d, 27.0 * d);
+        batch.rect(disc, accent.with_alpha(0.22), if flat { 0.0 } else { 13.5 * d });
         draw_swap_arrows(batch, fx, fy, d, accent);
     }
     // Bed Lock button.
     {
         let (lx, ly) = mid(oh.lock);
-        glass::draw_line_icon(batch, LineIcon::Lock, lx, ly, 17.5 * d, ink);
+        glass::draw_line_icon(batch, LineIcon::Lock, lx, ly, 17.0 * d, ink);
     }
     // Settings button.
     {
@@ -544,70 +873,8 @@ fn draw_player_one_hand_controls(
             lit(batch, pal, oh.settings, d);
         }
         let (sx, sy) = mid(oh.settings);
-        glass::draw_line_icon(batch, LineIcon::Sliders, sx, sy, 17.5 * d, if open { accent } else { ink });
+        glass::draw_line_icon(batch, LineIcon::Sliders, sx, sy, 17.0 * d, if open { accent } else { ink });
     }
-
-    if failed {
-        return;
-    }
-
-    // HUD-only Brightness micro-slider pill (amber sun + amber bar + white knob).
-    glass::draw_capsule(batch, pal, d, oh.bri_pill, fill, 0);
-    let bri_amber = Rgba::hex(0xFFD60A);
-    draw_sun_icon(batch, oh.bri_pill.x + 15.5 * d, oh.bri_pill.y + oh.bri_pill.h * 0.5, d, bri_amber);
-    draw_compact_slider(batch, d, flat, oh.bri_track, p.brightness, bri_amber, st.player_brightness_held());
-
-    // Optional Skip Intro pill docked right above the utility row.
-    if let Some(b) = oh.skip_intro {
-        batch.rect(b, accent, if flat { 0.0 } else { b.h * 0.5 });
-        let em = pal.px(Role::Button, d);
-        let w = r.measure(st.tr("Skip intro"), em, b.w, pal.weight(Role::Button));
-        r.text(
-            gl,
-            batch,
-            st.tr("Skip intro"),
-            b.x + (b.w - w) * 0.5,
-            label_baseline(b.y, b.h, em),
-            em,
-            b.w,
-            Rgba::hex(if flat { pal.on_main } else { 0xFFFFFF }),
-            pal.weight(Role::Button),
-        );
-    }
-
-    // Row 2: Frosted playback capsule (`↺10` · blue accent `▶︎/⏸` disc · `↻10`).
-    glass::draw_capsule(batch, pal, d, oh.play_capsule, fill, 0);
-    for (btn, dir) in [(oh.skip_back, -1), (oh.skip_fwd, 1)] {
-        batch.rect(btn, Rgba::hex(0xFFFFFF).with_alpha(0.11), if flat { 0.0 } else { btn.h * 0.5 });
-        let (cx, cy) = mid(btn);
-        glass::draw_line_icon(batch, if dir < 0 { LineIcon::SkipPrev } else { LineIcon::SkipNext }, cx, cy - 5.0 * d, 16.5 * d, ink);
-        let mut buf = [0u8; 8];
-        let secs = small_num(&mut buf, st.settings.player_skip_s.max(1) as i64);
-        let em = 10.0 * d;
-        let lw = r.measure(secs, em, btn.w, Weight::Medium);
-        r.text(gl, batch, secs, cx - lw * 0.5, cy + 13.5 * d, em, btn.w, soft, Weight::Medium);
-    }
-    {
-        let disc_col = if busy { accent.with_alpha(0.45) } else { accent };
-        batch.rect(oh.play, disc_col, if flat { 0.0 } else { oh.play.h * 0.5 });
-        let (cx, cy) = mid(oh.play);
-        let play_ink = Rgba::hex(if flat { pal.on_main } else { 0xFFFFFF }).with_alpha(if busy { 0.65 } else { 1.0 });
-        if playing {
-            glass::draw_line_icon(batch, LineIcon::Pause, cx, cy, 24.0 * d, play_ink);
-        } else {
-            glass::draw_line_icon(batch, LineIcon::Play, cx + 1.5 * d, cy, 24.0 * d, play_ink);
-        }
-    }
-
-    // Row 3: Compact mini seek pill (`12:34 · ━━●━━ · 24:00`).
-    glass::draw_capsule(batch, pal, d, oh.seek_pill, fill, 0);
-    let em = 12.0 * d;
-    let base = label_baseline(oh.seek_pill.y, oh.seek_pill.h, em);
-    r.text(gl, batch, &p.clock_text.0, oh.time_cur_x, base, em, oh.time_w + 10.0 * d, soft, Weight::Medium);
-    r.text(gl, batch, &p.clock_text.1, oh.time_tot_x, base, em, oh.time_w + 10.0 * d, soft, Weight::Medium);
-    let frac = if p.duration_ms > 0 { (shown_ms as f32 / p.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
-    let seek_col = Rgba::hex(if flat { pal.accent } else { READER_SLIDER });
-    draw_compact_slider(batch, d, flat, oh.seek_track, frac, seek_col, st.player_seek_held());
 }
 
 /// The unlock button that shows for a moment when a touch lands on a locked player.

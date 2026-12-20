@@ -15,7 +15,15 @@ pub const BED_UNLOCK_HOLD_MS: u64 = 500;
 /// Duration (ms) the Bed Lock unlock pill stays visible after locking or tapping.
 pub(crate) const BED_LOCK_HINT_MS: u64 = 2_500;
 
-/// Complete Option C+ one-hand landscape geometry (mirrored identically for Right and Left hands).
+/// Which vertical slider is currently held & expanded in one-hand bed focus mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OneHandFocus {
+    Volume,
+    Brightness,
+    Timeline,
+}
+
+/// Complete Vertical Bar + Dot one-hand landscape geometry (mirrored identically for Left and Right hands).
 #[derive(Clone, Copy, Debug)]
 pub struct OneHandRects {
     pub side: crate::model::PlayerOneHand,
@@ -25,11 +33,24 @@ pub struct OneHandRects {
     pub back: Rect,
     /// Top compact Episode pill (`Ep X · Title`), separated from Back by 10 dp.
     pub ep_pill: Rect,
-    /// Compact HUD-only Brightness micro-slider pill (`☀ ━━●━━`).
-    pub bri_pill: Rect,
-    /// Draggable track region inside `bri_pill`.
+    /// Vertical Volume slider card (rest state).
+    pub vol_card: Rect,
+    /// Vertical Volume slider track inside `vol_card` (top = 100%, bottom = 0%).
+    pub vol_track: Rect,
+    /// Vertical Brightness slider card (rest state).
+    pub bri_card: Rect,
+    /// Vertical Brightness slider track inside `bri_card` (top = 100%, bottom = 0%).
     pub bri_track: Rect,
-    /// Utility glass pill holding `[CC] · ⇄ · 🔒 · ⚙` (mirrored on Left).
+    /// Vertical Timeline slider card (rest state).
+    pub seek_card: Rect,
+    /// Vertical Timeline slider track inside `seek_card` (top = end, bottom = 00:00).
+    pub seek_track: Rect,
+    /// Playback capsule directly underneath the vertical trio (`↺10 · ▶︎/⏸ · ↻10`).
+    pub play_capsule: Rect,
+    pub skip_back: Rect,
+    pub play: Rect,
+    pub skip_fwd: Rect,
+    /// Utility glass pill directly underneath playback (`Settings · Lock · Flip · [CC]`).
     pub util_pill: Rect,
     /// Optional Subtitles button inside `util_pill`.
     pub cc: Option<Rect>,
@@ -39,27 +60,90 @@ pub struct OneHandRects {
     pub lock: Rect,
     /// Settings `⚙` button inside `util_pill`.
     pub settings: Rect,
-    /// Playback capsule holding `↺10 · ▶︎/⏸ · ↻10`.
-    pub play_capsule: Rect,
-    pub skip_back: Rect,
-    pub play: Rect,
-    pub skip_fwd: Rect,
-    /// Compact bottom scrubber pill holding `12:34 · ━━●━━ · 24:00`.
-    pub seek_pill: Rect,
-    /// Draggable track region inside `seek_pill`.
-    pub seek_track: Rect,
-    /// Left-aligned X positions of elapsed and total time inside `seek_pill`.
-    pub time_cur_x: f32,
-    pub time_tot_x: f32,
-    pub time_w: f32,
-    /// Optional Skip Intro pill docked directly above the pod.
+    /// Optional Skip Intro pill docked cleanly beside the bottom row toward screen center.
     pub skip_intro: Option<Rect>,
-    /// Bed Lock hold-to-unlock pill anchored in the active thumb corner.
+    /// Bed Lock hold-to-unlock pill anchored in the active thumb zone.
     pub unlock_pill: Rect,
+    /// Vertical bounds `[focus_top, focus_bottom]` for Hold-to-Expand Focus Mode rails.
+    pub focus_top: f32,
+    pub focus_bottom: f32,
 }
 
-fn brightness_target(track: Rect, x: f32) -> f32 {
-    ((x - track.x) / track.w.max(1.0)).clamp(0.02, 1.0)
+impl OneHandRects {
+    /// Rest card rect for a given vertical slider.
+    pub fn rest_card(&self, which: OneHandFocus) -> Rect {
+        match which {
+            OneHandFocus::Volume => self.vol_card,
+            OneHandFocus::Brightness => self.bri_card,
+            OneHandFocus::Timeline => self.seek_card,
+        }
+    }
+
+    /// Expanded Focus Mode card (~78–82% screen height), horizontally centered on the grabbed
+    /// card while staying strictly clear of the palm rejection strip.
+    pub fn focus_card(&self, which: OneHandFocus, d: f32) -> Rect {
+        let rest = self.rest_card(which);
+        let w = match which {
+            OneHandFocus::Timeline => 88.0 * d,
+            OneHandFocus::Volume | OneHandFocus::Brightness => 80.0 * d,
+        };
+        let cx = rest.x + rest.w * 0.5;
+        let x = if self.side == crate::model::PlayerOneHand::Right {
+            let max_right = self.palm_strip.x;
+            (cx - w * 0.5).min(max_right - w)
+        } else {
+            let min_left = self.palm_strip.x + self.palm_strip.w;
+            (cx - w * 0.5).max(min_left)
+        };
+        Rect::new(x, self.focus_top, w, (self.focus_bottom - self.focus_top).max(160.0 * d))
+    }
+
+    /// Vertical track inside the expanded Focus Mode card (top = 100%, bottom = 0%).
+    pub fn focus_track(&self, which: OneHandFocus, d: f32) -> Rect {
+        let c = self.focus_card(which, d);
+        let pad_v = 34.0 * d;
+        Rect::new(c.x, c.y + pad_v, c.w, (c.h - 2.0 * pad_v).max(80.0 * d))
+    }
+
+    /// Floating readout callout positioned cleanly beside the expanded rail toward screen center.
+    pub fn focus_callout(&self, which: OneHandFocus, d: f32, screen_w: f32) -> Rect {
+        let c = self.focus_card(which, d);
+        let cw = 216.0 * d;
+        let ch = 84.0 * d;
+        let gap = 14.0 * d;
+        let x = if self.side == crate::model::PlayerOneHand::Right {
+            (c.x - gap - cw).max(12.0 * d)
+        } else {
+            (c.x + c.w + gap).min(screen_w - cw - 12.0 * d)
+        };
+        let y = c.y + (c.h - ch) * 0.5;
+        Rect::new(x, y, cw, ch)
+    }
+}
+
+/// Zero-jump reachable relative mapping for a vertical Focus Mode rail (top = 1.0, bottom = `min_val`).
+/// Touch-down at `start_y` always yields `start_val` with zero jump, while sliding up/down to the
+/// top or bottom of `track` is guaranteed to reach `1.0` or `min_val`.
+fn vertical_focus_frac(track: Rect, start_val: f32, start_y: f32, y: f32, min_val: f32, d: f32) -> f32 {
+    let start_val = start_val.clamp(min_val, 1.0);
+    let span = (1.0 - min_val).max(0.01);
+    let h = track.h.max(40.0 * d);
+    let dy = start_y - y; // positive when dragging UP
+    if dy.abs() < 0.001 {
+        return start_val;
+    }
+    let base_slope = span / h;
+    if dy > 0.0 {
+        let up_frac = (1.0 - start_val).max(0.0);
+        let up_room = (start_y - track.y).max(24.0 * d);
+        let reach_slope = up_frac / up_room;
+        (start_val + dy * base_slope.max(reach_slope)).clamp(min_val, 1.0)
+    } else {
+        let down_frac = (start_val - min_val).max(0.0);
+        let down_room = (track.y + track.h - start_y).max(24.0 * d);
+        let reach_slope = down_frac / down_room;
+        (start_val + dy * base_slope.max(reach_slope)).clamp(min_val, 1.0)
+    }
 }
 
 fn pad_rect(r: Rect, pad: f32) -> Rect {
@@ -108,10 +192,11 @@ impl AppState {
         }
     }
 
-    /// Complete Option C+ one-hand landscape geometry, or `None` when normal layout is active.
+    /// Complete Vertical Bar + Dot one-hand landscape geometry, or `None` when normal layout is active.
     pub fn player_one_hand_rects(&self) -> Option<OneHandRects> {
         let side = self.player_one_hand_side()?;
         let d = self.density;
+        let h_dp = self.height / d.max(0.1);
         let is_right = side == crate::model::PlayerOneHand::Right;
         let safe_active = if is_right { self.right_ins } else { self.left_ins };
         let safe_other = if is_right { self.left_ins } else { self.right_ins };
@@ -129,109 +214,134 @@ impl AppState {
         };
 
         // Top isolated cluster: standalone Back disc + 10 dp gap + compact Episode pill.
-        let top_y = self.top_ins + 14.0 * d;
+        let top_y = self.top_ins + 12.0 * d;
         let back_s = 40.0 * d;
         let back = Rect::new(place_x(back_s, 0.0), top_y, back_s, back_s);
         let ep_h = 36.0 * d;
         let ep_w = (260.0 * d).min((avail_w - back_s - 18.0 * d).max(120.0 * d));
         let ep_pill = Rect::new(place_x(ep_w, back_s + 10.0 * d), top_y + (back_s - ep_h) * 0.5, ep_w, ep_h);
 
-        // Bottom thumb-corner pod (3 compact rows), lifted into the relaxed natural thumb arc
-        // well above the home indicator while preserving headroom on compact 360 dp phones.
-        let lift = ((self.height / d.max(0.1)) * 0.125).clamp(36.0, 56.0) * d;
-        let bottom_edge = self.height - lift.max(self.bot_ins + 30.0 * d);
+        // Upper-mid thumb-zone control cluster directly below `< Episode`, keeping the bottom
+        // subtitle zone completely unobstructed on both compact 360 dp and tall 440 dp phones.
+        let compact = h_dp < 380.0;
+        let pod_w = (224.0 * d).min(avail_w);
+        let top_gap = (if compact { 8.0 } else { 10.0 }) * d;
+        let row_gap = 8.0 * d;
+        let bars_y = top_y + back_s + top_gap;
+        let play_h = (if compact { 54.0 } else { 60.0 }) * d;
+        let util_h = (if compact { 36.0 } else { 40.0 }) * d;
+        let sub_clear = ((h_dp * 0.16).clamp(54.0, 74.0) * d).max(self.bot_ins + 46.0 * d);
+        let avail_bars_h = self.height - sub_clear - bars_y - play_h - util_h - 2.0 * row_gap;
+        let bars_h = avail_bars_h.clamp(108.0 * d, 152.0 * d);
 
-        // Row 3: Wider seek pill for comfortable single-thumb scrubbing.
-        let seek_w = (332.0 * d).min(avail_w);
-        let seek_h = 38.0 * d;
-        let seek_pill = Rect::new(place_x(seek_w, 0.0), bottom_edge - seek_h, seek_w, seek_h);
-        let time_w = self.player_time_w();
-        let pad_x = 14.0 * d;
-        let time_cur_x = seek_pill.x + pad_x;
-        let time_tot_x = seek_pill.x + seek_pill.w - pad_x - time_w;
-        let track_x0 = time_cur_x + time_w + 10.0 * d;
-        let track_x1 = time_tot_x - 10.0 * d;
-        let seek_track = Rect::new(track_x0, seek_pill.y, (track_x1 - track_x0).max(40.0 * d), seek_pill.h);
+        // Row 1: Vertical Bar + Dot Trio (Volume · Brightness · Timeline from outer grip edge inward).
+        let card_gap = 8.0 * d;
+        let vol_w = 64.0 * d;
+        let bri_w = 64.0 * d;
+        let seek_w = (pod_w - vol_w - bri_w - 2.0 * card_gap).max(72.0 * d);
+        let vol_card = Rect::new(place_x(vol_w, 0.0), bars_y, vol_w, bars_h);
+        let bri_card = Rect::new(place_x(bri_w, vol_w + card_gap), bars_y, bri_w, bars_h);
+        let seek_card = Rect::new(place_x(seek_w, vol_w + card_gap + bri_w + card_gap), bars_y, seek_w, bars_h);
+        let pad_v = 26.0 * d;
+        let track_h = (bars_h - 2.0 * pad_v).max(40.0 * d);
+        let vol_track = Rect::new(vol_card.x, vol_card.y + pad_v, vol_card.w, track_h);
+        let bri_track = Rect::new(bri_card.x, bri_card.y + pad_v, bri_card.w, track_h);
+        let seek_track = Rect::new(seek_card.x, seek_card.y + pad_v, seek_card.w, track_h);
 
-        // Row 2: Roomier playback capsule (skip back, accent play/pause disc, skip forward).
-        let play_cap_w = (212.0 * d).min(avail_w);
-        let play_cap_h = 68.0 * d;
-        let play_capsule = Rect::new(place_x(play_cap_w, 0.0), seek_pill.y - 10.0 * d - play_cap_h, play_cap_w, play_cap_h);
-        let play_s = 56.0 * d;
-        let skip_s = 46.0 * d;
+        // Row 2: Playback capsule (`↺10 · ▶︎/⏸ · ↻10`) flush underneath the vertical trio.
+        let play_y = bars_y + bars_h + row_gap;
+        let play_capsule = Rect::new(place_x(pod_w, 0.0), play_y, pod_w, play_h);
+        let play_s = (if compact { 44.0 } else { 48.0 }) * d;
+        let skip_s = (if compact { 38.0 } else { 42.0 }) * d;
         let cap_pad = 12.0 * d;
-        let inner_gap = ((play_cap_w - 2.0 * cap_pad - 2.0 * skip_s - play_s) * 0.5).max(8.0 * d);
-        let skip_back = Rect::new(play_capsule.x + cap_pad, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
-        let play = Rect::new(skip_back.x + skip_s + inner_gap, play_capsule.y + (play_cap_h - play_s) * 0.5, play_s, play_s);
-        let skip_fwd = Rect::new(play.x + play_s + inner_gap, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
+        let inner_gap = ((pod_w - 2.0 * cap_pad - 2.0 * skip_s - play_s) * 0.5).max(8.0 * d);
+        let skip_back = Rect::new(play_capsule.x + cap_pad, play_y + (play_h - skip_s) * 0.5, skip_s, skip_s);
+        let play = Rect::new(skip_back.x + skip_s + inner_gap, play_y + (play_h - play_s) * 0.5, play_s, play_s);
+        let skip_fwd = Rect::new(play.x + play_s + inner_gap, play_y + (play_h - skip_s) * 0.5, skip_s, skip_s);
 
-        // Row 1: Utility pill ([CC] · ⇄ · 🔒 · ⚙) + Brightness micro-slider pill (☀ ━━●━━),
-        // sized flush with the widened seek pill below.
-        let row1_h = 40.0 * d;
-        let row1_y = play_capsule.y - 10.0 * d - row1_h;
+        // Row 3: Utility pill (`Settings · Lock · Flip · [CC]`) flush underneath playback.
+        let util_y = play_y + play_h + row_gap;
+        let util_pill = Rect::new(place_x(pod_w, 0.0), util_y, pod_w, util_h);
         let show_cc = !self.player_narrow_bar();
-        let slot_w = 40.0 * d;
-        let util_pad = 8.0 * d;
         let n_slots = if show_cc { 4 } else { 3 };
-        let util_w = n_slots as f32 * slot_w + 2.0 * util_pad;
-        let util_pill = Rect::new(place_x(util_w, 0.0), row1_y, util_w, row1_h);
+        let util_pad = 8.0 * d;
+        let slot_w = (pod_w - 2.0 * util_pad) / n_slots as f32;
         let slot = |outer_idx: usize| -> Rect {
             let sx = if is_right {
                 util_pill.x + util_pill.w - util_pad - (outer_idx + 1) as f32 * slot_w
             } else {
                 util_pill.x + util_pad + outer_idx as f32 * slot_w
             };
-            Rect::new(sx, row1_y, slot_w, row1_h)
+            Rect::new(sx, util_y, slot_w, util_h)
         };
         let settings = slot(0);
         let lock = slot(1);
         let flip = slot(2);
         let cc = show_cc.then(|| slot(3));
 
-        let bri_w = (seek_w - util_w - 10.0 * d).clamp(96.0 * d, 146.0 * d).min((avail_w - util_w - 10.0 * d).max(84.0 * d));
-        let bri_pill = Rect::new(place_x(bri_w, util_w + 10.0 * d), row1_y, bri_w, row1_h);
-        let bri_track = Rect::new(bri_pill.x + 30.0 * d, row1_y, (bri_pill.w - 42.0 * d).max(32.0 * d), row1_h);
-
-        // Optional Skip Intro pill docked directly above the utility row.
+        // Optional Skip Intro pill docked cleanly beside the bottom row toward screen center.
         let skip_intro = self
             .player
             .as_ref()
             .and_then(|p| p.intro_ms.filter(|&(_, end)| p.position_ms < end))
             .map(|_| {
-                let w = 114.0 * d;
-                let h = 38.0 * d;
-                Rect::new(place_x(w, 0.0), row1_y - 10.0 * d - h, w, h)
+                let w = (114.0 * d).min((avail_w - pod_w - 10.0 * d).max(84.0 * d));
+                Rect::new(place_x(w, pod_w + 10.0 * d), util_y, w, util_h)
             });
 
-        // Bed Lock hold-to-unlock pill in the active thumb corner.
-        let ul_w = (216.0 * d).min(avail_w);
+        // Bed Lock hold-to-unlock pill right inside the active thumb arc.
+        let ul_w = pod_w.min(avail_w);
         let ul_h = 52.0 * d;
-        let unlock_pill = Rect::new(place_x(ul_w, 0.0), bottom_edge - ul_h, ul_w, ul_h);
+        let unlock_pill = Rect::new(place_x(ul_w, 0.0), play_y, ul_w, ul_h);
+
+        // Hold-to-Expand Focus Mode vertical span (~80% screen height, clearing subtitles at bottom).
+        let focus_top = (self.top_ins + 14.0 * d).max(14.0 * d);
+        let focus_bot_clear = ((h_dp * 0.145).clamp(48.0, 68.0) * d).max(self.bot_ins + 40.0 * d);
+        let focus_bottom = (self.height - focus_bot_clear).max(focus_top + 180.0 * d);
 
         Some(OneHandRects {
             side,
             palm_strip,
             back,
             ep_pill,
-            bri_pill,
+            vol_card,
+            vol_track,
+            bri_card,
             bri_track,
+            seek_card,
+            seek_track,
+            play_capsule,
+            skip_back,
+            play,
+            skip_fwd,
             util_pill,
             cc,
             flip,
             lock,
             settings,
-            play_capsule,
-            skip_back,
-            play,
-            skip_fwd,
-            seek_pill,
-            seek_track,
-            time_cur_x,
-            time_tot_x,
-            time_w,
             skip_intro,
             unlock_pill,
+            focus_top,
+            focus_bottom,
         })
+    }
+
+    /// Active Hold-to-Expand Focus rail (`Volume`, `Brightness`, or `Timeline`) while the user's
+    /// finger is holding one of the vertical one-hand bars, or `None` in rest state.
+    pub fn player_one_hand_focus(&self) -> Option<OneHandFocus> {
+        if self.player_one_hand_side().is_none() {
+            return None;
+        }
+        let p = self.player.as_ref()?;
+        if p.down.is_none() {
+            return None;
+        }
+        match p.drag {
+            Drag::VolumeBar { .. } => Some(OneHandFocus::Volume),
+            Drag::BrightnessBar { .. } => Some(OneHandFocus::Brightness),
+            Drag::SeekBar { .. } => Some(OneHandFocus::Timeline),
+            _ => None,
+        }
     }
 
     /// Hold-to-unlock progress in `0.0..=1.0` while pressing the Bed Lock pill (`0.0` at rest).
@@ -249,9 +359,14 @@ impl AppState {
         self.player.as_ref().is_some_and(|p| p.locked && p.drag == Drag::UnlockHold && p.unlock_hold_start.is_some())
     }
 
-    /// True while a finger is dragging the HUD-only brightness slider in one-hand mode.
+    /// True while a finger is dragging the vertical Brightness rail in one-hand mode.
     pub fn player_brightness_held(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, Drag::BrightnessBar { .. }))
+    }
+
+    /// True while a finger is dragging the vertical Volume rail in one-hand mode.
+    pub fn player_volume_held(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, Drag::VolumeBar { .. }))
     }
 
     /// Geometry of the floating top-center recording pill while a clip is actively recording.
@@ -613,8 +728,9 @@ impl AppState {
     /// The top edge of the lowest controls on the player (the bottom bar, and in Classic the
     /// episode buttons above it when they show).
     pub fn player_controls_top(&self) -> f32 {
-        if let Some(oh) = self.player_one_hand_rects() {
-            return oh.seek_pill.y;
+        if self.player_one_hand_side().is_some() {
+            // Upper-mid one-hand controls leave the bottom subtitle band completely clear.
+            return self.height - self.bot_ins;
         }
         let d = self.density;
         if self.modern() {
@@ -647,7 +763,7 @@ impl AppState {
     /// glides, and Reduce motion cuts there too.
     pub fn player_subtitle_lift(&self, video_bottom: f32) -> f32 {
         let form = self.bars_form();
-        if form <= 0.0 || self.screen != Screen::Player {
+        if form <= 0.0 || self.screen != Screen::Player || self.player_one_hand_side().is_some() {
             return 0.0;
         }
         let clear = self.player_controls_top() - PLAYER_SUB_GAP_DP * self.density;
@@ -935,17 +1051,17 @@ impl AppState {
                 if let Some(p) = self.player.as_mut() {
                     p.down = None;
                     // A seek the finger was showing is dropped: the time stays where it was.
-                    if matches!(p.drag, Drag::Seek { .. } | Drag::SeekBar) && matches!(p.hud, Some((Hud::Seek { .. }, _))) {
+                    if matches!(p.drag, Drag::Seek { .. } | Drag::SeekBar { .. }) && matches!(p.hud, Some((Hud::Seek { .. }, _))) {
                         p.hud = None;
                     }
                     // A brightness or volume drag the system took away goes back to where it began.
                     match p.drag {
-                        Drag::Brightness { start } | Drag::BrightnessBar { start } => {
+                        Drag::Brightness { start } | Drag::BrightnessBar { start, .. } => {
                             p.brightness = start;
                             p.hud = None;
                             self.cmds.push(AppCmd::SetBrightness { frac: start });
                         }
-                        Drag::Volume { start } => {
+                        Drag::Volume { start } | Drag::VolumeBar { start, .. } => {
                             p.volume = start;
                             p.hud = None;
                             self.cmds.push(AppCmd::SetVolume { frac: start });
@@ -967,7 +1083,7 @@ impl AppState {
 
     /// A finger is down on the seek slider (its knob turns to glass while this is so).
     pub fn player_seek_held(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, Drag::SeekBar))
+        self.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, Drag::SeekBar { .. }))
     }
 
     fn player_down(&mut self, x: f32, y: f32, now: u64) {
@@ -977,7 +1093,7 @@ impl AppState {
         // A finger that goes down in the strip the phone keeps for its Back gesture is the
         // phone's: no seek, no brightness, no volume, no time bar.
         let in_strip = self.in_gesture_strip(x);
-        // Option C+ bed-safe palm-rejection bezel strip on the active hand side.
+        // Bed-safe palm-rejection bezel strip on the active hand side.
         let in_palm = one_hand.is_some_and(|oh| x >= oh.palm_strip.x && x <= oh.palm_strip.x + oh.palm_strip.w);
         // With the "can't play" card up the time bar is not drawn, so it does not seek either.
         let failed = self.player_failed();
@@ -1003,17 +1119,25 @@ impl AppState {
                 self.needs_redraw = true;
             }
         } else if p.osd_visible && !p.drawer_open && !failed {
-            if let Some(oh) = one_hand
-                && oh.bri_pill.contains(x, y)
-            {
-                p.drag = Drag::BrightnessBar { start: p.brightness };
-                let frac = brightness_target(oh.bri_track, x);
-                p.brightness = frac;
-                p.hud = Some((Hud::Brightness(frac), now + 900));
-                p.osd_until = now + OSD_MS;
-                self.cmds.push(AppCmd::SetBrightness { frac });
-            } else if (one_hand.is_some_and(|oh| oh.seek_pill.contains(x, y)) || bar.contains(x, y)) && p.duration_ms > 0 {
-                p.drag = Drag::SeekBar;
+            if let Some(oh) = one_hand {
+                // Vertical Bar + Dot Hold-to-Expand Focus: immediate focus expansion with ZERO jump
+                // on touch-down (value starts anchored at the current level and moves smoothly).
+                if oh.vol_card.contains(x, y) {
+                    p.drag = Drag::VolumeBar { start: p.volume, start_y: y };
+                    p.osd_until = now + OSD_MS;
+                    self.needs_redraw = true;
+                } else if oh.bri_card.contains(x, y) {
+                    p.drag = Drag::BrightnessBar { start: p.brightness, start_y: y };
+                    p.osd_until = now + OSD_MS;
+                    self.needs_redraw = true;
+                } else if oh.seek_card.contains(x, y) && p.duration_ms > 0 {
+                    p.drag = Drag::SeekBar { start_pos: p.position_ms, start_y: y };
+                    p.hud = Some((Hud::Seek { target_ms: p.position_ms, delta_ms: 0 }, now + 2_000));
+                    p.osd_until = now + OSD_MS;
+                    self.needs_redraw = true;
+                }
+            } else if bar.contains(x, y) && p.duration_ms > 0 {
+                p.drag = Drag::SeekBar { start_pos: p.position_ms, start_y: y };
                 let t = seekbar_target(bar, x, p.duration_ms);
                 p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
                 p.osd_until = now + OSD_MS;
@@ -1041,13 +1165,25 @@ impl AppState {
                 }
                 return;
             }
-            Drag::BrightnessBar { .. } => {
+            Drag::VolumeBar { start, start_y } => {
                 if let Some(oh) = one_hand {
-                    let frac = brightness_target(oh.bri_track, x);
+                    let track = oh.focus_track(OneHandFocus::Volume, d);
+                    let frac = vertical_focus_frac(track, start, start_y, y, 0.0, d);
+                    p.volume = frac;
+                    p.osd_until = now + OSD_MS;
+                    self.cmds.push(AppCmd::SetVolume { frac });
+                    self.needs_redraw = true;
+                }
+                return;
+            }
+            Drag::BrightnessBar { start, start_y } => {
+                if let Some(oh) = one_hand {
+                    let track = oh.focus_track(OneHandFocus::Brightness, d);
+                    let frac = vertical_focus_frac(track, start, start_y, y, 0.02, d);
                     p.brightness = frac;
-                    p.hud = Some((Hud::Brightness(frac), now + 900));
                     p.osd_until = now + OSD_MS;
                     self.cmds.push(AppCmd::SetBrightness { frac });
+                    self.needs_redraw = true;
                 }
                 return;
             }
@@ -1057,10 +1193,24 @@ impl AppState {
                 p.drag = Drag::Drawer { last_y: y };
                 return;
             }
-            Drag::SeekBar => {
-                let t = seekbar_target(bar, x, p.duration_ms);
-                p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
+            Drag::SeekBar { start_pos, start_y } => {
+                let (t, delta) = if let Some(oh) = one_hand {
+                    let track = oh.focus_track(OneHandFocus::Timeline, d);
+                    let start_frac = if p.duration_ms > 0 {
+                        (start_pos as f32 / p.duration_ms as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let frac = vertical_focus_frac(track, start_frac, start_y, y, 0.0, d);
+                    let target = (frac as f64 * p.duration_ms.max(0) as f64).round() as i64;
+                    (target, target - start_pos)
+                } else {
+                    let target = seekbar_target(bar, x, p.duration_ms);
+                    (target, target - p.position_ms)
+                };
+                p.hud = Some((Hud::Seek { target_ms: t, delta_ms: delta }, now + 2_000));
                 p.osd_until = now + OSD_MS;
+                self.needs_redraw = true;
                 return;
             }
             _ => {}
@@ -1133,8 +1283,10 @@ impl AppState {
                 p.lock_hint_until = now + BED_LOCK_HINT_MS;
                 return;
             }
-            Drag::BrightnessBar { .. } => {
+            Drag::VolumeBar { .. } | Drag::BrightnessBar { .. } => {
+                p.hud = None;
                 p.osd_until = now + OSD_MS;
+                self.needs_redraw = true;
                 return;
             }
             Drag::Seek { start_pos } => {
@@ -1151,12 +1303,22 @@ impl AppState {
                 }
                 return;
             }
-            Drag::SeekBar => {
+            Drag::SeekBar { start_pos, .. } => {
                 if let Some((Hud::Seek { target_ms, .. }, _)) = p.hud {
-                    p.position_ms = target_ms;
-                    p.hud = Some((Hud::Seek { target_ms, delta_ms: 0 }, now + 700));
-                    p.osd_until = now + OSD_MS;
-                    self.cmds.push(AppCmd::SeekPlayer { ms: target_ms });
+                    if one_hand_active {
+                        p.hud = None;
+                        p.osd_until = now + OSD_MS;
+                        if target_ms != start_pos {
+                            p.position_ms = target_ms;
+                            self.cmds.push(AppCmd::SeekPlayer { ms: target_ms });
+                        }
+                        self.needs_redraw = true;
+                    } else {
+                        p.position_ms = target_ms;
+                        p.hud = Some((Hud::Seek { target_ms, delta_ms: 0 }, now + 700));
+                        p.osd_until = now + OSD_MS;
+                        self.cmds.push(AppCmd::SeekPlayer { ms: target_ms });
+                    }
                 }
                 return;
             }
@@ -1304,8 +1466,9 @@ impl AppState {
                     || oh.util_pill.contains(x, y)
                     || (!failed
                         && (oh.play_capsule.contains(x, y)
-                            || oh.seek_pill.contains(x, y)
-                            || oh.bri_pill.contains(x, y)
+                            || oh.vol_card.contains(x, y)
+                            || oh.bri_card.contains(x, y)
+                            || oh.seek_card.contains(x, y)
                             || oh.skip_intro.is_some_and(|r| r.contains(x, y))))
             });
         if !hit_one_hand_ctl
@@ -1386,7 +1549,7 @@ impl AppState {
                             return;
                         }
                     }
-                    if oh.play_capsule.contains(x, y) || oh.seek_pill.contains(x, y) || oh.bri_pill.contains(x, y) {
+                    if oh.play_capsule.contains(x, y) || oh.vol_card.contains(x, y) || oh.bri_card.contains(x, y) || oh.seek_card.contains(x, y) {
                         return;
                     }
                 }

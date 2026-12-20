@@ -132,10 +132,13 @@ pub enum Drag {
     None,
     Seek { start_pos: i64 },
     Brightness { start: f32 },
-    /// Dragging the HUD-only brightness micro-slider in one-hand mode.
-    BrightnessBar { start: f32 },
+    /// Dragging the vertical Brightness rail in one-hand mode (Hold-to-Expand Focus).
+    BrightnessBar { start: f32, start_y: f32 },
+    /// Dragging the vertical Volume rail in one-hand mode (Hold-to-Expand Focus).
+    VolumeBar { start: f32, start_y: f32 },
     Volume { start: f32 },
-    SeekBar,
+    /// Dragging the seek slider (`start_pos` / `start_y` used by one-hand vertical Timeline Focus).
+    SeekBar { start_pos: i64, start_y: f32 },
     Drawer { last_y: f32 },
     /// Holding the Bed Lock pill to unlock (0.5s).
     UnlockHold,
