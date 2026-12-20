@@ -105,12 +105,11 @@ fn the_buttons_are_tapped_where_they_are_drawn() {
 // ---- Welcome ----
 
 #[test]
-fn welcome_follows_the_board_an_88_tile_the_title_the_line_and_two_buttons() {
+fn welcome_starts_cleanly_at_the_title_without_a_logo_tile_and_keeps_two_buttons() {
     let (mut st, _db) = guide(Look::Modern);
     let l = st.setup_layout();
-    assert!(near(l.logo.w, 88.0 * D) && near(l.logo.h, 88.0 * D));
-    assert!(near(l.logo.x + l.logo.w * 0.5, W * 0.5), "the tile is centred");
-    assert!(near(l.title.y, l.logo.y + l.logo.h + 28.0 * D), "the title is 28 under the tile");
+    assert!(near(l.title.x + l.title.w * 0.5, W * 0.5), "the title column is centred");
+    assert!(l.app_language.y > l.title.y + l.title.h, "language selector sits under the title");
     assert_eq!(AppState::setup_title(SetupPage::Welcome), "Welcome to Holo Manga");
     assert_eq!(st.setup_primary_label(SetupPage::Welcome), "Get started");
     assert_eq!(st.setup_secondary_label(SetupPage::Welcome).as_deref(), Some("I have a backup"));

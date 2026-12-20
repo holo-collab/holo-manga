@@ -204,7 +204,6 @@ pub struct SetupLayout {
     /// Welcome's two look cards.
     pub looks: [Rect; 2],
     pub app_language: Rect,
-    pub logo: Rect,
     pub title: Rect,
     pub body: Rect,
     /// Live extension install progress card on `SetupPage::Restored` (zero-height when idle).
@@ -1102,13 +1101,12 @@ impl AppState {
         let mut foot_pad = 8.0 * d;
         match page {
             SetupPage::Welcome => {
-                let lg = if head { 40.0 } else { 88.0 };
                 let look_h = if head { 92.0 } else { LOOK_CARD_DP };
-                let fixed_h = (lg + 62.0) * d + title_h + body_h + look_h * d + if head { 0.0 } else { 28.0 * d };
+                let fixed_h = 62.0 * d + title_h + body_h + look_h * d + if head { 0.0 } else { 28.0 * d };
                 let gaps_dp = if head {
-                    24.0 + 28.0 + body_gap(12.0) + 20.0
+                    24.0 + body_gap(12.0) + 20.0
                 } else {
-                    28.0 + body_gap(12.0) + 20.0 + 22.0
+                    body_gap(12.0) + 20.0 + 22.0
                 };
                 let (s, top_gap, card_h) = if head {
                     let roomy = fixed_h + gaps_dp * d + foot_pad;
@@ -1130,8 +1128,6 @@ impl AppState {
                     (s, top_gap, LOOK_CARD_DP)
                 };
                 y += top_gap;
-                l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
-                y += l.logo.h + 28.0 * s * d;
                 l.title = Rect::new(x, y, w, title_h);
                 y += title_h + body_gap(12.0) * s * d;
                 l.body = Rect::new(x, y, w, body_h);
@@ -1312,8 +1308,6 @@ impl AppState {
                 l.view_bottom = l.primary.y - if page == SetupPage::Languages { 16.0 } else { 8.0 } * d;
                 let comp_top = if head {
                     top + 12.0 * d
-                } else if page == SetupPage::Welcome {
-                    l.logo.y
                 } else {
                     l.title.y
                 };
@@ -1348,7 +1342,6 @@ impl AppState {
                         shift(r);
                     }
                     shift(&mut l.app_language);
-                    shift(&mut l.logo);
                     shift(&mut l.title);
                     shift(&mut l.body);
                     shift(&mut l.restored_card);

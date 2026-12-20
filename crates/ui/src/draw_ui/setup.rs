@@ -260,10 +260,6 @@ fn draw_setup_welcome_head(
     setup_line(gl, r, batch, value, language.x + language.w - 32.0 * d - vw, language.y, language.h, em, vw + d, sub_c, pal.weight(Role::RowDesc));
     draw_chevron_v(batch, language.x + language.w - 17.0 * d, cy, 4.0 * d, 2.0 * d, 1.6 * d, false, sub_c);
 
-    let logo = shifted(l.logo, dy);
-    setup_box(batch, pal, d, logo, glass::on_fill(pal), 24.0);
-    glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, logo.w * 0.5, accent);
-
     if !st.platform_lacks.contains(&manga_core::ui::Lacks::ModernLook) {
         let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
         for (c, (name, p, look)) in l.looks.iter().zip([(st.tr("Classic"), &CLASSIC, Look::Classic), (st.tr("Modern"), modern_pal, Look::Modern)]) {
