@@ -36,7 +36,8 @@ fn title_meta_fresh(meta: &TitleMetadata, now_ms: i64) -> bool {
 }
 
 fn title_meta_cache_key(media: u8, title: &str) -> Option<String> {
-    let norm = normalise(title);
+    let cleaned = extras::clean_search_title(title);
+    let norm = normalise(if cleaned.is_empty() { title } else { &cleaned });
     if norm.is_empty() {
         return None;
     }
@@ -149,6 +150,8 @@ pub struct TitleInfoModal {
     pub not_found: bool,
     /// Screen-space (post-scroll) rects recorded during draw for exact tap & horizontal drag hit testing.
     pub score_rect: Option<Rect>,
+    /// Screen-space hit rects for each visible rating circle (Modern) or tile (Classic), paired with its index in `meta.scores`.
+    pub score_hits: Vec<(Rect, usize)>,
     pub char_rect: Option<Rect>,
     pub rel_rect: Option<Rect>,
     pub rec_rect: Option<Rect>,
@@ -586,6 +589,16 @@ impl AppState {
         } else {
             Default::default()
         };
+        let mut alt_titles = extras::extract_alt_titles_from_description(&manga.description);
+        if manga.id > 0 {
+            if let Some(tracked) = self.tracking.alt_titles_by_manga.get(&manga.id) {
+                for t in tracked {
+                    if !t.trim().is_empty() && !alt_titles.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                        alt_titles.push(t.clone());
+                    }
+                }
+            }
+        }
         self.detail_meta_ticket += 1;
         let ticket = self.detail_meta_ticket;
         self.detail_meta_loading = true;
@@ -595,6 +608,7 @@ impl AppState {
             anilist_id: cids.anilist,
             mal_id: cids.mal,
             title: manga.title.clone(),
+            alt_titles,
             ticket,
         }));
     }
@@ -963,6 +977,19 @@ impl AppState {
                 m.desc_expanded = !m.desc_expanded;
             }
             return true;
+        }
+        // Tap on a Ratings circle (Modern) or tile (Classic): open that site's title detail page in the browser.
+        if let Some((_, idx)) = tm.score_hits.iter().find(|(r, _)| r.contains(x, y)).copied() {
+            if let Some(meta) = self.detail_meta.as_ref() {
+                if let Some(sc) = meta.scores.get(idx) {
+                    let media = if tm.media == 1 { Media::Anime } else { Media::Manga };
+                    let title = if !meta.title.is_empty() { meta.title.as_str() } else { tm.title.as_str() };
+                    if let Some(url) = sc.resolved_url(media, meta.anilist_id, meta.mal_id, title) {
+                        self.cmds.push(AppCmd::OpenInBrowser { url: Secret(url) });
+                        return true;
+                    }
+                }
+            }
         }
         let d = self.density;
         // Tap on Related carousel card: close modal and search / open title.

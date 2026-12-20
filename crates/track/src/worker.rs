@@ -54,7 +54,15 @@ pub enum Job {
     /// Fetch a signed-in user's list from `tracker` for Import from tracker.
     FetchUserList { tracker: i32, media: Media, ticket: u64 },
     /// Fetch opt-in Title Detail enrichment (banner, rating, airing, relations, recommendations).
-    FetchTitleMeta { manga_id: i64, media: Media, anilist_id: Option<i64>, mal_id: Option<i64>, title: String, ticket: u64 },
+    FetchTitleMeta {
+        manga_id: i64,
+        media: Media,
+        anilist_id: Option<i64>,
+        mal_id: Option<i64>,
+        title: String,
+        alt_titles: Vec<String>,
+        ticket: u64,
+    },
     /// Fetch opt-in weekly anime airing schedule from AniList.
     FetchAiringSchedule { from_s: i64, to_s: i64, ticket: u64 },
     /// Fetch opt-in Browse discovery chart (Trending / Seasonal / Top Rated) from AniList.
@@ -419,9 +427,9 @@ impl Core {
             Job::CrossLink { manga_id, media, targets } => self.cross_link(manga_id, media, targets),
             Job::RefreshLinks { manga_id, media } => self.refresh_links(manga_id, media),
             Job::FetchUserList { tracker, media, ticket } => self.fetch_user_list(tracker, media, ticket),
-            Job::FetchTitleMeta { manga_id, media, anilist_id, mal_id, title, ticket } => {
+            Job::FetchTitleMeta { manga_id, media, anilist_id, mal_id, title, alt_titles, ticket } => {
                 if self.latest.meta.load(Ordering::Relaxed) == ticket {
-                    self.fetch_title_meta(manga_id, media, anilist_id, mal_id, &title, ticket);
+                    self.fetch_title_meta(manga_id, media, anilist_id, mal_id, &title, &alt_titles, ticket);
                 }
             }
             Job::FetchAiringSchedule { from_s, to_s, ticket } => {
@@ -1610,14 +1618,30 @@ impl Core {
         }
     }
 
-    fn fetch_title_meta(&mut self, manga_id: i64, media: Media, anilist_id: Option<i64>, mal_id: Option<i64>, title: &str, ticket: u64) {
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_title_meta(
+        &mut self,
+        manga_id: i64,
+        media: Media,
+        anilist_id: Option<i64>,
+        mal_id: Option<i64>,
+        title: &str,
+        alt_titles: &[String],
+        ticket: u64,
+    ) {
         let now = self.now();
+        let candidates = extras::title_search_candidates(title, alt_titles);
+        let primary_query = candidates.first().map(String::as_str).unwrap_or(title);
         // 1. Try edge cache proxy first (single ~30-80 ms request returning complete TitleMetadata + multi-site ratings).
-        if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_title_req(b, k, media, anilist_id, mal_id, title)) {
+        if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_title_req(b, k, media, anilist_id, mal_id, primary_query)) {
             match extras::read_proxy_title(&body, now) {
-                Ok(meta_opt) => {
-                    self.say(Event::TitleMeta { ticket, manga_id, result: Ok(meta_opt) });
+                Ok(Some(meta)) => {
+                    self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(meta)) });
                     return;
+                }
+                Ok(None) => {
+                    // Proxy missed on the primary query — fall through so alternate titles & MangaUpdates
+                    // fallback can still find manga/manhwa titles cleanly.
                 }
                 Err(_) => {
                     self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
@@ -1625,11 +1649,64 @@ impl Core {
             }
         }
 
-        // 2. Direct fallback (AniList primary + parallel best-effort secondary ratings with per-host cooldown).
-        let res = self
-            .anilist_public_or_authed(&|t| extras::title_meta_req(media, anilist_id, mal_id, title, t))
-            .and_then(|r| extras::read_title_meta(&r.body, media, now))
-            .map_err(|e| plain(&e));
+        // 2. Direct fallback (AniList primary: exact ID first if known, then cleaned/alt-title candidates).
+        let mut res: Result<Option<extras::TitleMetadata>, String> = Ok(None);
+        if anilist_id.is_some_and(|n| n > 0) || mal_id.is_some_and(|n| n > 0) {
+            res = self
+                .anilist_public_or_authed(&|t| extras::title_meta_req(media, anilist_id, mal_id, primary_query, t))
+                .and_then(|r| extras::read_title_meta_for(&r.body, media, now, primary_query))
+                .map_err(|e| plain(&e));
+        }
+        if matches!(res, Ok(None)) {
+            for cand in &candidates {
+                if self.latest.meta.load(Ordering::Relaxed) != ticket {
+                    return;
+                }
+                let attempt = self
+                    .anilist_public_or_authed(&|t| extras::title_meta_req(media, None, None, cand, t))
+                    .and_then(|r| extras::read_title_meta_for(&r.body, media, now, cand))
+                    .map_err(|e| plain(&e));
+                match attempt {
+                    Ok(Some(found)) => {
+                        res = Ok(Some(found));
+                        break;
+                    }
+                    Ok(None) => continue,
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                }
+            }
+        }
+        // 3. Manga/manhwa/webtoon fallback via MangaUpdates when AniList has no entry.
+        if matches!(res, Ok(None)) && media == Media::Manga && !self.extra_host_cooling("mangaupdates", now) {
+            let net = &*self.cfg.net;
+            for cand in candidates.iter().take(2) {
+                if self.latest.meta.load(Ordering::Relaxed) != ticket {
+                    return;
+                }
+                let mut req = extras::mangaupdates_score_req(cand);
+                req.timeout_s = Some(6);
+                match net.send(&req) {
+                    Ok(r) if r.status == 200 => {
+                        if let Some(mu_meta) = extras::read_mangaupdates_fallback_meta(&r.body, &candidates, now) {
+                            self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(mu_meta)) });
+                            return;
+                        }
+                    }
+                    Ok(r) if r.status == 429 || r.status >= 500 => {
+                        self.note_extra_host_status("mangaupdates", r.status, now);
+                        break;
+                    }
+                    Err(_) => {
+                        self.note_extra_host_status("mangaupdates", 0, now);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let mut meta = match res {
             Ok(Some(m)) => m,
             other => {
@@ -1692,7 +1769,7 @@ impl Core {
                 scope.spawn(move || {
                     let req = fast(extras::mal_score_req(media, mid, mal_client_id));
                     match net.send(&req) {
-                        Ok(r) if r.status == 200 => (200, extras::read_mal_score(&r.body)),
+                        Ok(r) if r.status == 200 => (200, extras::read_mal_score_for(media, mid, &r.body)),
                         Ok(r) => (r.status, None),
                         Err(_) => (0, None),
                     }
@@ -1702,7 +1779,7 @@ impl Core {
                 scope.spawn(move || {
                     let req = fast(extras::kitsu_score_req(media, al_id));
                     match net.send(&req) {
-                        Ok(r) if r.status == 200 => (200, extras::read_kitsu_score(&r.body)),
+                        Ok(r) if r.status == 200 => (200, extras::read_kitsu_score_for(media, &r.body)),
                         Ok(r) => (r.status, None),
                         Err(_) => (0, None),
                     }
@@ -1747,7 +1824,7 @@ impl Core {
                 scope.spawn(move || {
                     let req = fast(extras::hikka_score_req(media, &ttl));
                     match net.send(&req) {
-                        Ok(r) if r.status == 200 => (200, extras::read_hikka_score(&r.body, mid)),
+                        Ok(r) if r.status == 200 => (200, extras::read_hikka_score_for(media, &r.body, mid)),
                         Ok(r) => (r.status, None),
                         Err(_) => (0, None),
                     }

@@ -761,6 +761,7 @@ pub(crate) fn draw_title_info_modal(
 
     // Clear hit rects for this frame; repopulate below.
     let mut score_rect: Option<Rect> = None;
+    let mut score_hits: Vec<(Rect, usize)> = Vec::new();
     let mut char_rect: Option<Rect> = None;
     let mut rel_rect: Option<Rect> = None;
     let mut rec_rect: Option<Rect> = None;
@@ -786,6 +787,7 @@ pub(crate) fn draw_title_info_modal(
         if let Some(m) = st.title_info_modal.as_mut() {
             m.max_scroll = 0.0;
             m.score_rect = None;
+            m.score_hits.clear();
             m.char_rect = None;
             m.rel_rect = None;
             m.rec_rect = None;
@@ -813,6 +815,7 @@ pub(crate) fn draw_title_info_modal(
         if let Some(m) = st.title_info_modal.as_mut() {
             m.max_scroll = 0.0;
             m.score_rect = None;
+            m.score_hits.clear();
             m.char_rect = None;
             m.rel_rect = None;
             m.rec_rect = None;
@@ -1074,6 +1077,13 @@ pub(crate) fn draw_title_info_modal(
                 if sx + eff_slot_w <= clip_x.0 || sx >= clip_x.1 {
                     continue;
                 }
+                let hit_l = sx.max(clip_x.0);
+                let hit_r = (sx + eff_slot_w).min(clip_x.1);
+                let hit_t = card.y.max(clip.0);
+                let hit_b = (card.y + card.h).min(clip.1);
+                if hit_r > hit_l && hit_b > hit_t {
+                    score_hits.push((Rect::new(hit_l, hit_t, hit_r - hit_l, hit_b - hit_t), i));
+                }
                 let cx = sx + eff_slot_w * 0.5;
                 let tw = (eff_slot_w - 6.0 * d).max(20.0);
                 let frac = (sc.score_x100 as f32 / 1000.0).clamp(0.0, 1.0);
@@ -1139,6 +1149,11 @@ pub(crate) fn draw_title_info_modal(
                     continue;
                 }
                 draw_modal_card_clipped(batch, pal, d, tile, clip);
+                let hit_t = tile.y.max(clip.0);
+                let hit_b = (tile.y + tile.h).min(clip.1);
+                if hit_b > hit_t {
+                    score_hits.push((Rect::new(tile.x, hit_t, tile.w, hit_b - hit_t), i));
+                }
                 vis_tiles.push((i, tile));
             }
             for (i, tile) in vis_tiles {
@@ -1585,6 +1600,7 @@ pub(crate) fn draw_title_info_modal(
             m.score_scroll = max_score_scroll;
         }
         m.score_rect = score_rect;
+        m.score_hits = score_hits;
         m.char_rect = char_rect;
         m.rel_rect = rel_rect;
         m.rec_rect = rec_rect;
@@ -2325,37 +2341,42 @@ fn draw_modal_carousel(
                 let vis_left = cx.max(clip_x.0);
                 let vis_right = (cx + card_w).min(clip_x.1);
                 let scrim_h = 36.0 * d;
-                let scrim_top = (rect.y + cover_h - scrim_h).max(clip.0);
-                let scrim_bot = (rect.y + cover_h).min(clip.1);
+                let full_bot = rect.y + cover_h;
+                let full_top = full_bot - scrim_h;
+                let scrim_top = full_top.max(clip.0);
+                let scrim_bot = full_bot.min(clip.1);
                 if vis_right > vis_left && scrim_bot > scrim_top {
                     let clipped_x = cx < clip_x.0 - 0.1 || cx + card_w > clip_x.1 + 0.1;
-                    let clip_bot = rect.y + cover_h > clip.1 + 0.1;
+                    let clip_bot = full_bot > clip.1 + 0.1;
                     let scrim_alpha = 0.72;
-                    if !clipped_x && !clip_bot {
-                        let foot = (cov_r * 1.5).min(scrim_bot - scrim_top).max(1.0);
-                        let foot_y = (scrim_bot - foot).round();
-                        let foot_h = (scrim_bot - foot_y).max(1.0);
-                        if foot_y > scrim_top + 0.5 {
-                            batch.fade_y(
-                                Rect::new(vis_left, scrim_top, vis_right - vis_left, foot_y - scrim_top),
-                                Rgba::hex(0x000000).with_alpha(scrim_alpha),
-                                false,
-                            );
-                        }
-                        batch.rect_tb(
-                            Rect::new(vis_left, foot_y, vis_right - vis_left, foot_h),
-                            Rgba::hex(0x000000).with_alpha(scrim_alpha),
-                            0.0,
-                            cov_r.min(foot_h),
-                        );
-                    } else {
+                    let scrim_col = Rgba::hex(0x000000).with_alpha(scrim_alpha);
+                    // Use the exact same two-part scrim (top gradient fade + solid 0.72 bottom band)
+                    // on BOTH unclipped and partially clipped cards so the shadow behind "Supporting" /
+                    // "Main" stays 100% uniform while scrolling across the left or right edge.
+                    let foot = (cov_r * 1.5).min(scrim_h).max(1.0);
+                    let foot_y = (full_bot - foot).round();
+                    let fade_top = full_top.max(clip.0);
+                    let fade_bot = foot_y.min(clip.1);
+                    if fade_bot > fade_top + 0.5 {
                         batch.fade_y(
-                            Rect::new(vis_left, scrim_top, vis_right - vis_left, scrim_bot - scrim_top),
-                            Rgba::hex(0x000000).with_alpha(scrim_alpha),
+                            Rect::new(vis_left, fade_top, vis_right - vis_left, fade_bot - fade_top),
+                            scrim_col,
                             false,
                         );
                     }
-                    let text_y = rect.y + cover_h - 7.0 * d;
+                    let solid_top = foot_y.max(clip.0);
+                    let solid_bot = full_bot.min(clip.1);
+                    if solid_bot > solid_top + 0.5 {
+                        let solid_h = solid_bot - solid_top;
+                        let rb = if !clipped_x && !clip_bot { cov_r.min(solid_h) } else { 0.0 };
+                        batch.rect_tb(
+                            Rect::new(vis_left, solid_top, vis_right - vis_left, solid_h),
+                            scrim_col,
+                            0.0,
+                            rb,
+                        );
+                    }
+                    let text_y = full_bot - 7.0 * d;
                     if text_y - bem <= clip.1 && text_y >= clip.0 {
                         badges.push((cx + 7.0 * d, text_y, (card_w - 14.0 * d).max(16.0), badge));
                     }

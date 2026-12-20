@@ -139,10 +139,10 @@ fn all_third_party_screens_render_cleanly_in_modern_and_classic() {
                     next_airing_ep: Some(29),
                     next_airing_at: Some(now_s + 100_000),
                     scores: vec![
-                        holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 924, votes: Some(961_923), rank: Some(1) },
-                        holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None },
-                        holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 889, votes: None, rank: None },
-                        holo_track::extras::SiteScore { site: "Shikimori".into(), score_x100: 924, votes: None, rank: None },
+                        holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 924, votes: Some(961_923), rank: Some(1), url: "https://myanimelist.net/anime/52991".into() },
+                        holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None, url: "https://anilist.co/anime/154587".into() },
+                        holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 889, votes: None, rank: None, url: "https://kitsu.app/anime/46474".into() },
+                        holo_track::extras::SiteScore { site: "Shikimori".into(), score_x100: 924, votes: None, rank: None, url: "https://shikimori.one/animes/52991".into() },
                     ],
                     scores_complete: true,
                     characters: vec![holo_track::extras::CharacterInfo {
@@ -245,7 +245,7 @@ fn title_info_modal_clips_strictly_within_body_at_all_scroll_offsets() {
                     next_airing_ep: Some(29),
                     next_airing_at: Some(now_s + 100_000),
                     scores: (1..=8)
-                        .map(|i| holo_track::extras::SiteScore { site: format!("Site {i}"), score_x100: 850 + i * 5, votes: Some(12_000), rank: Some(i) })
+                        .map(|i| holo_track::extras::SiteScore { site: format!("Site {i}"), score_x100: 850 + i * 5, votes: Some(12_000), rank: Some(i), url: String::new() })
                         .collect(),
                     scores_complete: true,
                     characters: (1..=6)
@@ -556,5 +556,134 @@ fn discover_sticky_bar_never_flickers_on_scroll_or_media_switch() {
             st.indicator_drawn,
             st.spinner_drawn
         );
+    }
+}
+
+#[test]
+fn character_supporting_scrim_is_uniform_across_clipped_and_unclipped_cards_and_scores_are_clickable() {
+    use holo_track::Job;
+    use manga_core::ui::AppCmd;
+
+    let db = MangaDb::open_in_memory().unwrap();
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+
+    for (look, label) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+        let mut st = AppState::new(2.0);
+        st.width = 780.0;
+        st.height = 1688.0;
+        st.desktop = false;
+        st.settings.third_party_metadata = true;
+        st.settings.look = look;
+        st.settings.theme_mode = ThemeMode::Dark;
+
+        let m = db
+            .upsert_manga(&MangaItem {
+                id: 0,
+                source_id: 1,
+                url: "/witch".into(),
+                title: "The World's Strongest Witch".into(),
+                in_library: true,
+                kind: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        st.open_manga_detail(m.clone(), &db);
+        st.open_title_info_modal(&db);
+        let ticket = st
+            .take_cmds()
+            .into_iter()
+            .find_map(|c| match c {
+                AppCmd::Tracking(Job::FetchTitleMeta { ticket, .. }) => Some(ticket),
+                _ => None,
+            })
+            .unwrap();
+        st.on_tracking_event(
+            Event::TitleMeta {
+                ticket,
+                manga_id: m.id,
+                result: Ok(Some(TitleMetadata {
+                    anilist_id: 154587,
+                    mal_id: Some(52991),
+                    title: "The World's Strongest Witch".into(),
+                    average_score: Some(84),
+                    format: "TV".into(),
+                    status: "Finished".into(),
+                    scores: vec![
+                        holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 857, votes: Some(20_000), rank: Some(131), url: "https://myanimelist.net/anime/52991".into() },
+                        holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 840, votes: None, rank: None, url: "https://anilist.co/anime/154587".into() },
+                        holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 801, votes: None, rank: None, url: "https://kitsu.app/anime/overgeared".into() },
+                    ],
+                    scores_complete: true,
+                    characters: (1..=6)
+                        .map(|i| holo_track::extras::CharacterInfo {
+                            anilist_id: 100 + i,
+                            name: format!("Char {i}"),
+                            role: "Supporting".into(),
+                            voice_actor: format!("VA {i}"),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    fetched_at: 1000,
+                    ..Default::default()
+                })),
+            },
+            &db,
+        );
+
+        let mut batch = Batch::new();
+        crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch, &mut st);
+        let hits = st.title_info_modal.as_ref().unwrap().score_hits.clone();
+        assert_eq!(hits.len(), 3, "{label}: all 3 visible ratings must record hit rects");
+        let tx = hits[0].0.x + hits[0].0.w * 0.5;
+        let ty = hits[0].0.y + hits[0].0.h * 0.5;
+        st.on_touch(0, tx, ty, 1000, &db);
+        st.on_touch(2, tx, ty, 1020, &db);
+        let cmds = st.take_cmds();
+        assert!(
+            cmds.iter().any(|c| matches!(c, AppCmd::OpenInBrowser { url } if url.0 == "https://myanimelist.net/anime/52991")),
+            "{label}: tapping rating 0 must open MyAnimeList URL, got {cmds:?}"
+        );
+
+        if look == Look::Modern {
+            // Scroll Characters horizontally so card 0 is left-clipped, cards 1..2 are unclipped, card 3 is right-clipped.
+            st.title_info_modal.as_mut().unwrap().char_scroll = 36.0 * 2.0;
+            let mut batch2 = Batch::new();
+            crate::third_party_draw::draw_title_info_modal(&gl, &mut r, &mut batch2, &mut st);
+            let char_rect = st.title_info_modal.as_ref().unwrap().char_rect.unwrap();
+            let scrim_y_min = char_rect.y + 88.0 * 2.0;
+            let scrim_y_max = char_rect.y + 132.0 * 2.0;
+            // Every visible character card (clipped AND unclipped) must emit the exact same two-part scrim:
+            // top fade_y band + solid 0.72 bottom band, identically aligned vertically across all 4 visible cards.
+            let bands: Vec<[f32; 4]> = batch2
+                .instances()
+                .iter()
+                .filter(|i| {
+                    i.params[3] == manga_draw::batch::KIND_SHAPE
+                        && i.color[0] == 0.0
+                        && i.color[1] == 0.0
+                        && i.color[2] == 0.0
+                        && (i.color[3] - 0.72).abs() < 0.02
+                        && i.rect[1] >= scrim_y_min
+                        && i.rect[1] + i.rect[3] <= scrim_y_max
+                        && i.rect[2] > 2.0
+                        && i.rect[3] >= 10.0
+                })
+                .map(|i| i.rect)
+                .collect();
+            assert_eq!(
+                bands.len(),
+                8,
+                "4 visible cards (left-clipped, 2 middle, right-clipped) x 2 scrim bands = 8 quads (got {:?})",
+                bands
+            );
+            let (fade_y0, fade_h0) = (bands[0][1], bands[0][3]);
+            let (solid_y0, solid_h0) = (bands[1][1], bands[1][3]);
+            for pair in bands.chunks_exact(2) {
+                assert!((pair[0][1] - fade_y0).abs() < 0.5 && (pair[0][3] - fade_h0).abs() < 0.5, "fade bands misaligned: {bands:?}");
+                assert!((pair[1][1] - solid_y0).abs() < 0.5 && (pair[1][3] - solid_h0).abs() < 0.5, "solid bands misaligned: {bands:?}");
+            }
+        }
     }
 }

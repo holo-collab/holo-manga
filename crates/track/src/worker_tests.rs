@@ -2144,7 +2144,7 @@ fn meta_proxy_hit_serves_title_airing_and_discover_in_one_request_without_direct
         }
     }
 
-    w.send(Job::FetchTitleMeta { manga_id: 0, media: Media::Anime, anilist_id: Some(154587), mal_id: None, title: "Frieren".into(), ticket: 1 });
+    w.send(Job::FetchTitleMeta { manga_id: 0, media: Media::Anime, anilist_id: Some(154587), mal_id: None, title: "Frieren".into(), alt_titles: vec![], ticket: 1 });
     let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     match ev {
         Event::TitleMeta { ticket: 1, manga_id: 0, result: Ok(Some(m)) } => {

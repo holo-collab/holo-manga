@@ -434,10 +434,10 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
                 genres: vec!["Adventure".into(), "Drama".into(), "Fantasy".into()],
                 description: "After a ten-year quest to defeat the Demon King, Frieren sets out to understand humanity.".into(),
                 scores: vec![
-                    holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 924, votes: Some(961_923), rank: Some(1) },
-                    holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None },
-                    holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 889, votes: None, rank: None },
-                    holo_track::extras::SiteScore { site: "Shikimori".into(), score_x100: 924, votes: None, rank: None },
+                    holo_track::extras::SiteScore { site: "MyAnimeList".into(), score_x100: 924, votes: Some(961_923), rank: Some(1), url: "https://myanimelist.net/anime/52991".into() },
+                    holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None, url: "https://anilist.co/anime/154587".into() },
+                    holo_track::extras::SiteScore { site: "Kitsu".into(), score_x100: 889, votes: None, rank: None, url: "https://kitsu.app/anime/46474".into() },
+                    holo_track::extras::SiteScore { site: "Shikimori".into(), score_x100: 924, votes: None, rank: None, url: "https://shikimori.one/animes/52991".into() },
                 ],
                 scores_complete: true,
                 characters: vec![holo_track::extras::CharacterInfo {

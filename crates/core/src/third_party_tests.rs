@@ -455,8 +455,8 @@ fn opt_in_airing_schedule_and_title_enrichment_and_discover_work_end_to_end() {
                 next_airing_ep: Some(9),
                 next_airing_at: Some(now_s + 3600 * 26),
                 scores: vec![
-                    SiteScore { site: "MyAnimeList".into(), score_x100: 834, votes: Some(420_000), rank: Some(250) },
-                    SiteScore { site: "AniList".into(), score_x100: 850, votes: None, rank: None },
+                    SiteScore { site: "MyAnimeList".into(), score_x100: 834, votes: Some(420_000), rank: Some(250), url: "https://myanimelist.net/anime/111".into() },
+                    SiteScore { site: "AniList".into(), score_x100: 850, votes: None, rank: None, url: "https://anilist.co/anime/222".into() },
                 ],
                 scores_complete: true,
                 characters: vec![CharacterInfo {
@@ -895,7 +895,7 @@ fn title_info_ratings_strip_free_scroll_and_wheel_work_without_triggering_dismis
                 anilist_id: 154587,
                 title: "Sousou no Frieren".into(),
                 scores: (1..=6)
-                    .map(|i| holo_track::extras::SiteScore { site: format!("Site {i}"), score_x100: 840 + i * 5, votes: Some(12_000), rank: Some(i) })
+                    .map(|i| holo_track::extras::SiteScore { site: format!("Site {i}"), score_x100: 840 + i * 5, votes: Some(12_000), rank: Some(i), url: String::new() })
                     .collect(),
                 scores_complete: true,
                 fetched_at: st.tracking_now(),
@@ -972,7 +972,7 @@ fn non_library_browse_title_and_charts_reuse_sqlite_cache_without_refetch() {
                 anilist_id: 154587,
                 title: "Sousou no Frieren".into(),
                 status: "Finished".into(),
-                scores: vec![holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None }],
+                scores: vec![holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None, url: String::new() }],
                 scores_complete: true,
                 fetched_at: now0 as i64,
                 ..Default::default()
@@ -1040,4 +1040,86 @@ fn non_library_browse_title_and_charts_reuse_sqlite_cache_without_refetch() {
     st3.open_airing_schedule_with_db(Some(&db));
     assert!(st3.airing_schedule.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|v| v.len() == 1)));
     assert!(!st3.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchAiringSchedule { .. }))));
+}
+
+#[test]
+fn tapping_rating_circle_opens_site_url_and_description_alt_titles_reach_fetch() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.width = 780.0;
+    st.height = 1688.0;
+    st.settings.third_party_metadata = true;
+
+    let mut m = MangaItem {
+        id: 0,
+        source_id: 9,
+        url: "/greatest-estate".into(),
+        title: "The Greatest Estate Developer (Official)".into(),
+        description: "Release: 2025 Alternative Names: - The Greatest Estate Designer - The World's Best Engineer".into(),
+        in_library: false,
+        kind: 0,
+        ..Default::default()
+    };
+    let m = db.upsert_manga(&m).unwrap();
+    st.open_manga_detail(m.clone(), &db);
+    st.take_cmds();
+    st.open_title_info_modal(&db);
+
+    let cmds = st.take_cmds();
+    let (ticket, alts) = cmds
+        .iter()
+        .find_map(|c| match c {
+            AppCmd::Tracking(Job::FetchTitleMeta { ticket, alt_titles, .. }) => Some((*ticket, alt_titles.clone())),
+            _ => None,
+        })
+        .expect("FetchTitleMeta emitted");
+    assert!(alts.iter().any(|a| a == "The Greatest Estate Designer"), "{alts:?}");
+
+    st.on_tracking_event(
+        Event::TitleMeta {
+            ticket,
+            manga_id: m.id,
+            result: Ok(Some(TitleMetadata {
+                anilist_id: 140407,
+                mal_id: Some(147272),
+                title: "The Greatest Estate Developer".into(),
+                scores: vec![
+                    SiteScore { site: "MyAnimeList".into(), score_x100: 910, votes: Some(80_000), rank: Some(12), url: "https://myanimelist.net/manga/147272".into() },
+                    // Empty URL exercises cached fallback resolution too.
+                    SiteScore { site: "AniList".into(), score_x100: 870, votes: None, rank: None, url: String::new() },
+                ],
+                scores_complete: true,
+                fetched_at: 1000,
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+
+    let body = st.title_info_frame().unwrap().body;
+    let r0 = Rect::new(body.x + 20.0, body.y + 120.0, 140.0, 110.0);
+    let r1 = Rect::new(body.x + 180.0, body.y + 120.0, 140.0, 110.0);
+    st.title_info_modal.as_mut().unwrap().score_hits = vec![(r0, 0), (r1, 1)];
+
+    st.title_info_tap(r0.x + 70.0, r0.y + 55.0, &db);
+    let opened0: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::OpenInBrowser { url } => Some(url.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened0, vec!["https://myanimelist.net/manga/147272"]);
+
+    st.title_info_tap(r1.x + 70.0, r1.y + 55.0, &db);
+    let opened1: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::OpenInBrowser { url } => Some(url.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened1, vec!["https://anilist.co/manga/140407"]);
 }
