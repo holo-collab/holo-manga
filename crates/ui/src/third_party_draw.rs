@@ -1569,10 +1569,11 @@ pub(crate) fn draw_title_info_modal(
     batch.clip_y(body_from, clip.0, clip.1);
     collapse_hidden(batch, body_from);
 
-    // Subtle bottom fade when more content lies below, softening the clipped edge cleanly into the modal frame.
+    // Subtle bottom fade when more content lies below, inset to `[x0, x0 + inner_w]` so it stays
+    // strictly inside the modal's bottom rounded corner curves on both Light and Dark themes.
     if max_scroll > 1.0 && tm.scroll_y < max_scroll - 1.0 {
         let fade_h = (16.0 * d).min(body.h * 0.25);
-        batch.fade_y(Rect::new(body.x + d, clip.1 - fade_h, (body.w - 2.0 * d).max(1.0), fade_h), Rgba::hex(panel_bg), false);
+        batch.fade_y(Rect::new(x0, clip.1 - fade_h, inner_w, fade_h), Rgba::hex(panel_bg), false);
     }
 
     if let Some(m) = st.title_info_modal.as_mut() {
