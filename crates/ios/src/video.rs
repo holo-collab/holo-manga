@@ -280,19 +280,21 @@ impl Video {
             Note::State { playing, buffering, pos_ms, dur_ms, w, h } => {
                 let should_wake = {
                     let mut g = shared_cb.lock().unwrap();
-                    let changed = g.state.playing != playing
+                    let status_changed = g.state.playing != playing
                         || g.state.buffering != buffering
                         || g.state.dur_ms != dur_ms
                         || g.state.w != w as i32
-                        || g.state.h != h as i32
-                        || (g.state.pos_ms / 500 != pos_ms / 500);
+                        || g.state.h != h as i32;
+                    // While actively playing, `Note::Frame` already wakes UIKit at native video FPS;
+                    // waking separately for 2 Hz `pos_ms` ticks would cause spurious double-presents.
+                    let pos_wake = (!playing || buffering) && (g.state.pos_ms / 500 != pos_ms / 500);
                     g.state.playing = playing;
                     g.state.buffering = buffering;
                     g.state.pos_ms = pos_ms;
                     g.state.dur_ms = dur_ms;
                     g.state.w = w as i32;
                     g.state.h = h as i32;
-                    changed
+                    status_changed || pos_wake
                 };
                 if should_wake {
                     wake();

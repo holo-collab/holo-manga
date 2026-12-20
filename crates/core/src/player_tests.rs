@@ -1877,3 +1877,38 @@ fn one_hand_bed_lock_requires_half_second_hold_and_stays_idle_at_rest() {
     assert!(st.player.as_ref().unwrap().osd_visible);
     st.on_touch(2, ux, uy, 7_520, &db);
 }
+
+#[test]
+fn one_hand_pod_is_raised_wider_flush_and_clears_top_on_compact_and_tall_phones() {
+    use crate::model::PlayerOneHand;
+    let (_db, mut st) = playing_state();
+    st.settings.player_one_hand = PlayerOneHand::Left;
+    st.player.as_mut().unwrap().intro_ms = Some((0, 90_000));
+
+    // Tall modern phone (iPhone 18 Pro Max landscape: 2868x1320 @ 3x -> 956x440 dp).
+    st.width = 2868.0;
+    st.height = 1320.0;
+    st.density = 3.0;
+    st.left_ins = 62.0 * 3.0;
+    st.right_ins = 62.0 * 3.0;
+    st.bot_ins = 21.0 * 3.0;
+    let tall = st.player_one_hand_rects().unwrap();
+    let bot_gap_dp = (st.height - (tall.seek_pill.y + tall.seek_pill.h)) / st.density;
+    assert!(bot_gap_dp >= 50.0, "pod lifted cleanly above bottom edge: {bot_gap_dp}dp");
+    assert!((tall.seek_pill.w / st.density - 332.0).abs() < 1.0, "widened seek pill: {}dp", tall.seek_pill.w / st.density);
+    assert!((tall.play_capsule.w / st.density - 212.0).abs() < 1.0, "widened play capsule: {}dp", tall.play_capsule.w / st.density);
+    let row1_right = tall.bri_pill.x + tall.bri_pill.w;
+    let seek_right = tall.seek_pill.x + tall.seek_pill.w;
+    assert!((row1_right - seek_right).abs() < 1.5, "Row 1 must align flush with widened seek pill");
+    assert!(tall.skip_intro.unwrap().y > tall.back.y + tall.back.h + 40.0 * st.density);
+
+    // Compact 360dp phone (SH_04H landscape: 1920x1080 @ 3x -> 640x360 dp).
+    st.width = 1920.0;
+    st.height = 1080.0;
+    st.left_ins = 0.0;
+    st.right_ins = 0.0;
+    st.bot_ins = 0.0;
+    let compact = st.player_one_hand_rects().unwrap();
+    let top_clear_dp = (compact.skip_intro.unwrap().y - (compact.back.y + compact.back.h)) / st.density;
+    assert!(top_clear_dp >= 40.0, "compact phone keeps >=40dp gap below top cluster even with Skip Intro: {top_clear_dp}dp");
+}

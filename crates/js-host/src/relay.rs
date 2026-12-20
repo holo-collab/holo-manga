@@ -11,6 +11,7 @@ use holo_ext_js::net::{Net, Request};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,11 +43,38 @@ struct Inner {
     net: Arc<dyn Net>,
     chunk: u64,
     port: u16,
+    alive: AtomicBool,
+    stop: AtomicBool,
     sessions: Mutex<Sessions>,
+}
+
+fn is_fatal_accept_error(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            e.raw_os_error(),
+            Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EOPNOTSUPP | libc::ESHUTDOWN)
+        )
+    }
+    #[cfg(windows)]
+    {
+        matches!(e.raw_os_error(), Some(10009 | 10022 | 10038 | 10045 | 10058))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = e;
+        false
+    }
 }
 
 pub struct Relay {
     inner: Arc<Inner>,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 impl Relay {
@@ -57,24 +85,70 @@ impl Relay {
     fn start_with_chunk(net: Arc<dyn Net>, chunk: u64) -> std::io::Result<Relay> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
-        let inner = Arc::new(Inner { net, chunk, port, sessions: Mutex::new(Sessions::default()) });
+        let inner = Arc::new(Inner {
+            net,
+            chunk,
+            port,
+            alive: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            sessions: Mutex::new(Sessions::default()),
+        });
         let accept = inner.clone();
         std::thread::Builder::new().name("video-relay".into()).spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let inner = accept.clone();
-                std::thread::spawn(move || {
-                    let _ = serve(&inner, stream);
-                });
+            let mut consec_err = 0u32;
+            loop {
+                if accept.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        consec_err = 0;
+                        if accept.stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let inner = accept.clone();
+                        std::thread::spawn(move || {
+                            let _ = serve(&inner, stream);
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        consec_err += 1;
+                        if accept.stop.load(Ordering::Acquire) || is_fatal_accept_error(&e) || consec_err >= 5 {
+                            log::warn!("video-relay accept failed ({e}); stopping listener on port {}", accept.port);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
             }
+            accept.alive.store(false, Ordering::Release);
         })?;
         Ok(Relay { inner })
+    }
+
+    /// Signals the accept loop to stop and unblocks `accept()` so the thread exits immediately.
+    pub fn shutdown(&self) {
+        self.inner.stop.store(true, Ordering::Release);
+        if self.inner.alive.load(Ordering::Acquire) {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.inner.port));
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(80));
+        }
     }
 
     /// Probes whether the loopback listener is still accepting connections (iOS can silently
     /// reclaim listening sockets while suspended in the background).
     pub fn is_alive(&self) -> bool {
+        if !self.inner.alive.load(Ordering::Acquire) || self.inner.stop.load(Ordering::Acquire) {
+            return false;
+        }
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.inner.port));
-        TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok()
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+            true
+        } else {
+            self.shutdown();
+            false
+        }
     }
 
     /// The address to give the player in place of `url`; the relay asks the server with `headers`.
@@ -1018,5 +1092,27 @@ mod tests {
         let local = r.wrap("https://cdn.example/seg0.ts", &[("Referer".into(), "https://site.example/watch/1".into())]);
         let (st, _, body) = get(&local, "");
         assert_eq!((st, body), (200, b"TSDATA".to_vec()));
+    }
+
+    #[test]
+    fn relay_shutdown_and_drop_stop_accept_thread_cleanly() {
+        let (r, _fake) = relay(1024);
+        assert!(r.is_alive());
+        let inner = r.inner.clone();
+        drop(r);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while inner.alive.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!inner.alive.load(Ordering::Acquire), "accept thread must exit on Drop without spinning");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fatal_accept_errors_are_detected() {
+        assert!(is_fatal_accept_error(&std::io::Error::from_raw_os_error(libc::EBADF)));
+        assert!(is_fatal_accept_error(&std::io::Error::from_raw_os_error(libc::EINVAL)));
+        assert!(is_fatal_accept_error(&std::io::Error::from_raw_os_error(libc::ENOTSOCK)));
+        assert!(!is_fatal_accept_error(&std::io::Error::from_raw_os_error(libc::EINTR)));
     }
 }

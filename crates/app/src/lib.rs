@@ -1893,11 +1893,25 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 state.fit_frame();
                 state.height = h.max(1) as f32;
-                if state.screen != Screen::Player && asked_hz != ui_hz {
-                    // Everything but a video asks for the screen's top rate, so an adaptive screen
-                    // never slows down during a glide. (Needs a frame only when one is drawn.)
-                    asked_hz = ui_hz;
-                    g.set_frame_rate_with(ui_hz, 0);
+                let want_hz = if state.screen == Screen::Player
+                    && state.settings.player_smooth == 0
+                    && state
+                        .player
+                        .as_ref()
+                        .is_some_and(|p| p.playing && !p.buffering && !p.osd_visible && !p.drawer_open)
+                    && !state.jump_open
+                    && !state.needs_scroll_frame()
+                    && !state.motion.moving()
+                {
+                    // Release the 120 Hz vote during passive video playback so adaptive/LTPO
+                    // screens can step down to match native video cadence and save power.
+                    0.0
+                } else {
+                    ui_hz
+                };
+                if asked_hz != want_hz {
+                    asked_hz = want_hz;
+                    g.set_frame_rate_with(want_hz, 0);
                 }
                 if state.screen == Screen::Player {
                     pp.set_video_upscaler(

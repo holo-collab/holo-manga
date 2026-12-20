@@ -13,3 +13,6 @@ manga-ext-host = { path = "../ext-host" }
 log = "0.4"
 serde_json = "1"
 ureq = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

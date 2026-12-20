@@ -1343,10 +1343,12 @@ pub(crate) fn demux_main(
             zero_copy_active = false;
         }
 
-        let q_len = state.pipe.queue.lock().unwrap().frames.len();
-        if !should_read_primary_video(q_len, max_q, max_q_hard, state.has_ext_audio) {
-            std::thread::sleep(Duration::from_millis(2));
-            continue;
+        {
+            let q = state.pipe.queue.lock().unwrap();
+            if !should_read_primary_video(q.frames.len(), max_q, max_q_hard, state.has_ext_audio) {
+                let _ = state.pipe.cv.wait_timeout(q, Duration::from_millis(12));
+                continue;
+            }
         }
 
         match state.ff.read_event_pooled(&state.pool) {

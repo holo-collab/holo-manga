@@ -133,15 +133,17 @@ impl AppState {
         let back_s = 40.0 * d;
         let back = Rect::new(place_x(back_s, 0.0), top_y, back_s, back_s);
         let ep_h = 36.0 * d;
-        let ep_w = (224.0 * d).min((avail_w - back_s - 18.0 * d).max(120.0 * d));
+        let ep_w = (260.0 * d).min((avail_w - back_s - 18.0 * d).max(120.0 * d));
         let ep_pill = Rect::new(place_x(ep_w, back_s + 10.0 * d), top_y + (back_s - ep_h) * 0.5, ep_w, ep_h);
 
-        // Bottom thumb-corner pod (3 compact rows).
-        let bottom_edge = self.height - (14.0 * d).max(self.bot_ins + 6.0 * d);
+        // Bottom thumb-corner pod (3 compact rows), lifted into the relaxed natural thumb arc
+        // well above the home indicator while preserving headroom on compact 360 dp phones.
+        let lift = ((self.height / d.max(0.1)) * 0.125).clamp(36.0, 56.0) * d;
+        let bottom_edge = self.height - lift.max(self.bot_ins + 30.0 * d);
 
-        // Row 3: Mini seek pill.
-        let seek_w = (272.0 * d).min(avail_w);
-        let seek_h = 36.0 * d;
+        // Row 3: Wider seek pill for comfortable single-thumb scrubbing.
+        let seek_w = (332.0 * d).min(avail_w);
+        let seek_h = 38.0 * d;
         let seek_pill = Rect::new(place_x(seek_w, 0.0), bottom_edge - seek_h, seek_w, seek_h);
         let time_w = self.player_time_w();
         let pad_x = 14.0 * d;
@@ -151,22 +153,25 @@ impl AppState {
         let track_x1 = time_tot_x - 10.0 * d;
         let seek_track = Rect::new(track_x0, seek_pill.y, (track_x1 - track_x0).max(40.0 * d), seek_pill.h);
 
-        // Row 2: Playback capsule (skip back, accent play/pause disc, skip forward).
-        let play_cap_w = 176.0 * d;
-        let play_cap_h = 64.0 * d;
+        // Row 2: Roomier playback capsule (skip back, accent play/pause disc, skip forward).
+        let play_cap_w = (212.0 * d).min(avail_w);
+        let play_cap_h = 68.0 * d;
         let play_capsule = Rect::new(place_x(play_cap_w, 0.0), seek_pill.y - 10.0 * d - play_cap_h, play_cap_w, play_cap_h);
-        let play_s = 52.0 * d;
-        let skip_s = 42.0 * d;
-        let skip_back = Rect::new(play_capsule.x + 10.0 * d, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
-        let play = Rect::new(skip_back.x + skip_s + 10.0 * d, play_capsule.y + (play_cap_h - play_s) * 0.5, play_s, play_s);
-        let skip_fwd = Rect::new(play.x + play_s + 10.0 * d, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
+        let play_s = 56.0 * d;
+        let skip_s = 46.0 * d;
+        let cap_pad = 12.0 * d;
+        let inner_gap = ((play_cap_w - 2.0 * cap_pad - 2.0 * skip_s - play_s) * 0.5).max(8.0 * d);
+        let skip_back = Rect::new(play_capsule.x + cap_pad, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
+        let play = Rect::new(skip_back.x + skip_s + inner_gap, play_capsule.y + (play_cap_h - play_s) * 0.5, play_s, play_s);
+        let skip_fwd = Rect::new(play.x + play_s + inner_gap, play_capsule.y + (play_cap_h - skip_s) * 0.5, skip_s, skip_s);
 
-        // Row 1: Utility pill ([CC] · ⇄ · 🔒 · ⚙) + Brightness micro-slider pill (☀ ━━●━━).
-        let row1_h = 38.0 * d;
+        // Row 1: Utility pill ([CC] · ⇄ · 🔒 · ⚙) + Brightness micro-slider pill (☀ ━━●━━),
+        // sized flush with the widened seek pill below.
+        let row1_h = 40.0 * d;
         let row1_y = play_capsule.y - 10.0 * d - row1_h;
         let show_cc = !self.player_narrow_bar();
-        let slot_w = 36.0 * d;
-        let util_pad = 6.0 * d;
+        let slot_w = 40.0 * d;
+        let util_pad = 8.0 * d;
         let n_slots = if show_cc { 4 } else { 3 };
         let util_w = n_slots as f32 * slot_w + 2.0 * util_pad;
         let util_pill = Rect::new(place_x(util_w, 0.0), row1_y, util_w, row1_h);
@@ -183,7 +188,7 @@ impl AppState {
         let flip = slot(2);
         let cc = show_cc.then(|| slot(3));
 
-        let bri_w = (118.0 * d).min((avail_w - util_w - 10.0 * d).max(84.0 * d));
+        let bri_w = (seek_w - util_w - 10.0 * d).clamp(96.0 * d, 146.0 * d).min((avail_w - util_w - 10.0 * d).max(84.0 * d));
         let bri_pill = Rect::new(place_x(bri_w, util_w + 10.0 * d), row1_y, bri_w, row1_h);
         let bri_track = Rect::new(bri_pill.x + 30.0 * d, row1_y, (bri_pill.w - 42.0 * d).max(32.0 * d), row1_h);
 
@@ -193,14 +198,14 @@ impl AppState {
             .as_ref()
             .and_then(|p| p.intro_ms.filter(|&(_, end)| p.position_ms < end))
             .map(|_| {
-                let w = 108.0 * d;
+                let w = 114.0 * d;
                 let h = 38.0 * d;
                 Rect::new(place_x(w, 0.0), row1_y - 10.0 * d - h, w, h)
             });
 
         // Bed Lock hold-to-unlock pill in the active thumb corner.
-        let ul_w = (192.0 * d).min(avail_w);
-        let ul_h = 50.0 * d;
+        let ul_w = (216.0 * d).min(avail_w);
+        let ul_h = 52.0 * d;
         let unlock_pill = Rect::new(place_x(ul_w, 0.0), bottom_edge - ul_h, ul_w, ul_h);
 
         Some(OneHandRects {

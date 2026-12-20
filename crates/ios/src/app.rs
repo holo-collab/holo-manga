@@ -1736,6 +1736,20 @@ impl App {
             || self.end_at.is_some()
             || legacy_video_active
             || player_hold_active;
+        let video_passive = self.state.screen == Screen::Player
+            && self.video.as_ref().is_some_and(|v| v.is_holo())
+            && self
+                .state
+                .player
+                .as_ref()
+                .is_some_and(|p| p.playing && !p.buffering && !p.osd_visible && !p.drawer_open)
+            && !self.state.jump_open
+            && self.finger.is_none()
+            && self.drag.is_none()
+            && !self.state.needs_scroll_frame()
+            && !self.state.motion.moving()
+            && !animating;
+        ui.set_video_pacing(video_passive);
         ui.set_running(moving);
         if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
             log::info!("FRAME_TICK_OVER_BUDGET screen={:?} total_ms={:.3} budget_ms=8.333", self.state.screen, tick_started.elapsed().as_secs_f64() * 1000.0);

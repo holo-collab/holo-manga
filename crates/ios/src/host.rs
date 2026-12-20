@@ -459,6 +459,9 @@ impl IosExtra {
         {
             return Some(r.clone());
         }
+        if let Some(old) = slot.take() {
+            old.shutdown();
+        }
         match holo_js_host::relay::Relay::start(self.relay_net.clone()) {
             Ok(r) => {
                 let r = Arc::new(r);

@@ -2119,6 +2119,7 @@ version = "0.0.2-beta"
 dependencies = [
  "holo-ext-js",
  "holo-securedns",
+ "libc",
  "log",
  "manga-core",
  "manga-draw",

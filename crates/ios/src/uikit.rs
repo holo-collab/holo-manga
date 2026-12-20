@@ -252,8 +252,9 @@ define_class!(
             let period = target - link.timestamp();
             with_ui(|ui| {
                 let hz = if period > 0.0 { (1.0 / period).round() as u32 } else { 0 };
+                let pref = if ui.link_video_mode.get() { 30 } else { 120 };
                 if ui.link_hz.replace(hz) != hz {
-                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz=120", period * 1000.0);
+                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz={pref}", period * 1000.0);
                 }
             });
             crate::app::tick_frame((target * 1e9) as i64, period as f32);
@@ -416,6 +417,7 @@ pub struct Ui {
     ticker: Retained<Ticker>,
     link: Retained<CADisplayLink>,
     link_hz: std::cell::Cell<u32>,
+    link_video_mode: std::cell::Cell<bool>,
     #[allow(dead_code)]
     window: Retained<UIWindow>,
     #[allow(dead_code)]
@@ -550,7 +552,7 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
 
     // Light on dark until the app says otherwise (the first pages are dark).
-    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, link_hz: std::cell::Cell::new(0), window, timer, observers });
+    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, link_hz: std::cell::Cell::new(0), link_video_mode: std::cell::Cell::new(false), window, timer, observers });
     UI.with(|u| *u.borrow_mut() = Some(ui));
     crate::app::start();
     log::info!("DISPLAY_LINK requested min_hz=30 max_hz=120 preferred_hz=120 idle=paused");
@@ -627,6 +629,24 @@ impl Ui {
 
     pub fn set_running(&self, on: bool) {
         self.link.setPaused(!on || !is_active());
+    }
+
+    /// Switches ProMotion pacing between video playback (24–60 Hz, preferring 30 Hz so OLED drops
+    /// out of 120 Hz during passive playback) and interactive 120 Hz UI/touch/scrolling.
+    pub fn set_video_pacing(&self, video_only: bool) {
+        if self.link_video_mode.replace(video_only) == video_only {
+            return;
+        }
+        let range = if video_only {
+            CAFrameRateRange::new(24.0, 60.0, 30.0)
+        } else {
+            CAFrameRateRange::new(30.0, 120.0, 120.0)
+        };
+        self.link.setPreferredFrameRateRange(range);
+        log::info!(
+            "DISPLAY_LINK pacing={}",
+            if video_only { "video(24-60,pref=30)" } else { "ui(30-120,pref=120)" }
+        );
     }
 
     /// The status bar: light writing on a dark page, and gone or not.

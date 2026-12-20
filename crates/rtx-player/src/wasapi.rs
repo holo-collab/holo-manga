@@ -4,10 +4,9 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-#[cfg(test)]
-use std::time::Duration;
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+#[allow(unused_imports)]
+use std::time::{Duration, Instant};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
@@ -318,6 +317,7 @@ impl ClockState {
 pub struct AudioClock {
     state: Arc<Mutex<ClockState>>,
     flush_gen: Arc<AtomicU64>,
+    wake: Arc<(Mutex<()>, Condvar)>,
 }
 
 impl AudioClock {
@@ -342,7 +342,19 @@ impl AudioClock {
                 wsola: WsolaStretcher::new(),
             })),
             flush_gen: Arc::new(AtomicU64::new(0)),
+            wake: Arc::new((Mutex::new(()), Condvar::new())),
         }
+    }
+
+    pub fn notify_wake(&self) {
+        let _g = self.wake.0.lock().unwrap();
+        self.wake.1.notify_all();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+    pub(crate) fn wait_wake(&self, timeout: Duration) {
+        let g = self.wake.0.lock().unwrap();
+        let _ = self.wake.1.wait_timeout(g, timeout);
     }
 
     pub fn generation(&self) -> u64 {
@@ -393,6 +405,7 @@ impl AudioClock {
         let sgen = g.seek_gen;
         drop(g);
         self.flush_gen.fetch_add(1, Ordering::Release);
+        self.notify_wake();
         sgen
     }
 
@@ -409,6 +422,9 @@ impl AudioClock {
                 g.have_audio_pts = false;
                 g.wsola.reset();
                 self.flush_gen.fetch_add(1, Ordering::Release);
+                drop(g);
+                self.notify_wake();
+                return;
             }
         }
     }
@@ -427,6 +443,9 @@ impl AudioClock {
         drop(g);
         if paused && !was_paused {
             self.flush_gen.fetch_add(1, Ordering::Release);
+        }
+        if paused != was_paused {
+            self.notify_wake();
         }
     }
 
@@ -542,6 +561,7 @@ impl AudioOutput {
 impl Drop for AudioOutput {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.clock.notify_wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1225,14 +1245,13 @@ mod macos_audio {
 
         clock.set_wasapi_live(true);
         let mut seen_flush = clock.flush_counter();
-        let mut ticks: u32 = 0;
 
         while !stop.load(Ordering::Acquire) {
             let cur_flush = clock.flush_counter();
             let mut need_restart = cur_flush != seen_flush;
             if need_restart {
                 seen_flush = cur_flush;
-            } else if ticks % 12 == 0 && !clock.is_paused() {
+            } else if !clock.is_paused() {
                 // On iOS, phone calls / Siri / route changes suspend the AudioQueue automatically.
                 // Detect `kAudioQueueProperty_IsRunning == 0` when playback resumes and restart it.
                 let mut running: u32 = 1;
@@ -1261,8 +1280,15 @@ mod macos_audio {
                     let _ = AudioQueueStart(queue, std::ptr::null());
                 }
             }
-            ticks = ticks.wrapping_add(1);
-            std::thread::sleep(Duration::from_millis(8));
+            if stop.load(Ordering::Acquire) || clock.flush_counter() != seen_flush {
+                continue;
+            }
+            let wait = if clock.is_paused() {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_millis(150)
+            };
+            clock.wait_wake(wait);
         }
 
         clock.set_wasapi_live(false);
@@ -1407,6 +1433,7 @@ mod android_audio {
         if !user_data.is_null() {
             let ctx = unsafe { &*(user_data as *const AaCtx) };
             ctx.reopen.store(true, Ordering::Release);
+            ctx.clock.notify_wake();
         }
     }
 
@@ -1753,7 +1780,7 @@ mod android_audio {
             log::info!("holo-player Android audio: OpenSL ES active (API {})", android_api_level());
             clock.set_wasapi_live(true);
             while !stop.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(12));
+                clock.wait_wake(Duration::from_millis(250));
             }
             clock.set_wasapi_live(false);
             unsafe {
@@ -1821,7 +1848,15 @@ mod android_audio {
                 if cur_flush != seen_flush {
                     seen_flush = cur_flush;
                 }
-                std::thread::sleep(Duration::from_millis(12));
+                if stop.load(Ordering::Acquire) || unsafe { (*ctx_ptr).reopen.load(Ordering::Acquire) } {
+                    break;
+                }
+                let wait = if clock.is_paused() {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_millis(150)
+                };
+                clock.wait_wake(wait);
             }
 
             clock.set_wasapi_live(false);
