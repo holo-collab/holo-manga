@@ -6,7 +6,10 @@ use std::path::Path;
 use flate2::read::GzDecoder;
 
 pub(super) const EMPTY_BACKUP: &str = "This backup is empty: it was made from a library with nothing in it";
+#[cfg(not(feature = "appstore"))]
 pub(super) const NOT_A_BACKUP: &str = "This file isn't a backup. Pick a .tachibk file made by Holo Manga, Mihon, Aniyomi or Tachiyomi";
+#[cfg(feature = "appstore")]
+pub(super) const NOT_A_BACKUP: &str = "This file isn't a backup. Pick a valid .tachibk library backup file";
 
 pub(super) fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     let mut val = 0u64;

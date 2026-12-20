@@ -3,9 +3,9 @@
 //! without JIT code generation, and binary `byte[]` transfers cross cleanly via `JSTypedArray.h`
 //! (`Int8Array`, `Uint8Array`, `ArrayBuffer`).
 //!
-//! For one-shot `js_eval` scripts, the time limit uses `JSContextGroupSetExecutionTimeLimit` (with
-//! a background-thread timeout fallback if absent). Memory cannot be capped through JavaScriptCore's
-//! public C API.
+//! For one-shot `js_eval` scripts, the time limit is enforced via a worker thread with
+//! `recv_timeout` using only Apple's public JavaScriptCore C API (no private SPI). Memory cannot
+//! be capped through JavaScriptCore's public C API.
 
 use super::{JsEngine, JsLimits};
 use crate::vm::{Ended, Imports, JsModuleRunner, Limits};
@@ -40,8 +40,6 @@ mod apple {
     type Object = *mut c_void;
     type JsString = *mut c_void;
     type JsClass = *const c_void;
-    type Terminate = extern "C" fn(Context) -> bool;
-    type SetLimit = unsafe extern "C" fn(Group, c_double, Option<Terminate>, *mut c_void);
     type JsCallback = unsafe extern "C" fn(Context, Object, Object, usize, *const Value, *mut Value) -> Value;
 
     const TYPED_ARRAY_NONE: c_int = 10;
@@ -108,25 +106,6 @@ mod apple {
         fn JSObjectGetArrayBufferByteLength(ctx: Context, object: Object, exception: *mut Value) -> usize;
     }
 
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
-
-    extern "C" fn stop(_: Context) -> bool {
-        true
-    }
-
-    /// JavaScriptCore's `JSContextGroupSetExecutionTimeLimit`, if this system has it.
-    fn limit_fn() -> Option<SetLimit> {
-        static F: OnceLock<Option<usize>> = OnceLock::new();
-        let p = *F.get_or_init(|| {
-            // RTLD_DEFAULT on Apple systems is -2.
-            let p = unsafe { dlsym(-2isize as *mut c_void, c"JSContextGroupSetExecutionTimeLimit".as_ptr()) };
-            (!p.is_null()).then_some(p as usize)
-        });
-        p.map(|p| unsafe { std::mem::transmute::<usize, SetLimit>(p) })
-    }
-
     /// Owns a JavaScriptCore string.
     struct S(JsString);
 
@@ -172,11 +151,8 @@ mod apple {
         }
     }
 
-    fn run(script: &str, file_name: &str, limits: &JsLimits, timed: bool) -> Result<String, String> {
+    fn run(script: &str, file_name: &str, limits: &JsLimits) -> Result<String, String> {
         let group = Group_(unsafe { JSContextGroupCreate() });
-        if timed && let Some(set) = limit_fn() {
-            unsafe { set(group.0, limits.time.as_secs_f64(), Some(stop), std::ptr::null_mut()) };
-        }
         let ctx = Ctx(unsafe { JSGlobalContextCreateInGroup(group.0, std::ptr::null()) });
         if ctx.0.is_null() {
             return Err("the script engine could not start".into());
@@ -213,16 +189,13 @@ mod apple {
 
     impl JsEngine for Jsc {
         fn eval(&self, script: &str, file_name: &str, limits: &JsLimits) -> Result<String, String> {
-            if limit_fn().is_some() {
-                return run(script, file_name, limits, true);
-            }
-            // No time limit in this system's JavaScriptCore: run it on a thread, give up on time.
+            // Public JavaScriptCore C API exposes no execution-time limit: run on a worker thread and time out cleanly.
             let (tx, rx) = std::sync::mpsc::channel();
             let (script, name, lim) = (script.to_string(), file_name.to_string(), *limits);
             std::thread::Builder::new()
                 .name("script".into())
                 .spawn(move || {
-                    let _ = tx.send(run(&script, &name, &lim, false));
+                    let _ = tx.send(run(&script, &name, &lim));
                 })
                 .map_err(|e| e.to_string())?;
             rx.recv_timeout(limits.time).unwrap_or_else(|_| Err(format!("the script ran longer than {} s", limits.time.as_secs_f64())))
@@ -653,11 +626,6 @@ mod apple {
             let packed = r#"eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\b'+c.toString(a)+'\\b','g'),k[c]);return p}('0 1={2:"3://4.5/6/7.8"}',9,9,'var|player|file|https|cdn|example|v|master|m3u8'.split('|'),0,{}))"#;
             let unpacked = go(&format!("(function(){{ var out; var eval = function(s){{ out = s; }}; {packed}; return out; }})()")).unwrap();
             assert_eq!(unpacked, "\"var player={file:\\\"https://cdn.example/v/master.m3u8\\\"}\"");
-        }
-
-        #[test]
-        fn the_unlisted_time_limit_is_there() {
-            assert!(limit_fn().is_some(), "this system's JavaScriptCore has no execution time limit: scripts run on a thread and are only given up on");
         }
 
         #[test]

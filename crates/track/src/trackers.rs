@@ -320,7 +320,14 @@ pub fn self_hosted(id: i32) -> bool {
 
 /// Every tracker this build knows, in the order they are listed (the three servers, then the three newest sites).
 pub fn known() -> &'static [i32] {
-    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]
+    #[cfg(feature = "appstore")]
+    {
+        &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA]
+    }
+    #[cfg(not(feature = "appstore"))]
+    {
+        &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]
+    }
 }
 
 const ALL_STATUSES: &[Status] =
@@ -464,7 +471,10 @@ mod tests {
         assert_eq!((MYANIMELIST, ANILIST), (1, 2));
         assert_eq!(tracker(2).unwrap().name, "AniList");
         assert_eq!(tracker(1).unwrap().name, "MyAnimeList");
+        #[cfg(not(feature = "appstore"))]
         assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]);
+        #[cfg(feature = "appstore")]
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA]);
         assert!(tracker(99).is_none());
     }
 
@@ -599,7 +609,8 @@ mod tests {
 
     #[test]
     fn the_three_stage_five_sites_are_known_after_the_servers() {
-        for t in [HIKKA, MANGABAKA, COMICK] {
+        let sites: &[i32] = if cfg!(feature = "appstore") { &[HIKKA, MANGABAKA] } else { &[HIKKA, MANGABAKA, COMICK] };
+        for &t in sites {
             assert!(known().contains(&t), "{t}");
             assert!(!self_hosted(t), "{t}");
         }
@@ -637,7 +648,10 @@ mod tests {
 
     #[test]
     fn twelve_trackers_are_known_in_their_order() {
+        #[cfg(not(feature = "appstore"))]
         assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]);
+        #[cfg(feature = "appstore")]
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA]);
         assert!(!self_hosted(KITSU) && self_hosted(KOMGA));
     }
 

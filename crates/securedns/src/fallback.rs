@@ -39,12 +39,30 @@ impl Provider {
             _ => Provider::Cloudflare,
         }
     }
-    /// Reached by fixed address, so reaching it needs no name lookup.
+    /// Primary endpoint reached by fixed IPv4 address (no DNS needed on IPv4 networks).
     pub fn url(self) -> &'static str {
+        self.urls()[0]
+    }
+
+    /// Ordered DoH endpoints: direct IPv4 literal, direct IPv6 literal, and hostname fallback
+    /// so DoH still works on IPv6-only NAT64/DNS64 networks (such as Apple App Review).
+    pub fn urls(self) -> &'static [&'static str] {
         match self {
-            Provider::Cloudflare => "https://1.1.1.1/dns-query",
-            Provider::Google => "https://8.8.8.8/dns-query",
-            Provider::Quad9 => "https://9.9.9.9/dns-query",
+            Provider::Cloudflare => &[
+                "https://1.1.1.1/dns-query",
+                "https://[2606:4700:4700::1111]/dns-query",
+                "https://cloudflare-dns.com/dns-query",
+            ],
+            Provider::Google => &[
+                "https://8.8.8.8/dns-query",
+                "https://[2001:4860:4860::8888]/dns-query",
+                "https://dns.google/dns-query",
+            ],
+            Provider::Quad9 => &[
+                "https://9.9.9.9/dns-query",
+                "https://[2620:fe::fe]/dns-query",
+                "https://dns.quad9.net/dns-query",
+            ],
         }
     }
 }

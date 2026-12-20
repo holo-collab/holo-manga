@@ -49,14 +49,16 @@ AR="$(xcrun --sdk "$SDK_NAME" -f ar)"
 RANLIB="$(xcrun --sdk "$SDK_NAME" -f ranlib)"
 STRIP="$(xcrun --sdk "$SDK_NAME" -f strip)"
 
-# Reuse existing slim device prefix if present and complete.
+# Reuse existing slim device prefix ONLY if explicitly opted in AND verified LGPL (no GPL).
 PREFIX=""
-if [ "$KIND" = "device" ] \
+if [ "${HOLO_ALLOW_SLIM_REUSE:-0}" = "1" ] \
+   && [ "$KIND" = "device" ] \
    && [ -f "$HOME/holo-mpv/slim-build/prefix/lib/libavcodec.a" ] \
    && [ -f "$HOME/holo-mpv/slim-build/prefix/lib/libass.a" ] \
-   && [ -f "$HOME/holo-mpv/slim-build/prefix/include/libavformat/avformat.h" ]; then
+   && [ -f "$HOME/holo-mpv/slim-build/prefix/include/libavformat/avformat.h" ] \
+   && [ -f "$HOME/holo-mpv/slim-build/prefix/.lgpl-verified" ]; then
     PREFIX="$HOME/holo-mpv/slim-build/prefix"
-    echo "== Reusing prebuilt iOS arm64 FFmpeg + dav1d + libass from $PREFIX"
+    echo "== Reusing LGPL-verified prebuilt iOS arm64 FFmpeg + dav1d + libass from $PREFIX"
 else
     PREFIX="$WORK/prefix"
     SRC="$WORK/src"
@@ -64,10 +66,10 @@ else
     mkdir -p "$PREFIX/lib/pkgconfig" "$SRC" "$TOOLS/bin"
     export PATH="$TOOLS/bin:$WORK/venv/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 
-    if [ ! -x "$WORK/venv/bin/meson" ]; then
-        python3 -m venv "$WORK/venv"
+    if [ ! -x "$WORK/venv/bin/meson" ] || [ ! -x "$WORK/venv/bin/ninja" ]; then
+        [ -d "$WORK/venv" ] || python3 -m venv "$WORK/venv"
         "$WORK/venv/bin/pip" install --quiet --upgrade pip
-        "$WORK/venv/bin/pip" install --quiet meson
+        "$WORK/venv/bin/pip" install --quiet meson ninja
     fi
     if [ ! -x "$TOOLS/bin/pkg-config" ]; then
         if [ -x "$HOME/holo-mpv/slim-build/tools/bin/pkg-config" ]; then
@@ -172,6 +174,7 @@ EOF
                 --extra-cflags="$COMMON_FLAGS -I$PREFIX/include -I$SDK/usr/include/libxml2" \
                 --extra-ldflags="-arch arm64 -isysroot $SDK $MIN_FLAG -L$PREFIX/lib" \
                 --enable-static --disable-shared --enable-pic --enable-small \
+                --disable-gpl --disable-nonfree \
                 --disable-programs --disable-doc --disable-debug --disable-symver \
                 --disable-avdevice --disable-postproc --disable-everything \
                 --enable-network --enable-zlib --enable-bzlib --enable-iconv \
@@ -183,7 +186,11 @@ EOF
                 --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,mpeg4_videotoolbox,mpeg2_videotoolbox,av1_videotoolbox \
                 --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,opus,vorbis,flac,mpegaudio,ac3,dca,mlp,mpeg4video,mpegvideo,mjpeg \
                 --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,null,vp9_superframe,av1_frame_split,av1_metadata
+            # Hard-fail if GPL or nonfree components ever crept in.
+            grep -q "^#define CONFIG_GPL 0$" config.h || { echo "ERROR: FFmpeg configured with GPL!" >&2; exit 1; }
+            grep -q "^#define CONFIG_NONFREE 0$" config.h || { echo "ERROR: FFmpeg configured with nonfree!" >&2; exit 1; }
             make -j"$JOBS" && make install
+            touch "$PREFIX/.lgpl-verified"
         )
     fi
 

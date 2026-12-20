@@ -910,7 +910,7 @@ impl AppState {
 
     /// A one-tap list suggestion on platforms supporting converted JS extensions.
     pub fn official_repo_rect(&self) -> Option<Rect> {
-        if !self.supports_js_extensions() || !self.repos.is_empty() {
+        if cfg!(feature = "appstore") || !self.supports_js_extensions() || !self.repos.is_empty() {
             return None;
         }
         let r = if self.repos_glass() { self.repo_list_rect() } else { self.repo_card_rect(0) };
@@ -993,7 +993,7 @@ impl AppState {
     }
 
     pub(super) fn handle_repos_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        if self.official_repo_rect().is_some_and(|r| r.contains(x, y)) {
+        if !cfg!(feature = "appstore") && self.official_repo_rect().is_some_and(|r| r.contains(x, y)) {
             self.on_prompt_result(PROMPT_ADD_REPO, ui_setup::OFFICIAL_LIST.into(), db);
             if self.settings.show_nsfw_sources {
                 let adult = ui_setup::norm_repo_url(ui_setup::OFFICIAL_ADULT_LIST);

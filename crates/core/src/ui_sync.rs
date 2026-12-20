@@ -1354,7 +1354,7 @@ impl AppState {
         }
 
         let mut added_official = false;
-        if self.converted_extensions && (ensure_official || !missing.is_empty()) {
+        if !cfg!(feature = "appstore") && self.converted_extensions && (ensure_official || !missing.is_empty()) {
             let official = ui_setup::norm_repo_url(OFFICIAL_LIST);
             if !self
                 .repos

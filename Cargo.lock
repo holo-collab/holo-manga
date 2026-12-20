@@ -1981,6 +1981,7 @@ version = "0.0.2-beta"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64 0.22.1",
  "cc",
  "flate2",
  "gilrs",
@@ -2004,7 +2005,6 @@ dependencies = [
  "manga-ui",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-core-wlan",
  "objc2-foundation 0.3.2",
  "pollster 0.4.0",
  "rfd",
@@ -2041,7 +2041,7 @@ dependencies = [
 [[package]]
 name = "holo-glass"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=213dbf09b90051fea750f9aba4ef0253520fab28#213dbf09b90051fea750f9aba4ef0253520fab28"
+source = "git+https://github.com/holo-collab/holo-glass?rev=69158b1af73c0444ff8d19766661f3248226a493#69158b1af73c0444ff8d19766661f3248226a493"
 dependencies = [
  "glow 0.18.0",
  "holo-glass-draw",
@@ -2051,7 +2051,7 @@ dependencies = [
 [[package]]
 name = "holo-glass-draw"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=213dbf09b90051fea750f9aba4ef0253520fab28#213dbf09b90051fea750f9aba4ef0253520fab28"
+source = "git+https://github.com/holo-collab/holo-glass?rev=69158b1af73c0444ff8d19766661f3248226a493#69158b1af73c0444ff8d19766661f3248226a493"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -2061,7 +2061,7 @@ dependencies = [
 [[package]]
 name = "holo-glass-platform"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=213dbf09b90051fea750f9aba4ef0253520fab28#213dbf09b90051fea750f9aba4ef0253520fab28"
+source = "git+https://github.com/holo-collab/holo-glass?rev=69158b1af73c0444ff8d19766661f3248226a493#69158b1af73c0444ff8d19766661f3248226a493"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -3399,16 +3399,6 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-io-surface",
-]
-
-[[package]]
-name = "objc2-core-wlan"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c71e34919aba0d701380d911702455038a8a3587467fe0141d6a71501e7ffe48"
-dependencies = [
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
 ]
 
 [[package]]

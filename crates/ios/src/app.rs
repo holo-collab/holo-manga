@@ -902,9 +902,14 @@ impl App {
                     v
                 })
             } else {
+                let (play_url, play_headers, _) = if headers.is_empty() {
+                    (url.to_string(), Vec::new(), Vec::new())
+                } else {
+                    self.host.wrap_video(url, headers, &[])
+                };
                 match master {
-                    Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
-                    None => crate::video::Video::open(url, headers, resume_ms),
+                    Some(m) => crate::video::Video::open_master(m, &play_headers, resume_ms),
+                    None => crate::video::Video::open(&play_url, &play_headers, resume_ms),
                 }
             }
         };
@@ -2049,8 +2054,8 @@ impl App {
             vel: Velocity::default(),
             stepped: false,
             clock0: Instant::now(),
-            scale_override: arg("--scale=").and_then(|s| s.parse().ok()),
-            dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
+            scale_override: if cfg!(feature = "appstore") { None } else { arg("--scale=").and_then(|s| s.parse().ok()) },
+            dp_width: if cfg!(feature = "appstore") { None } else { arg("--dp-width=").and_then(|s| s.parse().ok()) },
             reduced: None,
             backups: paths.backups(),
             local: paths.local(),
@@ -2061,23 +2066,27 @@ impl App {
             frames: 0,
             log_next_draw: false,
             flick: None,
-            stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log" || a == "--bench"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
-            script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
-            runner: arg("--script-file=").map(|p| match p.strip_prefix("@docs/") {
-                Some(n) => paths.documents.join(n).to_string_lossy().into_owned(),
-                None => p,
-            }).and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| script::parse_file(&t)) {
-                Ok(steps) => {
-                    manga_platform::render::text_log_start();
-                    let _ = std::fs::remove_file(paths.documents.join("script-result.txt"));
-                    Some(Runner::new(steps, Instant::now()))
-                }
-                Err(e) => {
-                    log::error!("script file {p}: {e}");
-                    let _ = std::fs::write(paths.documents.join("script-result.txt"), format!("FAIL script file {p}: {e}\nSCRIPT DONE pass=0 fail=1\n"));
-                    None
-                }
-            }),
+            stats: FrameStats { measuring: false, on: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--frame-log" || a == "--bench"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
+            script: if cfg!(feature = "appstore") { VecDeque::new() } else { arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default() },
+            runner: if cfg!(feature = "appstore") {
+                None
+            } else {
+                arg("--script-file=").map(|p| match p.strip_prefix("@docs/") {
+                    Some(n) => paths.documents.join(n).to_string_lossy().into_owned(),
+                    None => p,
+                }).and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| script::parse_file(&t)) {
+                    Ok(steps) => {
+                        manga_platform::render::text_log_start();
+                        let _ = std::fs::remove_file(paths.documents.join("script-result.txt"));
+                        Some(Runner::new(steps, Instant::now()))
+                    }
+                    Err(e) => {
+                        log::error!("script file {p}: {e}");
+                        let _ = std::fs::write(paths.documents.join("script-result.txt"), format!("FAIL script file {p}: {e}\nSCRIPT DONE pass=0 fail=1\n"));
+                        None
+                    }
+                })
+            },
             shown: Vec::new(),
             covered: Vec::new(),
             drawn: false,
@@ -2089,16 +2098,16 @@ impl App {
             awake_set: false,
             queue_after: None,
             play_pending: None,
-            no_fallback: args.iter().any(|a| a == "--no-fallback"),
-            force_fallback: args.iter().any(|a| a == "--force-fallback"),
+            no_fallback: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--no-fallback"),
+            force_fallback: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--force-fallback"),
             play_audio: Vec::new(),
             play_audio_names: Vec::new(),
             play_open: None,
             play_pos: 0,
             play_ready: None,
-            awake_until_video: args.iter().any(|a| a == "--awake-until-video"),
-            always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
-            shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
+            awake_until_video: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--awake-until-video"),
+            always_awake: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
+            shots: if cfg!(feature = "appstore") { Vec::new() } else { arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default() },
             shots_dir: paths.documents.join("shots"),
             video: None,
             video_said: VideoSaid::default(),
@@ -2106,8 +2115,8 @@ impl App {
             bg_running: None,
             ask_gate: Default::default(),
             last_progress_note: None,
-            secure_test: args.iter().any(|a| a == "--secure-test"),
-            bio_test: u8::from(args.iter().any(|a| a == "--bio-selftest")),
+            secure_test: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--secure-test"),
+            bio_test: u8::from(!cfg!(feature = "appstore") && args.iter().any(|a| a == "--bio-selftest")),
             db_path: paths.db(),
             #[cfg(feature = "samples")]
             covers_painted: false,
@@ -2127,20 +2136,23 @@ pub fn start() {
     };
     // Test aid: `--remove-docs=@docs/a,@docs/b` deletes those files or folders of the app's own Documents
     // (a phone has no other way to clean up test leftovers); other paths are ignored.
+    #[cfg(not(feature = "appstore"))]
     if let Some(list) = arg("--remove-docs=") {
         for p in list.split(',').filter(|p| p.starts_with("@docs/") && !p.contains("..")) {
             let full = std::path::PathBuf::from(docs_path(p.to_string()));
             let _ = if full.is_dir() { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) };
         }
     }
+    #[cfg(not(feature = "appstore"))]
     if let Some(f) = arg("--log-file=").map(docs_path).and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
         *LOG_FILE.lock().unwrap() = Some((f, Instant::now()));
     }
     // Test aid: `--debug-log` also writes the debug lines (kept out of the file otherwise).
-    let level = if args.iter().any(|a| a == "--debug-log") { log::LevelFilter::Debug } else { log::LevelFilter::Info };
+    let level = if !cfg!(feature = "appstore") && args.iter().any(|a| a == "--debug-log") { log::LevelFilter::Debug } else { log::LevelFilter::Info };
     let _ = log::set_logger(&SCRUBBED).map(|_| log::set_max_level(level));
     log::info!("process age at start: {:.2} s", crate::probe::age_s());
     // Test aid: `--bench` runs the heavy jobs once and writes Documents/bench.txt (see bench.rs).
+    #[cfg(not(feature = "appstore"))]
     if args.iter().any(|a| a == "--bench") {
         crate::bench::start(paths.documents.clone(), paths.data.clone(), crate::probe::age_s());
     }
@@ -2175,6 +2187,7 @@ pub fn start() {
             st.toast(message);
         }
         // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
+        #[cfg(not(feature = "appstore"))]
         if let Some(look) = arg("--skip-setup=") {
             st.settings.look = if look == "classic" { manga_core::model::Look::Classic } else { manga_core::model::Look::Modern };
             st.settings.frosted_glass = true;
@@ -2211,6 +2224,7 @@ pub fn start() {
         app.state.save_settings_if_changed(&app.db);
     }
     app.announce_schedules();
+    #[cfg(not(feature = "appstore"))]
     if !cfg!(feature = "samples")
         && arg("--script=").is_none()
         && arg("--script-file=").is_none()
@@ -2224,6 +2238,7 @@ pub fn start() {
         log::info!("brightness put back to the saved level {v:.2}");
     }
     // Test aid: `--serve=@docs/folder:PORT` serves a folder on the device's own loopback (see testserve.rs).
+    #[cfg(not(feature = "appstore"))]
     if let Some(v) = arg("--serve=") {
         if let Some((d, port)) = v.rsplit_once(':').and_then(|(d, p)| Some((d.to_string(), p.parse::<u16>().ok()?))) {
             let dir = match d.strip_prefix("@docs/") { Some(n) => paths.documents.join(n), None => std::path::PathBuf::from(d) };
@@ -2231,11 +2246,13 @@ pub fn start() {
         }
     }
     // Test aid: `--langs=en,it` sets the source languages shown.
+    #[cfg(not(feature = "appstore"))]
     if let Some(l) = arg("--langs=") {
         app.state.settings.source_langs = l.split(',').map(str::to_string).collect();
         app.state.save_settings_if_changed(&app.db);
     }
     // Test aid: `--net-probe=host:port` says which addresses the name gives and how a connection to each goes.
+    #[cfg(not(feature = "appstore"))]
     if let Some(hp) = arg("--net-probe=") {
         let _ = std::thread::spawn(move || {
             use std::net::ToSocketAddrs;
@@ -2393,26 +2410,29 @@ pub fn start() {
         });
     }
     // Test aids: `--hls-save=URL` (with `--hls-quality=480p`) saves a stream with the system's downloader; `--hls-play` plays what it saved.
-    if let Some(url) = arg("--hls-save=") {
-        log::info!("hls-save started: {}", app.host.test_hls_save(&url, &arg("--hls-quality=").unwrap_or_default()));
-    }
-    if let Some(url) = arg("--plain-save=") {
-        app.host.test_plain_save(&url);
-    }
-    if args.iter().any(|a| a == "--plain-play") {
-        let manga = manga_core::model::MangaItem { title: "Saved file".into(), ..Default::default() };
-        let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
-        app.state.open_player(manga, vec![episode], 0);
-        app.state.cmds.clear();
-        app.state.cmds.push(AppCmd::LoadDownloadedEpisode { path: paths.downloads().join("s0/m0/plain1").display().to_string() });
-    }
-    if args.iter().any(|a| a == "--hls-play") {
-        let manga = manga_core::model::MangaItem { title: "Saved stream".into(), ..Default::default() };
-        let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
-        app.state.open_player(manga, vec![episode], 0);
-        app.state.cmds.clear();
-        // The same command a downloaded episode's play button sends.
-        app.state.cmds.push(AppCmd::LoadDownloadedEpisode { path: paths.downloads().join("test/hls/c1").display().to_string() });
+    #[cfg(not(feature = "appstore"))]
+    {
+        if let Some(url) = arg("--hls-save=") {
+            log::info!("hls-save started: {}", app.host.test_hls_save(&url, &arg("--hls-quality=").unwrap_or_default()));
+        }
+        if let Some(url) = arg("--plain-save=") {
+            app.host.test_plain_save(&url);
+        }
+        if args.iter().any(|a| a == "--plain-play") {
+            let manga = manga_core::model::MangaItem { title: "Saved file".into(), ..Default::default() };
+            let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
+            app.state.open_player(manga, vec![episode], 0);
+            app.state.cmds.clear();
+            app.state.cmds.push(AppCmd::LoadDownloadedEpisode { path: paths.downloads().join("s0/m0/plain1").display().to_string() });
+        }
+        if args.iter().any(|a| a == "--hls-play") {
+            let manga = manga_core::model::MangaItem { title: "Saved stream".into(), ..Default::default() };
+            let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
+            app.state.open_player(manga, vec![episode], 0);
+            app.state.cmds.clear();
+            // The same command a downloaded episode's play button sends.
+            app.state.cmds.push(AppCmd::LoadDownloadedEpisode { path: paths.downloads().join("test/hls/c1").display().to_string() });
+        }
     }
     // `--hls-cancel` stops the test stream's download after a few seconds; `--hls-delete` deletes what it saved.
     if args.iter().any(|a| a == "--hls-cancel") {

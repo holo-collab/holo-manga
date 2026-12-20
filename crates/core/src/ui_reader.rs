@@ -8,20 +8,34 @@ const PAGE_MAX_ATTEMPTS: u8 = 3;
 
 pub fn webtoon_by_tags_or_source(genre: &str, source_name: &str) -> bool {
     const WEBTOON_SITES: [&str; 6] = ["mangatoon", "manmanga", "toomics", "webcomics", "webtoons", "webtoon"];
-    const COMIC_SITES: [&str; 23] = [
+    #[cfg(not(feature = "appstore"))]
+    const COMIC_SITES: &[&str] = &[
         "8muses", "allporncomic", "ciayo comics", "comicextra", "comicpunch", "cyanide", "dilbert",
         "eggporncomics", "existential comics", "hiveworks comics", "milftoon", "myhentaicomics",
         "myhentaigallery", "gunnerkrigg", "oglaf", "patch friday", "porncomix", "questionable content",
         "readcomiconline", "read comics online", "swords comic", "teabeer comics", "xkcd",
     ];
+    #[cfg(feature = "appstore")]
+    const COMIC_SITES: &[&str] = &[
+        "ciayo comics", "comicextra", "comicpunch", "cyanide", "dilbert",
+        "existential comics", "hiveworks comics", "gunnerkrigg", "patch friday",
+        "questionable content", "readcomiconline", "read comics online", "swords comic",
+        "teabeer comics", "xkcd",
+    ];
     const MANHUA_SITES: [&str; 9] = [
         "1st kiss manhua", "hero manhua", "manhuabox", "manhuaus", "manhuas world", "manhuas.net",
         "readmanhua", "wuxiaworld", "manhua",
     ];
-    const MANHWA_SITES: [&str; 16] = [
+    #[cfg(not(feature = "appstore"))]
+    const MANHWA_SITES: &[&str] = &[
         "hiperdex", "hmanhwa", "instamanhwa", "manhwa18", "manhwa68", "manhwa365", "manhwahentaime",
         "manhwamanga", "manhwatop", "manhwa club", "manytoon", "manwha", "readmanhwa", "skymanga",
         "toonily", "webtoonxyz",
+    ];
+    #[cfg(feature = "appstore")]
+    const MANHWA_SITES: &[&str] = &[
+        "hiperdex", "instamanhwa", "manhwa68", "manhwa365", "manhwamanga", "manhwatop",
+        "manhwa club", "manytoon", "manwha", "readmanhwa", "skymanga", "toonily", "webtoonxyz",
     ];
     let tags: Vec<String> = genre.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
     let tag = |words: &[&str]| tags.iter().any(|t| words.iter().any(|w| t.contains(w)));
@@ -31,12 +45,12 @@ pub fn webtoon_by_tags_or_source(genre: &str, source_name: &str) -> bool {
         false
     } else if tag(&["long strip", "webtoon"]) || site(&WEBTOON_SITES) {
         true
-    } else if tag(&["comic", "комикс"]) || site(&COMIC_SITES) {
+    } else if tag(&["comic", "комикс"]) || site(COMIC_SITES) {
         false
     } else if tag(&["manhua", "маньхуа"]) || site(&MANHUA_SITES) {
         false
     } else {
-        tag(&["manhwa", "манхва"]) || site(&MANHWA_SITES)
+        tag(&["manhwa", "манхва"]) || site(MANHWA_SITES)
     }
 }
 

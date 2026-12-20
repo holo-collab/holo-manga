@@ -14,7 +14,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
 
 /// THE SOURCE: a GitHub page as "owner/repo". A fork changes this one line.
+#[cfg(not(feature = "appstore"))]
 pub const ADDON_SOURCE: &str = "holo-collab/holo-torrentio";
+#[cfg(feature = "appstore")]
+pub const ADDON_SOURCE: &str = "";
 
 /// The list file may be this big, and the add-on file this big.
 pub const LIST_LIMIT: u64 = 64 * 1024;

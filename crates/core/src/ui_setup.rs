@@ -4,8 +4,14 @@
 use super::ui_auto_backup::percent_decode;
 use super::*;
 
+#[cfg(not(feature = "appstore"))]
 pub const OFFICIAL_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo/index.json";
+#[cfg(feature = "appstore")]
+pub const OFFICIAL_LIST: &str = "";
+#[cfg(not(feature = "appstore"))]
 pub const OFFICIAL_ADULT_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo/index-adult.json";
+#[cfg(feature = "appstore")]
+pub const OFFICIAL_ADULT_LIST: &str = "";
 pub const OFFICIAL_LIST_LABEL: &str = "Add official list";
 
 /// How a pasted extension list is getting on.
@@ -1254,7 +1260,7 @@ impl AppState {
             }
             SetupPage::Lists => {
                 y += sub_gap(26.0);
-                if self.converted_extensions && self.repos.is_empty() {
+                if !cfg!(feature = "appstore") && self.converted_extensions && self.repos.is_empty() {
                     let bh = glass_parts::BTN_MAIN_DP * d;
                     l.official_list = Some(Rect::new(x, y, w, bh));
                     y += bh + sub_gap(20.0);
@@ -1492,7 +1498,7 @@ impl AppState {
                 self.announce_auto_backup();
             }
             SetupHit::OfficialList => {
-                if self.converted_extensions && self.repos.is_empty() {
+                if !cfg!(feature = "appstore") && self.converted_extensions && self.repos.is_empty() && !OFFICIAL_LIST.is_empty() {
                     self.setup_add_list(MediaKind::Manga, OFFICIAL_LIST.into(), db);
                 }
             }

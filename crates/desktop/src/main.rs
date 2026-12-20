@@ -5,8 +5,26 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addons;
+#[cfg(not(feature = "appstore"))]
 mod app_update;
+#[cfg(feature = "appstore")]
+mod app_update {
+    use std::path::{Path, PathBuf};
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct AppliedUpdate {
+        pub restart_needed: bool,
+        pub exit_immediately: bool,
+        pub relaunch_path: Option<PathBuf>,
+        pub note: String,
+    }
+    pub fn wait_for_relaunch_parent() {}
+    pub fn cleanup_old_binary(_data: &Path) {}
+    pub fn relaunch_at(_path: Option<&Path>) -> Result<(), String> {
+        Err("Updates are managed by the App Store.".into())
+    }
+}
 mod awake;
+mod bookmarks;
 mod browser;
 mod bundle;
 mod episodes;
@@ -16,6 +34,7 @@ mod mac_icon;
 mod native_net;
 use holo_js_host::relay;
 mod tl_pack;
+#[cfg(not(feature = "appstore"))]
 mod torrentio;
 mod tracking;
 mod tracking_gate;
@@ -261,13 +280,23 @@ fn first_graphics_that_works<T>(tries: &[Option<wgpu::Backends>], mut start: imp
     last
 }
 
-/// The bot-check window program: unpacked with the other parts, or beside this one, unless
-/// HOLO_BROWSER names another.
+/// The bot-check window program: inside macOS `Contents/Helpers/holo-browser` when bundled,
+/// unpacked with the other parts, or beside this one, unless HOLO_BROWSER names another.
 fn browser_program(parts: Option<&Path>) -> PathBuf {
-    if let Some(p) = std::env::var_os("HOLO_BROWSER") {
+    if !cfg!(all(target_os = "macos", feature = "appstore"))
+        && let Some(p) = std::env::var_os("HOLO_BROWSER")
+    {
         return p.into();
     }
     let name = if cfg!(windows) { "holo-browser.exe" } else { "holo-browser" };
+    if cfg!(target_os = "macos")
+        && let Some(helper) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("../Helpers").join(name)))
+            .filter(|p| p.is_file())
+    {
+        return helper;
+    }
     if let Some(p) = parts {
         return p.join(name);
     }
@@ -278,6 +307,9 @@ fn browser_program(parts: Option<&Path>) -> PathBuf {
 /// that comes with the app, unpacked with the other parts or beside the program; on the Mac
 /// the LGPL build in the app's Frameworks folder. None uses the system's (Linux).
 fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
+    if cfg!(all(target_os = "macos", feature = "appstore")) {
+        return None;
+    }
     if let Some(p) = std::env::var_os("HOLO_MPV_LIB") {
         return Some(p.into());
     }
@@ -297,9 +329,6 @@ fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
 /// unpacked beside the parts, in macOS `Contents/Frameworks`, next to the program, or in the
 /// local dev bundle cache.
 fn holo_ffmpeg_library(parts: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("HOLO_FFMPEG_LIB") {
-        return Some(p.into());
-    }
     let name = if cfg!(windows) {
         "holo-ffmpeg.dll"
     } else if cfg!(target_os = "macos") {
@@ -308,6 +337,13 @@ fn holo_ffmpeg_library(parts: Option<&Path>) -> Option<PathBuf> {
         "libholo_ffmpeg.so"
     };
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    if cfg!(all(target_os = "macos", feature = "appstore")) {
+        // Mac App Store sandbox: strictly load only the signed framework inside our own bundle.
+        return exe_dir.map(|d| d.join("../Frameworks").join(name)).filter(|p| p.is_file());
+    }
+    if let Some(p) = std::env::var_os("HOLO_FFMPEG_LIB") {
+        return Some(p.into());
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if cfg!(target_os = "macos")
         && let Some(d) = exe_dir.as_ref()
@@ -469,6 +505,19 @@ fn open_with(url: &str, spawn: impl FnOnce(&str, &[String]) -> std::io::Result<(
 }
 
 fn open_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn hm_mac_open_url(raw: *const std::ffi::c_char) -> std::ffi::c_int;
+        }
+        if let Ok(c) = std::ffi::CString::new(url) {
+            if unsafe { hm_mac_open_url(c.as_ptr()) } == 0 {
+                log::warn!("{}", open_failure_line(url, &std::io::Error::other("NSWorkspace openURL failed")));
+            }
+        }
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
     open_with(url, |program, args| {
         let mut cmd = std::process::Command::new(program);
         #[cfg(windows)]
@@ -2073,8 +2122,14 @@ impl App {
                     st.on_backup_picked_for_restore(&mut self.db, Path::new(&path), private);
                 }
             }
-            Msg::FolderPicked(path) => st.set_local_dir(path, db),
-            Msg::BackupFolderPicked(path) => st.on_auto_backup_folder(path, db),
+            Msg::FolderPicked(path) => {
+                bookmarks::save_folder(&data_dir(), "local_dir", &path);
+                st.set_local_dir(path, db);
+            }
+            Msg::BackupFolderPicked(path) => {
+                bookmarks::save_folder(&data_dir(), "backup_dir", &path);
+                st.on_auto_backup_folder(path, db);
+            }
             Msg::Settings { source, json, err } => match self.settings.as_mut() {
                 Some(p) if p.source == source => p.refresh(&json, err),
                 _ => {
@@ -2729,6 +2784,7 @@ impl ApplicationHandler<Msg> for App {
                 self.tier_guard = Some(manga_platform::AutoTierGuard::new(draw_ui::quality_to_tier(chosen_q), hz));
                 log::info!("Glass Auto GPU tier: gpu='{}' static={:?} effective={:?} hz={:.0}", g.adapter_name, static_q, chosen_q, hz);
                 self.gfx = Some(g);
+                bookmarks::setup_macos_menu();
                 self.state.graphics_name = GRAPHICS_NAME.with(|n| n.borrow().clone());
                 // Opened with the window: on Wayland it starts up in the background and
                 // must be ready (and know the window has the keyboard) before the first copy.
@@ -3166,8 +3222,12 @@ impl log::Log for Logger {
 fn detect_device_name() -> String {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        unsafe extern "C" {
+            fn hm_mac_computer_name(buf: *mut std::ffi::c_char, cap: usize) -> std::ffi::c_int;
+        }
+        let mut buf = [0 as std::ffi::c_char; 256];
+        if unsafe { hm_mac_computer_name(buf.as_mut_ptr(), buf.len()) } != 0 {
+            let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().trim().to_string();
             if !s.is_empty() {
                 return s;
             }
@@ -3255,6 +3315,7 @@ fn main() {
         show_startup_failure(&format!("Holo Manga couldn't make its folder {}: {e}", data.display()));
         std::process::exit(1);
     }
+    bookmarks::restore_all(&data);
     let event_loop = match EventLoop::<Msg>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
@@ -3314,6 +3375,7 @@ fn main() {
     reduce_motion::ask(&window_send);
     pad::start(window_send.clone());
     state.addons.pack_parts = addons::pack_parts();
+    #[cfg(not(feature = "appstore"))]
     state.on_addon_size(manga_core::addons::Addon::Torrentio, torrentio::pinned().size as u64);
     // A first start is told before anything is saved.
     let fresh = db.is_fresh();
@@ -3347,6 +3409,7 @@ fn main() {
         None => VecDeque::new(),
     };
     app_update::cleanup_old_binary(&data);
+    #[cfg(not(feature = "appstore"))]
     if script.is_empty()
         && std::env::var_os("HOLO_SHOT").is_none()
         && !std::env::args().any(|a| a.starts_with("--shot") || a.starts_with("--bench"))

@@ -536,9 +536,10 @@ mod tests {
         assert_eq!(st.toast_action(), Some(crate::ui::ToastAction::AppUpdate));
 
         let rows = st.settings_rows(crate::ui::SettingsSection::About);
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 8);
         assert_eq!(rows[5], ("Check for updates".into(), "Version 0.7.0 available".into(), crate::ui::SetRowKind::Action("Update")));
         assert_eq!(rows[6].2, crate::ui::SetRowKind::Toggle(false));
+        assert_eq!(rows[7], ("Privacy policy".into(), String::new(), crate::ui::SetRowKind::Action("View")));
 
         // Tapping row 5 opens confirmation dialog -> confirming starts DownloadAppUpdate.
         st.settings_row_tap(crate::ui::SettingsSection::About, 5, &db);
@@ -627,5 +628,38 @@ mod tests {
         st.on_app_update_ready(true, "Restarting Holo Manga...".into());
         assert!(matches!(st.app_update, AppUpdateState::ReadyToRestart(_)));
         assert!(matches!(st.take_cmds().as_slice(), [crate::ui::AppCmd::RestartForAppUpdate]));
+    }
+
+    #[test]
+    fn privacy_policy_and_appstore_compliance_gates() {
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let mut st = crate::ui::AppState::new(1.0);
+        st.converted_extensions = true;
+        st.settings.setup_done = true;
+
+        // Privacy policy row is always present and opens https://hollocollab.app/privacy.
+        let about = st.settings_rows(crate::ui::SettingsSection::About);
+        let pp_idx = about.iter().position(|r| r.0 == "Privacy policy").expect("Privacy policy row");
+        st.settings_row_tap(crate::ui::SettingsSection::About, pp_idx, &db);
+        let cmds = st.take_cmds();
+        assert!(
+            cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::OpenInBrowser { url } if url.0 == "https://hollocollab.app/privacy")),
+            "expected privacy policy OpenInBrowser, got {cmds:?}"
+        );
+
+        #[cfg(feature = "appstore")]
+        {
+            assert!(!st.settings.show_nsfw_sources, "18+ sources must default off in appstore builds");
+            assert!(crate::ui::OFFICIAL_LIST.is_empty());
+            assert!(crate::ui::OFFICIAL_ADULT_LIST.is_empty());
+            assert!(st.official_repo_rect().is_none());
+            assert!(!st.addon_usable(crate::addons::Addon::Torrentio));
+            assert!(!crate::addons::is_torrentio_source(crate::addons::TORRENTIO_ANIME));
+            assert!(crate::addons::torrentio_sources().is_empty());
+            assert!(about.iter().all(|r| !r.0.contains("Check for updates") && !r.0.contains("pre-releases")));
+            assert!(!about[0].1.to_ascii_lowercase().contains("beta"), "App Store About version must not say beta: {}", about[0].1);
+            st.maybe_auto_check_app_update(100_000);
+            assert!(st.take_cmds().is_empty(), "appstore builds must never auto-check GitHub releases");
+        }
     }
 }

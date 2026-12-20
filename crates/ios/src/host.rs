@@ -251,6 +251,7 @@ impl Host {
         self.db_worker.is_some()
     }
 
+    #[cfg(not(feature = "appstore"))]
     /// Test aid (`--hls-save=URL`): saves a stream with the system's downloader, as an episode would be.
     pub fn test_hls_save(&self, url: &str, quality: &str) -> i32 {
         self.extra.test_hls(url, quality)
@@ -409,6 +410,7 @@ impl Host {
                 );
                 s.say(Msg::StreamReady { url, master: made, headers, resume_ms });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::CheckAppUpdate { include_prerelease, quiet } => self.core.lists.run(move || {
                 let url = manga_core::app_update::api_url(include_prerelease);
                 let result = holo_js_host::check_github_release(
@@ -422,6 +424,8 @@ impl Host {
                 );
                 s.say(Msg::AppUpdateChecked { quiet, result });
             }),
+            #[cfg(feature = "appstore")]
+            AppCmd::CheckAppUpdate { .. } => {}
             AppCmd::DownloadAppUpdate { .. } | AppCmd::CancelAppUpdate | AppCmd::RestartForAppUpdate => {}
             other => return self.core.handle_common(other),
         }
@@ -509,6 +513,7 @@ impl IosExtra {
         min_bps
     }
 
+    #[cfg(not(feature = "appstore"))]
     pub fn test_hls(self: &Arc<Self>, url: &str, quality: &str) -> i32 {
         let _ = std::fs::create_dir_all(self.downloads.join("test/hls/c1.part"));
         let _ = std::fs::write(self.downloads.join("test/hls/c1.part/stream"), "");

@@ -3,6 +3,7 @@
 //! Shared JS-extension worker logic lives in [`holo_js_host`].
 
 use crate::episodes;
+#[cfg(not(feature = "appstore"))]
 use crate::torrentio::{self, Torrentio};
 use holo_ext_js::engine::{Engine, Options};
 use holo_ext_js::jar::{Jar, RoutedNet};
@@ -184,25 +185,34 @@ struct DesktopExtra {
     net: Arc<dyn Net>,
     send: Sender,
     data: PathBuf,
+    #[cfg(not(feature = "appstore"))]
     /// The Torrentio add-on, running: started by the first call that needs it, never before.
     torrentio: Mutex<Option<Arc<Torrentio>>>,
+    #[cfg(not(feature = "appstore"))]
     /// The file it is checked against (the release values, or a test's).
     tio_pin: Mutex<torrentio::Pin>,
+    #[cfg(not(feature = "appstore"))]
     /// Its download is running, and the Cancel button for it.
     tio_getting: std::sync::atomic::AtomicBool,
+    #[cfg(not(feature = "appstore"))]
     /// A test's folder or address for the old-way files, in place of the old release (None: the source).
     tio_base: Mutex<Option<String>>,
+    #[cfg(not(feature = "appstore"))]
     tio_stop: crate::addons::Stop,
+    #[cfg(not(feature = "appstore"))]
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
+    #[cfg(not(feature = "appstore"))]
     app_update_stop: crate::addons::Stop,
 }
 
 pub struct Host {
     core: HostCore,
     extra: Arc<DesktopExtra>,
+    #[cfg(not(feature = "appstore"))]
     /// The add-on's quick calls (numbers, close), apart from the busy lists.
     tio_calls: Pool,
+    #[cfg(not(feature = "appstore"))]
     /// The player's close has a place of its own, so a stats call that hangs never holds it back.
     tio_close: Pool,
     db_worker: Option<manga_core::db_worker::DbWorker>,
@@ -221,6 +231,7 @@ impl DesktopExtra {
         self.data.join("downloads")
     }
 
+    #[cfg(not(feature = "appstore"))]
     /// The Torrentio add-on, started first if it isn't running (and only if it is downloaded).
     fn tio(&self) -> Result<Arc<Torrentio>, String> {
         let mut slot = self.torrentio.lock().unwrap();
@@ -245,11 +256,13 @@ impl DesktopExtra {
         Ok(t)
     }
 
+    #[cfg(not(feature = "appstore"))]
     /// The add-on is running now (never starts it).
     fn tio_running(&self) -> Option<Arc<Torrentio>> {
         self.torrentio.lock().unwrap().clone().filter(|t| t.alive())
     }
 
+    #[cfg(not(feature = "appstore"))]
     /// A list from the add-on's own catalogue.
     fn tio_feed(&self, source: i64, feed: BrowseFeed, query: &str, page: i32) -> Result<(Vec<MangaItem>, bool), String> {
         let (kind, q) = match feed {
@@ -363,18 +376,27 @@ impl Host {
             net,
             send,
             data: data.to_path_buf(),
+            #[cfg(not(feature = "appstore"))]
             torrentio: Mutex::new(None),
+            #[cfg(not(feature = "appstore"))]
             tio_pin: Mutex::new(torrentio::pinned()),
+            #[cfg(not(feature = "appstore"))]
             tio_getting: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(not(feature = "appstore"))]
             tio_base: Mutex::new(torrentio::base_override()),
+            #[cfg(not(feature = "appstore"))]
             tio_stop: crate::addons::Stop::default(),
+            #[cfg(not(feature = "appstore"))]
             tio_settings: Mutex::new(None),
+            #[cfg(not(feature = "appstore"))]
             app_update_stop: crate::addons::Stop::default(),
         });
         Host {
             core,
             extra,
+            #[cfg(not(feature = "appstore"))]
             tio_calls: Pool::new(1, "tio-calls"),
+            #[cfg(not(feature = "appstore"))]
             tio_close: Pool::new(1, "tio-close"),
             db_worker: None,
         }
@@ -405,6 +427,7 @@ impl Host {
         self.core.reset_extensions();
     }
 
+    #[cfg(not(feature = "appstore"))]
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
     /// the pinned size and sum. Only the Add-ons page asks for it.
     fn get_torrentio(&self, source: String, keys: String) {
@@ -465,6 +488,7 @@ impl Host {
         });
     }
 
+    #[cfg(not(feature = "appstore"))]
     fn check_torrentio_update(&self, source: String, keys: String) {
         let s = self.extra.clone();
         let _ = std::thread::Builder::new().name("torrentio-check".into()).spawn(move || {
@@ -478,6 +502,7 @@ impl Host {
         });
     }
 
+    #[cfg(not(feature = "appstore"))]
     fn update_torrentio(&self, source: String, keys: String) {
         let s = self.extra.clone();
         if s.tio_getting.swap(true, Ordering::SeqCst) {
@@ -516,6 +541,7 @@ impl Host {
         });
     }
 
+    #[cfg(not(feature = "appstore"))]
     fn delete_torrentio(&self) {
         let s = self.extra.clone();
         let _ = std::thread::Builder::new().name("torrentio-delete".into()).spawn(move || {
@@ -700,6 +726,7 @@ impl Host {
                 None => return Some(cmd),
             },
             // Torrentio-specific overrides before delegating to the shared JS-extension core.
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchSourceFeed { source_id, feed, query, page, .. } if is_torrentio_source(source_id) => {
                 let epoch = if page <= 1 {
                     s.core.feed_epoch.fetch_add(1, Ordering::SeqCst) + 1
@@ -719,6 +746,7 @@ impl Host {
                     s.send(Msg::Feed { source_id, page, items, more, err });
                 })
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } if is_torrentio_source(source_id) => {
                 let epoch = s.core.search_epoch.load(Ordering::Acquire);
                 self.core.search.run(move || {
@@ -733,12 +761,15 @@ impl Host {
                     s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
                 })
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchSourceFilters { source_id } if is_torrentio_source(source_id) => {
                 self.core.lists.run(move || s.send(Msg::Filters { source_id, json: "[]".into() }))
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::OpenTitleWebsite { source_id, title, fallback, .. } if is_torrentio_source(source_id) => {
                 self.core.lists.run(move || s.send(Msg::OpenPage { url: fallback, title }))
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchMangaDetails { source_id, manga_url, .. } if is_torrentio_source(source_id) => self.core.lists.run(move || {
                 let got = s
                     .tio()
@@ -747,6 +778,7 @@ impl Host {
                 let err = some_err(&got);
                 s.send(Msg::Details { item: Box::new(got.unwrap_or_default()), err });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchChapters { source_id, manga_url, .. } if is_torrentio_source(source_id) => self.core.lists.run(move || {
                 let got = s
                     .tio()
@@ -755,9 +787,11 @@ impl Host {
                 let err = some_err(&got);
                 s.send(Msg::Chapters { source_id, url: manga_url, chapters: got.unwrap_or_default(), err });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchPageList { source_id, chapter_url } if is_torrentio_source(source_id) => self.core.lists.run(move || {
                 s.send(Msg::PageList { source_id, url: chapter_url, pages: Vec::new(), err: Some("This source has no pages.".to_string()) });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::FetchVideos { source_id, episode_url } if is_torrentio_source(source_id) => self.core.lists.run(move || {
                 let (json, err) = match s.tio().and_then(|t| t.videos(source_id, &episode_url)) {
                     Ok(v) => (v.to_string(), String::new()),
@@ -765,12 +799,15 @@ impl Host {
                 };
                 s.send(Msg::Videos { json, err });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::OpenSourceSettings { source_id } if is_torrentio_source(source_id) => {
                 self.core.lists.run(move || s.send(Msg::Settings { source: source_id, json: "[]".into(), err: String::new() }))
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::LoadHoster { token } if token.starts_with(TORRENTIO_TOKEN) => {
                 s.send(Msg::Hoster { token, json: "[]".into(), err: String::new() })
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::ResolveVideo { token } if token.starts_with(TORRENTIO_TOKEN) => self.core.lists.run(move || {
                 let (json, err) = match s.tio().and_then(|t| t.resolve(&token)) {
                     Ok(v) => (v.to_string(), String::new()),
@@ -778,10 +815,15 @@ impl Host {
                 };
                 s.send(Msg::Resolved { token, json, err });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::GetTorrentio { source, keys } => self.get_torrentio(source, keys),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::CheckTorrentioUpdate { source, keys, .. } => self.check_torrentio_update(source, keys),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::UpdateTorrentio { source, keys } => self.update_torrentio(source, keys),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::CancelAddon(Addon::Torrentio) => s.tio_stop.press(),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
                 let want = json!({"store_limit_bytes": store_limit_bytes, "up_limit_bps": up_limit_bps, "mobile_data": mobile_data, "torrentio_base": torrentio_base});
                 *s.tio_settings.lock().unwrap() = Some(want.clone());
@@ -793,18 +835,30 @@ impl Host {
                     }
                 });
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::DeleteAddon(Addon::Torrentio) => self.delete_torrentio(),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::PollTorrentStats { hash } => self.tio_calls.run(move || {
                 let Some(t) = s.tio_running() else { return };
                 if let Ok(v) = t.stats(&hash) {
                     s.send(Msg::TorrentStats { hash: hash.clone(), json: v.to_string() });
                 }
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::CloseTorrent => self.tio_close.run(move || {
                 if let Some(t) = s.tio_running() {
                     let _ = t.close();
                 }
             }),
+            #[cfg(feature = "appstore")]
+            AppCmd::GetTorrentio { .. }
+            | AppCmd::CheckTorrentioUpdate { .. }
+            | AppCmd::UpdateTorrentio { .. }
+            | AppCmd::CancelAddon(Addon::Torrentio)
+            | AppCmd::TorrentioSettings { .. }
+            | AppCmd::DeleteAddon(Addon::Torrentio)
+            | AppCmd::PollTorrentStats { .. }
+            | AppCmd::CloseTorrent => {}
             // Desktop-specific download, subtitle, playback, and self-update handlers.
             AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.core.lists.run(move || {
                 let dir = if translated { holo_translate::chapter::translated_dir(Path::new(&downloaded_path)) } else { PathBuf::from(&downloaded_path) };
@@ -863,6 +917,7 @@ impl Host {
                 if url.starts_with("file://") || url.starts_with('/') {
                     return s.send(Msg::PlayAt { url, title, resume_ms, headers: Vec::new(), audio: Vec::new() });
                 }
+                #[cfg(not(feature = "appstore"))]
                 if s.tio_running().is_some_and(|t| t.owns_url(&url)) {
                     return s.send(Msg::PlayAt { url, title, resume_ms, headers: Vec::new(), audio: Vec::new() });
                 }
@@ -874,10 +929,12 @@ impl Host {
                     .collect();
                 s.send(Msg::PlayAt { url, title, resume_ms, headers, audio });
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::CheckAppUpdate { include_prerelease, quiet } => self.core.lists.run(move || {
                 let result = crate::app_update::check_release(include_prerelease);
                 s.send(Msg::AppUpdate(AppUpdateNews::Checked { quiet, result }));
             }),
+            #[cfg(not(feature = "appstore"))]
             AppCmd::DownloadAppUpdate { version: _, url, asset_name, size, sha256, checksums_url } => {
                 s.app_update_stop.clear();
                 self.core.downloads.run(move || {
@@ -898,7 +955,10 @@ impl Host {
                     }
                 });
             }
+            #[cfg(not(feature = "appstore"))]
             AppCmd::CancelAppUpdate => self.extra.app_update_stop.press(),
+            #[cfg(feature = "appstore")]
+            AppCmd::CheckAppUpdate { .. } | AppCmd::DownloadAppUpdate { .. } | AppCmd::CancelAppUpdate => {}
             other => return self.core.handle_common(other),
         }
         None
@@ -906,6 +966,9 @@ impl Host {
 }
 
 fn default_pictures_dir(data: &Path) -> PathBuf {
+    if cfg!(all(target_os = "macos", feature = "appstore")) {
+        return data.join("Saved Pages");
+    }
     if let Some(pic) = std::env::var_os("XDG_PICTURES_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
         return pic.join("Holo Manga");
     }
@@ -917,11 +980,15 @@ fn default_pictures_dir(data: &Path) -> PathBuf {
 }
 
 fn default_videos_dir(data: &Path) -> PathBuf {
+    if cfg!(all(target_os = "macos", feature = "appstore")) {
+        return data.join("Saved Clips");
+    }
     if let Some(vid) = std::env::var_os("XDG_VIDEOS_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
         return vid.join("Holo Manga");
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-    if let Some(vid) = home.map(|h| h.join("Videos")).filter(|p| p.parent().is_some_and(Path::is_dir)) {
+    let sub = if cfg!(target_os = "macos") { "Movies" } else { "Videos" };
+    if let Some(vid) = home.map(|h| h.join(sub)).filter(|p| p.parent().is_some_and(Path::is_dir)) {
         return vid.join("Holo Manga");
     }
     data.join("saved_clips")

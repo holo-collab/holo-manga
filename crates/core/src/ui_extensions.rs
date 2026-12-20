@@ -618,7 +618,18 @@ impl AppState {
     /// button to press, otherwise tap (phone) or click (computer). `long` names the kind of
     /// list the Extensions page takes; the repositories page just says "a list".
     pub fn paste_field_words(&self, long: bool) -> String {
-        let what = if long { "a Mihon or Aniyomi extension list" } else { "a list" };
+        let what = if long {
+            #[cfg(feature = "appstore")]
+            {
+                "an extension list"
+            }
+            #[cfg(not(feature = "appstore"))]
+            {
+                "a Mihon or Aniyomi extension list"
+            }
+        } else {
+            "a list"
+        };
         if self.big_on() {
             format!("Press A to type the address of {what}")
         } else {

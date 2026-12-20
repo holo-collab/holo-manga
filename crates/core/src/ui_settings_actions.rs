@@ -330,6 +330,9 @@ impl AppState {
             }
             3 => {
                 self.cmds.push(AppCmd::ReloadExtensions);
+                #[cfg(feature = "appstore")]
+                self.toast(self.tr("Reloading extensions..."));
+                #[cfg(not(feature = "appstore"))]
                 self.toast(self.tr("Reloading Mihon extensions..."));
             }
             4 => {
@@ -406,14 +409,19 @@ impl AppState {
                 });
             }
             4 => self.rerun_setup(db),
-            5 => self.tap_app_update_row(),
-            6 => {
+            5 if !cfg!(feature = "appstore") => self.tap_app_update_row(),
+            6 if !cfg!(feature = "appstore") => {
                 self.settings.app_update_prerelease = !self.settings.app_update_prerelease;
                 if matches!(self.app_update, crate::app_update::AppUpdateState::UpToDate | crate::app_update::AppUpdateState::Failed(_)) {
                     self.app_update = crate::app_update::AppUpdateState::Idle;
                 }
                 let _ = db.save_settings(&self.settings);
                 self.needs_redraw = true;
+            }
+            7 => {
+                self.cmds.push(AppCmd::OpenInBrowser {
+                    url: Secret("https://hollocollab.app/privacy".into()),
+                });
             }
             _ => {}
         },
@@ -437,7 +445,7 @@ impl AppState {
 
     /// Quietly checks once per day on startup when setup has finished and incognito is off.
     pub fn maybe_auto_check_app_update(&mut self, now_s: i64) {
-        if !self.settings.setup_done || self.settings.incognito_mode {
+        if cfg!(feature = "appstore") || !self.settings.setup_done || self.settings.incognito_mode {
             return;
         }
         if !matches!(self.app_update, crate::app_update::AppUpdateState::Idle) {
@@ -450,6 +458,9 @@ impl AppState {
     }
 
     pub fn request_app_update_check(&mut self, quiet: bool) {
+        if cfg!(feature = "appstore") {
+            return;
+        }
         if matches!(
             self.app_update,
             crate::app_update::AppUpdateState::Checking { .. }

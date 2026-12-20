@@ -31,24 +31,31 @@ pub const TORRENTIO_TOKEN: &str = "tio|";
 
 /// This source id belongs to the Torrentio add-on, not to an extension.
 pub fn is_torrentio_source(id: i64) -> bool {
-    TORRENTIO_RANGE.contains(&id)
+    !cfg!(feature = "appstore") && TORRENTIO_RANGE.contains(&id)
 }
 
 /// The sources the add-on brings once it is here: anime, films and series, in that order.
 pub fn torrentio_sources() -> Vec<crate::model::SourceInfo> {
-    let one = |id: i64, name: &str| crate::model::SourceInfo {
-        id,
-        name: name.into(),
-        lang: "all".into(),
-        pkg_name: "torrentio".into(),
-        supports_latest: true,
-        is_nsfw: false,
-        is_local: false,
-        base_url: "torrentio.strem.fun".into(),
-        kind: 1,
-        configurable: false,
-    };
-    vec![one(TORRENTIO_ANIME, "Anime"), one(TORRENTIO_FILMS, "Films"), one(TORRENTIO_SERIES, "Series")]
+    #[cfg(feature = "appstore")]
+    {
+        Vec::new()
+    }
+    #[cfg(not(feature = "appstore"))]
+    {
+        let one = |id: i64, name: &str| crate::model::SourceInfo {
+            id,
+            name: name.into(),
+            lang: "all".into(),
+            pkg_name: "torrentio".into(),
+            supports_latest: true,
+            is_nsfw: false,
+            is_local: false,
+            base_url: "torrentio.strem.fun".into(),
+            kind: 1,
+            configurable: false,
+        };
+        vec![one(TORRENTIO_ANIME, "Anime"), one(TORRENTIO_FILMS, "Films"), one(TORRENTIO_SERIES, "Series")]
+    }
 }
 
 /// The name of one of the add-on's sources ("Anime", "Films", "Series"), also while the add-on is
@@ -66,7 +73,10 @@ impl Addon {
             Addon::NvidiaRtx => "NVIDIA RTX video files",
             Addon::QualcommAi => "Qualcomm AI chip files",
             Addon::TranslationPack => "Translation pack",
+            #[cfg(not(feature = "appstore"))]
             Addon::Torrentio => "Torrentio",
+            #[cfg(feature = "appstore")]
+            Addon::Torrentio => "",
         }
     }
 
@@ -76,7 +86,10 @@ impl Addon {
             Addon::NvidiaRtx => "NVIDIA's RTX video files",
             Addon::QualcommAi => "Qualcomm's AI chip files",
             Addon::TranslationPack => "the translation pack",
+            #[cfg(not(feature = "appstore"))]
             Addon::Torrentio => "Torrentio",
+            #[cfg(feature = "appstore")]
+            Addon::Torrentio => "",
         }
     }
 
@@ -85,7 +98,10 @@ impl Addon {
         match self {
             Addon::NvidiaRtx | Addon::QualcommAi => format!("Needs {}. Get them in Add-ons.", self.short()),
             Addon::TranslationPack => "Needs the translation pack. Get it in Add-ons.".to_string(),
+            #[cfg(not(feature = "appstore"))]
             Addon::Torrentio => "Needs Torrentio. Get it in Add-ons.".to_string(),
+            #[cfg(feature = "appstore")]
+            Addon::Torrentio => String::new(),
         }
     }
 
@@ -101,7 +117,10 @@ impl Addon {
             Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation will stop working until you download them again.",
             Addon::QualcommAi => "Sharpening and translation use the graphics chip until you download them again.",
             Addon::TranslationPack => "Translating chapters will stop working until you download it again.",
+            #[cfg(not(feature = "appstore"))]
             Addon::Torrentio => "The videos it kept are deleted, and its anime, films and series leave Browse and Search. Titles you saved stay in your library but need it to play.",
+            #[cfg(feature = "appstore")]
+            Addon::Torrentio => "",
         };
         (title, text)
     }

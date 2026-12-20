@@ -8,6 +8,8 @@
 
 @interface HoloHls : NSObject <AVAssetDownloadDelegate>
 @property(strong) AVAssetDownloadURLSession *session;
+// Per-header-set sessions using public NSURLSessionConfiguration.HTTPAdditionalHeaders.
+@property(strong) NSMutableDictionary<NSString *, AVAssetDownloadURLSession *> *headerSessions;
 // episode number -> {task, pct, bytes, done, err, rel, info}
 @property(strong) NSMutableDictionary<NSNumber *, NSMutableDictionary *> *st;
 @end
@@ -79,6 +81,7 @@ static void ensure(void) {
     if (hls) return;
     hls = [HoloHls new];
     hls.st = [NSMutableDictionary dictionary];
+    hls.headerSessions = [NSMutableDictionary dictionary];
     NSURLSessionConfiguration *c = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:[NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".hls"]];
     c.sessionSendsLaunchEvents = YES;
     hls.session = [AVAssetDownloadURLSession sessionWithConfiguration:c assetDownloadDelegate:hls delegateQueue:[NSOperationQueue mainQueue]];
@@ -89,6 +92,30 @@ static void ensure(void) {
             if (!e[@"pct"]) e[@"pct"] = @0.0;
         }
     }];
+}
+
+static uint64_t fnv1a_64(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    if (!s) return h;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static AVAssetDownloadURLSession *session_for_headers(NSDictionary *hdr, const char *raw_headers) {
+    if (!hdr.count) return hls.session;
+    NSString *key = [NSString stringWithFormat:@"%016llx", (unsigned long long)fnv1a_64(raw_headers)];
+    AVAssetDownloadURLSession *existing = hls.headerSessions[key];
+    if (existing) return existing;
+    NSString *ident = [NSString stringWithFormat:@"%@.hls.%@", NSBundle.mainBundle.bundleIdentifier ?: @"app.hollocollab.manga", key];
+    NSURLSessionConfiguration *c = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:ident];
+    c.sessionSendsLaunchEvents = YES;
+    c.HTTPAdditionalHeaders = hdr;
+    AVAssetDownloadURLSession *s = [AVAssetDownloadURLSession sessionWithConfiguration:c assetDownloadDelegate:hls delegateQueue:[NSOperationQueue mainQueue]];
+    if (s) hls.headerSessions[key] = s;
+    return s ?: hls.session;
 }
 
 // Starts saving `url` as episode `n`; `headers` are "Name: value" lines; `info` is the app's own note about it (kept with the task).
@@ -104,8 +131,9 @@ static int start_main(int64_t n, const char *url, const char *headers, const cha
         if (r.location == NSNotFound || r.location == 0) continue;
         hdr[[line substringToIndex:r.location]] = [line substringFromIndex:r.location + 2];
     }
-    AVURLAsset *a = [AVURLAsset URLAssetWithURL:u options:hdr.count ? @{@"AVURLAssetHTTPHeaderFieldsKey" : hdr} : nil];
-    AVAssetDownloadTask *t = [hls.session assetDownloadTaskWithURLAsset:a assetTitle:[NSString stringWithUTF8String:title] assetArtworkData:nil options:min_bps > 0 ? @{AVAssetDownloadTaskMinimumRequiredMediaBitrateKey : @(min_bps)} : nil];
+    AVAssetDownloadURLSession *sess = session_for_headers(hdr, headers);
+    AVURLAsset *a = [AVURLAsset URLAssetWithURL:u options:nil];
+    AVAssetDownloadTask *t = [sess assetDownloadTaskWithURLAsset:a assetTitle:[NSString stringWithUTF8String:title] assetArtworkData:nil options:min_bps > 0 ? @{AVAssetDownloadTaskMinimumRequiredMediaBitrateKey : @(min_bps)} : nil];
     if (!t) return -2;
     t.taskDescription = [NSString stringWithFormat:@"%lld\n%s", n, info];
     hls.st[@(n)] = [NSMutableDictionary dictionaryWithDictionary:@{@"task" : t, @"pct" : @0.0, @"info" : [NSString stringWithUTF8String:info]}];

@@ -10,12 +10,18 @@ mod icon;
 fn main() {
     println!("cargo:rerun-if-env-changed=HOLO_BUNDLE");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("bundle.zip");
-    let bytes = match std::env::var("HOLO_BUNDLE") {
-        Ok(p) if !p.is_empty() => {
-            println!("cargo:rerun-if-changed={p}");
-            std::fs::read(&p).unwrap_or_else(|e| panic!("HOLO_BUNDLE={p} can't be read: {e}"))
+    let bytes = if std::env::var_os("CARGO_FEATURE_APPSTORE").is_some() {
+        // App Store / App Sandbox builds ship pre-signed helpers inside Contents/Helpers;
+        // never embed or unpack an executable zip at runtime.
+        Vec::new()
+    } else {
+        match std::env::var("HOLO_BUNDLE") {
+            Ok(p) if !p.is_empty() => {
+                println!("cargo:rerun-if-changed={p}");
+                std::fs::read(&p).unwrap_or_else(|e| panic!("HOLO_BUNDLE={p} can't be read: {e}"))
+            }
+            _ => Vec::new(),
         }
-        _ => Vec::new(),
     };
     // FNV-1a over the bytes: a new set of parts gets a new folder.
     let id = if bytes.is_empty() {
@@ -42,6 +48,7 @@ fn main() {
     // Native OS HTTP/2 client for WASM extensions (matches the OS browser engine used by holo-browser).
     println!("cargo:rerun-if-changed=csrc/nativenet_linux.c");
     println!("cargo:rerun-if-changed=csrc/nativenet_macos.m");
+    println!("cargo:rerun-if-changed=csrc/macos_sandbox.m");
     println!("cargo:rerun-if-changed=csrc/nativenet_windows.c");
     match os.as_str() {
         "linux" => {
@@ -49,8 +56,16 @@ fn main() {
             println!("cargo:rustc-link-lib=dl");
         }
         "macos" => {
-            cc::Build::new().file("csrc/nativenet_macos.m").flag("-fobjc-arc").flag("-fmodules").warnings(false).compile("holo_desktop_net");
+            cc::Build::new()
+                .file("csrc/nativenet_macos.m")
+                .file("csrc/macos_sandbox.m")
+                .flag("-fobjc-arc")
+                .flag("-fmodules")
+                .warnings(false)
+                .compile("holo_desktop_net");
             println!("cargo:rustc-link-lib=framework=Foundation");
+            println!("cargo:rustc-link-lib=framework=AppKit");
+            println!("cargo:rustc-link-lib=framework=Network");
         }
         "windows" => {
             cc::Build::new().file("csrc/nativenet_windows.c").warnings(false).compile("holo_desktop_net");

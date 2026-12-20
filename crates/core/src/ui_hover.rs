@@ -746,7 +746,7 @@ impl AppState {
             SettingsSection::LanTransfer => self.lan_transfer_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
-            SettingsSection::About => 7,
+            SettingsSection::About => 8 - self.hidden_settings_rows(sec).len(),
         }
     }
 

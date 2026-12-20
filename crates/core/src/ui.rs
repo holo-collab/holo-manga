@@ -1604,24 +1604,31 @@ impl AppState {
         if let Some(s) = self.sources.iter().find(|s| s.id == source_id) {
             return Some(s);
         }
-        // TachiyomiSY built-in E-Hentai (6901) & ExHentai (6902) alias to installed E-Hentai extension
-        match source_id {
-            6901 => self
-                .sources
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case("E-Hentai") && s.lang.eq_ignore_ascii_case("all"))
-                .or_else(|| {
-                    self.sources
-                        .iter()
-                        .find(|s| s.name.eq_ignore_ascii_case("E-Hentai") || s.pkg_name.contains("ehentai"))
-                }),
-            6902 => self
-                .sources
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case("ExHentai") && s.lang.eq_ignore_ascii_case("all"))
-                .or_else(|| self.sources.iter().find(|s| s.name.eq_ignore_ascii_case("ExHentai")))
-                .or_else(|| self.resolve_source_info(6901)),
-            _ => None,
+        #[cfg(not(feature = "appstore"))]
+        {
+            // TachiyomiSY built-in E-Hentai (6901) & ExHentai (6902) alias to installed E-Hentai extension
+            match source_id {
+                6901 => self
+                    .sources
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case("E-Hentai") && s.lang.eq_ignore_ascii_case("all"))
+                    .or_else(|| {
+                        self.sources
+                            .iter()
+                            .find(|s| s.name.eq_ignore_ascii_case("E-Hentai") || s.pkg_name.contains("ehentai"))
+                    }),
+                6902 => self
+                    .sources
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case("ExHentai") && s.lang.eq_ignore_ascii_case("all"))
+                    .or_else(|| self.sources.iter().find(|s| s.name.eq_ignore_ascii_case("ExHentai")))
+                    .or_else(|| self.resolve_source_info(6901)),
+                _ => None,
+            }
+        }
+        #[cfg(feature = "appstore")]
+        {
+            None
         }
     }
 

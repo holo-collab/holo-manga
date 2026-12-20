@@ -60,17 +60,13 @@ static UIView *caption_box = nil;
 
 void *hv_open(const char *url, const char *headers, int64_t resume_ms, const char *master) {
     @autoreleasepool {
+        (void)headers;
         NSString *u = [NSString stringWithUTF8String:url];
         NSURL *nsurl = [u hasPrefix:@"/"] ? [NSURL fileURLWithPath:u] : [NSURL URLWithString:u];
         if (!nsurl) return NULL;
-        NSMutableDictionary *hdr = [NSMutableDictionary dictionary];
-        for (NSString *line in [[NSString stringWithUTF8String:headers] componentsSeparatedByString:@"\n"]) {
-            NSRange r = [line rangeOfString:@": "];
-            if (r.location == NSNotFound || r.location == 0) continue;
-            hdr[[line substringToIndex:r.location]] = [line substringFromIndex:r.location + 2];
-        }
-        NSDictionary *opts = hdr.count ? @{@"AVURLAssetHTTPHeaderFieldsKey" : hdr} : nil;
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:nsurl options:opts];
+        // Custom HTTP headers are injected by the Rust loopback HTTP/2 relay (`host.wrap_video`)
+        // so AVPlayer uses only public AVFoundation APIs (no undocumented option keys).
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:nsurl options:nil];
         HoloVideo *v = [HoloVideo new];
         if (master && master[0]) {
             v.masterData = [NSData dataWithBytes:master length:strlen(master)];

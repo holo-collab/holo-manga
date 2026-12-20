@@ -59,7 +59,8 @@ impl AppState {
         match a {
             Addon::NvidiaRtx => self.desktop && (self.rtx_pages || self.rtx_frames),
             Addon::QualcommAi => !self.desktop && self.addons.qualcomm_chip,
-            Addon::TranslationPack | Addon::Torrentio => true,
+            Addon::TranslationPack => true,
+            Addon::Torrentio => !cfg!(feature = "appstore"),
         }
     }
 

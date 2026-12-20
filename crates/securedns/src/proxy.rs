@@ -131,17 +131,43 @@ fn handle(mut client: TcpStream, lookup: &Fallback) {
     pipe(client, up);
 }
 
+/// Interleaves IPv6 and IPv4 addresses (RFC 8305 Happy Eyeballs ordering) so neither
+/// IPv6-only NAT64/DNS64 networks nor IPv4-only networks are starved by address lists.
+fn interleave_addrs(addrs: Vec<IpAddr>) -> Vec<IpAddr> {
+    let mut v6 = Vec::new();
+    let mut v4 = Vec::new();
+    for ip in addrs {
+        if ip.is_ipv6() {
+            v6.push(ip);
+        } else {
+            v4.push(ip);
+        }
+    }
+    let mut out = Vec::with_capacity(v6.len() + v4.len());
+    let (mut i6, mut i4) = (v6.into_iter(), v4.into_iter());
+    loop {
+        match (i6.next(), i4.next()) {
+            (Some(a), Some(b)) => {
+                out.push(a);
+                out.push(b);
+            }
+            (Some(a), None) => out.push(a),
+            (None, Some(b)) => out.push(b),
+            (None, None) => break,
+        }
+    }
+    out
+}
+
 /// Resolves `host` and connects; when every address is refused, the lookup is told to distrust its answer and asks again once.
 fn connect(host: &str, port: u16, lookup: &Fallback) -> Option<TcpStream> {
     for attempt in 0..2 {
-        let mut addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
+        let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
             Ok(ip) => vec![ip],
             Err(_) => lookup.lookup(host).ok()?,
         };
-        // Prefer IPv4 first and bound total connect attempts so unreachable IPv6 addresses do not exhaust the 30s caller budget.
-        addrs.sort_by_key(|ip| ip.is_ipv6());
-        for ip in addrs.into_iter().take(4) {
-            if let Ok(s) = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(5)) {
+        for ip in interleave_addrs(addrs).into_iter().take(6) {
+            if let Ok(s) = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(4)) {
                 return Some(s);
             }
         }
@@ -275,5 +301,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!handle.is_alive(), "proxy listener did not mark itself stopped within 500ms");
+    }
+
+    #[test]
+    fn interleave_addrs_preserves_ipv6_for_nat64_networks() {
+        let ips: Vec<IpAddr> = vec![
+            "1.1.1.1".parse().unwrap(),
+            "1.1.1.2".parse().unwrap(),
+            "1.1.1.3".parse().unwrap(),
+            "1.1.1.4".parse().unwrap(),
+            "2606:4700::1".parse().unwrap(),
+            "2606:4700::2".parse().unwrap(),
+        ];
+        let ordered = interleave_addrs(ips);
+        assert!(ordered[0].is_ipv6(), "IPv6 must be tried first for NAT64/Happy Eyeballs");
+        assert!(ordered[1].is_ipv4());
+        assert!(ordered[2].is_ipv6());
+        assert!(ordered[3].is_ipv4());
     }
 }

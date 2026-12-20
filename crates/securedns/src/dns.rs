@@ -21,26 +21,41 @@ pub fn over_https(p: Provider, host: &str) -> Result<Vec<IpAddr>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(6))).build().into();
     let mut out = Vec::new();
     let mut last = None;
+    let mut active_endpoint: Option<&'static str> = None;
     for t in [wire::A, wire::AAAA] {
         let q = wire::query(host, t)?;
-        let url = format!("{}?dns={}", p.url(), base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(q));
-        let body = if let Some(get) = hook {
-            // The platform's own client (it speaks HTTP/2, which Quad9 needs).
-            get(&url)
-        } else if p == Provider::Quad9 {
-            Err("Quad9 answers only over HTTP/2, which this client does not speak".to_string())
-        } else {
-            agent
-                .get(&url)
-                .header("accept", "application/dns-message")
-                .call()
-                .map_err(|e| e.to_string())
-                .and_then(|mut r| r.body_mut().with_config().limit(8192).read_to_vec().map_err(|e| e.to_string()))
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(q);
+        let endpoints: &[&'static str] = match active_endpoint {
+            Some(ref ep) => std::slice::from_ref(ep),
+            None => p.urls(),
         };
-        match body.map_err(|e| format!("Unable to resolve host \"{host}\": the secure lookup failed ({e})")).and_then(|b| wire::addresses(&b)) {
-            Ok(a) => out.extend(a),
-            Err(e) => last = Some(e),
+        let mut resolved = false;
+        for &ep in endpoints {
+            let url = format!("{ep}?dns={encoded}");
+            let body = if let Some(get) = hook {
+                // The platform's own client (it speaks HTTP/2, which Quad9 needs).
+                get(&url)
+            } else if p == Provider::Quad9 {
+                Err("Quad9 answers only over HTTP/2, which this client does not speak".to_string())
+            } else {
+                agent
+                    .get(&url)
+                    .header("accept", "application/dns-message")
+                    .call()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut r| r.body_mut().with_config().limit(8192).read_to_vec().map_err(|e| e.to_string()))
+            };
+            match body.map_err(|e| format!("Unable to resolve host \"{host}\": the secure lookup failed ({e})")).and_then(|b| wire::addresses(&b)) {
+                Ok(a) => {
+                    active_endpoint = Some(ep);
+                    out.extend(a);
+                    resolved = true;
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
         }
+        let _ = resolved;
     }
     if out.is_empty() { Err(last.unwrap_or_else(|| format!("Unable to resolve host \"{host}\": no address"))) } else { Ok(out) }
 }

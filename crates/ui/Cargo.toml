@@ -7,13 +7,14 @@ version.workspace = true
 manga-core = { path = "../core", default-features = false }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
-holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "213dbf09b90051fea750f9aba4ef0253520fab28" }
+holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "69158b1af73c0444ff8d19766661f3248226a493" }
 glow = "0.18"
 
 [features]
 default = ["translate"]
 translate = ["manga-core/translate"]
 wgpu = ["manga-platform/wgpu", "holo-glass/wgpu"]
+appstore = ["manga-core/appstore"]
 
 [dev-dependencies]
 manga-core = { path = "../core", features = ["samples"] }

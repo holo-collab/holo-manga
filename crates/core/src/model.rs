@@ -1009,8 +1009,8 @@ impl Default for AppSettings {
             setup_langs_seeded: true,
             new_look_note_seen: false,
             default_reader_mode: ReaderMode::Rtl,
-            // Show 18+ sources by default; users can still hide them in Browse settings.
-            show_nsfw_sources: true,
+            // Show 18+ sources by default outside App Store builds; App Store builds default to off.
+            show_nsfw_sources: !cfg!(feature = "appstore"),
             all_ages_pkgs: Vec::new(),
             source_langs: vec!["en".into(), "all".into()],
             source_langs_before_all: Vec::new(),

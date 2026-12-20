@@ -3,22 +3,43 @@
 #
 #   tools/bundle-ios.sh sim [samples]     -> target/ios/sim/HoloManga.app  (for the Simulator)
 #   tools/bundle-ios.sh device [samples]  -> target/ios/device/HoloManga.app (links only; not signed for a phone)
+#   HOLO_APPSTORE=1 tools/bundle-ios.sh device -> App Store compliant bundle + .ipa (app.hollocollab.manga)
 #
 # IOS_MIN        the lowest iOS version the app says it runs on (default 15.0, 16.0 for the phone build); also the target
 #                the Rust code and the linker are built for.
 # IOS_FONTS      a folder with Roboto-{Light,Regular,Medium,Bold}.ttf (and any wide-coverage font,
 #                for Japanese) to pack beside the program: an app can't read the system's font files.
-# IOS_BUNDLE_ID  the app's identifier (default dev.holomanga.ios.probe).
+# IOS_BUNDLE_ID  the app's identifier (default dev.holomanga.ios.probe, or app.hollocollab.manga when HOLO_APPSTORE=1).
+# HOLO_APPSTORE  set to 1 for Apple App Store Connect submission (enables --features appstore, numeric versions,
+#                PrivacyInfo.xcprivacy, DT* keys, binary static scan, and .ipa packaging).
+# HOLO_VERSION   numeric CFBundleShortVersionString override (default: numeric prefix of Cargo.toml version).
+# HOLO_BUILD_NUMBER  numeric CFBundleVersion (default: 1).
+# APPLE_SIGN_IDENTITY  codesign identity for device/App Store signing (default: ad-hoc "-").
+# IOS_PROVISION_PROFILE  path to .mobileprovision to embed as embedded.mobileprovision.
 # HOLO_TRACKER_SECRETS  a file of tracker keys, read by the build as for the other platforms (see
 #                crates/track/build.rs); without it the sites that need a key are not offered.
 set -euo pipefail
 kind=${1:-sim}
+appstore=${HOLO_APPSTORE:-0}
+feat_list=()
+[ "${2:-}" = samples ] && feat_list+=(samples)
+[ "$appstore" = "1" ] && feat_list+=(appstore)
 features=()
-[ "${2:-}" = samples ] && features=(--features samples)
-# The phone build uses MetalFX (iOS 16 and later); the Simulator build stays at 15.
+if [ ${#feat_list[@]} -gt 0 ]; then
+    IFS=, eval 'features=(--features "${feat_list[*]}")'
+fi
+# The phone build uses MetalFX (iOS 16 and later); the Simulator build stays at 15 (or 16 for App Store).
 case $kind in device) min=${IOS_MIN:-16.0} ;; *) min=${IOS_MIN:-15.0} ;; esac
-id=${IOS_BUNDLE_ID:-dev.holomanga.ios.probe}
+if [ "$appstore" = "1" ]; then
+    id=${IOS_BUNDLE_ID:-app.hollocollab.manga}
+else
+    id=${IOS_BUNDLE_ID:-dev.holomanga.ios.probe}
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
+raw_ver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+num_ver=$(printf '%s' "$raw_ver" | sed -E 's/^([0-9]+(\.[0-9]+){0,2}).*/\1/')
+short_ver=${HOLO_VERSION:-$num_ver}
+build_ver=${HOLO_BUILD_NUMBER:-1}
 case $kind in
 sim) triple=aarch64-apple-ios-sim; platform=iPhoneSimulator; sdk_platform=iphonesimulator ;;
 device) triple=aarch64-apple-ios; platform=iPhoneOS; sdk_platform=iphoneos ;;
@@ -54,11 +75,19 @@ if [ "${HOLO_USE_LEGACY_MPV:-0}" != "1" ] && [ "${HOLO_SKIP_IOS_FFMPEG:-0}" != "
 fi
 if [ -n "${HOLO_TRACKER_SECRETS:-}" ] && [ -f "$HOLO_TRACKER_SECRETS" ]; then echo "tracker keys: given"; else echo "tracker keys: none (only the sites that need no key are offered)"; fi
 (cd "$root" && cargo build --release -p holo-ios --target $triple ${features[@]+"${features[@]}"})
-app=$root/target/ios/$kind/HoloManga.app
+if [ "$appstore" = "1" ]; then
+    app=$root/target/ios/$kind-appstore/HoloManga.app
+else
+    app=$root/target/ios/$kind/HoloManga.app
+fi
 rm -rf "$app" && mkdir -p "$app"
 cp "$root/target/$triple/release/holo-ios" "$app/holo-ios"
-# The open-source licences page, shown in the app's web view.
-cp "$root/android/app/src/main/assets/licenses.html" "$app/licenses.html"
+# The open-source licences page, shown in the app's web view (use desktop/Apple-clean licenses, never Android's).
+cp "$root/crates/desktop/assets/licenses.html" "$app/licenses.html"
+# Apple Privacy Manifest (ITMS-91053).
+if [ -f "$root/ios/PrivacyInfo.xcprivacy" ]; then
+    cp "$root/ios/PrivacyInfo.xcprivacy" "$app/PrivacyInfo.xcprivacy"
+fi
 # Only pack cacert.pem when libmpv uses GnuTLS (stock MPVKit); slim builds use Apple SecureTransport.
 if [ -n "${HOLO_MPV_DIR:-}" ] && [ ! -f "$HOLO_MPV_DIR/SLIM_APPLE_TLS" ] && [ -f "$HOLO_MPV_DIR/../cacert.pem" ]; then
     cp "$HOLO_MPV_DIR/../cacert.pem" "$app/cacert.pem"
@@ -67,14 +96,19 @@ if [ -n "${IOS_FONTS:-}" ]; then
     mkdir -p "$app/fonts"
     cp "$IOS_FONTS"/*.ttf "$IOS_FONTS"/*.otf "$app/fonts/" 2>/dev/null || true
 fi
+icon_partial=""
 if xcrun --find actool >/dev/null 2>&1 && [ -d "$root/ios/Assets.xcassets" ]; then
+    icon_partial="$app/.icon-partial.plist"
     xcrun actool "$root/ios/Assets.xcassets" \
         --compile "$app" \
         --platform "$sdk_platform" \
         --minimum-deployment-target "$min" \
         --app-icon AppIcon \
-        --output-partial-info-plist "$app/.icon-partial.plist" >/dev/null
-    rm -f "$app/.icon-partial.plist"
+        --output-partial-info-plist "$icon_partial" >/dev/null
+fi
+comick_url_entry=""
+if [ "$appstore" != "1" ]; then
+    comick_url_entry='<dict><key>CFBundleURLName</key><string>Comick sign-in</string><key>CFBundleURLSchemes</key><array><string>dev.mangareader.app</string></array></dict>'
 fi
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -85,9 +119,10 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundleName</key><string>Holo Manga</string>
 <key>CFBundleDisplayName</key><string>Holo Manga</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.0.2-beta</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$short_ver</string>
+<key>CFBundleVersion</key><string>$build_ver</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
 <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
 <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
@@ -112,7 +147,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>
 <dict><key>CFBundleURLName</key><string>Tracker sign-in</string><key>CFBundleURLSchemes</key><array><string>holomanga</string></array></dict>
-<dict><key>CFBundleURLName</key><string>Comick sign-in</string><key>CFBundleURLSchemes</key><array><string>dev.mangareader.app</string></array></dict>
+$comick_url_entry
 </array>
 <key>UIApplicationSceneManifest</key><dict>
 <key>UIApplicationSupportsMultipleScenes</key><false/>
@@ -125,6 +160,52 @@ cat > "$app/Info.plist" <<PLIST
 </dict>
 </dict></plist>
 PLIST
+# Merge actool's generated icon plist keys and Xcode DT* toolchain metadata for App Store validation.
+python3 - "$app/Info.plist" "$icon_partial" "$appstore" "$sdk_platform" <<'PY'
+import plistlib, subprocess, sys
+
+info_path, partial_path, appstore, sdk_platform = sys.argv[1:5]
+with open(info_path, "rb") as f:
+    info = plistlib.load(f)
+
+if partial_path:
+    try:
+        with open(partial_path, "rb") as f:
+            partial = plistlib.load(f)
+        for k, v in partial.items():
+            info[k] = v
+    except Exception:
+        pass
+
+if appstore == "1":
+    def run_out(cmd):
+        try:
+            return subprocess.check_output(cmd, stderr=subprocess.DEVNULL).decode().strip()
+        except Exception:
+            return ""
+    sdk_ver = run_out(["xcrun", "--sdk", sdk_platform, "--show-sdk-version"])
+    sdk_build = run_out(["xcrun", "--sdk", sdk_platform, "--show-sdk-build-version"])
+    xcode_out = run_out(["xcodebuild", "-version"]).splitlines()
+    xcode_ver = xcode_out[0].split()[-1] if xcode_out else ""
+    xcode_build = xcode_out[1].split()[-1] if len(xcode_out) > 1 else ""
+    info["DTCompiler"] = "com.apple.compilers.llvm.clang.1_0"
+    info["DTPlatformName"] = sdk_platform
+    if sdk_ver:
+        info["DTPlatformVersion"] = sdk_ver
+        info["DTSDKName"] = f"{sdk_platform}{sdk_ver}"
+    if sdk_build:
+        info["DTPlatformBuild"] = sdk_build
+        info["DTSDKBuild"] = sdk_build
+    if xcode_ver:
+        parts = (xcode_ver.split(".") + ["0", "0"])[:2]
+        info["DTXcode"] = f"{int(parts[0]):02d}{int(parts[1]):02d}"
+    if xcode_build:
+        info["DTXcodeBuild"] = xcode_build
+
+with open(info_path, "wb") as f:
+    plistlib.dump(info, f, fmt=plistlib.FMT_XML)
+PY
+[ -n "$icon_partial" ] && rm -f "$icon_partial"
 # iOS reads permission prompts in the device language, independently of the app picker.
 python3 "$root/tools/ios-permissions.py" "$app" "$root/translations"
 # What an LGPL relink needs, kept beside the build output (never in git): the static libraries this build linked,
@@ -191,6 +272,38 @@ HOWTO
     fi
     echo "relink kit: $kit"
 fi
-# No signing identity: an ad-hoc signature is all the Simulator needs.
-codesign --force --sign - "$app" >/dev/null 2>&1 || true
+if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$app/Info.plist" >/dev/null
+    [ -f "$app/PrivacyInfo.xcprivacy" ] && plutil -lint "$app/PrivacyInfo.xcprivacy" >/dev/null
+fi
+if [ "$appstore" = "1" ]; then
+    echo "== App Store binary compliance scan ($app/holo-ios)"
+    for forbidden in PrivateFrameworks JSContextGroupSetExecutionTimeLimit AVURLAssetHTTPHeaderFieldsKey holo-torrentio allporncomic index-adult.json; do
+        if strings "$app/holo-ios" | grep -qF "$forbidden"; then
+            echo "ERROR: App Store binary contains forbidden string: $forbidden" >&2
+            exit 1
+        fi
+    done
+    echo "App Store static scan: CLEAN"
+fi
+if [ -n "${IOS_PROVISION_PROFILE:-}" ] && [ -f "$IOS_PROVISION_PROFILE" ]; then
+    cp "$IOS_PROVISION_PROFILE" "$app/embedded.mobileprovision"
+fi
+sign_id=${APPLE_SIGN_IDENTITY:--}
+if [ "$sign_id" != "-" ] && [ -f "$root/ios/HoloManga.entitlements" ]; then
+    codesign --force --sign "$sign_id" --entitlements "$root/ios/HoloManga.entitlements" --timestamp=none "$app"
+else
+    # No signing identity: an ad-hoc signature is all the Simulator needs.
+    codesign --force --sign - "$app" >/dev/null 2>&1 || true
+fi
+if [ "$appstore" = "1" ] && [ "$kind" = "device" ]; then
+    ipa_dir=$(mktemp -d)
+    mkdir -p "$ipa_dir/Payload"
+    cp -R "$app" "$ipa_dir/Payload/HoloManga.app"
+    ipa="$root/target/ios/$kind-appstore/HoloManga-AppStore.ipa"
+    rm -f "$ipa"
+    (cd "$ipa_dir" && zip -qr "$ipa" Payload)
+    rm -rf "$ipa_dir"
+    echo "ipa: $ipa"
+fi
 echo "$app"

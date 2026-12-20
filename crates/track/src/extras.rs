@@ -411,7 +411,7 @@ pub fn user_list_request(tracker_id: i32, media: Media, user: &str, t: &Token) -
             };
             Some(HttpRequest {
                 method: "GET",
-                url: format!("https://api.myanimelist.net/v2/users/@me/{kind}list?fields={fields}&limit=500&nsfw=true&sort=list_updated_at"),
+                url: format!("https://api.myanimelist.net/v2/users/@me/{kind}list?fields={fields}&limit=500{}&sort=list_updated_at", if cfg!(feature = "appstore") { "" } else { "&nsfw=true" }),
                 headers: vec![("Authorization".into(), format!("Bearer {}", t.expose())), ("Accept".into(), "application/json".into())],
                 body: None,
                 ..Default::default()
@@ -1296,6 +1296,7 @@ pub fn title_meta_req(
 ) -> HttpRequest {
     let mt = anilist::json(anilist::media_word(media));
     let skip = if media == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
+    let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
     if let Some(id) = anilist_id.filter(|n| *n > 0) {
         let q = format!("query ($id: Int, $type: MediaType) {{ Media(id: $id, type: $type) {{ {META_FIELDS} }} }}");
         anilist::post_opt(&q, &[("id", id.to_string()), ("type", mt)], token)
@@ -1304,7 +1305,7 @@ pub fn title_meta_req(
         anilist::post_opt(&q, &[("idMal", mid.to_string()), ("type", mt)], token)
     } else {
         let q = format!(
-            "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 5) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{skip}) {{ format popularity {META_FIELDS} }} }} }}"
+            "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 5) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{skip}{adult_filter}) {{ format popularity {META_FIELDS} }} }} }}"
         );
         anilist::post_opt(&q, &[("search", anilist::json(title)), ("type", mt)], token)
     }
@@ -1943,22 +1944,23 @@ pub fn discover_req(
     let skip = if media == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
     let fields = "id idMal title { userPreferred } coverImage { large } averageScore startDate { year } format chapters episodes nextAiringEpisode { episode airingAt }";
     let p = page.max(1).to_string();
+    let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
     match (kind, media, season) {
         (DiscoverKind::Seasonal, Media::Anime, Some((s, y))) => {
             let q = format!(
-                "query ($page: Int, $season: MediaSeason, $year: Int) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC) {{ {fields} }} }} }}"
+                "query ($page: Int, $season: MediaSeason, $year: Int) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC{adult_filter}) {{ {fields} }} }} }}"
             );
             anilist::post_opt(&q, &[("page", p), ("season", anilist::json(s)), ("year", y.to_string())], token)
         }
         (DiscoverKind::TopRated, _, _) => {
             let q = format!(
-                "query ($page: Int, $type: MediaType) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: $type, sort: SCORE_DESC{skip}) {{ {fields} }} }} }}"
+                "query ($page: Int, $type: MediaType) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: $type, sort: SCORE_DESC{skip}{adult_filter}) {{ {fields} }} }} }}"
             );
             anilist::post_opt(&q, &[("page", p), ("type", mt)], token)
         }
         _ => {
             let q = format!(
-                "query ($page: Int, $type: MediaType) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: $type, sort: TRENDING_DESC{skip}) {{ {fields} }} }} }}"
+                "query ($page: Int, $type: MediaType) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: $type, sort: TRENDING_DESC{skip}{adult_filter}) {{ {fields} }} }} }}"
             );
             anilist::post_opt(&q, &[("page", p), ("type", mt)], token)
         }

@@ -8,10 +8,15 @@ description = "Holo Manga for Windows, Linux and macOS: the shared app in a desk
 name = "holo-desktop"
 path = "src/main.rs"
 
+[features]
+default = []
+# Apple Mac App Store compliance build (App Sandbox, no self-updater, no Torrentio, no official repos).
+appstore = ["manga-core/appstore", "manga-ui/appstore", "holo-track/appstore"]
+
 [dependencies]
 holo-logsafe = { path = "../logsafe" }
 holo-securedns = { path = "../securedns" }
-holo-ext-js = { path = "../ext-js", features = ["quickjs"] }
+holo-ext-js = { path = "../ext-js" }
 holo-js-host = { path = "../js-host" }
 zeroize = "1.8"
 manga-core = { path = "../core" }
@@ -59,11 +64,14 @@ windows = { version = "0.62", default-features = false, features = [
     "Storage_Streams",
 ] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+holo-ext-js = { path = "../ext-js", features = ["quickjs"] }
+
 # The Mac's window, to keep private titles out of screenshots.
 [target.'cfg(target_os = "macos")'.dependencies]
-holo-ext-js = { path = "../ext-js", features = ["quickjs", "jsc"] }
+holo-ext-js = { path = "../ext-js", features = ["jsc"] }
+base64 = "0.22"
 objc2 = "0.6"
-objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWWiFiClient", "CWInterface"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 

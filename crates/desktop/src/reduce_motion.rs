@@ -57,12 +57,11 @@ fn platform() -> bool {
 
 #[cfg(target_os = "macos")]
 fn platform() -> bool {
-    // System Settings > Accessibility > Display > Reduce motion.
-    std::process::Command::new("defaults")
-        .args(["read", "com.apple.universalaccess", "reduceMotion"])
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "1")
-        .unwrap_or(false)
+    unsafe extern "C" {
+        fn hm_mac_reduce_motion() -> std::ffi::c_int;
+    }
+    // System Settings > Accessibility > Display > Reduce motion (native AppKit API, sandbox-safe).
+    unsafe { hm_mac_reduce_motion() != 0 }
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]

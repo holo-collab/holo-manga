@@ -272,19 +272,14 @@ mod mac {
     }
 
     pub fn wifi_cards() -> Vec<WifiCard> {
-        use objc2_core_wlan::CWWiFiClient;
-        // SAFETY: plain property reads on the system's shared client and its interfaces.
-        unsafe {
-            let client = CWWiFiClient::sharedWiFiClient();
-            let Some(list) = client.interfaces() else { return Vec::new() };
-            (0..list.count())
-                .map(|i| {
-                    let c = list.objectAtIndex(i);
-                    let on = c.powerOn();
-                    // A signal is reported only while joined to a network (0 otherwise).
-                    WifiCard { power_on: on, joined: on && c.rssiValue() != 0 }
-                })
-                .collect()
+        unsafe extern "C" {
+            fn hm_mac_wifi_online() -> std::ffi::c_int;
+        }
+        // Sandbox-safe Network.framework Wi-Fi reachability monitor (no CoreWLAN / Location needed).
+        match unsafe { hm_mac_wifi_online() } {
+            1 => vec![WifiCard { power_on: true, joined: true }],
+            0 => vec![WifiCard { power_on: true, joined: false }],
+            _ => Vec::new(),
         }
     }
 }

@@ -176,7 +176,8 @@ impl Api for MyAnimeList {
     fn search(&self, q: &str, m: Media, t: &Token) -> HttpRequest {
         // The site answers a question over 64 characters with an error.
         let q: String = q.chars().take(64).collect();
-        get(format!("{BASE}/{}?q={}&nsfw=true&limit=50&fields={}", path(m), pct(&q), search_fields(m)), t)
+        let nsfw = if cfg!(feature = "appstore") { "" } else { "&nsfw=true" };
+        get(format!("{BASE}/{}?q={}{nsfw}&limit=50&fields={}", path(m), pct(&q), search_fields(m)), t)
     }
 
     fn by_id(&self, id: i64, m: Media, t: &Token) -> HttpRequest {

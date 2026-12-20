@@ -326,6 +326,9 @@ mod tests {
             jar,
             prefer_native: true,
         });
+        #[cfg(target_os = "macos")]
+        let qjs = std::sync::Arc::new(holo_ext_js::js::jsc::Jsc);
+        #[cfg(not(target_os = "macos"))]
         let qjs = std::sync::Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
         let setup = holo_ext_js::instance::Setup {
             name: "animepahe".into(),

@@ -341,6 +341,7 @@ impl AppState {
                 }
                 gone
             }
+            SettingsSection::About if cfg!(feature = "appstore") => vec![5, 6],
             _ => Vec::new(),
         }
     }
@@ -587,13 +588,31 @@ impl AppState {
             SettingsSection::Extension => return self.ext_settings_rows(),
             SettingsSection::Tracking => return self.tracking_rows(),
             SettingsSection::About => vec![
-                ("Holo Manga", concat!("Version ", env!("CARGO_PKG_VERSION")).into(), SetRowKind::Info),
+                (
+                    "Holo Manga",
+                    if cfg!(feature = "appstore") {
+                        let v = option_env!("HOLO_VERSION")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").split('-').next().unwrap_or(env!("CARGO_PKG_VERSION")));
+                        format!("Version {v}")
+                    } else {
+                        concat!("Version ", env!("CARGO_PKG_VERSION")).into()
+                    },
+                    SetRowKind::Info,
+                ),
                 ("Renderer", self.renderer_words(), SetRowKind::Info),
                 ("Library stats", format!("{} · {}", titles_label(self.library.len() + self.other_side_count), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Info),
                 ("Open-source licenses", String::new(), SetRowKind::Action("View")),
                 ("Run setup again", String::new(), SetRowKind::Action("Start")),
+                #[cfg(not(feature = "appstore"))]
                 self.app_update_about_row(),
+                #[cfg(feature = "appstore")]
+                ("", String::new(), SetRowKind::Info),
+                #[cfg(not(feature = "appstore"))]
                 ("Include pre-releases", "Preview and test builds".into(), SetRowKind::Toggle(self.settings.app_update_prerelease)),
+                #[cfg(feature = "appstore")]
+                ("", String::new(), SetRowKind::Info),
+                ("Privacy policy", String::new(), SetRowKind::Action("View")),
             ],
         };
 
@@ -700,7 +719,7 @@ impl AppState {
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),
-            SettingsSection::About => 7,
+            SettingsSection::About => 8 - self.hidden_settings_rows(sec).len(),
         }
     }
 

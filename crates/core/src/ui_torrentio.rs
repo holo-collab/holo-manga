@@ -11,8 +11,14 @@ pub const STORE_GB: [u32; 5] = [2, 5, 10, 20, 50];
 /// What the upload limit list offers, KB a second; 0 is "No limit".
 pub const UP_KBPS: [u32; 5] = [100, 500, 1000, 5000, 0];
 /// The words of the first-use notice. Plain, and nothing beyond what they say.
+#[cfg(not(feature = "appstore"))]
 pub const TORRENTIO_NOTICE_TITLE: &str = "Playing from torrents";
+#[cfg(feature = "appstore")]
+pub const TORRENTIO_NOTICE_TITLE: &str = "";
+#[cfg(not(feature = "appstore"))]
 pub const TORRENTIO_NOTICE_TEXT: &str = "Videos come from other people's devices, and while you watch, yours shares the parts it has with them. Others can see your internet address while you watch. What you may download depends on where you live.";
+#[cfg(feature = "appstore")]
+pub const TORRENTIO_NOTICE_TEXT: &str = "";
 pub const TORRENTIO_NOTICE_OK: &str = "OK";
 /// The longest a notice runs, lines.
 const NOTICE_MAX_LINES: usize = 9;
@@ -34,7 +40,15 @@ pub(crate) fn link_host(link: &str) -> String {
 
 /// A link from Torrentio's own configure page (the add-on keeps only these).
 fn is_torrentio_link(s: &str) -> bool {
-    ["stremio://torrentio.strem.fun/", "https://torrentio.strem.fun/"].iter().any(|p| s.starts_with(p))
+    #[cfg(feature = "appstore")]
+    {
+        let _ = s;
+        false
+    }
+    #[cfg(not(feature = "appstore"))]
+    {
+        ["stremio://torrentio.strem.fun/", "https://torrentio.strem.fun/"].iter().any(|p| s.starts_with(p))
+    }
 }
 
 impl AppState {
@@ -67,7 +81,7 @@ impl AppState {
 
     /// The Settings button on the add-on's row. False (and nothing opens) while it is missing.
     pub fn open_torrentio_settings(&mut self) -> bool {
-        if !self.torrentio_ready {
+        if cfg!(feature = "appstore") || !self.torrentio_ready {
             return false;
         }
         self.push_screen(Screen::SettingsSub(SettingsSection::Torrentio));
@@ -76,7 +90,7 @@ impl AppState {
 
     /// The page's rows: the name, the grey line, the end. Empty while the add-on is missing.
     pub(crate) fn torrentio_rows(&self) -> Vec<(&'static str, String, SetRowKind)> {
-        if !self.torrentio_ready {
+        if cfg!(feature = "appstore") || !self.torrentio_ready {
             return Vec::new();
         }
         let s = &self.settings;

@@ -155,7 +155,7 @@ impl AppState {
         } else if stats.manga_count == 0 && stats.anime_count > 0 && self.kind() != 1 {
             self.set_media_kind(MediaKind::Anime, db);
         }
-        if stats.manga_count + stats.anime_count > 0 && self.converted_extensions {
+        if !cfg!(feature = "appstore") && stats.manga_count + stats.anime_count > 0 && self.converted_extensions {
             let existing = db.list_repos().unwrap_or_default();
             let has_url = |target: &str| {
                 let norm = ui_setup::norm_repo_url(target);

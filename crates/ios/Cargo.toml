@@ -11,6 +11,8 @@ path = "src/main.rs"
 [features]
 # The Library filled with sample titles (nothing is saved).
 samples = ["manga-core/samples"]
+# Apple iOS App Store compliance build.
+appstore = ["manga-core/appstore", "manga-ui/appstore", "holo-track/appstore"]
 
 [dependencies]
 holo-securedns = { path = "../securedns" }
