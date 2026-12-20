@@ -4,8 +4,8 @@
 use crate::uikit::with_ui;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
-use objc2_foundation::NSString;
-use objc2_ui_kit::{UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIViewController};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_ui_kit::{UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIPopoverArrowDirection, UIViewController};
 use std::ptr::NonNull;
 
 type Act = Box<dyn Fn() + 'static>;
@@ -33,6 +33,18 @@ pub fn choices(title: &str, items: Vec<(String, Act)>, close: &str, on_close: Op
         sheet.addAction(&action(mtm, &label, UIAlertActionStyle::Default, Some(f)));
     }
     sheet.addAction(&action(mtm, close, UIAlertActionStyle::Cancel, on_close));
+    // iPad requires a popover anchor for ActionSheet or UIKit raises NSGenericException.
+    if let Some(pop) = sheet.popoverPresentationController() {
+        if let Some(view) = from.view() {
+            let b = view.bounds();
+            pop.setSourceView(Some(&view));
+            pop.setSourceRect(NSRect::new(
+                NSPoint::new(b.size.width * 0.5, b.size.height * 0.5),
+                NSSize::new(1.0, 1.0),
+            ));
+            pop.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
+        }
+    }
     from.presentViewController_animated_completion(&sheet, true, None);
 }
 

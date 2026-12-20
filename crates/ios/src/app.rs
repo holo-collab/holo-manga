@@ -791,9 +791,9 @@ impl App {
                         // The brightness drag starts from where the screen is, not from a guess.
                         self.state.on_player_levels(1.0, crate::probe::brightness_now());
                     }
-                    ui.turn_for_player(on.then_some(true))
+                    ui.turn_for_player(on.then_some(true), false)
                 }
-                AppCmd::PlayerOrientation { upright } => ui.turn_for_player(Some(!upright)),
+                AppCmd::PlayerOrientation { upright } => ui.turn_for_player(Some(!upright), true),
                 // No picture-in-picture or brightness swipe yet.
                 AppCmd::SetBrightness { frac } => {
                     crate::probe::brightness(frac);

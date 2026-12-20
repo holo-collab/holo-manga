@@ -43,6 +43,15 @@ mod tests {
     }
 
     #[test]
+    fn bundle_supports_ipad_universal_and_all_orientations() {
+        let script = include_str!("../../../tools/bundle-ios.sh");
+        let plist = script.split("<<PLIST\n").nth(1).unwrap().split("\nPLIST").next().unwrap();
+        assert!(plist.contains("<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>"));
+        assert!(plist.contains("<key>UISupportedInterfaceOrientations~ipad</key>"));
+        assert!(plist.contains("UIInterfaceOrientationPortraitUpsideDown"));
+    }
+
+    #[test]
     fn batched_samples_have_the_same_velocity_as_individual_delivery() {
         let mut v = Velocity::default();
         // UIKit may deliver all these samples in a single callback.

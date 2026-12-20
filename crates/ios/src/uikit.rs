@@ -12,9 +12,9 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer, CAFrameRateRange, CACurrentMediaTime};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardAppearance, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIOpenURLContext, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIDevice, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardAppearance, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIOpenURLContext, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
-    UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
+    UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -68,10 +68,13 @@ static QUEUE: Mutex<VecDeque<Ev>> = Mutex::new(VecDeque::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SYSTEM_DIRTY: AtomicBool = AtomicBool::new(true);
 /// `UIStatusBarStyle` the view controller answers with.
-/// The ways the screen may turn (UIInterfaceOrientationMask bits): upright, except while the player is open.
+/// The ways the screen may turn (UIInterfaceOrientationMask bits): upright on iPhone except while
+/// the player is open; all four orientations on iPad (and Split View / Stage Manager).
 static ORIENTATIONS: AtomicUsize = AtomicUsize::new(PORTRAIT);
+static IS_PAD: AtomicBool = AtomicBool::new(false);
 const PORTRAIT: usize = 2;
 const LANDSCAPE: usize = 24;
+const ALL_ORIENTATIONS: usize = 30;
 static STATUS_STYLE: AtomicIsize = AtomicIsize::new(0);
 /// The status bar is hidden (the reader with its bars away).
 static STATUS_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -221,10 +224,10 @@ define_class!(
             UIInterfaceOrientationMask(ORIENTATIONS.load(Ordering::Relaxed))
         }
 
-        /// Turns with the phone only where landscape is allowed (the player's sideways choice).
+        /// Turns freely on iPad, and on iPhone whenever landscape is allowed (video player).
         #[unsafe(method(shouldAutorotate))]
         fn should_autorotate(&self) -> bool {
-            ORIENTATIONS.load(Ordering::Relaxed) != PORTRAIT
+            IS_PAD.load(Ordering::Relaxed) || ORIENTATIONS.load(Ordering::Relaxed) != PORTRAIT
         }
 
         #[unsafe(method(prefersStatusBarHidden))]
@@ -470,9 +473,15 @@ fn make_field(mtm: MainThreadMarker, tag: isize, ticker: &Ticker) -> Retained<UI
 }
 
 fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
+    let is_pad = UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad;
+    IS_PAD.store(is_pad, Ordering::Relaxed);
+    if is_pad {
+        ORIENTATIONS.store(ALL_ORIENTATIONS, Ordering::Relaxed);
+    }
     let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
     let vc: Retained<HoloViewController> = unsafe { msg_send![HoloViewController::alloc(mtm), init] };
     let view: Retained<HoloView> = unsafe { msg_send![HoloView::alloc(mtm), initWithFrame: window.bounds()] };
+    view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
     // The app follows one finger; the pinch is read by its own recognizer.
     view.setMultipleTouchEnabled(true);
     view.setBackgroundColor(Some(&UIColor::blackColor()));
@@ -526,8 +535,16 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
         let Some(value) = info.objectForKey(unsafe { UIKeyboardFrameEndUserInfoKey }) else { return };
         let Some(value) = value.downcast_ref::<NSValue>() else { return };
         let frame = unsafe { value.CGRectValue() };
-        let screen_h = UIScreen::mainScreen(MainThreadMarker::new().expect("main thread")).bounds().size.height;
-        post(Ev::Keyboard((screen_h - frame.origin.y).max(0.0) as f32));
+        let overlap = with_ui(|ui| {
+            let local = ui.view.convertRect_fromView(frame, None);
+            let vh = ui.view.bounds().size.height;
+            (vh - local.origin.y).max(0.0) as f32
+        })
+        .unwrap_or_else(|| {
+            let screen_h = UIScreen::mainScreen(MainThreadMarker::new().expect("main thread")).bounds().size.height;
+            (screen_h - frame.origin.y).max(0.0) as f32
+        });
+        post(Ev::Keyboard(overlap));
     });
     let mut observers = Vec::new();
     observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
@@ -620,13 +637,30 @@ impl Ui {
         self.vc.setNeedsStatusBarAppearanceUpdate();
     }
 
-    /// Turns the screen for the video player as Android's phones do: the player opens sideways
-    /// (following how the phone is held) and the rotate button holds it upright or sideways;
-    /// `sideways == None` is the player closing (upright again).
-    pub fn turn_for_player(&self, sideways: Option<bool>) {
-        let (mask, want) = if sideways == Some(true) { (LANDSCAPE, LANDSCAPE) } else { (PORTRAIT, PORTRAIT) };
+    /// Turns the screen for the video player as Android's `PlayerOrientation` does:
+    /// - On iPhone: player opens in landscape, rotate button toggles portrait/landscape, closing returns upright.
+    /// - On iPad: opening/closing keeps all 4 orientations freely unless the user taps the explicit rotate button.
+    pub fn turn_for_player(&self, sideways: Option<bool>, explicit_lock: bool) {
+        let is_pad = IS_PAD.load(Ordering::Relaxed);
+        if is_pad && !explicit_lock {
+            if sideways.is_none() {
+                ORIENTATIONS.store(ALL_ORIENTATIONS, Ordering::Relaxed);
+                let _: () = unsafe { msg_send![&*self.vc, setNeedsUpdateOfSupportedInterfaceOrientations] };
+            }
+            return;
+        }
+        let (mask, want) = if sideways == Some(true) {
+            (LANDSCAPE, LANDSCAPE)
+        } else if is_pad && sideways.is_none() {
+            (ALL_ORIENTATIONS, ALL_ORIENTATIONS)
+        } else {
+            (PORTRAIT, PORTRAIT)
+        };
         ORIENTATIONS.store(mask, Ordering::Relaxed);
         let _: () = unsafe { msg_send![&*self.vc, setNeedsUpdateOfSupportedInterfaceOrientations] };
+        if is_pad && sideways.is_none() {
+            return;
+        }
         let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.view, window] };
         let scene: Option<Retained<AnyObject>> = window.and_then(|w| unsafe { msg_send![&*w, windowScene] });
         let (Some(scene), Some(class)) = (scene, AnyClass::get(c"UIWindowSceneGeometryPreferencesIOS")) else { return };

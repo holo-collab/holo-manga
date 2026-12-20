@@ -100,7 +100,8 @@
         <activity
             android:name=".QrScannerActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:resizeableActivity="true"
             android:theme="@style/HoloMangaTheme" />
         <receiver
             android:name=".AppUpdateInstallReceiver"

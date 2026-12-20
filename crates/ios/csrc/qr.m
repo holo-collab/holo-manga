@@ -131,6 +131,24 @@ static HoloQrScanner *qr_current = nil;
     [super viewDidLayoutSubviews];
     if (self.preview) {
         self.preview.frame = self.view.bounds;
+        AVCaptureConnection *conn = self.preview.connection;
+        UIWindowScene *ws = self.view.window.windowScene;
+        if (conn && ws && conn.isVideoOrientationSupported) {
+            switch (ws.interfaceOrientation) {
+                case UIInterfaceOrientationLandscapeLeft:
+                    conn.videoOrientation = AVCaptureVideoOrientationLandscapeLeft;
+                    break;
+                case UIInterfaceOrientationLandscapeRight:
+                    conn.videoOrientation = AVCaptureVideoOrientationLandscapeRight;
+                    break;
+                case UIInterfaceOrientationPortraitUpsideDown:
+                    conn.videoOrientation = AVCaptureVideoOrientationPortraitUpsideDown;
+                    break;
+                default:
+                    conn.videoOrientation = AVCaptureVideoOrientationPortrait;
+                    break;
+            }
+        }
     }
 }
 

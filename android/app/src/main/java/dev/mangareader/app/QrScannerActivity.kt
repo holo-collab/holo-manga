@@ -282,14 +282,39 @@ class QrScannerActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun configureTransform(viewW: Int, viewH: Int) {
         if (viewW <= 0 || viewH <= 0) return
         val matrix = Matrix()
-        val swapped = sensorOrientation == 90 || sensorOrientation == 270
+        val displayRot = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
+        val rotDeg = when (displayRot) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val cx = viewW / 2f
+        val cy = viewH / 2f
+        val swapped = (sensorOrientation + rotDeg) % 180 != 0
         val bufW = (if (swapped) previewSize.height else previewSize.width).toFloat()
         val bufH = (if (swapped) previewSize.width else previewSize.height).toFloat()
         if (bufW <= 0f || bufH <= 0f) return
-        val scale = maxOf(viewW / bufW, viewH / bufH)
-        val sx = (bufW * scale) / viewW
-        val sy = (bufH * scale) / viewH
-        matrix.setScale(sx, sy, viewW / 2f, viewH / 2f)
+        if (rotDeg == 90 || rotDeg == 270) {
+            val scale = maxOf(viewH / previewSize.height.toFloat(), viewW / previewSize.width.toFloat())
+            val sx = (previewSize.width * scale) / viewW
+            val sy = (previewSize.height * scale) / viewH
+            matrix.setScale(sx, sy, cx, cy)
+            matrix.postRotate((360 - rotDeg).toFloat(), cx, cy)
+        } else {
+            val scale = maxOf(viewW / bufW, viewH / bufH)
+            val sx = (bufW * scale) / viewW
+            val sy = (bufH * scale) / viewH
+            matrix.setScale(sx, sy, cx, cy)
+            if (rotDeg == 180) {
+                matrix.postRotate(180f, cx, cy)
+            }
+        }
         preview.setTransform(matrix)
     }
 
