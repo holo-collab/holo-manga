@@ -637,7 +637,7 @@ impl AppState {
             }
         }
         if cells.iter().any(|c| c.row == UpdatesRow::AiringBanner && rel_y >= c.y && rel_y < c.y + c.h && x >= c.x && x < c.x + c.w) {
-            self.open_airing_schedule();
+            self.open_airing_schedule_with_db(Some(db));
             return;
         }
         let hit = cells.into_iter().find_map(|c| match c.row {

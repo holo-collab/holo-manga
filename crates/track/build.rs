@@ -27,6 +27,8 @@ mod scramble;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=HOLO_TRACKER_SECRETS");
+    println!("cargo:rerun-if-env-changed=HOLO_META_PROXY_URL");
+    println!("cargo:rerun-if-env-changed=HOLO_META_PROXY_KEY");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/scramble.rs");
     let text = match std::env::var("HOLO_TRACKER_SECRETS") {

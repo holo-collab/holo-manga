@@ -118,9 +118,19 @@ fn fast_agent() -> &'static ureq::Agent {
     FAST.get_or_init(|| build_agent(6))
 }
 
+/// Pooled HTTP agent (8 s) for edge cache proxy title lookups (warm hits ~50 ms; cold misses up to ~6 s).
+fn proxy_agent() -> &'static ureq::Agent {
+    static PROXY: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    PROXY.get_or_init(|| build_agent(8))
+}
+
 impl Net for UreqNet {
     fn send(&self, r: &HttpRequest) -> Result<HttpReply, String> {
-        let a = if r.timeout_s.is_some_and(|s| s <= 10) { fast_agent() } else { shared_agent() };
+        let a = match r.timeout_s {
+            Some(s) if s <= 6 => fast_agent(),
+            Some(s) if s <= 10 => proxy_agent(),
+            _ => shared_agent(),
+        };
         send_with(a, &r.url, r)
     }
 }

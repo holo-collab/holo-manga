@@ -2087,3 +2087,143 @@ fn superseded_discover_and_meta_tickets_skip_stale_http_work() {
     }
     assert!(spurious.is_empty(), "idle worker emitted spurious events: {spurious:?}");
 }
+
+#[test]
+fn meta_proxy_hit_serves_title_airing_and_discover_in_one_request_without_direct_fanout() {
+    let clk = clk!();
+    (clk.set)(T0);
+    let title_reply = r#"{
+        "found": true,
+        "meta": {
+            "anilist_id": 154587,
+            "mal_id": 52991,
+            "title": "Sousou no Frieren",
+            "average_score": 91,
+            "total": 28,
+            "scores": [
+                {"site":"MyAnimeList","score_x100":930,"rank":1,"votes":500000},
+                {"site":"AniList","score_x100":910,"rank":2,"votes":null}
+            ],
+            "scores_complete": true,
+            "fetched_at": 1741780800000
+        }
+    }"#;
+    let airing_reply = r#"{
+        "entries": [{"anilist_id":154587,"mal_id":52991,"title":"Sousou no Frieren","episode":12,"airing_at":1800000000,"total_episodes":28,"score":91,"format":"TV"}]
+    }"#;
+    let discover_reply = r#"{
+        "items": [{"anilist_id":154587,"mal_id":52991,"title":"Sousou no Frieren","media":1,"cover_url":"https://img/f.jpg","score":91,"year":2023,"format":"TV","total":28}],
+        "has_more": true
+    }"#;
+    let site = FakeSite::start(vec![
+        FakeAnswer::Json(200, title_reply),
+        FakeAnswer::Json(200, airing_reply),
+        FakeAnswer::Json(200, discover_reply),
+    ]);
+    let dir = test_dir("worker-proxy-hit");
+    let _conn = store::test_support::open(Some(&dir.join("manga.db")));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = WorkerConfig {
+        data_dir: dir.clone(),
+        db_path: dir.join("manga.db"),
+        on: Platform::Desktop,
+        net: Box::new(RedirectNet { to: site.addr }),
+        clients: test_clients,
+        clock: clk.now,
+        loopback_port: 0,
+        loopback_wait: crate::loopback::LOOPBACK_WAIT,
+        gate: None,
+    };
+    let w = Worker::spawn_with_meta_proxy(cfg, Some(("https://meta.example".into(), Some("secret-k".into()))), move |e| {
+        let _ = tx.send(e);
+    });
+    // Wait initial Idle
+    loop {
+        if matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Idle) {
+            break;
+        }
+    }
+
+    w.send(Job::FetchTitleMeta { manga_id: 0, media: Media::Anime, anilist_id: Some(154587), mal_id: None, title: "Frieren".into(), ticket: 1 });
+    let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    match ev {
+        Event::TitleMeta { ticket: 1, manga_id: 0, result: Ok(Some(m)) } => {
+            assert_eq!(m.anilist_id, 154587);
+            assert!(m.scores_complete);
+            assert_eq!(m.scores.len(), 2);
+        }
+        other => panic!("expected proxy TitleMeta hit, got {other:?}"),
+    }
+
+    w.send(Job::FetchAiringSchedule { from_s: 1000, to_s: 2000, ticket: 2 });
+    let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(ev, Event::AiringSchedule { ticket: 2, result: Ok(ref list) } if list.len() == 1), "{ev:?}");
+
+    w.send(Job::FetchDiscover { kind: crate::extras::DiscoverKind::Trending, media: Media::Anime, page: 1, season: None, ticket: 3 });
+    let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(ev, Event::Discover { ticket: 3, result: Ok((ref items, true)), .. } if items.len() == 1), "{ev:?}");
+
+    // Exactly 3 HTTP requests total: zero secondary-site fan-out and zero AniList GraphQL calls.
+    assert_eq!(site.count(), 3, "expected exactly 3 proxy requests, saw {}", site.count());
+    let seen = site.seen.lock().unwrap().clone();
+    assert!(seen[0].starts_with("GET /v1/title?media=anime&al=154587"), "{seen:?}");
+    assert!(seen[1].starts_with("GET /v1/airing"), "{seen:?}");
+    assert!(seen[2].starts_with("GET /v1/discover?media=anime&kind=trending&page=1"), "{seen:?}");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_proxy_failure_falls_back_to_direct_api_and_cools_proxy_down() {
+    let clk = clk!();
+    (clk.set)(T0);
+    let disc_direct = r#"{"data":{"Page":{"pageInfo":{"hasNextPage":false},"media":[{"id":101,"title":{"userPreferred":"Frieren","romaji":"Frieren","english":"Frieren"},"coverImage":{"large":"https://img/1.jpg"},"averageScore":91,"format":"TV","episodes":28,"chapters":null}]}}}"#;
+    let site = FakeSite::start(vec![
+        // 1st call: proxy returns 503 -> must fall back immediately to direct AniList GraphQL
+        FakeAnswer::Json(503, r#"{"error":"upstream busy"}"#),
+        // 2nd call: direct AniList discover succeeds
+        FakeAnswer::Json(200, disc_direct),
+        // 3rd call (during 2-min proxy cooldown): skips proxy entirely and goes straight to AniList
+        FakeAnswer::Json(200, disc_direct),
+    ]);
+    let dir = test_dir("worker-proxy-fallback");
+    let _conn = store::test_support::open(Some(&dir.join("manga.db")));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = WorkerConfig {
+        data_dir: dir.clone(),
+        db_path: dir.join("manga.db"),
+        on: Platform::Desktop,
+        net: Box::new(RedirectNet { to: site.addr }),
+        clients: test_clients,
+        clock: clk.now,
+        loopback_port: 0,
+        loopback_wait: crate::loopback::LOOPBACK_WAIT,
+        gate: None,
+    };
+    let w = Worker::spawn_with_meta_proxy(cfg, Some(("https://meta.example".into(), None)), move |e| {
+        let _ = tx.send(e);
+    });
+    loop {
+        if matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Idle) {
+            break;
+        }
+    }
+
+    w.send(Job::FetchDiscover { kind: crate::extras::DiscoverKind::Trending, media: Media::Anime, page: 1, season: None, ticket: 1 });
+    let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(ev, Event::Discover { ticket: 1, result: Ok((ref items, false)), .. } if items.len() == 1), "{ev:?}");
+
+    // Second request 10 s later (inside 2-minute proxy cooldown) should bypass proxy directly to POST /
+    (clk.set)(T0 + 10_000);
+    w.send(Job::FetchDiscover { kind: crate::extras::DiscoverKind::TopRated, media: Media::Manga, page: 1, season: None, ticket: 2 });
+    let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(ev, Event::Discover { ticket: 2, result: Ok((ref items, false)), .. } if items.len() == 1), "{ev:?}");
+
+    let seen = site.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "expected [proxy 503, direct POST, direct POST while cooled], saw {seen:?}");
+    assert!(seen[0].starts_with("GET /v1/discover"), "{seen:?}");
+    assert!(seen[1].starts_with("POST /"), "{seen:?}");
+    assert!(seen[2].starts_with("POST /"), "{seen:?}");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1336,12 +1336,12 @@ impl AppState {
             }
             SegDragKind::DiscoverMedia => {
                 let next = if idx == 0 { holo_track::Media::Manga } else { holo_track::Media::Anime };
-                self.discover_switch_media(next);
+                self.discover_switch_media_with_db(next, Some(db));
             }
             SegDragKind::DiscoverKind => {
                 let tabs = self.discover_tabs();
                 if let Some(&(kind, _)) = tabs.get(idx) {
-                    self.discover_switch_kind(kind);
+                    self.discover_switch_kind_with_db(kind, Some(db));
                 }
             }
             SegDragKind::ThemeMode => {

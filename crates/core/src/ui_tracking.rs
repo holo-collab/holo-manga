@@ -504,10 +504,10 @@ impl AppState {
                 self.on_title_meta_loaded(ticket, manga_id, result, db);
             }
             Event::AiringSchedule { ticket, result } => {
-                self.on_airing_schedule_loaded(ticket, result);
+                self.on_airing_schedule_loaded(ticket, result, db);
             }
             Event::Discover { ticket, kind, media, page, result } => {
-                self.on_discover_loaded(ticket, kind, media, page, result);
+                self.on_discover_loaded(ticket, kind, media, page, result, db);
             }
             Event::Changed { .. } => self.rebuild_tracking_sheet(db),
             _ => {}

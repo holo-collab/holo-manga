@@ -15,10 +15,48 @@ use super::*;
 use holo_track::extras::{self, AiringEntry, DiscoverItem, DiscoverKind, RemoteListItem, TitleMetadata};
 use holo_track::{Job, Media, Status, trackers};
 
-/// Metadata cache TTL: 24 hours in ms.
+/// Metadata cache TTL: 24 hours for active/releasing titles, 7 days for finished/cancelled titles.
 const TITLE_META_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const TITLE_META_FINISHED_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// Airing schedule cache TTL: 30 minutes in ms.
 const AIRING_TTL_MS: i64 = 30 * 60 * 1000;
+/// Discover page-1 cache TTL: 2 hours in ms.
+const DISCOVER_TTL_MS: i64 = 2 * 60 * 60 * 1000;
+
+fn title_meta_fresh(meta: &TitleMetadata, now_ms: i64) -> bool {
+    if !meta.scores_complete {
+        return false;
+    }
+    let ttl = if meta.status == "Finished" || meta.status == "Cancelled" {
+        TITLE_META_FINISHED_TTL_MS
+    } else {
+        TITLE_META_TTL_MS
+    };
+    now_ms.saturating_sub(meta.fetched_at) < ttl
+}
+
+fn title_meta_cache_key(media: u8, title: &str) -> Option<String> {
+    let norm = normalise(title);
+    if norm.is_empty() {
+        return None;
+    }
+    Some(format!("meta:{media}:{norm}"))
+}
+
+fn discover_cache_key(kind: DiscoverKind, media: Media, now_ms: i64) -> String {
+    let m = if media == Media::Anime { "anime" } else { "manga" };
+    let k = match kind {
+        DiscoverKind::Trending => "trending",
+        DiscoverKind::Seasonal => "seasonal",
+        DiscoverKind::TopRated => "top",
+    };
+    if kind == DiscoverKind::Seasonal && media == Media::Anime {
+        let (s, y) = extras::current_anime_season(now_ms);
+        format!("discover:{m}:{k}:{s}:{y}")
+    } else {
+        format!("discover:{m}:{k}")
+    }
+}
 
 /// Filter for the Import from tracker page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -498,25 +536,32 @@ impl AppState {
         // Reuse in-memory metadata if it belongs to this exact title and is fresh + complete.
         if self.detail_meta_key.as_ref() == Some(&key) {
             if let Some(meta) = self.detail_meta.as_ref() {
-                let fresh = now.saturating_sub(meta.fetched_at) < TITLE_META_TTL_MS && meta.scores_complete;
-                if fresh {
+                if title_meta_fresh(meta, now) {
                     self.detail_meta_loading = false;
                     return;
                 }
             }
         }
-        // Check SQLite cache for saved/browsed titles with an assigned manga_id.
-        if m.id > 0 {
-            if let Some(cached) = db.get_third_party_meta(m.id) {
-                let fresh = now.saturating_sub(cached.fetched_at) < TITLE_META_TTL_MS && cached.scores_complete;
-                self.detail_meta = Some(std::sync::Arc::new(cached));
-                self.detail_meta_key = Some(key.clone());
-                if fresh {
-                    self.detail_meta_loading = false;
-                    return;
-                }
-            } else if self.detail_meta_key.as_ref() != Some(&key) {
-                self.detail_meta = None;
+        // Check SQLite cache for BOTH library titles (`m.id > 0`) AND non-library browse titles (`m.id == 0`)
+        // via normalized title key so browsing extensions never repeatedly hammers third-party APIs.
+        let cached = if m.id > 0 {
+            db.get_third_party_meta(m.id).or_else(|| {
+                title_meta_cache_key(if m.kind == 1 { 1 } else { 0 }, &m.title)
+                    .and_then(|k| db.get_third_party_cache(&k))
+                    .and_then(|(_, raw)| serde_json::from_str::<TitleMetadata>(&raw).ok())
+            })
+        } else {
+            title_meta_cache_key(if m.kind == 1 { 1 } else { 0 }, &m.title)
+                .and_then(|k| db.get_third_party_cache(&k))
+                .and_then(|(_, raw)| serde_json::from_str::<TitleMetadata>(&raw).ok())
+        };
+        if let Some(cached) = cached {
+            let fresh = title_meta_fresh(&cached, now);
+            self.detail_meta = Some(std::sync::Arc::new(cached));
+            self.detail_meta_key = Some(key.clone());
+            if fresh {
+                self.detail_meta_loading = false;
+                return;
             }
         } else if self.detail_meta_key.as_ref() != Some(&key) {
             self.detail_meta = None;
@@ -575,6 +620,31 @@ impl AppState {
                         if !s.is_empty() && !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
                             entry.push(s.to_string());
                         }
+                    }
+                }
+            }
+            // Persist complete metadata to bounded SQLite browse cache (covers non-library `manga_id == 0` too).
+            if meta.scores_complete {
+                if let Ok(raw) = serde_json::to_string(meta) {
+                    let media_u8 = self
+                        .title_info_modal
+                        .as_ref()
+                        .map(|tm| tm.media)
+                        .or_else(|| self.detail_manga.as_ref().map(|m| if m.kind == 1 { 1 } else { 0 }))
+                        .unwrap_or(0);
+                    let mut keys = Vec::new();
+                    if let Some(k) = title_meta_cache_key(media_u8, &meta.title) {
+                        keys.push(k);
+                    }
+                    if let Some(tm_title) = self.title_info_modal.as_ref().map(|tm| tm.title.as_str()) {
+                        if let Some(k) = title_meta_cache_key(media_u8, tm_title) {
+                            if !keys.contains(&k) {
+                                keys.push(k);
+                            }
+                        }
+                    }
+                    for k in keys {
+                        let _ = db.put_third_party_cache(&k, meta.fetched_at, &raw);
                     }
                 }
             }
@@ -971,7 +1041,20 @@ impl AppState {
     }
 
     pub fn open_airing_schedule(&mut self) {
+        self.open_airing_schedule_with_db(None);
+    }
+
+    pub fn open_airing_schedule_with_db(&mut self, db: Option<&MangaDb>) {
         self.push_screen(Screen::AiringSchedule);
+        if self.airing_schedule.is_none() {
+            if let Some((ts, raw)) = db.and_then(|d| d.get_third_party_cache("airing:7d")) {
+                if let Ok(entries) = serde_json::from_str::<Vec<AiringEntry>>(&raw) {
+                    self.airing_schedule = Some(Ok(entries));
+                    self.airing_fetched_at = ts;
+                    self.airing_matches_cache.borrow_mut().take();
+                }
+            }
+        }
         self.refresh_airing_schedule(false);
     }
 
@@ -988,12 +1071,18 @@ impl AppState {
         self.cmds.push(AppCmd::Tracking(Job::FetchAiringSchedule { from_s, to_s, ticket }));
     }
 
-    pub(crate) fn on_airing_schedule_loaded(&mut self, ticket: u64, result: Result<Vec<AiringEntry>, String>) {
+    pub(crate) fn on_airing_schedule_loaded(&mut self, ticket: u64, result: Result<Vec<AiringEntry>, String>, db: &MangaDb) {
         if self.airing_ticket != ticket {
             return;
         }
         self.airing_loading = false;
-        self.airing_fetched_at = self.tracking_now();
+        let now_ms = self.tracking_now();
+        self.airing_fetched_at = now_ms;
+        if let Ok(entries) = &result {
+            if let Ok(raw) = serde_json::to_string(entries) {
+                let _ = db.put_third_party_cache("airing:7d", now_ms, &raw);
+            }
+        }
         self.airing_schedule = Some(result);
         self.airing_matches_cache.borrow_mut().take();
     }
@@ -1235,6 +1324,10 @@ impl AppState {
     }
 
     pub fn open_discover(&mut self) {
+        self.open_discover_with_db(None);
+    }
+
+    pub fn open_discover_with_db(&mut self, db: Option<&MangaDb>) {
         let media = if self.kind() == 1 { Media::Anime } else { Media::Manga };
         let need_fetch = self.discover.items.is_empty() || self.discover.media != media;
         self.discover.media = media;
@@ -1243,7 +1336,7 @@ impl AppState {
         }
         self.push_screen(Screen::Discover);
         if need_fetch {
-            self.discover_fetch(1);
+            self.discover_load_page1(db);
         }
     }
 
@@ -1263,16 +1356,24 @@ impl AppState {
     }
 
     pub fn discover_switch_kind(&mut self, kind: DiscoverKind) {
+        self.discover_switch_kind_with_db(kind, None);
+    }
+
+    pub fn discover_switch_kind_with_db(&mut self, kind: DiscoverKind, db: Option<&MangaDb>) {
         if self.discover.kind == kind && !self.discover.items.is_empty() {
             return;
         }
         self.discover.kind = kind;
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
-        self.discover_fetch(1);
+        self.discover_load_page1(db);
     }
 
     pub fn discover_switch_media(&mut self, media: Media) {
+        self.discover_switch_media_with_db(media, None);
+    }
+
+    pub fn discover_switch_media_with_db(&mut self, media: Media, db: Option<&MangaDb>) {
         if self.discover.media == media {
             return;
         }
@@ -1282,6 +1383,31 @@ impl AppState {
         }
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
+        self.discover_load_page1(db);
+    }
+
+    /// Loads page 1 of the active Discover chart from SQLite if fresh (< 2h), else fetches upstream.
+    fn discover_load_page1(&mut self, db: Option<&MangaDb>) {
+        if let Some(db) = db {
+            let now_ms = self.tracking_now();
+            let key = discover_cache_key(self.discover.kind, self.discover.media, now_ms);
+            if let Some((ts, raw)) = db.get_third_party_cache(&key) {
+                if now_ms.saturating_sub(ts) < DISCOVER_TTL_MS {
+                    if let Ok((items, has_more)) = serde_json::from_str::<(Vec<DiscoverItem>, bool)>(&raw) {
+                        if !items.is_empty() {
+                            self.discover.ticket += 1;
+                            self.discover.loading = false;
+                            self.discover.error = None;
+                            self.discover.retry_after_ms = 0;
+                            self.discover.items = items;
+                            self.discover.page = 1;
+                            self.discover.has_more = has_more;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         self.discover_fetch(1);
     }
 
@@ -1329,6 +1455,7 @@ impl AppState {
         media: Media,
         page: u32,
         result: Result<(Vec<DiscoverItem>, bool), String>,
+        db: &MangaDb,
     ) {
         if self.discover.ticket != ticket || self.discover.kind != kind || self.discover.media != media {
             return;
@@ -1337,6 +1464,13 @@ impl AppState {
         match result {
             Ok((mut items, has_more)) => {
                 if page <= 1 {
+                    if !items.is_empty() {
+                        let now_ms = self.tracking_now();
+                        let key = discover_cache_key(kind, media, now_ms);
+                        if let Ok(raw) = serde_json::to_string(&(&items, has_more)) {
+                            let _ = db.put_third_party_cache(&key, now_ms, &raw);
+                        }
+                    }
                     self.discover.items = items;
                 } else {
                     let existing: HashSet<i64> = self.discover.items.iter().map(|x| x.anilist_id).collect();
@@ -1392,13 +1526,13 @@ impl AppState {
             let tabs = self.discover_tabs();
             if !tabs.is_empty() {
                 let idx = (((x - seg.x) / seg.w) * tabs.len() as f32).floor().clamp(0.0, (tabs.len() - 1) as f32) as usize;
-                self.discover_switch_kind(tabs[idx].0);
+                self.discover_switch_kind_with_db(tabs[idx].0, Some(db));
             }
             return;
         }
         if media_btn.contains(x, y) {
             let next = if x < media_btn.x + media_btn.w * 0.5 { Media::Manga } else { Media::Anime };
-            self.discover_switch_media(next);
+            self.discover_switch_media_with_db(next, Some(db));
             return;
         }
         let top = self.discover_grid_top();

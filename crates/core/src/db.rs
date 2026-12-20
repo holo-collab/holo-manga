@@ -313,6 +313,11 @@ impl MangaDb {
                 manga_id INTEGER PRIMARY KEY REFERENCES manga(id) ON DELETE CASCADE,
                 fetched_at INTEGER NOT NULL DEFAULT 0,
                 payload TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS third_party_cache (
+                cache_key TEXT PRIMARY KEY,
+                fetched_at INTEGER NOT NULL DEFAULT 0,
+                payload TEXT NOT NULL DEFAULT ''
             );",
         )?;
         // One-time cleanup on existing databases: clear fake `date_fetch` stamps on historical
@@ -1532,6 +1537,30 @@ impl MangaDb {
         self.conn.execute(
             "INSERT OR REPLACE INTO third_party_meta (manga_id, fetched_at, payload) VALUES (?1, ?2, ?3)",
             params![manga_id, meta.fetched_at, payload],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_third_party_cache(&self, cache_key: &str) -> Option<(i64, String)> {
+        self.conn
+            .query_row(
+                "SELECT fetched_at, payload FROM third_party_cache WHERE cache_key = ?1",
+                params![cache_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()?
+    }
+
+    pub fn put_third_party_cache(&self, cache_key: &str, fetched_at: i64, payload: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO third_party_cache (cache_key, fetched_at, payload) VALUES (?1, ?2, ?3)",
+            params![cache_key, fetched_at, payload],
+        )?;
+        // Keep cache bounded to the 300 most recently fetched entries so browse metadata never bloats DB size.
+        self.conn.execute(
+            "DELETE FROM third_party_cache WHERE cache_key NOT IN (SELECT cache_key FROM third_party_cache ORDER BY fetched_at DESC LIMIT 300)",
+            [],
         )?;
         Ok(())
     }

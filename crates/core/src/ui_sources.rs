@@ -484,7 +484,7 @@ impl AppState {
         let ry = top + cy;
         match row {
             SourceRow::Header(_) => {}
-            SourceRow::Discover => self.open_discover(),
+            SourceRow::Discover => self.open_discover_with_db(Some(db)),
             SourceRow::AddMore => self.open_extensions_tab(),
             SourceRow::Site(ids) => {
                 if let Some((_, b)) = self.site_buttons(&ids, ry, fx, fw).into_iter().find(|(r, _)| r.contains(x, y)) {

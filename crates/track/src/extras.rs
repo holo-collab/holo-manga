@@ -32,6 +32,7 @@ pub struct RemoteListItem {
     pub cover_url: String,
     pub status: i32, // tracker-native or canonical Status ordinal; see `status_kind()`
     pub progress: i32,
+    #[serde(default)]
     pub total: i32,
     pub score: f32,
     #[serde(default)]
@@ -203,6 +204,7 @@ pub struct TitleMetadata {
     pub season: String,
     #[serde(default)]
     pub start_year: Option<i32>,
+    #[serde(default)]
     pub total: i32,
     #[serde(default)]
     pub volumes: i32,
@@ -237,6 +239,7 @@ pub struct TitleMetadata {
     pub relations: Vec<RelatedTitle>,
     #[serde(default)]
     pub recommendations: Vec<RecommendedTitle>,
+    #[serde(default)]
     pub fetched_at: i64,
 }
 
@@ -265,6 +268,7 @@ pub struct DiscoverItem {
     pub year: Option<i32>,
     #[serde(default)]
     pub format: String,
+    #[serde(default)]
     pub total: i32,
     #[serde(default)]
     pub next_airing_ep: Option<i32>,
@@ -1478,6 +1482,150 @@ pub fn read_discover(body: &str, media: Media) -> Result<(Vec<DiscoverItem>, boo
     Ok((out, has_more))
 }
 
+// ---- Optional Edge Cache Proxy (`holo-meta-proxy`) request builders & parsers ----
+
+/// Resolves the configured edge cache proxy `(base_url, optional_access_key)`.
+/// Checks runtime `HOLO_META_PROXY_URL` first (for local/dev testing), then the build-time
+/// `HOLO_META_PROXY_URL` baked in during release packaging. Returns `None` when unset or invalid.
+pub fn meta_proxy_config() -> Option<(String, Option<String>)> {
+    let raw_url = std::env::var("HOLO_META_PROXY_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| option_env!("HOLO_META_PROXY_URL").map(str::to_string))?;
+    let clean = raw_url.trim().trim_end_matches('/');
+    if !(clean.starts_with("https://") || clean.starts_with("http://")) {
+        return None;
+    }
+    let key = std::env::var("HOLO_META_PROXY_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| option_env!("HOLO_META_PROXY_KEY").map(str::to_string))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Some((clean.to_string(), key))
+}
+
+fn proxy_headers(key: Option<&str>) -> Vec<(String, String)> {
+    let mut h = vec![("Accept".into(), "application/json".into())];
+    if let Some(k) = key.filter(|s| !s.is_empty()) {
+        h.push(("X-Holo-Key".into(), k.to_string()));
+    }
+    h
+}
+
+pub fn proxy_title_req(
+    base: &str,
+    key: Option<&str>,
+    media: Media,
+    anilist_id: Option<i64>,
+    mal_id: Option<i64>,
+    title: &str,
+) -> HttpRequest {
+    let m = if media == Media::Anime { "anime" } else { "manga" };
+    let mut url = format!("{}/v1/title?media={m}", base.trim_end_matches('/'));
+    if let Some(al) = anilist_id.filter(|n| *n > 0) {
+        url.push_str(&format!("&al={al}"));
+    } else if let Some(mid) = mal_id.filter(|n| *n > 0) {
+        url.push_str(&format!("&mal={mid}"));
+    } else {
+        let q: String = title.trim().chars().take(160).collect();
+        url.push_str(&format!("&q={}", pct(&q)));
+    }
+    HttpRequest {
+        method: "GET",
+        url,
+        headers: proxy_headers(key),
+        body: None,
+        via_source: None,
+        timeout_s: Some(8),
+    }
+}
+
+pub fn read_proxy_title(body: &str, now_ms: i64) -> Result<Option<TitleMetadata>, TrackError> {
+    #[derive(Deserialize)]
+    struct ProxyTitleReply {
+        found: bool,
+        meta: Option<TitleMetadata>,
+    }
+    let parsed: ProxyTitleReply =
+        serde_json::from_str(body).map_err(|_| TrackError::Temporary("invalid proxy title reply".into()))?;
+    if !parsed.found {
+        return Ok(None);
+    }
+    let mut meta = parsed.meta.ok_or_else(|| TrackError::Temporary("missing proxy title payload".into()))?;
+    if meta.anilist_id <= 0 {
+        return Ok(None);
+    }
+    meta.scores_complete = true;
+    if meta.fetched_at <= 0 {
+        meta.fetched_at = now_ms;
+    }
+    Ok(Some(meta))
+}
+
+pub fn proxy_airing_req(base: &str, key: Option<&str>) -> HttpRequest {
+    HttpRequest {
+        method: "GET",
+        url: format!("{}/v1/airing", base.trim_end_matches('/')),
+        headers: proxy_headers(key),
+        body: None,
+        via_source: None,
+        timeout_s: Some(6),
+    }
+}
+
+pub fn read_proxy_airing(body: &str) -> Result<Vec<AiringEntry>, TrackError> {
+    #[derive(Deserialize)]
+    struct ProxyAiringReply {
+        entries: Vec<AiringEntry>,
+    }
+    let parsed: ProxyAiringReply =
+        serde_json::from_str(body).map_err(|_| TrackError::Temporary("invalid proxy airing reply".into()))?;
+    Ok(parsed.entries)
+}
+
+pub fn proxy_discover_req(
+    base: &str,
+    key: Option<&str>,
+    kind: DiscoverKind,
+    media: Media,
+    page: u32,
+    season: Option<(&str, i32)>,
+) -> HttpRequest {
+    let m = if media == Media::Anime { "anime" } else { "manga" };
+    let k = match kind {
+        DiscoverKind::Trending => "trending",
+        DiscoverKind::Seasonal => "seasonal",
+        DiscoverKind::TopRated => "top",
+    };
+    let mut url = format!("{}/v1/discover?media={m}&kind={k}&page={}", base.trim_end_matches('/'), page.max(1));
+    if kind == DiscoverKind::Seasonal && media == Media::Anime {
+        if let Some((s, y)) = season {
+            url.push_str(&format!("&season={}&year={y}", pct(s)));
+        }
+    }
+    HttpRequest {
+        method: "GET",
+        url,
+        headers: proxy_headers(key),
+        body: None,
+        via_source: None,
+        timeout_s: Some(6),
+    }
+}
+
+pub fn read_proxy_discover(body: &str) -> Result<(Vec<DiscoverItem>, bool), TrackError> {
+    #[derive(Deserialize)]
+    struct ProxyDiscoverReply {
+        items: Vec<DiscoverItem>,
+        #[serde(default)]
+        has_more: bool,
+    }
+    let parsed: ProxyDiscoverReply =
+        serde_json::from_str(body).map_err(|_| TrackError::Temporary("invalid proxy discover reply".into()))?;
+    Ok((parsed.items, parsed.has_more))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1631,5 +1779,65 @@ mod tests {
         assert_eq!(sites, vec!["MyAnimeList", "AniList", "Kitsu", "Shikimori", "Bangumi", "MangaUpdates", "MangaBaka", "Hikka"]);
         // Direct MAL entry with votes & rank wins over MangaBaka's plain MAL fallback.
         assert_eq!(meta.scores[0].votes, Some(961923));
+    }
+
+    #[test]
+    fn proxy_requests_and_parsers_match_holo_meta_proxy_contract() {
+        let tr = proxy_title_req("https://meta.example/", Some("k-1"), Media::Anime, Some(154587), None, "Frieren");
+        assert_eq!(tr.url, "https://meta.example/v1/title?media=anime&al=154587");
+        assert!(tr.headers.iter().any(|(k, v)| k == "X-Holo-Key" && v == "k-1"));
+        assert_eq!(tr.timeout_s, Some(8));
+
+        let qreq = proxy_title_req("https://meta.example", None, Media::Manga, None, None, "Berserk");
+        assert_eq!(qreq.url, "https://meta.example/v1/title?media=manga&q=Berserk");
+        assert!(!qreq.headers.iter().any(|(k, _)| k == "X-Holo-Key"));
+
+        let dreq = proxy_discover_req("https://meta.example", None, DiscoverKind::Seasonal, Media::Anime, 2, Some(("FALL", 2026)));
+        assert_eq!(dreq.url, "https://meta.example/v1/discover?media=anime&kind=seasonal&page=2&season=FALL&year=2026");
+
+        let areq = proxy_airing_req("https://meta.example/", None);
+        assert_eq!(areq.url, "https://meta.example/v1/airing");
+
+        let miss = read_proxy_title(r#"{"found":false,"meta":null}"#, 5000).unwrap();
+        assert!(miss.is_none());
+
+        let hit_json = r#"{
+            "found": true,
+            "meta": {
+                "anilist_id": 154587,
+                "mal_id": 52991,
+                "title": "Sousou no Frieren",
+                "status": "Finished",
+                "total": 28,
+                "scores": [
+                    {"site":"MyAnimeList","score_x100":924,"votes":962000,"rank":1},
+                    {"site":"AniList","score_x100":900,"votes":null,"rank":null}
+                ],
+                "scores_complete": true,
+                "characters": [],
+                "relations": [],
+                "recommendations": [],
+                "fetched_at": 0
+            }
+        }"#;
+        let parsed = read_proxy_title(hit_json, 9999).unwrap().unwrap();
+        assert_eq!(parsed.anilist_id, 154587);
+        assert_eq!(parsed.scores.len(), 2);
+        assert!(parsed.scores_complete);
+        assert_eq!(parsed.fetched_at, 9999);
+
+        let (ditems, has_more) = read_proxy_discover(
+            r#"{"items":[{"anilist_id":154587,"title":"Sousou no Frieren","media":1,"total":28}],"has_more":true}"#,
+        )
+        .unwrap();
+        assert_eq!(ditems.len(), 1);
+        assert!(has_more);
+
+        let aitems = read_proxy_airing(
+            r#"{"entries":[{"anilist_id":154587,"title":"Sousou no Frieren","episode":12,"airing_at":1800090000,"total_episodes":28}]}"#,
+        )
+        .unwrap();
+        assert_eq!(aitems.len(), 1);
+        assert_eq!(aitems[0].episode, 12);
     }
 }

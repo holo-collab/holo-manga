@@ -119,12 +119,29 @@ pub struct Worker {
 
 impl Worker {
     pub fn spawn(cfg: WorkerConfig, events: impl Fn(Event) + Send + 'static) -> Worker {
+        Self::spawn_inner(cfg, extras::meta_proxy_config(), events)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_with_meta_proxy(
+        cfg: WorkerConfig,
+        meta_proxy: Option<(String, Option<String>)>,
+        events: impl Fn(Event) + Send + 'static,
+    ) -> Worker {
+        Self::spawn_inner(cfg, meta_proxy, events)
+    }
+
+    fn spawn_inner(
+        cfg: WorkerConfig,
+        meta_proxy: Option<(String, Option<String>)>,
+        events: impl Fn(Event) + Send + 'static,
+    ) -> Worker {
         let (tx, rx) = channel();
         let own = tx.clone();
         let latest = Arc::new(LatestTickets::default());
         let latest_bg = latest.clone();
         let started = std::thread::Builder::new().name("tracker-worker".into()).spawn(move || {
-            let mut core = Core::new(cfg, Box::new(events), own, latest_bg);
+            let mut core = Core::new(cfg, meta_proxy, Box::new(events), own, latest_bg);
             core.run(rx);
         });
         if started.is_err() {
@@ -197,6 +214,10 @@ struct Core {
     latest: Arc<LatestTickets>,
     /// Per-tracker minimum backoff timestamp when a due queue item could not advance, preventing busy-spins.
     halted_until: HashMap<i32, i64>,
+    /// Optional edge cache proxy `(base_url, optional_access_key)` for public third-party metadata.
+    meta_proxy: Option<(String, Option<String>)>,
+    /// Per-host cooldown timestamps (ms) after HTTP 429 / 5xx / timeout on edge proxy or secondary score hosts.
+    extra_host_cool: HashMap<&'static str, i64>,
 }
 
 /// A look that waits for a place in the site's pace.
@@ -251,7 +272,13 @@ pub fn describe(w: &Wish) -> String {
 }
 
 impl Core {
-    fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>, latest: Arc<LatestTickets>) -> Core {
+    fn new(
+        cfg: WorkerConfig,
+        meta_proxy: Option<(String, Option<String>)>,
+        events: Box<dyn Fn(Event) + Send>,
+        own: Sender<Job>,
+        latest: Arc<LatestTickets>,
+    ) -> Core {
         let mut c = Core {
             cfg,
             conn: None,
@@ -268,6 +295,8 @@ impl Core {
             deferred: VecDeque::new(),
             latest,
             halted_until: HashMap::new(),
+            meta_proxy,
+            extra_host_cool: HashMap::new(),
         };
         c.open();
         c
@@ -1542,8 +1571,61 @@ impl Core {
         }
     }
 
+    fn extra_host_cooling(&self, host: &'static str, now: i64) -> bool {
+        self.extra_host_cool.get(host).is_some_and(|&until| now < until)
+    }
+
+    fn note_extra_host_status(&mut self, host: &'static str, status: u16, now: i64) {
+        if status == 429 {
+            // 5-minute cooldown on 429 so we stop hammering rate-limited community APIs.
+            self.extra_host_cool.insert(host, now + 5 * 60 * 1000);
+        } else if status >= 500 || status == 0 {
+            // 2-minute cooldown on 5xx / connection errors.
+            self.extra_host_cool.insert(host, now + 2 * 60 * 1000);
+        }
+    }
+
+    /// Tries the configured edge cache proxy (`holo-meta-proxy`) first. Returns `Some(reply_body)`
+    /// on HTTP 200; on error/timeout/non-200 sets a 2-minute proxy cooldown so subsequent calls fall
+    /// back instantaneously to direct upstream requests without waiting on a down proxy.
+    fn try_meta_proxy(&mut self, build_req: impl FnOnce(&str, Option<&str>) -> HttpRequest) -> Option<String> {
+        let now = self.now();
+        if self.extra_host_cooling("proxy", now) {
+            return None;
+        }
+        let (base, key) = self.meta_proxy.clone()?;
+        let req = build_req(&base, key.as_deref());
+        match self.cfg.net.send(&req) {
+            Ok(r) if r.status == 200 => Some(r.body),
+            Ok(r) => {
+                log::warn!("meta proxy returned HTTP {}; falling back to direct API", r.status);
+                self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+                None
+            }
+            Err(_) => {
+                log::warn!("meta proxy unreachable; falling back to direct API");
+                self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+                None
+            }
+        }
+    }
+
     fn fetch_title_meta(&mut self, manga_id: i64, media: Media, anilist_id: Option<i64>, mal_id: Option<i64>, title: &str, ticket: u64) {
         let now = self.now();
+        // 1. Try edge cache proxy first (single ~30-80 ms request returning complete TitleMetadata + multi-site ratings).
+        if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_title_req(b, k, media, anilist_id, mal_id, title)) {
+            match extras::read_proxy_title(&body, now) {
+                Ok(meta_opt) => {
+                    self.say(Event::TitleMeta { ticket, manga_id, result: Ok(meta_opt) });
+                    return;
+                }
+                Err(_) => {
+                    self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+                }
+            }
+        }
+
+        // 2. Direct fallback (AniList primary + parallel best-effort secondary ratings with per-host cooldown).
         let res = self
             .anilist_public_or_authed(&|t| extras::title_meta_req(media, anilist_id, mal_id, title, t))
             .and_then(|r| extras::read_title_meta(&r.body, media, now))
@@ -1576,96 +1658,125 @@ impl Core {
             req
         };
 
+        let cool_mal = self.extra_host_cooling("myanimelist", now);
+        let cool_kitsu = self.extra_host_cooling("kitsu", now);
+        let cool_shiki = self.extra_host_cooling("shikimori", now);
+        let cool_bgm = self.extra_host_cooling("bangumi", now);
+        let cool_mb = self.extra_host_cooling("mangabaka", now);
+        let cool_mu = self.extra_host_cooling("mangaupdates", now);
+        let cool_hikka = self.extra_host_cooling("hikka", now);
+
         let mut extra_scores: Vec<extras::SiteScore> = Vec::new();
+        let mut statuses: Vec<(&'static str, u16)> = Vec::new();
+        let mut mb_covered_kitsu = false;
+        let mut mb_covered_shiki = false;
+
+        // On Manga, MangaBaka bundles MangaBaka + MangaUpdates + MAL + Kitsu + Shikimori scores in
+        // one GET call; querying it alongside the rank/votes sources avoids redundant Kitsu/Shikimori hits.
+        if media == Media::Manga && al_id > 0 && !cool_mb {
+            let req = fast(extras::mangabaka_scores_req(al_id));
+            match net.send(&req) {
+                Ok(r) if r.status == 200 => {
+                    let list = extras::read_mangabaka_scores(&r.body);
+                    mb_covered_kitsu = list.iter().any(|s| s.site == "Kitsu");
+                    mb_covered_shiki = list.iter().any(|s| s.site == "Shikimori");
+                    extra_scores.extend(list);
+                }
+                Ok(r) => statuses.push(("mangabaka", r.status)),
+                Err(_) => statuses.push(("mangabaka", 0)),
+            }
+        }
+
         std::thread::scope(|scope| {
-            let h_mal = m_id.filter(|_| !mal_client_id.is_empty()).map(|mid| {
+            let h_mal = m_id.filter(|_| !mal_client_id.is_empty() && !cool_mal).map(|mid| {
                 scope.spawn(move || {
                     let req = fast(extras::mal_score_req(media, mid, mal_client_id));
-                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_mal_score(&r.body))
+                    match net.send(&req) {
+                        Ok(r) if r.status == 200 => (200, extras::read_mal_score(&r.body)),
+                        Ok(r) => (r.status, None),
+                        Err(_) => (0, None),
+                    }
                 })
             });
-            let h_kitsu = (al_id > 0).then(|| {
+            let h_kitsu = (al_id > 0 && !cool_kitsu && !mb_covered_kitsu).then(|| {
                 scope.spawn(move || {
                     let req = fast(extras::kitsu_score_req(media, al_id));
-                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_kitsu_score(&r.body))
+                    match net.send(&req) {
+                        Ok(r) if r.status == 200 => (200, extras::read_kitsu_score(&r.body)),
+                        Ok(r) => (r.status, None),
+                        Err(_) => (0, None),
+                    }
                 })
             });
-            let h_shiki = m_id.map(|mid| {
+            let h_shiki = m_id.filter(|_| !cool_shiki && !mb_covered_shiki).map(|mid| {
                 scope.spawn(move || {
                     let req = fast(extras::shikimori_score_req(media, mid));
-                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_shikimori_score(media, &r.body))
+                    match net.send(&req) {
+                        Ok(r) if r.status == 200 => (200, extras::read_shikimori_score(media, &r.body)),
+                        Ok(r) => (r.status, None),
+                        Err(_) => (0, None),
+                    }
                 })
             });
-            let h_bgm = (!bgm_query.is_empty()).then(|| {
+            let h_bgm = (!bgm_query.is_empty() && !cool_bgm).then(|| {
                 let q = bgm_query.clone();
                 let nat = native_owned.clone();
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
                     let req = fast(extras::bangumi_score_req(media, &q));
-                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_bangumi_score(&r.body, &nat, &ttl))
+                    match net.send(&req) {
+                        Ok(r) if r.status == 200 => (200, extras::read_bangumi_score(&r.body, &nat, &ttl)),
+                        Ok(r) => (r.status, None),
+                        Err(_) => (0, None),
+                    }
                 })
             });
-            let h_mb = (media == Media::Manga && al_id > 0).then(|| {
-                scope.spawn(move || {
-                    let req = fast(extras::mangabaka_scores_req(al_id));
-                    net.send(&req)
-                        .ok()
-                        .filter(|r| r.status == 200)
-                        .map(|r| extras::read_mangabaka_scores(&r.body))
-                        .unwrap_or_default()
-                })
-            });
-            let h_mu = (media == Media::Manga && !title_owned.is_empty()).then(|| {
+            let h_mu = (media == Media::Manga && !title_owned.is_empty() && !cool_mu).then(|| {
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
                     let req = fast(extras::mangaupdates_score_req(&ttl));
-                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_mangaupdates_score(&r.body, &ttl))
+                    match net.send(&req) {
+                        Ok(r) if r.status == 200 => (200, extras::read_mangaupdates_score(&r.body, &ttl)),
+                        Ok(r) => (r.status, None),
+                        Err(_) => (0, None),
+                    }
                 })
             });
-            let h_hikka = m_id.filter(|_| !title_owned.is_empty()).map(|mid| {
+            let h_hikka = m_id.filter(|_| !title_owned.is_empty() && !cool_hikka).map(|mid| {
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
                     let req = fast(extras::hikka_score_req(media, &ttl));
-                    net.send(&req).ok().filter(|r| r.status == 200).and_then(|r| extras::read_hikka_score(&r.body, mid))
+                    match net.send(&req) {
+                        Ok(r) if r.status == 200 => (200, extras::read_hikka_score(&r.body, mid)),
+                        Ok(r) => (r.status, None),
+                        Err(_) => (0, None),
+                    }
                 })
             });
 
-            if let Some(h) = h_mal {
-                if let Ok(Some(sc)) = h.join() {
-                    extra_scores.push(sc);
-                }
-            }
-            if let Some(h) = h_kitsu {
-                if let Ok(Some(sc)) = h.join() {
-                    extra_scores.push(sc);
-                }
-            }
-            if let Some(h) = h_shiki {
-                if let Ok(Some(sc)) = h.join() {
-                    extra_scores.push(sc);
-                }
-            }
-            if let Some(h) = h_bgm {
-                if let Ok(Some(sc)) = h.join() {
-                    extra_scores.push(sc);
-                }
-            }
-            if let Some(h) = h_mu {
-                if let Ok(Some(sc)) = h.join() {
-                    extra_scores.push(sc);
-                }
-            }
-            if let Some(h) = h_hikka {
-                if let Ok(Some(sc)) = h.join() {
-                    extra_scores.push(sc);
-                }
-            }
-            if let Some(h) = h_mb {
-                if let Ok(list) = h.join() {
-                    extra_scores.extend(list);
+            for (host, handle) in [
+                ("myanimelist", h_mal),
+                ("kitsu", h_kitsu),
+                ("shikimori", h_shiki),
+                ("bangumi", h_bgm),
+                ("mangaupdates", h_mu),
+                ("hikka", h_hikka),
+            ] {
+                if let Some(h) = handle {
+                    if let Ok((st_code, opt)) = h.join() {
+                        if let Some(sc) = opt {
+                            extra_scores.push(sc);
+                        } else if st_code == 429 || st_code >= 500 || st_code == 0 {
+                            statuses.push((host, st_code));
+                        }
+                    }
                 }
             }
         });
+
+        for (host, st_code) in statuses {
+            self.note_extra_host_status(host, st_code, now);
+        }
 
         extras::merge_site_scores(&mut meta.scores, extra_scores);
         meta.scores_complete = true;
@@ -1673,6 +1784,14 @@ impl Core {
     }
 
     fn fetch_airing_schedule(&mut self, from_s: i64, to_s: i64, ticket: u64) {
+        if let Some(body) = self.try_meta_proxy(extras::proxy_airing_req) {
+            if let Ok(entries) = extras::read_proxy_airing(&body) {
+                self.say(Event::AiringSchedule { ticket, result: Ok(entries) });
+                return;
+            }
+            let now = self.now();
+            self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+        }
         let res = self
             .anilist_public_or_authed(&|t| extras::airing_schedule_req(from_s, to_s, t))
             .and_then(|r| extras::read_airing_schedule(&r.body))
@@ -1682,6 +1801,14 @@ impl Core {
 
     fn fetch_discover(&mut self, kind: DiscoverKind, media: Media, page: u32, season: Option<(String, i32)>, ticket: u64) {
         let s_ref = season.as_ref().map(|(s, y)| (s.as_str(), *y));
+        if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_discover_req(b, k, kind, media, page, s_ref)) {
+            if let Ok(parsed) = extras::read_proxy_discover(&body) {
+                self.say(Event::Discover { ticket, kind, media, page, result: Ok(parsed) });
+                return;
+            }
+            let now = self.now();
+            self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+        }
         let res = self
             .anilist_public_or_authed(&|t| extras::discover_req(kind, media, page, s_ref, t))
             .and_then(|r| extras::read_discover(&r.body, media))

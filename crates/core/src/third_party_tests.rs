@@ -936,3 +936,108 @@ fn title_info_ratings_strip_free_scroll_and_wheel_work_without_triggering_dismis
     assert!(st.title_info_wheel(f.body.x + 200.0, mid_y, 120.0, 0.0));
     assert!(st.title_info_modal.as_ref().unwrap().score_scroll < settled);
 }
+
+#[test]
+fn non_library_browse_title_and_charts_reuse_sqlite_cache_without_refetch() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let now0: u64 = 1_750_000_000_000;
+
+    // 1. Non-library browse title (`id == 0`) fetches once, saves to SQLite `third_party_cache`,
+    //    and a fresh AppState (simulating app restart) reopens it instantly with 0 network jobs!
+    let mut st = AppState::new(2.0);
+    st.clock_ms = now0;
+    st.settings.third_party_metadata = true;
+    st.settings.third_party_airing = true;
+    st.settings.third_party_discovery = true;
+
+    let browsed = MangaItem {
+        id: 0,
+        source_id: 99,
+        url: "/ext/frieren".into(),
+        title: "Sousou no Frieren".into(),
+        kind: 1,
+        in_library: false,
+        ..Default::default()
+    };
+    st.open_manga_detail(browsed.clone(), &db);
+    st.open_title_info_modal(&db);
+    let ticket = st.detail_meta_ticket;
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))));
+
+    st.on_tracking_event(
+        Event::TitleMeta {
+            ticket,
+            manga_id: 0,
+            result: Ok(Some(TitleMetadata {
+                anilist_id: 154587,
+                title: "Sousou no Frieren".into(),
+                status: "Finished".into(),
+                scores: vec![holo_track::extras::SiteScore { site: "AniList".into(), score_x100: 900, votes: None, rank: None }],
+                scores_complete: true,
+                fetched_at: now0 as i64,
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+
+    // 3 days later (inside 7-day Finished TTL), a fresh AppState opening the same browsed title makes 0 API calls!
+    let mut st2 = AppState::new(2.0);
+    st2.clock_ms = now0 + 3 * 86_400_000;
+    st2.settings.third_party_metadata = true;
+    st2.open_manga_detail(browsed, &db);
+    st2.open_title_info_modal(&db);
+    assert!(st2.detail_meta.is_some(), "loaded non-library title metadata from SQLite cache");
+    assert!(!st2.detail_meta_loading);
+    assert!(
+        !st2.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchTitleMeta { .. }))),
+        "must emit 0 network fetches when Finished title is within 7d SQLite TTL"
+    );
+
+    // 2. Discover page 1 & Airing Schedule persist in SQLite and load instantly in a fresh AppState.
+    st.open_discover_with_db(Some(&db));
+    let dt = st.discover.ticket;
+    st.take_cmds();
+    st.on_tracking_event(
+        Event::Discover {
+            ticket: dt,
+            kind: DiscoverKind::Trending,
+            media: Media::Manga,
+            page: 1,
+            result: Ok((
+                vec![DiscoverItem { anilist_id: 30002, title: "Berserk".into(), media: 0, ..Default::default() }],
+                true,
+            )),
+        },
+        &db,
+    );
+    st.open_airing_schedule_with_db(Some(&db));
+    let at = st.airing_ticket;
+    st.take_cmds();
+    st.on_tracking_event(
+        Event::AiringSchedule {
+            ticket: at,
+            result: Ok(vec![AiringEntry {
+                anilist_id: 154587,
+                title: "Sousou no Frieren".into(),
+                episode: 1,
+                airing_at: (now0 / 1000) as i64 + 3600,
+                ..Default::default()
+            }]),
+        },
+        &db,
+    );
+
+    let mut st3 = AppState::new(2.0);
+    st3.clock_ms = now0 + 10 * 60 * 1000; // 10 minutes later (within 2h Discover & 30m Airing TTLs)
+    st3.settings.third_party_discovery = true;
+    st3.settings.third_party_airing = true;
+    st3.open_discover_with_db(Some(&db));
+    assert_eq!(st3.discover.items.len(), 1);
+    assert_eq!(st3.discover.items[0].title, "Berserk");
+    assert!(!st3.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchDiscover { .. }))));
+
+    st3.open_airing_schedule_with_db(Some(&db));
+    assert!(st3.airing_schedule.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|v| v.len() == 1)));
+    assert!(!st3.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchAiringSchedule { .. }))));
+}
