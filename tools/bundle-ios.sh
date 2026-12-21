@@ -289,6 +289,7 @@ fi
 if [ -n "${IOS_PROVISION_PROFILE:-}" ] && [ -f "$IOS_PROVISION_PROFILE" ]; then
     cp "$IOS_PROVISION_PROFILE" "$app/embedded.mobileprovision"
 fi
+xattr -cr "$app" 2>/dev/null || true
 sign_id=${APPLE_SIGN_IDENTITY:--}
 if [ "$sign_id" != "-" ] && [ -f "$root/ios/HoloManga.entitlements" ]; then
     ios_ent="$root/ios/HoloManga.entitlements"

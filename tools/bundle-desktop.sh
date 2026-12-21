@@ -301,6 +301,9 @@ PY
             # does not hit Hardened Runtime MAP_JIT restrictions.
             sign_opts=(--timestamp)
         fi
+        # Strip extended attributes (e.g. com.apple.quarantine on downloaded provisioning profiles)
+        # before signing; Apple rejects macOS packages containing quarantine xattrs (ITMS-91109).
+        xattr -cr "$app" 2>/dev/null || true
         # Sign inside-out: Frameworks -> Helpers (sandbox inherit) -> Main app (App Sandbox).
         codesign --force --sign "$sign_id" ${sign_opts[@]+"${sign_opts[@]}"} "$app/Contents/Frameworks/libholo_ffmpeg.dylib"
         codesign --force --sign "$sign_id" ${sign_opts[@]+"${sign_opts[@]}"} \
