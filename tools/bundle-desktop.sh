@@ -266,9 +266,15 @@ PY
     fi
     if [ "$appstore" = "1" ]; then
         echo "== Mac App Store binary compliance scan ($app/Contents/MacOS/holo-desktop)"
-        for forbidden in PrivateFrameworks JSContextGroupSetExecutionTimeLimit rquickjs holo-torrentio allporncomic index-adult.json; do
+        for forbidden in PrivateFrameworks JSContextGroupSetExecutionTimeLimit CGSSetWindowBackgroundBlurRadius CGSMainConnectionID rquickjs holo-torrentio allporncomic index-adult.json; do
             if strings "$app/Contents/MacOS/holo-desktop" | grep -qF "$forbidden"; then
                 echo "ERROR: Mac App Store binary contains forbidden string: $forbidden" >&2
+                exit 1
+            fi
+        done
+        for bin in "$app/Contents/MacOS/holo-desktop" "$app/Contents/Helpers/holo-browser"; do
+            if nm -u "$bin" 2>/dev/null | grep -qE "CGSSetWindowBackgroundBlurRadius|CGSMainConnectionID"; then
+                echo "ERROR: Mac App Store binary links private CoreGraphics API: $bin" >&2
                 exit 1
             fi
         done
