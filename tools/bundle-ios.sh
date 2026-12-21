@@ -291,7 +291,30 @@ if [ -n "${IOS_PROVISION_PROFILE:-}" ] && [ -f "$IOS_PROVISION_PROFILE" ]; then
 fi
 sign_id=${APPLE_SIGN_IDENTITY:--}
 if [ "$sign_id" != "-" ] && [ -f "$root/ios/HoloManga.entitlements" ]; then
-    codesign --force --sign "$sign_id" --entitlements "$root/ios/HoloManga.entitlements" --timestamp=none "$app"
+    ios_ent="$root/ios/HoloManga.entitlements"
+    tmp_ent=""
+    if [ -n "${IOS_PROVISION_PROFILE:-}" ] && [ -f "$IOS_PROVISION_PROFILE" ]; then
+        tmp_ent=$(mktemp "${TMPDIR:-/tmp}/HoloManga.ios.entitlements.XXXXXX")
+        python3 - "$root/ios/HoloManga.entitlements" "$IOS_PROVISION_PROFILE" "$tmp_ent" <<'PY'
+import plistlib, subprocess, sys
+
+base_path, prof_path, out_path = sys.argv[1:4]
+with open(base_path, "rb") as f:
+    ent = plistlib.load(f)
+cms = subprocess.check_output(["security", "cms", "-D", "-i", prof_path], stderr=subprocess.DEVNULL)
+prof = plistlib.loads(cms)
+pent = prof.get("Entitlements", {})
+for k in ("application-identifier", "com.apple.developer.team-identifier", "beta-reports-active", "get-task-allow", "keychain-access-groups"):
+    if k in pent:
+        ent[k] = pent[k]
+with open(out_path, "wb") as f:
+    plistlib.dump(ent, f, fmt=plistlib.FMT_XML)
+PY
+        command -v plutil >/dev/null 2>&1 && plutil -lint "$tmp_ent" >/dev/null
+        ios_ent="$tmp_ent"
+    fi
+    codesign --force --sign "$sign_id" --entitlements "$ios_ent" --timestamp=none "$app"
+    [ -n "$tmp_ent" ] && rm -f "$tmp_ent"
 else
     # No signing identity: an ad-hoc signature is all the Simulator needs.
     codesign --force --sign - "$app" >/dev/null 2>&1 || true

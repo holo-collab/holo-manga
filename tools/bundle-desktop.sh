@@ -272,13 +272,33 @@ PY
             fi
         done
         echo "Mac App Store static scan: CLEAN"
+        main_ent="$root/desktop/macos/HoloManga.entitlements"
         if [ -n "${MACOS_PROVISION_PROFILE:-}" ] && [ -f "$MACOS_PROVISION_PROFILE" ]; then
             cp "$MACOS_PROVISION_PROFILE" "$app/Contents/embedded.provisionprofile"
+            main_ent="$stage/HoloManga.signed.entitlements"
+            python3 - "$root/desktop/macos/HoloManga.entitlements" "$MACOS_PROVISION_PROFILE" "$main_ent" <<'PY'
+import plistlib, subprocess, sys
+
+base_path, prof_path, out_path = sys.argv[1:4]
+with open(base_path, "rb") as f:
+    ent = plistlib.load(f)
+cms = subprocess.check_output(["security", "cms", "-D", "-i", prof_path], stderr=subprocess.DEVNULL)
+prof = plistlib.loads(cms)
+pent = prof.get("Entitlements", {})
+for k in ("com.apple.application-identifier", "com.apple.developer.team-identifier"):
+    if k in pent:
+        ent[k] = pent[k]
+with open(out_path, "wb") as f:
+    plistlib.dump(ent, f, fmt=plistlib.FMT_XML)
+PY
+            plutil -lint "$main_ent" >/dev/null
         fi
         sign_id=${APPLE_SIGN_IDENTITY:--}
         sign_opts=()
         if [ "$sign_id" != "-" ]; then
-            sign_opts=(--options runtime --timestamp)
+            # Omit --options runtime on Mac App Store App Sandbox builds so Apple JavaScriptCore
+            # does not hit Hardened Runtime MAP_JIT restrictions.
+            sign_opts=(--timestamp)
         fi
         # Sign inside-out: Frameworks -> Helpers (sandbox inherit) -> Main app (App Sandbox).
         codesign --force --sign "$sign_id" ${sign_opts[@]+"${sign_opts[@]}"} "$app/Contents/Frameworks/libholo_ffmpeg.dylib"
@@ -286,7 +306,7 @@ PY
             --entitlements "$root/desktop/macos/HoloBrowser.entitlements" \
             "$app/Contents/Helpers/holo-browser"
         codesign --force --sign "$sign_id" ${sign_opts[@]+"${sign_opts[@]}"} \
-            --entitlements "$root/desktop/macos/HoloManga.entitlements" \
+            --entitlements "$main_ent" \
             "$app"
         codesign --verify --deep --strict "$app"
         pkg="$root/dist/appstore/HoloManga-MacAppStore.pkg"
