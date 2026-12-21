@@ -81,6 +81,7 @@ windows)
     exe=holo-desktop.exe
     ;;
 macos)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
     (cd "$root" && cargo build -q --release -p holo-browser)
     cp "$root/target/release/holo-browser" "$stage/"
     # Static libass (CoreText + FreeType + HarfBuzz + FriBidi + libunibreak) for macOS.
@@ -176,7 +177,7 @@ if [ "$os" = macos ]; then
         xcrun actool "$root/desktop/macos/Assets.xcassets" \
             --compile "$app/Contents/Resources" \
             --platform macosx \
-            --minimum-deployment-target 11.0 \
+            --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
             --app-icon AppIcon \
             --output-partial-info-plist "$icon_partial" >/dev/null
     else
@@ -198,7 +199,7 @@ if [ "$os" = macos ]; then
     <key>CFBundleVersion</key><string>$build_ver</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
-    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Holo Collab. All rights reserved.</string>

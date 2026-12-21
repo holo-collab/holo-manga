@@ -25,7 +25,7 @@ mkdir -p "$SRC_CACHE" "$WORK" "$(dirname "$OUT")"
 
 SDK="$(xcrun --show-sdk-path)"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
-MIN_MACOS="11.0"
+MIN_MACOS="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 
 FFMPEG_TXZ="$SRC_CACHE/ffmpeg-${FFMPEG_VER}.tar.xz"
 if [ ! -f "$FFMPEG_TXZ" ]; then
