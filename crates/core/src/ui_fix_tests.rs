@@ -112,13 +112,22 @@ fn tapping_empty_space_in_browse_does_not_load_more() {
 #[test]
 fn day_labels() {
     let day = 86_400_000i64;
-    let now = 20_000 * day + 10 * 3_600_000; // 10:00 UTC
+    let now = 20_000 * day + 10 * 3_600_000; // 2024-10-04 10:00 UTC (Fri)
     assert_eq!(day_label(now - 3_600_000, now, 0), "Today");
     assert_eq!(day_label(now - day, now, 0), "Yesterday");
     assert_eq!(day_label(now - 3 * day, now, 0), "3 days ago");
     assert_eq!(day_label(now - 30 * day, now, 0), "Sep 4, 2024");
+    assert_eq!(day_label(now + day, now, 0), "Tomorrow");
+    assert_eq!(day_label(now + 2 * day, now, 0), "Sun, Oct 6");
+    assert_eq!(day_label(now + 3 * day, now, 0), "Mon, Oct 7");
+    assert_eq!(day_label(now + 7 * day, now, 0), "Fri, Oct 11");
+    assert_eq!(day_label(now + 30 * day, now, 0), "Nov 3, 2024");
     // 23:30 UTC yesterday is already today at UTC+7
     assert_eq!(day_label(now - 11 * 3_600_000 + 30 * 60_000, now, 7 * 3_600_000), "Today");
+    // 23:30 UTC today is already tomorrow at UTC+7
+    assert_eq!(day_label(now + 13 * 3_600_000 + 30 * 60_000, now, 7 * 3_600_000), "Tomorrow");
+    // 23:30 UTC tomorrow is already Sun, Oct 6 at UTC+7
+    assert_eq!(day_label(now + 37 * 3_600_000 + 30 * 60_000, now, 7 * 3_600_000), "Sun, Oct 6");
 }
 
 #[test]

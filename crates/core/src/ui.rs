@@ -204,9 +204,11 @@ impl NeedIndex {
 const DOUBLE_TAP_MS: u64 = 300;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// Heading for the day `ts_ms` falls on, seen from `now_ms`, both shifted by
-/// the phone's UTC offset: Today, Yesterday, "3 days ago" within a week, else a date.
+/// the phone's UTC offset: Today, Tomorrow, weekday + date within a week ahead,
+/// Yesterday, "3 days ago" within a week back, else a full date.
 pub fn day_label(ts_ms: i64, now_ms: i64, tz_offset_ms: i64) -> String {
     day_words(ts_ms, now_ms, tz_offset_ms, |s| s)
 }
@@ -222,7 +224,16 @@ fn day_words(ts_ms: i64, now_ms: i64, offset: i64, tr: impl Fn(&'static str) -> 
     let d = (ts_ms + offset).div_euclid(day);
     let today = (now_ms + offset).div_euclid(day);
     match today - d {
-        i64::MIN..=0 => tr("Today").into(),
+        0 => tr("Today").into(),
+        -1 => tr("Tomorrow").into(),
+        -7..=-2 => {
+            let (_, m, dd) = civil_from_days(d);
+            let wd = WEEKDAYS[(d + 3).rem_euclid(7) as usize];
+            tr("{weekday}, {month} {day}")
+                .replace("{weekday}", tr(wd))
+                .replace("{month}", tr(MONTHS[(m - 1) as usize]))
+                .replace("{day}", &dd.to_string())
+        }
         1 => tr("Yesterday").into(),
         n @ 2..=6 => tr("{n} days ago").replace("{n}", &n.to_string()),
         _ => {

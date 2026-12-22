@@ -54,6 +54,7 @@ def template():
             keys.update(re.findall(r'=> "([A-Z][^"]+)"', source.split("impl AppState")[0]))
     calendar = (core / "ui.rs").read_text(encoding="utf8")
     keys.update(re.findall(r'"([A-Z][a-z]{2})"', calendar.split("const MONTHS:", 1)[1].split(";", 2)[1]))
+    keys.update(re.findall(r'"([A-Z][a-z]{2})"', calendar.split("const WEEKDAYS:", 1)[1].split(";", 2)[1]))
     keys.update(re.findall(r'\btr\("([^"]+)"\)', calendar.split("fn day_words(", 1)[1].split("fn civil_from_days", 1)[0]))
     keys.update(["Now", "Didn't finish", "Undo", "Repos", "On failure",
                  "Scan", "Export", "Import",

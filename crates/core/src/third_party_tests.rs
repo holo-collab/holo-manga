@@ -1123,3 +1123,91 @@ fn tapping_rating_circle_opens_site_url_and_description_alt_titles_reach_fetch()
         .collect();
     assert_eq!(opened1, vec!["https://anilist.co/manga/140407"]);
 }
+
+#[test]
+fn airing_schedule_labels_multi_day_headers_distinctly() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.settings.third_party_airing = true;
+    st.tz_offset_ms = 7 * 3_600_000; // UTC+7
+    // 2026-12-23 00:42 local (UTC+7) -> 2026-12-22 17:42 UTC
+    let day_ms = 86_400_000i64;
+    let local_midnight_utc_s = (20_810 * day_ms - st.tz_offset_ms) / 1000;
+    st.clock_ms = (local_midnight_utc_s * 1000 + 42 * 60_000) as u64;
+    st.open_airing_schedule();
+    let ticket = st.airing_ticket;
+    st.take_cmds();
+
+    let entry = |id: i64, airing_at: i64| AiringEntry {
+        anilist_id: id,
+        title: format!("Anime {id}"),
+        episode: 1,
+        airing_at,
+        ..Default::default()
+    };
+    st.on_tracking_event(
+        Event::AiringSchedule {
+            ticket,
+            result: Ok(vec![
+                entry(1, local_midnight_utc_s - 30 * 60),              // 23:30 Yesterday local
+                entry(2, local_midnight_utc_s + 2 * 3600),             // 02:00 Today local
+                entry(3, local_midnight_utc_s + 86_400 + 3600),        // +1d Tomorrow
+                entry(4, local_midnight_utc_s + 2 * 86_400 + 3600),    // +2d Fri, Dec 25
+                entry(5, local_midnight_utc_s + 3 * 86_400 + 3600),    // +3d Sat, Dec 26
+                entry(6, local_midnight_utc_s + 7 * 86_400 + 3600),    // +7d Wed, Dec 30
+                entry(7, local_midnight_utc_s + 10 * 86_400 + 3600),   // +10d Jan 2, 2027
+            ]),
+        },
+        &db,
+    );
+
+    let headers = |st: &AppState| -> Vec<String> {
+        st.airing_rows()
+            .into_iter()
+            .filter_map(|r| match r {
+                AiringRow::Header(h) => Some(h),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        headers(&st),
+        vec![
+            "Yesterday",
+            "Today",
+            "Tomorrow",
+            "Fri, Dec 25",
+            "Sat, Dec 26",
+            "Wed, Dec 30",
+            "Jan 2, 2027",
+        ]
+    );
+
+    st.on_system_look(false, "id-ID");
+    assert_eq!(
+        headers(&st),
+        vec![
+            "Kemarin",
+            "Hari ini",
+            "Besok",
+            "Jum, 25 Des",
+            "Sab, 26 Des",
+            "Rab, 30 Des",
+            "2 Jan 2027",
+        ]
+    );
+
+    st.on_system_look(false, "ja-JP");
+    assert_eq!(
+        headers(&st),
+        vec![
+            "昨日",
+            "今日",
+            "明日",
+            "12月25日（金）",
+            "12月26日（土）",
+            "12月30日（水）",
+            "2027年1月2日",
+        ]
+    );
+}

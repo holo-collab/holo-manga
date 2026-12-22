@@ -1175,27 +1175,19 @@ impl AppState {
         out
     }
 
-    /// Groups upcoming anime episodes by local day (`Today`, `Tomorrow`, weekday) for `Screen::AiringSchedule`.
+    /// Groups upcoming anime episodes by local day (`Today`, `Tomorrow`, weekday + date) for `Screen::AiringSchedule`.
     pub fn airing_rows(&self) -> Vec<AiringRow> {
         let Some(Ok(entries)) = self.airing_schedule.as_ref() else { return Vec::new() };
         let matches = self.airing_library_matches(entries);
         let now_ms = self.tracking_now();
         let mut out = Vec::with_capacity(entries.len() + 8);
         let mut last_day: Option<i64> = None;
-        let today = (now_ms + self.tz_offset_ms).div_euclid(86_400_000);
         for (idx, e) in entries.iter().enumerate() {
             let ms = e.airing_at * 1000;
             let day = (ms + self.tz_offset_ms).div_euclid(86_400_000);
             if last_day != Some(day) {
                 last_day = Some(day);
-                let heading = if day <= today {
-                    self.tr("Today").to_string()
-                } else if day == today + 1 {
-                    self.tr("Tomorrow").to_string()
-                } else {
-                    self.day_heading(ms, now_ms)
-                };
-                out.push(AiringRow::Header(heading));
+                out.push(AiringRow::Header(self.day_heading(ms, now_ms)));
             }
             let in_lib = matches.get(idx).copied().flatten();
             out.push(AiringRow::Item { idx, in_library: in_lib });
