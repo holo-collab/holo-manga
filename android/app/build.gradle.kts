@@ -6,6 +6,7 @@ import com.android.build.api.instrumentation.InstrumentationScope
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -70,9 +71,47 @@ android {
     }
 
     flavorDimensions += "tier"
+    val playSigningProps = Properties().apply {
+        val propsFile = file(
+            System.getenv("HOLO_PLAY_SIGNING_PROPS")
+                ?: "/home/debian/manga-reader-rs-docs/private/play-signing.properties",
+        )
+        if (propsFile.isFile) propsFile.inputStream().use { load(it) }
+    }
+    val playKeystorePath = System.getenv("HOLO_PLAY_KEYSTORE") ?: playSigningProps.getProperty("storeFile")
+    val playStorePassword = System.getenv("HOLO_PLAY_STORE_PASSWORD") ?: playSigningProps.getProperty("storePassword")
+    val playKeyAlias = System.getenv("HOLO_PLAY_KEY_ALIAS") ?: playSigningProps.getProperty("keyAlias")
+    val playKeyPassword = System.getenv("HOLO_PLAY_KEY_PASSWORD") ?: playSigningProps.getProperty("keyPassword")
+    val hasPlaySigning = !playKeystorePath.isNullOrBlank() &&
+        file(playKeystorePath).isFile &&
+        !playStorePassword.isNullOrBlank() &&
+        !playKeyAlias.isNullOrBlank() &&
+        !playKeyPassword.isNullOrBlank()
+
+    signingConfigs {
+        if (hasPlaySigning) {
+            create("playRelease") {
+                storeFile = file(playKeystorePath!!)
+                storePassword = playStorePassword
+                keyAlias = playKeyAlias
+                keyPassword = playKeyPassword
+            }
+        }
+    }
+
+    val buildingPlayRelease = gradle.startParameter.taskNames.any {
+        it.contains("PlayRelease", ignoreCase = true)
+    }
+
     productFlavors {
         create("full") {
             dimension = "tier"
+            minSdk = 26
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        create("play") {
+            dimension = "tier"
+            applicationId = "app.holocollab.manga"
             minSdk = 26
             ndk { abiFilters += "arm64-v8a" }
         }
@@ -97,8 +136,16 @@ android {
     }
 
     sourceSets {
-        getByName("liteArm64").jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
-        getByName("liteArmv7").jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
+        getByName("full").java.srcDirs("src/sideload/java")
+        getByName("liteArm64") {
+            java.srcDirs("src/sideload/java")
+            jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
+        }
+        getByName("liteArmv7") {
+            java.srcDirs("src/sideload/java")
+            jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
+        }
+        getByName("play").jniLibs.setSrcDirs(listOf("src/play/jniLibs"))
     }
 
     // Unit tests may call Log and SystemClock: they answer with defaults instead of failing.
@@ -113,7 +160,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasPlaySigning && buildingPlayRelease) {
+                signingConfigs.getByName("playRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -136,9 +187,11 @@ android {
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
-    // Qualcomm XLSR 4x Super-Resolution (LiteRT C API + QNN NPU Delegate loaded in pure Rust)
+    // Qualcomm XLSR 4x Super-Resolution (LiteRT C API + GPU/CPU delegate; QNN NPU download is sideload-only)
     "fullImplementation"("com.google.ai.edge.litert:litert:1.4.2")
     "fullImplementation"("com.google.ai.edge.litert:litert-gpu:1.4.2")
+    "playImplementation"("com.google.ai.edge.litert:litert:1.4.2")
+    "playImplementation"("com.google.ai.edge.litert:litert-gpu:1.4.2")
     // Qualcomm's QNN delegate is not open source: NpuRuntime downloads it with the QNN runtime.
 
     // Mihon / Tachiyomi extension binary-compatible host dependencies
@@ -174,10 +227,24 @@ tasks.matching { it.name == "preFullDebugBuild" || it.name == "preFullReleaseBui
     dependsOn(checkHoloFfmpeg)
 }
 
-// A release build must not be made while the Torrentio add-on's size and sum are still the placeholder
-// (the app would have nothing it could check a download against).
+val checkPlayHoloFfmpeg = tasks.register("checkPlayHoloFfmpeg") {
+    val so = file("src/play/jniLibs/arm64-v8a/libholo_ffmpeg.so")
+    doLast {
+        if (!so.exists()) {
+            throw GradleException(
+                "Missing android/app/src/play/jniLibs/arm64-v8a/libholo_ffmpeg.so: copy from src/main/jniLibs/arm64-v8a/libholo_ffmpeg.so",
+            )
+        }
+    }
+}
+tasks.matching { it.name == "prePlayDebugBuild" || it.name == "prePlayReleaseBuild" }.configureEach {
+    dependsOn(checkPlayHoloFfmpeg)
+}
+
+// A sideload release build must not be made while the Torrentio add-on's size and sum are still the placeholder
+// (the app would have nothing it could check a download against). Play flavor strips Torrentio completely.
 val checkTorrentioRelease = tasks.register("checkTorrentioRelease") {
-    val source = file("src/main/java/dev/mangareader/app/TorrentioAddon.kt")
+    val source = file("src/sideload/java/dev/mangareader/app/TorrentioAddon.kt")
     doLast {
         val text = source.readText()
         val block = text.substringAfter("// RELEASE VALUES BEGIN").substringBefore("// RELEASE VALUES END")
@@ -190,10 +257,13 @@ val checkTorrentioRelease = tasks.register("checkTorrentioRelease") {
     }
 }
 tasks.matching {
-    it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild")
+    it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild") && !it.name.contains("Play")
 }.configureEach { dependsOn(checkTorrentioRelease) }
 
 androidComponents {
+    onVariants(selector().withFlavor("tier" to "play")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(false)
+    }
     onVariants { variant ->
         if (variant.minSdk.apiLevel < 24) {
             variant.instrumentation.transformClassesWith(

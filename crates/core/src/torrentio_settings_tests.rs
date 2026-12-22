@@ -468,6 +468,6 @@ fn a_library_update_with_no_window_decides_from_the_disk_whether_the_addon_is_th
 /// The name the phone's file has is one name in two places; they must not drift apart.
 #[test]
 fn the_phones_file_name_is_the_one_the_kotlin_side_downloads() {
-    let kt = include_str!("../../../android/app/src/main/java/dev/mangareader/app/TorrentioAddon.kt");
+    let kt = include_str!("../../../android/app/src/sideload/java/dev/mangareader/app/TorrentioAddon.kt");
     assert!(kt.contains(&format!("\"{ANDROID_FILE}\"")), "TorrentioAddon.kt names another file than {ANDROID_FILE}");
 }

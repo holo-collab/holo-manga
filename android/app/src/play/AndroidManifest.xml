@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Strip Play-restricted permissions not used by the Google Play build -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+
+    <!-- Remove broad ACTION_MAIN package visibility query -->
+    <queries tools:node="remove" />
+
+    <!-- Uncompressed, 16 KB aligned native libs in AAB for Android 15+ 16 KB page-size compliance -->
+    <application
+        android:extractNativeLibs="false"
+        tools:replace="android:extractNativeLibs">
+
+        <activity
+            android:name=".ExtensionSettingsActivity"
+            tools:node="remove" />
+
+        <receiver
+            android:name=".AppUpdateInstallReceiver"
+            tools:node="remove" />
+    </application>
+</manifest>

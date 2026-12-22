@@ -683,6 +683,19 @@ fn load_litert_fns(native_lib_dir: &str) -> Result<LiteRtFns, String> {
     }
 }
 
+#[cfg(feature = "appstore")]
+fn try_create_qnn_delegate(
+    _cfg: &RuntimeConfig,
+    _token_str: &str,
+) -> Option<(
+    *mut c_void,
+    unsafe extern "C" fn(*mut c_void),
+    Vec<CString>,
+)> {
+    None
+}
+
+#[cfg(not(feature = "appstore"))]
 fn try_create_qnn_delegate(
     cfg: &RuntimeConfig,
     token_str: &str,

@@ -6,6 +6,7 @@ use manga_ui::draw_ui;
 mod wgpu_surface;
 mod holo_video;
 mod js_host;
+#[cfg(not(feature = "appstore"))]
 mod torrentio;
 mod tracking;
 mod tracking_gate;
@@ -599,8 +600,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) };
     let native_vsync = vsync::start(&WANT_VSYNC, |ns| send(Msg::Vsync(ns)));
     let mut state = AppState::new(3.0);
-    // Android supports BOTH native `.apk` extensions and in-process `.js` / `.js.gz` extensions.
-    state.hybrid_extensions = true;
+    #[cfg(feature = "appstore")]
+    {
+        // Google Play build uses Local SAF + in-process sandboxed QuickJS extensions only (no APK/DEX loading).
+        state.converted_extensions = true;
+    }
+    #[cfg(not(feature = "appstore"))]
+    {
+        // Android supports BOTH native `.apk` extensions and in-process `.js` / `.js.gz` extensions.
+        state.hybrid_extensions = true;
+    }
     // Android now renders video as a wgpu texture via `PagePass` (VIDEO_FRAME), just like iOS & desktop.
     state.video_as_pictures = true;
     let mut js_host: Option<js_host::AndroidJsHost> = None;
@@ -1702,9 +1711,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::InitNpu { native_lib_dir, npu_lib_dir, cache_dir, status, ready, chip } => {
-                    state.addons.qualcomm_chip = chip;
+                    state.addons.qualcomm_chip = if cfg!(feature = "appstore") { false } else { chip };
                     // Translation shares the sharpener's copy of Qualcomm's runtime.
-                    #[cfg(feature = "translate")]
+                    #[cfg(all(feature = "translate", not(feature = "appstore")))]
                     holo_translate::model::tflite::use_neural_unit(
                         std::path::PathBuf::from(&npu_lib_dir),
                         std::path::Path::new(&cache_dir).join("translate"),
@@ -1714,7 +1723,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         enqueue_upscale(UpscaleJob::Reload, true);
                     }
                     state.npu_status_text = status;
-                    state.npu_ready = ready;
+                    state.npu_ready = if cfg!(feature = "appstore") { false } else { ready };
                     dirty = true;
                 }
                 Msg::NpuStatus { status, ready } => {
@@ -3110,25 +3119,46 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 env.call_method(obj, jni_str!("onDeleteTranslatePack"), jni_sig!("()V"), &[])?;
             }
             AppCmd::GetTorrentio { source, keys } => {
-                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
-                env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+                #[cfg(not(feature = "appstore"))]
+                {
+                    let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                    env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+                }
+                #[cfg(feature = "appstore")]
+                let _ = (source, keys);
             }
             AppCmd::CheckTorrentioUpdate { source, keys, mobile_data } => {
-                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
-                env.call_method(obj, jni_str!("onCheckTorrentioUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"), &[JValue::Object(&js), JValue::Object(&jk), JValue::Bool(mobile_data)])?;
+                #[cfg(not(feature = "appstore"))]
+                {
+                    let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                    env.call_method(obj, jni_str!("onCheckTorrentioUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"), &[JValue::Object(&js), JValue::Object(&jk), JValue::Bool(mobile_data)])?;
+                }
+                #[cfg(feature = "appstore")]
+                let _ = (source, keys, mobile_data);
             }
             AppCmd::UpdateTorrentio { source, keys } => {
-                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
-                env.call_method(obj, jni_str!("onUpdateTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+                #[cfg(not(feature = "appstore"))]
+                {
+                    let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                    env.call_method(obj, jni_str!("onUpdateTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+                }
+                #[cfg(feature = "appstore")]
+                let _ = (source, keys);
             }
             // The add-on's settings, with the same four names the add-on takes; the phone sends them
             // to a running add-on and again after each start.
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
-                let json = serde_json::json!({"store_limit_bytes": store_limit_bytes, "up_limit_bps": up_limit_bps, "mobile_data": mobile_data, "torrentio_base": torrentio_base}).to_string();
-                let jj = env.new_string(&json)?;
-                env.call_method(obj, jni_str!("onTorrentioSettings"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jj)])?;
+                #[cfg(not(feature = "appstore"))]
+                {
+                    let json = serde_json::json!({"store_limit_bytes": store_limit_bytes, "up_limit_bps": up_limit_bps, "mobile_data": mobile_data, "torrentio_base": torrentio_base}).to_string();
+                    let jj = env.new_string(&json)?;
+                    env.call_method(obj, jni_str!("onTorrentioSettings"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jj)])?;
+                }
+                #[cfg(feature = "appstore")]
+                let _ = (store_limit_bytes, up_limit_bps, mobile_data, torrentio_base);
             }
             AppCmd::InstallNpuRuntime => {
+                #[cfg(not(feature = "appstore"))]
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
             }
             AppCmd::CancelAddon(a) => {
@@ -3140,19 +3170,30 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 env.call_method(obj, jni_str!("onDeleteAddon"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jc)])?;
             }
             AppCmd::CheckAppUpdate { include_prerelease, quiet } => {
-                let ju = env.new_string(manga_core::app_update::api_url(include_prerelease))?;
-                env.call_method(obj, jni_str!("onCheckAppUpdate"), jni_sig!("(Ljava/lang/String;Z)V"), &[JValue::Object(&ju), JValue::Bool(quiet)])?;
+                #[cfg(not(feature = "appstore"))]
+                {
+                    let ju = env.new_string(manga_core::app_update::api_url(include_prerelease))?;
+                    env.call_method(obj, jni_str!("onCheckAppUpdate"), jni_sig!("(Ljava/lang/String;Z)V"), &[JValue::Object(&ju), JValue::Bool(quiet)])?;
+                }
+                #[cfg(feature = "appstore")]
+                let _ = (include_prerelease, quiet);
             }
             AppCmd::DownloadAppUpdate { version: _, url, asset_name, size, sha256, checksums_url } => {
-                let (ju, jn, js, jc) = (env.new_string(&url)?, env.new_string(&asset_name)?, env.new_string(&sha256)?, env.new_string(&checksums_url)?);
-                env.call_method(
-                    obj,
-                    jni_str!("onDownloadAppUpdate"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)V"),
-                    &[JValue::Object(&ju), JValue::Object(&jn), JValue::Long(size as i64), JValue::Object(&js), JValue::Object(&jc)],
-                )?;
+                #[cfg(not(feature = "appstore"))]
+                {
+                    let (ju, jn, js, jc) = (env.new_string(&url)?, env.new_string(&asset_name)?, env.new_string(&sha256)?, env.new_string(&checksums_url)?);
+                    env.call_method(
+                        obj,
+                        jni_str!("onDownloadAppUpdate"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)V"),
+                        &[JValue::Object(&ju), JValue::Object(&jn), JValue::Long(size as i64), JValue::Object(&js), JValue::Object(&jc)],
+                    )?;
+                }
+                #[cfg(feature = "appstore")]
+                let _ = (url, asset_name, size, sha256, checksums_url);
             }
             AppCmd::CancelAppUpdate => {
+                #[cfg(not(feature = "appstore"))]
                 env.call_method(obj, jni_str!("onCancelAppUpdate"), jni_sig!("()V"), &[])?;
             }
             AppCmd::RestartForAppUpdate => {}
@@ -4270,6 +4311,7 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAppUpdateNews
 /// Starts the Torrentio add-on from its downloaded file. Gives back its start line, or
 /// `{"error":".."}`. The Java VM and the app's context are offered to it; it works without them.
 /// The file's sum was checked by the Kotlin side just before.
+#[cfg(not(feature = "appstore"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStart<'local>(
     mut env: EnvUnowned<'local>,
@@ -4301,6 +4343,7 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStart<'loca
 
 /// What to download for the add-on, from what the Kotlin side fetched (a code for each file: 0 got it,
 /// 1 not found, 2 failed with the bytes as the sentence). One line of JSON, see `addon_source::plan_json`.
+#[cfg(not(feature = "appstore"))]
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'local>(
@@ -4334,6 +4377,7 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'
 
 /// Is there a later add-on on the page? The same reading of the list as `nativeAddonPlan`, then the shared
 /// comparison with what is installed. One line of JSON, see `addon_source::check_json`.
+#[cfg(not(feature = "appstore"))]
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonCheck<'local>(
@@ -4370,6 +4414,7 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonCheck<
 }
 
 /// Stops the add-on (safe when it is not running).
+#[cfg(not(feature = "appstore"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStop(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
     let _ = std::panic::catch_unwind(torrentio::stop);

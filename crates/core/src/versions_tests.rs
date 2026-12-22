@@ -768,7 +768,7 @@ fn numbers_for_another_version_are_dropped() {
 /// The phone's sentence and the start of it the card looks for are one text in two places.
 #[test]
 fn the_phones_mobile_data_sentence_starts_as_the_card_expects() {
-    let kt = include_str!("../../../android/app/src/main/java/dev/mangareader/app/TorrentioRoute.kt");
+    let kt = include_str!("../../../android/app/src/sideload/java/dev/mangareader/app/TorrentioRoute.kt");
     assert!(kt.contains(&format!("\"{OFF_MOBILE}\"")), "TorrentioRoute.kt says another sentence than the tests'");
     assert!(OFF_MOBILE.starts_with(super::ui_versions::OFF_ON_MOBILE_START), "the card looks for another beginning");
 }

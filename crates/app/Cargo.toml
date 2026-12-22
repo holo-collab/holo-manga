@@ -9,6 +9,7 @@ libc = "0.2"
 
 [features]
 default = ["translate", "upscale", "video-upscale"]
+appstore = ["manga-core/appstore", "manga-ui/appstore", "holo-track/appstore"]
 translate = ["dep:holo-translate", "manga-core/translate", "manga-ui/translate"]
 upscale = []
 video-upscale = []

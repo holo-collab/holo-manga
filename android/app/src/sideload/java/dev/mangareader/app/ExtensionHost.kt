@@ -90,6 +90,15 @@ class ExtensionHost(private val context: Context) {
     fun sourceName(sourceId: Long): String =
         resolveSource(sourceId)?.source?.name ?: animeSources[sourceId]?.source?.name ?: "Extension settings"
 
+    fun openSourceSettings(ctx: Context, sourceId: Long) {
+        val name = sourceName(sourceId)
+        ctx.startActivity(
+            android.content.Intent(ctx, ExtensionSettingsActivity::class.java)
+                .putExtra(ExtensionSettingsActivity.EXTRA_SOURCE_ID, sourceId)
+                .putExtra(ExtensionSettingsActivity.EXTRA_TITLE, name),
+        )
+    }
+
     data class LoadedSource(
         val source: Source,
         val pkgName: String,

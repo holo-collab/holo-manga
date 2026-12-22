@@ -472,7 +472,7 @@ class MainActivity : Activity() {
         askForTopRefreshRate()
         (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayListener, main)
         val pendingApk = pendingInstallApk
-        if (pendingApk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+        if (pendingApk != null && AppUpdater.canInstall(this)) {
             pendingInstallApk = null
             if (pendingApk.isFile) {
                 nativeAppUpdateNews(2, false, 0L, 0L, "")
@@ -1649,14 +1649,7 @@ class MainActivity : Activity() {
 
     fun onOpenSourceSettings(sourceId: Long) {
         if (TorrentioRoute.ownsSource(sourceId)) return
-        main.post {
-            val name = extHost.sourceName(sourceId)
-            startActivity(
-                android.content.Intent(this, ExtensionSettingsActivity::class.java)
-                    .putExtra(ExtensionSettingsActivity.EXTRA_SOURCE_ID, sourceId)
-                    .putExtra(ExtensionSettingsActivity.EXTRA_TITLE, name),
-            )
-        }
+        main.post { extHost.openSourceSettings(this, sourceId) }
     }
 
     /** OkHttp client shared with Rust QuickJS extensions (HTTP/2, Conscrypt TLS, Secure DNS, WebView cookies). */

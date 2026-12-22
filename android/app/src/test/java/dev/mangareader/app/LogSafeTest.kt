@@ -43,10 +43,11 @@ class LogSafeTest {
     /** No line of the add-on's code, the player or the window writes the secret, the link or a whole address to the log. */
     @Test
     fun no_log_line_names_a_secret_a_link_a_settings_text_or_an_address() {
-        val dir = File("src/main/java/dev/mangareader/app")
+        val dirs = listOf(File("src/main/java/dev/mangareader/app"), File("src/sideload/java/dev/mangareader/app"))
         val files = listOf("TorrentioAddon.kt", "TorrentioRoute.kt", "TorrentioClient.kt", "MainActivity.kt", "DebugHooks.kt")
         for (name in files) {
-            File(dir, name).readLines().forEachIndexed { i, line ->
+            val file = dirs.map { File(it, name) }.first { it.isFile }
+            file.readLines().forEachIndexed { i, line ->
                 if (!Regex("""\bLog\.[a-z]\(""").containsMatchIn(line)) return@forEachIndexed
                 // The track names inside a file are not the add-on's: titles and languages only.
                 if (line.contains("tracks in the file")) return@forEachIndexed

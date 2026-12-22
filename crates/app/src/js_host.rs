@@ -267,7 +267,7 @@ impl AndroidJsHost {
                 CmdRoute::Both
             }
             AppCmd::FetchRepoIndex { repo_url } => {
-                if Self::is_official_js_repo(repo_url) {
+                if cfg!(feature = "appstore") || Self::is_official_js_repo(repo_url) {
                     self.fetch_repo(repo_url.clone());
                     CmdRoute::Consumed
                 } else {
@@ -275,7 +275,7 @@ impl AndroidJsHost {
                 }
             }
             AppCmd::InstallExtension { apk_url, .. } => {
-                if Self::is_js_url(apk_url) {
+                if cfg!(feature = "appstore") || Self::is_js_url(apk_url) {
                     let _ = self.core.handle_common(cmd.clone());
                     CmdRoute::Consumed
                 } else {
@@ -283,7 +283,7 @@ impl AndroidJsHost {
                 }
             }
             AppCmd::RemoveExtension { pkg_name } => {
-                if js_pkgs.contains(pkg_name) {
+                if cfg!(feature = "appstore") || js_pkgs.contains(pkg_name) {
                     let _ = self.core.handle_common(cmd.clone());
                     CmdRoute::Consumed
                 } else {

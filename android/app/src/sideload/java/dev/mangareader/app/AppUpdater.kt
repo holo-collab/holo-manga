@@ -28,7 +28,10 @@ object AppUpdater {
     private const val MAX_ATTEMPTS = 3
     private const val PREFS_NAME = "holo_app_update"
     private const val KEY_RELAUNCH_MS = "relaunch_after_update_ms"
-    private const val RELAUNCH_WINDOW_MS = 5L * 60L * 1000L
+    const val RELAUNCH_WINDOW_MS = 5L * 60L * 1000L
+
+    fun canInstall(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ctx.packageManager.canRequestPackageInstalls()
 
     sealed class FetchResult {
         data class Body(val json: String) : FetchResult()
