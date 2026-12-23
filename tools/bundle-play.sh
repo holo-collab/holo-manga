@@ -41,7 +41,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 unzip -q "$AAB" -d "$TMP"
 
-# 16 KB ELF LOAD alignment check
+# 16 KB ELF LOAD alignment + minimum NDK version check
 SO_COUNT=0
 for so in "$TMP"/base/lib/arm64-v8a/*.so; do
   SO_COUNT=$((SO_COUNT + 1))
@@ -50,8 +50,25 @@ for so in "$TMP"/base/lib/arm64-v8a/*.so; do
     echo "ERROR: $(basename "$so") is NOT 16 KB aligned: $BAD"
     exit 1
   fi
+  NDK_ERR=$(python3 - "$so" <<'PY'
+import re, subprocess, sys
+out = subprocess.check_output(["readelf", "-n", sys.argv[1]], text=True, errors="ignore")
+for m in re.finditer(r"description data:\s*([0-9a-f ]+)", out):
+    raw = bytes.fromhex(m.group(1).replace(" ", ""))
+    if len(raw) >= 68:
+        ndk = raw[4:68].split(b"\x00", 1)[0].decode("ascii", "ignore")
+        rm = re.match(r"r(\d+)", ndk)
+        if rm and int(rm.group(1)) < 25:
+            print(f"{ndk} (< r25)")
+            sys.exit(0)
+PY
+)
+  if [ -n "$NDK_ERR" ]; then
+    echo "ERROR: $(basename "$so") built with too-old Android NDK: $NDK_ERR"
+    exit 1
+  fi
 done
-echo "16 KB ELF alignment: ALL $SO_COUNT shared libraries OK (0x4000)"
+echo "16 KB ELF alignment & NDK check: ALL $SO_COUNT shared libraries OK (0x4000, NDK >= r25)"
 
 # Static DEX scan
 DEX_HITS=$(strings "$TMP"/base/dex/*.dex | grep -iE "REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|PathClassLoader|DexClassLoader|qnn-runtime|qnn-litert-delegate|libQnnHtp|canRequestPackageInstalls|AppUpdateInstallReceiver|ExtensionSettingsActivity|releases/download|torrentio\.strem|comick\.dev|holo-ext-convert-js" | sort -u || true)

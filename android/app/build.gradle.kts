@@ -66,7 +66,7 @@ android {
     defaultConfig {
         applicationId = "dev.mangareader.app"
         targetSdk = 36
-        versionCode = 13
+        versionCode = 14
         versionName = "0.3.0"
     }
 
@@ -205,7 +205,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-zstd:5.3.2")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.2")
     implementation("org.jsoup:jsoup:1.19.1")
-    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
