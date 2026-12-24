@@ -394,7 +394,7 @@ fn the_settings_page_has_every_action_and_no_titles() {
     assert_eq!(st.screen, Screen::PrivateLibrary);
     let rows = st.private_settings_rows();
     let names: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(names, ["Status", "Password", "Fingerprint", "Back up", "Restore", "Lock now"]);
+    assert_eq!(names, ["Status", "Password", "Biometric", "Back up", "Restore", "Lock now"]);
     assert_eq!(rows[0].1, "Unlocked");
     assert!(matches!(rows[2].2, SetRowKind::Toggle(false)));
     // Restore.
@@ -407,7 +407,7 @@ fn the_settings_page_has_every_action_and_no_titles() {
     let r = st.private_row_rect(1);
     tap_rect(&mut st, &db, r);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateChangePwd { .. })));
-    // Fingerprint turns on (it asks the system with the key) and off again.
+    // Biometric turns on (it asks the system with the key) and off again.
     st.cmds.clear();
     let r = st.private_row_rect(2);
     tap_rect(&mut st, &db, r);

@@ -107,7 +107,7 @@ void hbio_unlock(const char *reason, hp_bio_cb cb) {
         } else if (s == errSecUserCanceled || s == errSecAuthFailed) {
             cb(3, NULL, 0, "Unlock with password");
         } else if (s == errSecItemNotFound) {
-            cb(4, NULL, 0, "Face ID unlock is no longer set up. Unlock with password");
+            cb(4, NULL, 0, "Biometric unlock is no longer set up. Unlock with password");
         } else {
             char buf[80];
             snprintf(buf, sizeof buf, "Unlock with password (%d)", (int)s);

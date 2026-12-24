@@ -2710,7 +2710,7 @@ class MainActivity : Activity() {
                 cipher.init(Cipher.ENCRYPT_MODE, sk)
 
                 val prompt = BiometricPrompt.Builder(this)
-                    .setTitle(uiText("Enable Fingerprint Unlock"))
+                    .setTitle(uiText("Enable Biometric Unlock"))
                     .setNegativeButton(uiText("Skip"), mainExecutor) { _, _ ->
                         Arrays.fill(keyCopy, 0.toByte())
                         biometricPromptActive = false
@@ -2739,7 +2739,7 @@ class MainActivity : Activity() {
                                 tmp.renameTo(dst)
                                 nativePrivateBioResult(1, null, "")
                             } catch (_: Exception) {
-                                nativePrivateBioResult(0, null, uiText("Fingerprint setup failed"))
+                                nativePrivateBioResult(0, null, uiText("Biometric setup failed"))
                             } finally {
                                 Arrays.fill(keyCopy, 0.toByte())
                             }

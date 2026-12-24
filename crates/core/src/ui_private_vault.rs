@@ -150,7 +150,7 @@ impl AppState {
         match kind {
             1 => {
                 self.private_has_bio = true;
-                self.toast(self.tr("Fingerprint unlock enabled for Private Library"));
+                self.toast(self.tr("Biometric unlock enabled for Private Library"));
             }
             2 => {
                 if let Some(raw) = key32.filter(|v| v.len() == 32) {
@@ -179,7 +179,7 @@ impl AppState {
                 }
                 self.cmds.push(AppCmd::PromptPrivateUnlock {
                     has_bio: self.private_has_bio,
-                    error: "Fingerprint unlock failed".into(),
+                    error: self.tr("Biometric unlock failed").into(),
                 });
             }
             3 => {

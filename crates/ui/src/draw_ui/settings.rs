@@ -41,7 +41,7 @@ pub(super) fn draw_private_settings(gl: &manga_platform::Gl, r: &mut Renderer, b
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
-        let loading = st.private_bio_busy && title == st.tr("Fingerprint");
+        let loading = st.private_bio_busy && title == st.tr("Biometric");
         draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, false, false, loading);
     }
 }

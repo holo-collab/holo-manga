@@ -1,5 +1,5 @@
 //! More > Private library: the settings of the private library, as a page of rows like the
-//! other Settings sections (state, password, fingerprint, back up, restore, lock). The private
+//! other Settings sections (state, password, biometric, back up, restore, lock). The private
 //! titles are not here: they are the Library's Private chip.
 
 use super::glass_parts as gp;
@@ -10,7 +10,7 @@ use super::*;
 pub enum PrivateRow {
     State,
     Password,
-    Fingerprint,
+    Biometric,
     Backup,
     Restore,
     Lock,
@@ -25,9 +25,9 @@ impl AppState {
         } else if !self.private_unlocked {
             vec![PrivateRow::State]
         } else {
-            let mut rows = vec![PrivateRow::State, PrivateRow::Password, PrivateRow::Fingerprint, PrivateRow::Backup, PrivateRow::Restore, PrivateRow::Lock];
+            let mut rows = vec![PrivateRow::State, PrivateRow::Password, PrivateRow::Biometric, PrivateRow::Backup, PrivateRow::Restore, PrivateRow::Lock];
             if self.platform_lacks.contains(&crate::ui::Lacks::Biometric) {
-                rows.retain(|r| *r != PrivateRow::Fingerprint);
+                rows.retain(|r| *r != PrivateRow::Biometric);
             }
             rows
         }
@@ -56,11 +56,11 @@ impl AppState {
                         (self.tr("Password").to_string(), String::new(), SetRowKind::Action(self.tr("Set up")))
                     }
                 }
-                PrivateRow::Fingerprint => {
+                PrivateRow::Biometric => {
                     if self.private_has_bio || self.private_can_bio {
-                        (self.tr("Fingerprint").to_string(), String::new(), SetRowKind::Toggle(self.private_has_bio))
+                        (self.tr("Biometric").to_string(), String::new(), SetRowKind::Toggle(self.private_has_bio))
                     } else {
-                        (self.tr("Fingerprint").to_string(), self.tr("Not available on this device").to_string(), SetRowKind::Info)
+                        (self.tr("Biometric").to_string(), self.tr("Not available on this device").to_string(), SetRowKind::Info)
                     }
                 }
                 PrivateRow::Backup => (self.tr("Back up").to_string(), String::new(), SetRowKind::Action(self.tr("Save"))),
@@ -108,11 +108,11 @@ impl AppState {
                     self.cmds.push(AppCmd::PromptPrivateSetup { error: String::new() });
                 }
             }
-            PrivateRow::Fingerprint => {
+            PrivateRow::Biometric => {
                 if self.private_has_bio {
                     self.cmds.push(AppCmd::ClearPrivateBiometric);
                     self.private_has_bio = false;
-                    self.toast(self.tr("Fingerprint unlock disabled"));
+                    self.toast(self.tr("Biometric unlock disabled"));
                 } else if self.private_can_bio {
                     if !self.private_bio_busy {
                         if let Some(mk) = self.private_master_key.as_ref() {
@@ -121,7 +121,7 @@ impl AppState {
                         }
                     }
                 } else {
-                    self.toast(self.tr("Fingerprint hardware unavailable"));
+                    self.toast(self.tr("Biometric hardware unavailable"));
                 }
             }
             PrivateRow::Backup => self.ask_to_create_private_backup(db),

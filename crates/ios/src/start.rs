@@ -198,7 +198,7 @@ mod tests {
         // An unlocked private library has the Face ID row.
         st.private_vault_exists = true;
         st.private_unlocked = true;
-        assert!(st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Fingerprint));
+        assert!(st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Biometric));
     }
 
     #[test]

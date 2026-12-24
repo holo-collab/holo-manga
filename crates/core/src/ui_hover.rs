@@ -854,7 +854,7 @@ impl AppState {
             }
             Screen::PrivateLibrary => {
                 for (i, row) in self.private_row_kinds().into_iter().enumerate() {
-                    if row != PrivateRow::State && !(row == PrivateRow::Fingerprint && !self.private_has_bio && !self.private_can_bio) {
+                    if row != PrivateRow::State && !(row == PrivateRow::Biometric && !self.private_has_bio && !self.private_can_bio) {
                         self.push_clipped(out, self.private_row_rect(i), "");
                     }
                 }
