@@ -342,6 +342,10 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
+                #[cfg(target_os = "android")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
                 let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
                 let bytes = setup.code.bytes();

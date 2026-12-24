@@ -190,6 +190,10 @@ class CloudflareInterceptor(
         main.post {
             webView?.run {
                 stopLoading()
+                onPause()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
                 destroy()
             }
         }

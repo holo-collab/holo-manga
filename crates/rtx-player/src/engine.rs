@@ -252,6 +252,13 @@ impl Engine {
                         }
                         return;
                     }
+                    #[cfg(not(windows))]
+                    {
+                        if let Err(e) = crate::holo_sw_backend::run(opts, rx, shared2, &note) {
+                            note(Note::Failed(e));
+                        }
+                        return;
+                    }
                 }
                 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
                 {

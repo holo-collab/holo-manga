@@ -307,10 +307,16 @@ impl Pool {
         let rx = Arc::new(std::sync::Mutex::new(rx));
         for i in 0..threads {
             let rx = rx.clone();
-            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || loop {
-                let Ok(job) = rx.lock().unwrap().recv() else { break };
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                    log::error!("a {name} job crashed");
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                #[cfg(target_os = "android")]
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                }
+                loop {
+                    let Ok(job) = rx.lock().unwrap().recv() else { break };
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                        log::error!("a {name} job crashed");
+                    }
                 }
             });
         }

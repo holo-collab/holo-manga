@@ -23,7 +23,7 @@ use super::chrome::draw_media_switch;
 use super::widgets::{
     bar_fill, draw_centered_text, draw_clear_mark, draw_close_icon, draw_cog,
     draw_cover_or_request, draw_cover_thumb_or_request, draw_letter_tile, draw_pill_badge,
-    draw_pin, draw_progress_bar, draw_spinner, draw_wrapped_text, pill, rect_center, says,
+    draw_pin, draw_progress_bar, draw_spinner, pill, rect_center, says,
     shifted, thumb_r, CARD_INSET, INSET_SHIFT, PAGE_INSET,
 };
 
@@ -931,6 +931,8 @@ pub(crate) fn draw_manga_grid(
 
     // Layer 2: All rounded shapes (in-library dim, compact cover feet, unread badge pills, selection ticks)
     // together so they batch into a single shape draw call.
+    let badge_em = pal.px(Role::Badge, d);
+    let badge_weight = pal.weight(Role::Badge);
     for &(i, rect) in &visible {
         let item = &items[i];
         if show_in_lib_badge && item.in_library {
@@ -942,8 +944,10 @@ pub(crate) fn draw_manga_grid(
         if phone_modern && st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
             crate::library_draw::draw_cover_badge_bg(r, batch, st, pal, rect, item.unread_count);
         } else if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
-            let badge = item.unread_count.to_string();
-            let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
+            let mut buf = [0u8; 4];
+            let badge = manga_core::ui::badge_str(item.unread_count, &mut buf);
+            let tw = st.cached_text_w(badge, badge_em, || r.measure(badge, badge_em, 48.0 * d, badge_weight));
+            let bw = (tw + 12.0 * d).max(22.0 * d);
             let inset = if pal.round { 7.0 * d } else { 0.0 };
             batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
         } else if show_in_lib_badge && item.in_library {
@@ -957,6 +961,8 @@ pub(crate) fn draw_manga_grid(
 
     // Layer 3: All flat fade strips, titles, and badge labels together in one fast draw call.
     let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
+    let title_em = pal.px(title_role, d);
+    let title_weight = pal.weight(title_role);
     for &(i, rect) in &visible {
         let item = &items[i];
         if phone_modern && !comfortable {
@@ -965,35 +971,45 @@ pub(crate) fn draw_manga_grid(
             crate::library_draw::draw_cover_name(gl, r, batch, st, pal, rect, &item.title);
         } else if comfortable {
             let (first, line) = if st.desktop { (21.0, 17.0) } else { (14.0, 14.5) };
-            draw_wrapped_text(
-                gl, r, batch, &item.title,
-                rect.x + if st.desktop { 0.0 } else { 2.0 * d },
-                rect.y + rect.h + first * d,
-                pal.px(title_role, d), line * d,
-                rect.w - if st.desktop { 0.0 } else { 4.0 * d },
-                2, Rgba::hex(pal.text), pal.weight(title_role),
-            );
+            let tx = rect.x + if st.desktop { 0.0 } else { 2.0 * d };
+            let tw_max = rect.w - if st.desktop { 0.0 } else { 4.0 * d };
+            let base_y = rect.y + rect.h + first * d;
+            let lines = st.cover_name_lines(&item.title, tw_max, || crate::parts::wrap_two(r, &item.title, title_em, tw_max, title_weight));
+            if lines.n >= 2 && (lines.split as usize) < item.title.len() {
+                let (a, b) = item.title.split_at(lines.split as usize);
+                r.text(gl, batch, a.trim_end(), tx, base_y, title_em, tw_max, Rgba::hex(pal.text), title_weight);
+                r.text(gl, batch, b, tx, base_y + line * d, title_em, tw_max, Rgba::hex(pal.text), title_weight);
+            } else {
+                r.text(gl, batch, &item.title, tx, base_y, title_em, tw_max, Rgba::hex(pal.text), title_weight);
+            }
         } else {
             let scrim_h = 48.0 * d;
             batch.rect(Rect::new(rect.x, rect.y + rect.h - scrim_h, rect.w, scrim_h), Rgba::hex(0x000000).with_alpha(0.78), 0.0);
-            draw_wrapped_text(
-                gl, r, batch, &item.title,
-                rect.x + 6.0 * d, rect.y + rect.h - 28.0 * d,
-                pal.px(title_role, d), 15.0 * d, rect.w - 12.0 * d,
-                2, Rgba::hex(pal.text), pal.weight(title_role),
-            );
+            let tx = rect.x + 6.0 * d;
+            let tw_max = rect.w - 12.0 * d;
+            let base_y = rect.y + rect.h - 28.0 * d;
+            let lines = st.cover_name_lines(&item.title, tw_max, || crate::parts::wrap_two(r, &item.title, title_em, tw_max, title_weight));
+            if lines.n >= 2 && (lines.split as usize) < item.title.len() {
+                let (a, b) = item.title.split_at(lines.split as usize);
+                r.text(gl, batch, a.trim_end(), tx, base_y, title_em, tw_max, Rgba::hex(pal.text), title_weight);
+                r.text(gl, batch, b, tx, base_y + 15.0 * d, title_em, tw_max, Rgba::hex(pal.text), title_weight);
+            } else {
+                r.text(gl, batch, &item.title, tx, base_y, title_em, tw_max, Rgba::hex(pal.text), title_weight);
+            }
         }
 
         if phone_modern && st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
             crate::library_draw::draw_cover_badge_text(gl, r, batch, st, pal, rect, item.unread_count);
         } else if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
-            let badge = item.unread_count.to_string();
-            let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
+            let mut buf = [0u8; 4];
+            let badge = manga_core::ui::badge_str(item.unread_count, &mut buf);
+            let tw = st.cached_text_w(badge, badge_em, || r.measure(badge, badge_em, 48.0 * d, badge_weight));
+            let bw = (tw + 12.0 * d).max(22.0 * d);
             let inset = if pal.round { 7.0 * d } else { 0.0 };
-            r.text(gl, batch, &badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
+            r.text(gl, batch, badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, badge_em, bw, Rgba::hex(pal.on_main), badge_weight);
         } else if show_in_lib_badge && item.in_library {
             let inset = if pal.round { 7.0 * d } else { 0.0 };
-            r.text(gl, batch, st.tr("In library"), rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), 64.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
+            r.text(gl, batch, st.tr("In library"), rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, badge_em, 64.0 * d, Rgba::hex(pal.on_main), badge_weight);
         }
     }
 

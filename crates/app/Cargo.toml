@@ -31,7 +31,7 @@ holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
 holo-sync-client = { path = "../sync" }
 manga-draw = { path = "../draw" }
-manga-platform = { path = "../platform", features = ["wgpu"] }
+manga-platform = { path = "../platform", features = ["wgpu", "gl-fallback"] }
 manga-ui = { path = "../ui", default-features = false, features = ["wgpu"] }
 holo-rtx-player = { path = "../rtx-player" }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "gles", "wgsl"] }

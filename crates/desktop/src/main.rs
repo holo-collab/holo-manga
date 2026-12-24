@@ -1470,13 +1470,19 @@ impl App {
         self.dirty = true;
     }
 
+    fn sync_awake(&mut self) {
+        let reader_on = self.state.screen == manga_core::ui::Screen::Reader && self.state.settings.keep_screen_on;
+        let video_on = self.video.is_some() && self.state.player.as_ref().is_some_and(|p| p.playing);
+        self.awake.set(reader_on || video_on);
+    }
+
     /// Stops the video, if one plays; mpv shuts down on its own thread.
     #[cfg(video)]
     fn stop_video(&mut self) {
         if let Some(v) = self.video.take() {
             std::thread::spawn(move || drop(v));
-            self.awake.set(self.state.screen == manga_core::ui::Screen::Reader);
         }
+        self.sync_awake();
         if let Some(g) = self.gfx.as_mut() {
             g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
         }
@@ -1790,7 +1796,13 @@ impl App {
                 #[cfg(any(target_os = "linux", windows))]
                 AppCmd::DeleteAddon(manga_core::addons::Addon::NvidiaRtx) => self.delete_rtx_files(),
                 AppCmd::CancelAddon(_) | AppCmd::DeleteAddon(_) => {}
-                AppCmd::SetKeepScreenOn(on) => self.awake.set(on),
+                AppCmd::SetKeepScreenOn(on) => {
+                    #[cfg(video)]
+                    let video_on = self.video.is_some() && self.state.player.as_ref().is_some_and(|p| p.playing);
+                    #[cfg(not(video))]
+                    let video_on = false;
+                    self.awake.set(on || video_on);
+                }
                 AppCmd::SetSecureScreen(on) => {
                     log::info!("screenshots blocked: {}, because {}", if on { "on" } else { "off" }, self.state.secure_reason());
                     self.secure_on = on;
@@ -1841,9 +1853,18 @@ impl App {
                     self.leave_player_fullscreen();
                 }
                 #[cfg(video)]
-                AppCmd::PausePlayer => self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true)),
+                AppCmd::PausePlayer => {
+                    self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true));
+                    let reader_on = self.state.screen == manga_core::ui::Screen::Reader && self.state.settings.keep_screen_on;
+                    self.awake.set(reader_on);
+                }
                 #[cfg(video)]
-                AppCmd::ResumePlayer => self.video_ctl(holo_rtx_player::engine::Ctl::Pause(false)),
+                AppCmd::ResumePlayer => {
+                    self.video_ctl(holo_rtx_player::engine::Ctl::Pause(false));
+                    if self.video.is_some() {
+                        self.awake.set(true);
+                    }
+                }
                 #[cfg(video)]
                 AppCmd::SeekPlayer { ms } => self.video_ctl(holo_rtx_player::engine::Ctl::Seek(ms)),
                 #[cfg(video)]
@@ -2178,13 +2199,23 @@ impl App {
                 use holo_rtx_player::engine::Note;
                 match n {
                     Note::State { playing, buffering, pos_ms, dur_ms, w, h } => {
+                        let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
+                        self.awake.set(playing || reader_on);
                         if !st.on_playback_state(playing, buffering, pos_ms, dur_ms, w as i32, h as i32, db) {
                             return;
                         }
                     }
                     Note::Frame => self.show_frame(),
-                    Note::Ended => st.on_playback_completed(db),
-                    Note::Failed(e) => st.on_playback_error(&e),
+                    Note::Ended => {
+                        st.on_playback_completed(db);
+                        let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
+                        self.awake.set(reader_on);
+                    }
+                    Note::Failed(e) => {
+                        st.on_playback_error(&e);
+                        let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
+                        self.awake.set(reader_on);
+                    }
                     Note::Said(t) => {
                         log::info!("video: {t}");
                         return;

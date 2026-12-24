@@ -1,38 +1,67 @@
-//! Native Vulkan (with automatic `wgpu` GLES3 fallback on buggy Vulkan 1.0 drivers)
-//! `wgpu` surface on Android `ANativeWindow`.
+//! Native Vulkan primary surface with direct native OpenGL ES 3.0 fallback on Android
+//! `ANativeWindow` (skipping broken Vulkan 1.0 drivers like Adreno 530 and avoiding
+//! `wgpu-hal/gles` offscreen-renderbuffer + `glBlitFramebuffer` overhead completely).
 //!
-//! Keeps `wgpu::Device` + `wgpu::Queue` alive across `SurfaceDestroyed` -> `SurfaceReady`
-//! (backgrounding and orientation changes) so `Renderer`, `PagePass`, font atlases, and
-//! cover textures survive without reloading, while cleanly destroying and recreating the
-//! swapchain before Android tears down the `ANativeWindow`.
+//! Keeps the graphics context (`wgpu::Device` or EGL context) alive across
+//! `SurfaceDestroyed` -> `SurfaceReady` so `Renderer`, `PagePass`, font atlases, and
+//! cover textures survive without reloading.
 
 #![cfg(target_os = "android")]
 
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use manga_platform::Gl;
+use manga_platform::gl_surface::GlSurface;
+use manga_platform::{Gl, gpu_gl, gpu_wgpu};
 use ndk_sys::ANativeWindow;
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
 
+enum BackendState {
+    Wgpu {
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        backend: wgpu::Backend,
+        surface: Option<wgpu::Surface<'static>>,
+        config: wgpu::SurfaceConfiguration,
+        win: Option<*mut ANativeWindow>,
+    },
+    Gl {
+        surface: GlSurface,
+        win: Option<*mut ANativeWindow>,
+    },
+}
+
+pub enum FrameToken {
+    Wgpu {
+        frame: wgpu::SurfaceTexture,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+    },
+    Gl,
+}
+
 pub struct WgpuSurface {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
+    state: BackendState,
     adapter_name: String,
     gpu_tier: manga_platform::GlassTier,
-    backend: wgpu::Backend,
     gl: Gl,
-    surface: Option<wgpu::Surface<'static>>,
-    config: wgpu::SurfaceConfiguration,
-    win: Option<*mut ANativeWindow>,
 }
 
 // SAFETY: `WgpuSurface` is owned and used exclusively on the Android render worker thread.
 unsafe impl Send for WgpuSurface {}
+
+enum VulkanInitError {
+    /// Driver is missing or known broken on Vulkan 1.0: fall back permanently to direct GLES3.
+    FallbackGl(String),
+    /// Driver is usable, but the `ANativeWindow` is transient/lost (e.g. screen off/dozing):
+    /// defer until the next `SurfaceReady` instead of poisoning the window with GLES3.
+    TransientSurface(String),
+}
 
 fn create_surface(
     instance: &wgpu::Instance,
@@ -43,8 +72,22 @@ fn create_surface(
         raw_display_handle: Some(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
         raw_window_handle: RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(nn)),
     };
-    unsafe { instance.create_surface_unsafe(target) }
-        .map_err(|e| format!("wgpu create_surface_unsafe(Android) failed: {e}"))
+    // `wgpu-hal` calls `.expect("AndroidSurface failed")` on `ERROR_NATIVE_WINDOW_IN_USE_KHR` /
+    // lost surfaces during cold start or doze; catch it so the app defers until next `SurfaceReady`.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        instance.create_surface_unsafe(target)
+    })) {
+        Ok(Ok(surface)) => Ok(surface),
+        Ok(Err(e)) => Err(format!("wgpu create_surface_unsafe(Android) failed: {e}")),
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            Err(format!("wgpu create_surface_unsafe(Android) panicked: {msg}"))
+        }
+    }
 }
 
 fn configure_for(
@@ -93,41 +136,61 @@ fn configure_for(
 
 /// Old 2016–2018 Qualcomm Adreno 5xx Vulkan 1.0 drivers (Android 7/8, `EV031.22`) fail to
 /// compile Naga SPIR-V fragment shaders (`Shader compilation failed for shaderType: 1`),
-/// silently poisoning the `VkDevice`. Prefer `wgpu` GLES3 on those drivers while keeping
-/// native `wgpu` Vulkan on modern Android GPUs (Vulkan 1.1+ / Adreno 6xx+ / Mali / Xclipse).
+/// silently poisoning the `VkDevice`. Prefer direct native GLES3 on those drivers while
+/// keeping native `wgpu` Vulkan on modern Android GPUs (Vulkan 1.1+ / Adreno 6xx+ / Mali / Xclipse).
 fn is_known_broken_vulkan_10(info: &wgpu::AdapterInfo) -> bool {
     if info.backend != wgpu::Backend::Vulkan {
         return false;
     }
     let name = info.name.as_str();
-    let adreno_5xx = name.contains("Adreno") && (name.contains("530") || name.contains("540") || name.contains("512") || name.contains("510") || name.contains("509") || name.contains("508") || name.contains("506") || name.contains("505") || name.contains("504"));
+    let adreno_5xx = name.contains("Adreno")
+        && (name.contains("530")
+            || name.contains("540")
+            || name.contains("512")
+            || name.contains("510")
+            || name.contains("509")
+            || name.contains("508")
+            || name.contains("506")
+            || name.contains("505")
+            || name.contains("504"));
     let legacy_driver = info.driver_info.is_empty() || info.driver_info == "?";
     adreno_5xx && legacy_driver
 }
 
-fn try_init_backend(
-    backends: wgpu::Backends,
-    win: *mut ANativeWindow,
-    w: u32,
-    h: u32,
-) -> Result<WgpuSurface, String> {
+fn try_init_vulkan(win: *mut ANativeWindow, w: u32, h: u32) -> Result<WgpuSurface, VulkanInitError> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = backends;
-    // Suppress GLES/Vulkan HAL debug markers: Adreno 5xx libGLESv2_adreno.so crashes in
-    // EsxContext::GlPushDebugGroup (strlcpy SIGSEGV on non-NUL-terminated slice), and debug
-    // labels add unnecessary per-pass driver overhead at 120 Hz.
+    desc.backends = wgpu::Backends::VULKAN;
+    // Suppress HAL debug markers (reduces per-pass driver overhead at 120 Hz).
     desc.flags |= wgpu::InstanceFlags::DISCARD_HAL_LABELS;
     desc.backend_options.gl.debug_fns = wgpu::GlDebugFns::Disabled;
     let instance = wgpu::Instance::new(desc);
-    let surface = create_surface(&instance, win)?;
+    // Probe Vulkan adapters BEFORE connecting a `VkSurface` to `ANativeWindow`, so legacy
+    // Adreno 5xx Vulkan 1.0 drivers never touch the window and cold-start is faster.
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    if adapters.is_empty() {
+        return Err(VulkanInitError::FallbackGl("no Vulkan adapter found".into()));
+    }
+    let probe = adapters
+        .iter()
+        .find(|a| a.get_info().device_type != wgpu::DeviceType::Cpu)
+        .unwrap_or(&adapters[0]);
+    let probe_info = probe.get_info();
+    if is_known_broken_vulkan_10(&probe_info) {
+        return Err(VulkanInitError::FallbackGl(format!(
+            "skipping legacy Vulkan 1.0 driver {} (driver={}) in favor of direct native GLES3",
+            probe_info.name, probe_info.driver_info
+        )));
+    }
+    let surface = create_surface(&instance, win).map_err(VulkanInitError::TransientSurface)?;
     let (adapter, device, queue) =
-        pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+        pollster::block_on(gpu_wgpu::adapter(&instance, Some(&surface)))
+            .map_err(VulkanInitError::TransientSurface)?;
     let info = adapter.get_info();
-    if backends == wgpu::Backends::VULKAN && is_known_broken_vulkan_10(&info) {
-        return Err(format!(
-            "skipping legacy Vulkan 1.0 driver {} (driver={}) in favor of wgpu GLES3",
+    if is_known_broken_vulkan_10(&info) {
+        return Err(VulkanInitError::FallbackGl(format!(
+            "skipping legacy Vulkan 1.0 driver {} (driver={}) in favor of direct native GLES3",
             info.name, info.driver_info
-        ));
+        )));
     }
     let saw_err = Arc::new(AtomicBool::new(false));
     let saw_err_cb = saw_err.clone();
@@ -135,7 +198,8 @@ fn try_init_backend(
         saw_err_cb.store(true, Ordering::Release);
         log::error!("WGPU UNCAPTURED ERROR: {e}");
     }));
-    let config = configure_for(&adapter, &device, &surface, w, h, None)?;
+    let config = configure_for(&adapter, &device, &surface, w, h, None)
+        .map_err(VulkanInitError::TransientSurface)?;
     let adapter_name = info.name.clone();
     let gpu_tier = manga_platform::classify_gpu(
         &adapter_name,
@@ -143,32 +207,62 @@ fn try_init_backend(
         info.device_type == wgpu::DeviceType::DiscreteGpu,
     );
     let backend = info.backend;
-    let gl = Gl::new(device, queue, config.format);
+    let gl = Gl::from_wgpu(gpu_wgpu::Gl::new(device, queue, config.format));
     if saw_err.load(Ordering::Acquire) {
-        return Err(format!("wgpu {backend:?} pipeline init failed on {adapter_name}"));
+        return Err(VulkanInitError::TransientSurface(format!(
+            "wgpu {backend:?} pipeline init failed on {adapter_name}"
+        )));
     }
     log::info!(
-        "Android wgpu ready: {} ({:?}, driver={}, glass_tier={:?})",
+        "Android Vulkan ready: {} ({:?}, driver={}, glass_tier={:?})",
         adapter_name,
         backend,
         info.driver_info,
         gpu_tier
     );
     Ok(WgpuSurface {
-        instance,
-        adapter,
+        state: BackendState::Wgpu {
+            instance,
+            adapter,
+            backend,
+            surface: Some(surface),
+            config,
+            win: Some(win),
+        },
         adapter_name,
         gpu_tier,
-        backend,
         gl,
-        surface: Some(surface),
-        config,
-        win: Some(win),
+    })
+}
+
+unsafe fn try_init_direct_gl(win: *mut ANativeWindow) -> Result<WgpuSurface, String> {
+    let surface = unsafe { GlSurface::new(win)? };
+    let gl_ctx = gpu_gl::Gl::new(surface.gl_arc());
+    let adapter_name = gl_ctx.renderer_name();
+    let gpu_tier = manga_platform::classify_gpu(&adapter_name, false, false);
+    gl_ctx.set_glass_tier(gpu_tier);
+    let (w, h) = surface.size();
+    log::info!(
+        "Android direct native GLES3 ready: {} ({}x{}, glass_tier={:?})",
+        adapter_name,
+        w,
+        h,
+        gpu_tier
+    );
+    unsafe { ndk_sys::ANativeWindow_acquire(win) };
+    Ok(WgpuSurface {
+        state: BackendState::Gl {
+            surface,
+            win: Some(win),
+        },
+        adapter_name,
+        gpu_tier,
+        gl: Gl::from_gl(gl_ctx),
     })
 }
 
 impl WgpuSurface {
-    /// Creates a new `wgpu` instance (Vulkan primary, GLES3 fallback), device, queue, and surface on `win`.
+    /// Creates a Vulkan primary surface, or falls back directly to native FBO-0 OpenGL ES 3.0.
     /// Acquires its own `ANativeWindow` reference (caller still releases its own).
     pub unsafe fn new(win: *mut ANativeWindow) -> Result<Self, String> {
         if win.is_null() {
@@ -181,81 +275,120 @@ impl WgpuSurface {
                 ndk_sys::ANativeWindow_getHeight(win).max(1) as u32,
             )
         };
-        match try_init_backend(wgpu::Backends::VULKAN, win, w, h) {
+        match try_init_vulkan(win, w, h) {
             Ok(s) => Ok(s),
-            Err(vk_err) => {
-                log::warn!("Android wgpu Vulkan unavailable ({vk_err}); trying wgpu GLES3");
-                match try_init_backend(wgpu::Backends::GL, win, w, h) {
-                    Ok(s) => Ok(s),
+            Err(VulkanInitError::FallbackGl(vk_err)) => {
+                log::warn!("Android Vulkan unavailable ({vk_err}); using direct native GLES3");
+                match unsafe { try_init_direct_gl(win) } {
+                    Ok(s) => {
+                        // `try_init_direct_gl` acquires its own `win` ref; release our initial ref.
+                        unsafe { ndk_sys::ANativeWindow_release(win) };
+                        Ok(s)
+                    }
                     Err(gl_err) => {
                         unsafe { ndk_sys::ANativeWindow_release(win) };
-                        Err(format!("Vulkan failed ({vk_err}); GLES failed ({gl_err})"))
+                        Err(format!("Vulkan failed ({vk_err}); Direct GLES3 failed ({gl_err})"))
                     }
+                }
+            }
+            Err(VulkanInitError::TransientSurface(vk_err)) => {
+                log::warn!("Android Vulkan surface unavailable ({vk_err}); deferring until next SurfaceReady");
+                unsafe { ndk_sys::ANativeWindow_release(win) };
+                Err(vk_err)
+            }
+        }
+    }
+
+    /// Reattaches the surface to a new `ANativeWindow`, keeping GPU device/context & atlases intact.
+    pub unsafe fn resume(&mut self, win: *mut ANativeWindow) -> Result<(), String> {
+        if win.is_null() {
+            return Err("null ANativeWindow".into());
+        }
+        match &mut self.state {
+            BackendState::Wgpu { instance, adapter, surface, config, win: cur_win, .. } => {
+                if surface.is_some() {
+                    let _ = self.size();
+                    return Ok(());
+                }
+                let wg = self.gl.as_wgpu().expect("wgpu backend");
+                unsafe { ndk_sys::ANativeWindow_acquire(win) };
+                let (w, h) = unsafe {
+                    (
+                        ndk_sys::ANativeWindow_getWidth(win).max(1) as u32,
+                        ndk_sys::ANativeWindow_getHeight(win).max(1) as u32,
+                    )
+                };
+                let new_surface = match create_surface(instance, win) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        unsafe { ndk_sys::ANativeWindow_release(win) };
+                        return Err(e);
+                    }
+                };
+                let new_config = match configure_for(
+                    adapter,
+                    &wg.device,
+                    &new_surface,
+                    w,
+                    h,
+                    Some(config.format),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        drop(new_surface);
+                        unsafe { ndk_sys::ANativeWindow_release(win) };
+                        return Err(e);
+                    }
+                };
+                *config = new_config;
+                *surface = Some(new_surface);
+                *cur_win = Some(win);
+                Ok(())
+            }
+            BackendState::Gl { surface, win: cur_win } => {
+                if surface.has_surface() && !unsafe { surface.outgrown(win) } {
+                    return Ok(());
+                }
+                unsafe { surface.resume(win)? };
+                if let Some(old) = cur_win.take() {
+                    unsafe { ndk_sys::ANativeWindow_release(old) };
+                }
+                unsafe { ndk_sys::ANativeWindow_acquire(win) };
+                *cur_win = Some(win);
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits for GPU idle (Vulkan) and destroys the window surface before releasing `ANativeWindow`.
+    pub fn suspend(&mut self) {
+        match &mut self.state {
+            BackendState::Wgpu { surface, win, .. } => {
+                if let Some(wg) = self.gl.as_wgpu() {
+                    let _ = wg.device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    });
+                }
+                *surface = None;
+                if let Some(w) = win.take() {
+                    unsafe { ndk_sys::ANativeWindow_release(w) };
+                }
+            }
+            BackendState::Gl { surface, win } => {
+                surface.suspend();
+                if let Some(w) = win.take() {
+                    unsafe { ndk_sys::ANativeWindow_release(w) };
                 }
             }
         }
     }
 
-    /// Reattaches the swapchain to a new `ANativeWindow`, keeping `wgpu::Device` & atlases intact.
-    pub unsafe fn resume(&mut self, win: *mut ANativeWindow) -> Result<(), String> {
-        if win.is_null() {
-            return Err("null ANativeWindow".into());
-        }
-        // Android fires both surfaceCreated and surfaceChanged without surfaceDestroyed in between.
-        // Rebuilding VkSurfaceKHR while a live surface exists triggers VK_ERROR_NATIVE_WINDOW_IN_USE_KHR.
-        if self.surface.is_some() {
-            let _ = self.size();
-            return Ok(());
-        }
-        unsafe { ndk_sys::ANativeWindow_acquire(win) };
-        let (w, h) = unsafe {
-            (
-                ndk_sys::ANativeWindow_getWidth(win).max(1) as u32,
-                ndk_sys::ANativeWindow_getHeight(win).max(1) as u32,
-            )
-        };
-        let surface = match create_surface(&self.instance, win) {
-            Ok(s) => s,
-            Err(e) => {
-                unsafe { ndk_sys::ANativeWindow_release(win) };
-                return Err(e);
-            }
-        };
-        let config = match configure_for(
-            &self.adapter,
-            &self.gl.device,
-            &surface,
-            w,
-            h,
-            Some(self.config.format),
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                drop(surface);
-                unsafe { ndk_sys::ANativeWindow_release(win) };
-                return Err(e);
-            }
-        };
-        self.config = config;
-        self.surface = Some(surface);
-        self.win = Some(win);
-        Ok(())
-    }
-
-    /// Waits for GPU idle and destroys the swapchain/surface before releasing `ANativeWindow`.
-    pub fn suspend(&mut self) {
-        let _ = self.gl.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
-        self.surface = None;
-        if let Some(win) = self.win.take() {
-            unsafe { ndk_sys::ANativeWindow_release(win) };
-        }
-    }
-
     pub fn has_surface(&self) -> bool {
-        self.surface.is_some() && self.win.is_some()
+        match &self.state {
+            BackendState::Wgpu { surface, win, .. } => surface.is_some() && win.is_some(),
+            BackendState::Gl { surface, win } => surface.has_surface() && win.is_some(),
+        }
     }
 
     pub fn gl(&self) -> &Gl {
@@ -263,7 +396,10 @@ impl WgpuSurface {
     }
 
     pub fn graphics_label(&self) -> String {
-        format!("{:?} ({})", self.backend, self.adapter_name)
+        match &self.state {
+            BackendState::Wgpu { backend, .. } => format!("{:?} ({})", backend, self.adapter_name),
+            BackendState::Gl { .. } => format!("OpenGL ES 3 ({})", self.adapter_name),
+        }
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -274,49 +410,98 @@ impl WgpuSurface {
         self.gpu_tier
     }
 
-    pub fn wgpu_host(&self) -> holo_rtx_player::engine::WgpuHost {
-        holo_rtx_player::engine::WgpuHost {
-            device: self.gl.device.clone(),
-            queue: self.gl.queue.clone(),
-            backend: self.backend,
+    pub fn wgpu_host(&self) -> Option<holo_rtx_player::engine::WgpuHost> {
+        match (&self.state, self.gl.as_wgpu()) {
+            (BackendState::Wgpu { backend, .. }, Some(wg)) => Some(holo_rtx_player::engine::WgpuHost {
+                device: wg.device.clone(),
+                queue: wg.queue.clone(),
+                backend: *backend,
+            }),
+            _ => None,
         }
     }
 
-    /// Current surface dimensions in pixels, reconfiguring the swapchain if rotated/resized.
+    /// Current surface dimensions in pixels, reconfiguring the Vulkan swapchain if resized.
     pub fn size(&mut self) -> (i32, i32) {
-        let Some(win) = self.win else {
-            return (self.config.width as i32, self.config.height as i32);
-        };
-        let w = unsafe { ndk_sys::ANativeWindow_getWidth(win) }.max(1) as u32;
-        let h = unsafe { ndk_sys::ANativeWindow_getHeight(win) }.max(1) as u32;
-        if (w, h) != (self.config.width, self.config.height) {
-            self.config.width = w;
-            self.config.height = h;
-            if let Some(s) = self.surface.as_ref() {
-                s.configure(&self.gl.device, &self.config);
+        match &mut self.state {
+            BackendState::Wgpu { surface, config, win, .. } => {
+                let Some(w_ptr) = *win else {
+                    return (config.width as i32, config.height as i32);
+                };
+                let w = unsafe { ndk_sys::ANativeWindow_getWidth(w_ptr) }.max(1) as u32;
+                let h = unsafe { ndk_sys::ANativeWindow_getHeight(w_ptr) }.max(1) as u32;
+                if (w, h) != (config.width, config.height) {
+                    config.width = w;
+                    config.height = h;
+                    if let (Some(s), Some(wg)) = (surface.as_ref(), self.gl.as_wgpu()) {
+                        s.configure(&wg.device, config);
+                    }
+                }
+                (w as i32, h as i32)
+            }
+            BackendState::Gl { surface, .. } => surface.size(),
+        }
+    }
+
+    /// Begins a frame on either Vulkan or direct native GLES3.
+    pub fn begin_frame(&mut self) -> Option<FrameToken> {
+        match &mut self.state {
+            BackendState::Wgpu { surface, config, win, .. } => {
+                let w_ptr = (*win)?;
+                let w = unsafe { ndk_sys::ANativeWindow_getWidth(w_ptr) }.max(1) as u32;
+                let h = unsafe { ndk_sys::ANativeWindow_getHeight(w_ptr) }.max(1) as u32;
+                let wg = self.gl.as_wgpu()?;
+                let s = surface.as_ref()?;
+                if (w, h) != (config.width, config.height) {
+                    config.width = w;
+                    config.height = h;
+                    s.configure(&wg.device, config);
+                }
+                let frame = match s.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(frame)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        s.configure(&wg.device, config);
+                        match s.get_current_texture() {
+                            wgpu::CurrentSurfaceTexture::Success(frame)
+                            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                let view = frame.texture.create_view(&Default::default());
+                wg.begin_frame();
+                Some(FrameToken::Wgpu { frame, view, width: w, height: h })
+            }
+            BackendState::Gl { surface, .. } => {
+                if !surface.has_surface() {
+                    return None;
+                }
+                let (w, h) = surface.size();
+                if w <= 0 || h <= 0 {
+                    return None;
+                }
+                Some(FrameToken::Gl)
             }
         }
-        (w as i32, h as i32)
     }
 
-    /// Acquires the next swapchain texture for drawing, automatically reconfiguring on Outdated/Lost.
-    pub fn acquire(&mut self) -> Option<(wgpu::SurfaceTexture, u32, u32)> {
-        let (w, h) = self.size();
-        let surface = self.surface.as_ref()?;
-        match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some((frame, w as u32, h as u32)),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                surface.configure(&self.gl.device, &self.config);
-                match surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(frame)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                        Some((frame, w as u32, h as u32))
-                    }
-                    _ => None,
+    /// Submits (Vulkan) and presents/swaps the current frame.
+    pub fn present(&self, token: FrameToken) {
+        match (token, &self.state) {
+            (FrameToken::Wgpu { frame, view, width, height }, BackendState::Wgpu { .. }) => {
+                if let Some(wg) = self.gl.as_wgpu() {
+                    wg.finish(&view, (width, height));
+                    wg.queue.present(frame);
                 }
             }
-            _ => None,
+            (FrameToken::Gl, BackendState::Gl { surface, .. }) => {
+                if let Err(e) = surface.swap() {
+                    log::warn!("GlSurface swap failed: {e}");
+                }
+            }
+            _ => {}
         }
     }
 
@@ -324,7 +509,10 @@ impl WgpuSurface {
     pub fn set_frame_rate_with(&self, hz: f32, compatibility: i32) {
         type SetFrameRateFn = unsafe extern "C" fn(*mut ANativeWindow, f32, i8) -> i32;
         static FN: OnceLock<Option<SetFrameRateFn>> = OnceLock::new();
-        let Some(win) = self.win else { return };
+        let win = match &self.state {
+            BackendState::Wgpu { win, .. } | BackendState::Gl { win, .. } => *win,
+        };
+        let Some(win) = win else { return };
         let f = *FN.get_or_init(|| unsafe {
             let sym = CStr::from_bytes_with_nul_unchecked(b"ANativeWindow_setFrameRate\0");
             let ptr = libc::dlsym(libc::RTLD_DEFAULT, sym.as_ptr());

@@ -129,7 +129,7 @@ fn look_options(anime4k: bool, smooth: bool, display_hz: f32) -> (Vec<(String, S
 impl HoloAndroidVideo {
     #[allow(clippy::too_many_arguments)]
     pub fn start(
-        wgpu: WgpuHost,
+        wgpu: Option<WgpuHost>,
         url: String,
         resume_ms: i64,
         audio_urls: Vec<String>,
@@ -173,7 +173,7 @@ impl HoloAndroidVideo {
             app_scales: !anime4k,
             give_way: GiveWay::default(),
             host: GlHost {},
-            wgpu: Some(wgpu),
+            wgpu,
         };
 
         let engine = HoloEngine::start(opts, move |note| {

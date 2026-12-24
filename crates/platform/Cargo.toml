@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-holo-glass-platform = { git = "https://github.com/holo-collab/holo-glass", rev = "69158b1af73c0444ff8d19766661f3248226a493" }
+holo-glass-platform = { git = "https://github.com/holo-collab/holo-glass", rev = "f94d899366320a108256ad628cdba382fb67a56e" }
 manga-draw = { path = "../draw" }
 glow = "0.18"
 log = "0.4"
@@ -18,6 +18,8 @@ pollster = { version = "0.4", optional = true }
 debug-props = ["holo-glass-platform/debug-props"]
 # Draw with wgpu (Vulkan, DirectX 12, Metal) instead of OpenGL ES: the desktop app.
 wgpu = ["dep:wgpu", "dep:pollster", "holo-glass-platform/wgpu"]
+# Runtime hybrid backend: wgpu primary with direct native OpenGL ES 3 fallback (Android legacy GPUs).
+gl-fallback = ["wgpu", "holo-glass-platform/gl-fallback"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"

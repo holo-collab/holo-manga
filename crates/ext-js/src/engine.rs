@@ -153,8 +153,19 @@ pub struct Engine {
     net: Arc<dyn Net>,
     opts: Options,
     running: Mutex<HashMap<String, Arc<Running>>>,
+    /// Signals the idle-reaper thread: `(running_count, dropped)`.
+    idle_sig: Arc<(Mutex<(usize, bool)>, std::sync::Condvar)>,
     /// Entries of the lists read, by module address.
     known: Mutex<HashMap<String, Entry>>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.idle_sig.0.lock() {
+            g.1 = true;
+            self.idle_sig.1.notify_all();
+        }
+    }
 }
 
 fn unesc(s: &str) -> String {
@@ -309,7 +320,28 @@ impl Engine {
     pub fn new(dir: impl Into<PathBuf>, net: Arc<dyn Net>, opts: Options) -> Engine {
         let store = Store::new(dir);
         let known = store.known().into_iter().map(|e| (e.module.clone(), e)).collect();
-        Engine { store, net, opts, running: Mutex::default(), known: Mutex::new(known) }
+        Engine {
+            store,
+            net,
+            opts,
+            running: Mutex::default(),
+            idle_sig: Arc::new((Mutex::new((0, false)), std::sync::Condvar::new())),
+            known: Mutex::new(known),
+        }
+    }
+
+    /// Condvar signal woken only when running extension count becomes >0 or `Engine` drops.
+    pub fn idle_signal(&self) -> Arc<(Mutex<(usize, bool)>, std::sync::Condvar)> {
+        self.idle_sig.clone()
+    }
+
+    fn sync_idle_sig(&self, count: usize) {
+        if let Ok(mut g) = self.idle_sig.0.lock() {
+            g.0 = count;
+            if count > 0 {
+                self.idle_sig.1.notify_one();
+            }
+        }
     }
 
     /// The app's own: requests through its web code.
@@ -425,7 +457,12 @@ impl Engine {
 
     /// Removes an installed extension and stops it if it runs.
     pub fn remove(&self, pkg: &str) -> Result<(), String> {
-        self.running.lock().unwrap().remove(pkg);
+        let len = {
+            let mut map = self.running.lock().unwrap();
+            map.remove(pkg);
+            map.len()
+        };
+        self.sync_idle_sig(len);
         self.store.remove(pkg)
     }
 
@@ -488,6 +525,9 @@ impl Engine {
             if let Some(cap) = self.opts.max_running {
                 evicted = Self::evict_excess(cap, &mut map, Some(pkg));
             }
+            let len = map.len();
+            drop(map);
+            self.sync_idle_sig(len);
             r
         };
         drop(evicted);
@@ -522,6 +562,9 @@ impl Engine {
             if let Some(cap) = self.opts.max_running {
                 evicted.extend(Self::evict_excess(cap, &mut map, None));
             }
+            let len = map.len();
+            drop(map);
+            self.sync_idle_sig(len);
         }
         drop(evicted);
         got
@@ -713,13 +756,17 @@ impl Engine {
             }
             keep
         });
-        map.len()
+        let left = map.len();
+        drop(map);
+        self.sync_idle_sig(left);
+        left
     }
 
     /// Stops all cached running instances so the next request starts fresh (e.g. after
     /// earning new site cookies in a browser check, clearing stale in-module state).
     pub fn stop_all(&self) {
         self.running.lock().unwrap().clear();
+        self.sync_idle_sig(0);
     }
 
     /// Extensions running now.

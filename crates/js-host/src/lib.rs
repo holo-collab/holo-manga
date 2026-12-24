@@ -791,10 +791,22 @@ impl HostCore {
             cfg,
             send,
         });
+        let sig = shared.engine.idle_signal();
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(30));
+                let mut g = sig.0.lock().unwrap();
+                while g.0 == 0 && !g.1 {
+                    g = sig.1.wait(g).unwrap();
+                }
+                if g.1 {
+                    break;
+                }
+                let (g2, _) = sig.1.wait_timeout(g, Duration::from_secs(30)).unwrap();
+                if g2.1 {
+                    break;
+                }
+                drop(g2);
                 let Some(s) = weak.upgrade() else { break };
                 s.engine.stop_idle();
             }

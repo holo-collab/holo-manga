@@ -639,6 +639,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut asked_hz = -1f32;
     // What lists and pages ask the screen for: its fastest rate (0 until the activity says).
     let mut ui_hz = 0f32;
+    // Last user/motion activity, used to drop LTPO refresh rate vote when the screen is static.
+    let mut last_activity = std::time::Instant::now();
+    const IDLE_RATE_DROP: Duration = Duration::from_millis(1500);
+    // Tracks whether the video player currently requests FLAG_KEEP_SCREEN_ON.
+    let mut player_keep_awake = false;
     let clock = std::time::Instant::now();
 
     // The display's latest frame time not yet used, whether one was asked for, and whether the
@@ -660,61 +665,85 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             let asked = perf.now();
             let mut q = lock.lock().unwrap();
             perf.lock_taken(asked);
-            // A finger resting on a chapter row is checked again soon: it may become a hold.
-            let animating = state.spinner_drawn
-                || state.pending_center_tap.is_some()
-                || state.long_press_pending()
-                || state.ble_nearby.is_some();
-            // Glides and springs are stepped once per screen refresh, by the display's own frame
-            // time (Choreographer, asked for here); without one the loop runs free as before.
-            let moving = state.needs_scroll_frame();
-            WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Release);
-            if moving && !vsync_requested {
-                vsync_requested = (native_vsync && vsync::request())
-                    || activity.as_ref().is_some_and(request_vsync);
-            }
-            if moving && vsync_ok && vsync_ns.is_none() {
-                // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover, a
-                // touch) is handled together with it, so every frame is one refresh and nothing
-                // draws a second picture inside the same refresh.
-                let deadline = std::time::Instant::now() + Duration::from_millis(50);
-                loop {
-                    if q.iter().any(|m| matches!(m, Msg::Vsync(_))) {
-                        break;
-                    }
-                    let left = deadline.saturating_duration_since(std::time::Instant::now());
-                    if left.is_zero() {
-                        // No refresh signal came: step by the clock until one does.
-                        vsync_ok = false;
-                        vsync_requested = false;
-                        break;
-                    }
-                    q = cvar.wait_timeout(q, left).unwrap().0;
-                }
-            } else {
-                // A shown indicator or player timer wakes the loop at its exact deadline instead of
-                // forcing 30–120 FPS full-screen redraws while paused, locked, or checking library.
-                let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms()].into_iter().flatten().min();
-                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() {
+            let has_surface = gfx.as_ref().is_some_and(|g| g.has_surface());
+            if !has_surface {
+                // Screen off or app backgrounded: disarm VSync and block with zero timed wakeups.
+                WANT_VSYNC.store(false, std::sync::atomic::Ordering::Release);
+                vsync_requested = false;
+                vsync_ns = None;
+                while q.is_empty() {
                     q = cvar.wait(q).unwrap();
                 }
-                if q.is_empty() && !dirty && !moving {
-                    let mut wait = if animating {
-                        33
-                    } else if let Some(at) = spin_wake {
-                        at.saturating_sub(now_ms().max(0) as u64).clamp(1, 5000)
-                    } else {
-                        120
-                    };
-                    if let Some(at) = spin_wake {
-                        wait = wait.min(at.saturating_sub(now_ms().max(0) as u64).max(1));
-                    }
-                    let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
-                    q = q2;
+            } else {
+                // A finger resting on a chapter row is checked again soon: it may become a hold.
+                let animating = state.spinner_drawn
+                    || state.pending_center_tap.is_some()
+                    || state.long_press_pending()
+                    || state.ble_nearby.is_some();
+                // Glides and springs are stepped once per screen refresh, by the display's own frame
+                // time (Choreographer, asked for here); without one the loop runs free as before.
+                let moving = state.needs_scroll_frame();
+                WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Release);
+                if moving && !vsync_requested {
+                    vsync_requested = (native_vsync && vsync::request())
+                        || activity.as_ref().is_some_and(request_vsync);
                 }
-            }
-            if animating {
-                dirty = true;
+                if moving && vsync_ok && vsync_ns.is_none() {
+                    // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover, a
+                    // touch) is handled together with it, so every frame is one refresh and nothing
+                    // draws a second picture inside the same refresh.
+                    let deadline = std::time::Instant::now() + Duration::from_millis(50);
+                    loop {
+                        if q.iter().any(|m| matches!(m, Msg::Vsync(_))) {
+                            break;
+                        }
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            // No refresh signal came: step by the clock until one does.
+                            vsync_ok = false;
+                            vsync_requested = false;
+                            break;
+                        }
+                        q = cvar.wait_timeout(q, left).unwrap().0;
+                    }
+                } else {
+                    // A shown indicator or player timer wakes the loop at its exact deadline instead of
+                    // forcing 30–120 FPS full-screen redraws while paused, locked, or checking library.
+                    let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms()].into_iter().flatten().min();
+                    while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() {
+                        if asked_hz > 0.0 {
+                            let rem = IDLE_RATE_DROP.saturating_sub(last_activity.elapsed());
+                            if rem.is_zero() {
+                                break;
+                            }
+                            q = cvar.wait_timeout(q, rem).unwrap().0;
+                            if last_activity.elapsed() >= IDLE_RATE_DROP {
+                                break;
+                            }
+                        } else {
+                            q = cvar.wait(q).unwrap();
+                        }
+                    }
+                    if q.is_empty() && !dirty && !moving {
+                        if animating || spin_wake.is_some() || !pending_covers.is_empty() {
+                            let mut wait = if animating {
+                                33
+                            } else if let Some(at) = spin_wake {
+                                at.saturating_sub(now_ms().max(0) as u64).clamp(1, 5000)
+                            } else {
+                                120
+                            };
+                            if let Some(at) = spin_wake {
+                                wait = wait.min(at.saturating_sub(now_ms().max(0) as u64).max(1));
+                            }
+                            let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
+                            q = q2;
+                        }
+                    }
+                }
+                if animating {
+                    dirty = true;
+                }
             }
             q.drain(..).collect()
         };
@@ -884,6 +913,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::SurfaceReady(win_ptr) => {
                     let ptr = win_ptr as *mut ANativeWindow;
                     asked_hz = -1.0;
+                    last_activity = std::time::Instant::now();
                     if !ptr.is_null() {
                         let res = unsafe {
                             match gfx.as_mut() {
@@ -956,6 +986,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h } => {
+                    if playing != player_keep_awake {
+                        player_keep_awake = playing;
+                        if let Some(act) = activity.as_ref() {
+                            set_player_keep_screen_on(act, playing);
+                        }
+                    }
                     if let Some(d) = db.as_ref()
                         && state.on_playback_state(playing, buffering, pos_ms, dur_ms, w, h, d)
                     {
@@ -967,6 +1003,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::PlaybackCompleted => {
+                    if player_keep_awake {
+                        player_keep_awake = false;
+                        if let Some(act) = activity.as_ref() {
+                            set_player_keep_screen_on(act, false);
+                        }
+                    }
                     if let Some(d) = db.as_ref() {
                         state.on_playback_completed(d);
                     }
@@ -1266,7 +1308,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         let (w, h) = g.size();
                         let anime4k = state.settings.player_upscaler == "anime4k";
                         let smooth = state.settings.player_smooth > 0;
-                        log::info!("holo-player Android Vulkan starting: {}", url.chars().take(120).collect::<String>());
+                        log::info!("holo-player Android starting (wgpu={}): {}", g.wgpu_host().is_some(), url.chars().take(120).collect::<String>());
                         holo_video = Some(HoloAndroidVideo::start(
                             g.wgpu_host(),
                             url,
@@ -1297,6 +1339,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::SurfaceDestroyed => {
+                    WANT_VSYNC.store(false, std::sync::atomic::Ordering::Release);
+                    vsync_requested = false;
+                    vsync_ns = None;
+                    asked_hz = -1.0;
+                    if player_keep_awake {
+                        player_keep_awake = false;
+                        if let Some(act) = activity.as_ref() {
+                            set_player_keep_screen_on(act, false);
+                        }
+                    }
                     if let Some(d) = db.as_ref() {
                         state.on_usage_pause_now(d);
                     }
@@ -1317,6 +1369,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // The next frame votes for it (a changed screen needs its vote again).
                     ui_hz = hz;
                     asked_hz = -1.0;
+                    last_activity = std::time::Instant::now();
                     if let Some(guard) = tier_guard.as_mut() {
                         guard.set_refresh_hz(hz);
                     }
@@ -1339,18 +1392,21 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::Touch { kind, x, y } => {
+                    last_activity = std::time::Instant::now();
                     if let Some(d) = db.as_ref() {
                         state.on_touch(kind, x, y, now_ms() as u64, d);
                         dirty = true;
                     }
                 }
                 Msg::TouchUp { x, y, vx, vy } => {
+                    last_activity = std::time::Instant::now();
                     if let Some(d) = db.as_ref() {
                         state.on_touch_up_with_vel(x, y, vx, vy, now_ms() as u64, d);
                         dirty = true;
                     }
                 }
                 Msg::Pinch { phase, scale, fx, fy } => {
+                    last_activity = std::time::Instant::now();
                     state.on_pinch(phase, scale, fx, fy);
                     dirty = true;
                 }
@@ -1361,6 +1417,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::Back => {
+                    last_activity = std::time::Instant::now();
                     if let Some(d) = db.as_ref() {
                         state.handle_back(d);
                         if state.reader.is_none() {
@@ -1843,6 +1900,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             activity.as_ref(),
             &mut holo_video,
             &mut pending_holo_play,
+            &mut player_keep_awake,
             gfx.as_ref(),
             page_pass.as_mut(),
             js_host.as_ref(),
@@ -1897,6 +1955,22 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         perf.phase(perf::Phase::Step);
         let mut drew = false;
 
+        if state.needs_scroll_frame() || state.motion.moving() {
+            last_activity = std::time::Instant::now();
+        }
+        if !dirty
+            && !state.needs_scroll_frame()
+            && !state.motion.moving()
+            && !state.spinner_drawn
+            && asked_hz > 0.0
+            && last_activity.elapsed() >= IDLE_RATE_DROP
+        {
+            if let Some(g) = gfx.as_mut().filter(|g| g.has_surface()) {
+                asked_hz = 0.0;
+                g.set_frame_rate_with(0.0, 0);
+            }
+        }
+
         if dirty {
             let mut want_more = false;
             if let (Some(g), Some(rend), Some(pp)) = (
@@ -1911,7 +1985,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 state.fit_frame();
                 state.height = h.max(1) as f32;
-                let want_hz = if state.screen == Screen::Player
+                let passive_video = state.screen == Screen::Player
                     && state.settings.player_smooth == 0
                     && state
                         .player
@@ -1919,10 +1993,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         .is_some_and(|p| p.playing && !p.buffering && !p.osd_visible && !p.drawer_open)
                     && !state.jump_open
                     && !state.needs_scroll_frame()
+                    && !state.motion.moving();
+                let static_idle = !state.needs_scroll_frame()
                     && !state.motion.moving()
-                {
-                    // Release the 120 Hz vote during passive video playback so adaptive/LTPO
-                    // screens can step down to match native video cadence and save power.
+                    && !state.spinner_drawn
+                    && last_activity.elapsed() >= IDLE_RATE_DROP;
+                let want_hz = if passive_video || static_idle {
+                    // Release the 120 Hz vote during passive video playback or static idle so
+                    // adaptive/LTPO screens can step down and save power.
                     0.0
                 } else {
                     ui_hz
@@ -1954,8 +2032,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 perf.phase(perf::Phase::Step);
-                if let Some((frame, fw, fh)) = g.acquire() {
-                    g.gl().begin_frame();
+                if let Some(token) = g.begin_frame() {
                     draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                     perf.phase(perf::Phase::Draw);
                     // Keep Choreographer armed before present blocks on vsync so the first animation frame
@@ -1966,9 +2043,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         vsync_requested = (native_vsync && vsync::request())
                             || activity.as_ref().is_some_and(request_vsync);
                     }
-                    let view = frame.texture.create_view(&Default::default());
-                    g.gl().finish(&view, (fw, fh));
-                    g.gl().queue.present(frame);
+                    g.present(token);
                     perf.phase(perf::Phase::Swap);
                     let now_p = std::time::Instant::now();
                     let frame_ms = last_present.replace(now_p).map(|p| now_p.duration_since(p).as_secs_f32() * 1000.0);
@@ -2011,6 +2086,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             activity.as_ref(),
             &mut holo_video,
             &mut pending_holo_play,
+            &mut player_keep_awake,
             gfx.as_ref(),
             page_pass.as_mut(),
             js_host.as_ref(),
@@ -2065,6 +2141,7 @@ fn flush_cmds(
     activity: Option<&Global<JObject<'static>>>,
     holo_video: &mut Option<HoloAndroidVideo>,
     pending_holo_play: &mut Option<(String, i64, Vec<String>, Vec<String>)>,
+    player_keep_awake: &mut bool,
     gfx: Option<&WgpuSurface>,
     mut page_pass: Option<&mut PagePass>,
     js_host: Option<&js_host::AndroidJsHost>,
@@ -2087,7 +2164,11 @@ fn flush_cmds(
             continue;
         };
         match &cmd {
+            AppCmd::PlayVideo { .. } => {
+                *player_keep_awake = true;
+            }
             AppCmd::StopPlayer => {
+                *player_keep_awake = false;
                 *holo_video = None;
                 *pending_holo_play = None;
                 if let (Some(g), Some(pp)) = (gfx, page_pass.as_deref_mut()) {
@@ -2096,12 +2177,24 @@ fn flush_cmds(
                 // Still forward StopPlayer to Kotlin so it clears FLAG_KEEP_SCREEN_ON & StreamProxy.
             }
             AppCmd::PausePlayer => {
+                if *player_keep_awake {
+                    *player_keep_awake = false;
+                    if let Some(act) = activity {
+                        set_player_keep_screen_on(act, false);
+                    }
+                }
                 if let Some(hv) = holo_video.as_ref() {
                     hv.pause(true);
                     continue;
                 }
             }
             AppCmd::ResumePlayer => {
+                if !*player_keep_awake {
+                    *player_keep_awake = true;
+                    if let Some(act) = activity {
+                        set_player_keep_screen_on(act, true);
+                    }
+                }
                 if let Some(hv) = holo_video.as_ref() {
                     hv.pause(false);
                     continue;
@@ -2715,6 +2808,14 @@ fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
         Ok(())
     })
     .is_ok()
+}
+
+fn set_player_keep_screen_on(activity: &Global<JObject<'static>>, on: bool) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onSetPlayerKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+        Ok(())
+    });
 }
 
 fn send_ui_messages(activity: &Global<JObject<'static>>, lang: &str) -> bool {

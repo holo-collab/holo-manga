@@ -554,7 +554,12 @@ class MainActivity : Activity() {
             pipClosedByUser = false
             nativeClosePlayer()
         } else if (!isChangingConfigurations && playerScreenOn && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)) {
+            playerKeepsScreenOn = false
+            syncKeepScreenOn()
             nativeHoloFocus(1, 1.0f)
+        } else if (!isChangingConfigurations && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)) {
+            playerKeepsScreenOn = false
+            syncKeepScreenOn()
         }
         if (!biometricPromptActive && !pickingDocument && !isChangingConfigurations) {
             nativeLockPrivateLibrary()
@@ -1451,7 +1456,8 @@ class MainActivity : Activity() {
 
     fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String, audioJson: String) {
         main.post {
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            playerKeepsScreenOn = true
+            syncKeepScreenOn()
             acquireHoloAudioFocus()
         }
         val headers = HashMap<String, String>()
@@ -1622,12 +1628,25 @@ class MainActivity : Activity() {
                 lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 window.attributes = lp
             }
-            if (!stateKeepsScreenOn()) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            playerKeepsScreenOn = false
+            syncKeepScreenOn()
         }
     }
 
-    private fun stateKeepsScreenOn(): Boolean = readerKeepsScreenOn
+    private fun syncKeepScreenOn() {
+        val keep = readerKeepsScreenOn || playerKeepsScreenOn
+        if (keep) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    fun onSetPlayerKeepScreenOn(on: Boolean) {
+        if (playerKeepsScreenOn == on) return
+        playerKeepsScreenOn = on
+        main.post { syncKeepScreenOn() }
+    }
+
     @Volatile private var readerKeepsScreenOn = false
+    @Volatile private var playerKeepsScreenOn = false
 
     private external fun nativeHoloPlay(url: String, resumeMs: Long, audioJson: String)
     private external fun nativeHoloFocus(paused: Int, volume: Float)
@@ -2416,10 +2435,7 @@ class MainActivity : Activity() {
 
     fun onSetKeepScreenOn(on: Boolean) {
         readerKeepsScreenOn = on
-        main.post {
-            if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
+        main.post { syncKeepScreenOn() }
     }
 
     /** A short buzz: a hold picked a chapter. */

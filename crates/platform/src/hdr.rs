@@ -20,7 +20,8 @@ pub struct HdrFrame {
 
 impl HdrFrame {
     pub fn new(gl: &Gl, w: u32, h: u32) -> HdrFrame {
-        let tex = gl.device.create_texture(&wgpu::TextureDescriptor {
+        let g = gl.as_wgpu().expect("HdrFrame requires wgpu backend");
+        let tex = g.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hdr video"),
             size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -39,7 +40,8 @@ impl HdrFrame {
         if words.len() < (self.w * self.h * 4) as usize {
             return;
         }
-        gl.queue.write_texture(
+        let g = gl.as_wgpu().expect("HdrFrame requires wgpu backend");
+        g.queue.write_texture(
             self.tex.as_image_copy(),
             &words[..(self.w * self.h * 4) as usize],
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.w * 4), rows_per_image: Some(self.h) },
@@ -120,6 +122,7 @@ pub struct HdrOut {
 impl HdrOut {
     /// For a window whose pictures are `format` (10-bit, HDR10).
     pub fn new(gl: &Gl, format: wgpu::TextureFormat) -> HdrOut {
+        let g = gl.as_wgpu().expect("HdrOut requires wgpu backend");
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -130,7 +133,7 @@ impl HdrOut {
             },
             count: None,
         };
-        let layout = gl.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let layout = g.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hdr present"),
             entries: &[
                 tex(0),
@@ -149,8 +152,8 @@ impl HdrOut {
                 },
             ],
         });
-        let pipeline = super::pipeline(&gl.device, PRESENT_WGSL, &[Some(&layout)], &[], 0, format, None, false);
-        let params = gl.device.create_buffer(&wgpu::BufferDescriptor {
+        let pipeline = super::pipeline(&g.device, PRESENT_WGSL, &[Some(&layout)], &[], 0, format, None, false);
+        let params = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hdr present"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -161,14 +164,15 @@ impl HdrOut {
 
     /// The picture the app draws into this frame (`Gl::finish` onto it), `size` big.
     pub fn canvas(&mut self, gl: &Gl, size: (u32, u32)) -> wgpu::TextureView {
+        let g = gl.as_wgpu().expect("HdrOut requires wgpu backend");
         if self.canvas.as_ref().is_none_or(|(_, s)| *s != size) {
-            let tex = gl.device.create_texture(&wgpu::TextureDescriptor {
+            let tex = g.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("hdr canvas"),
                 size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: gl.format,
+                format: g.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
@@ -186,8 +190,9 @@ impl HdrOut {
             _ => (&self.none, Rect::new(0.0, 0.0, 1.0, 1.0)),
         };
         let has = if std::ptr::eq(frame, &self.none) { 0.0 } else { 1.0 };
-        gl.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[r.x, r.y, r.w, r.h, sdr_white, has, 0.0, 0.0]));
-        let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let g = gl.as_wgpu().expect("HdrOut requires wgpu backend");
+        g.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[r.x, r.y, r.w, r.h, sdr_white, has, 0.0, 0.0]));
+        let bind = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
             entries: &[
@@ -197,7 +202,7 @@ impl HdrOut {
                 wgpu::BindGroupEntry { binding: 3, resource: self.params.as_entire_binding() },
             ],
         });
-        let mut enc = gl.device.create_command_encoder(&Default::default());
+        let mut enc = g.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr present"),
@@ -216,6 +221,6 @@ impl HdrOut {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        gl.queue.submit([enc.finish()]);
+        g.queue.submit([enc.finish()]);
     }
 }

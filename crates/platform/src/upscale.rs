@@ -84,7 +84,8 @@ const EDGES: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 impl VideoUpscale {
     pub fn new(gl: &Gl) -> VideoUpscale {
-        let d = &gl.device;
+        let g = gl.as_wgpu().expect("VideoUpscale requires wgpu backend");
+        let d = &g.device;
         let uniform = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -136,7 +137,7 @@ impl VideoUpscale {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        gl.queue.write_buffer(&coef_buf, 0, bytemuck::cast_slice(&coef));
+        g.queue.write_buffer(&coef_buf, 0, bytemuck::cast_slice(&coef));
         VideoUpscale { layout, easu, rcas, nis, nis_luma, nis_edges, params,
             coef: coef_buf,
             mid: None,
@@ -168,13 +169,14 @@ impl VideoUpscale {
             Upscaler::Nis => (to.0.max(1), to.1.max(1)),
         };
         let nis = nis_strength(NIS_SHARPNESS);
+        let g = gl.as_wgpu().expect("VideoUpscale requires wgpu backend");
         let params = [out_size.0 as f32, out_size.1 as f32, (-FSR_SHARPNESS_STOPS).exp2(), 0.0, nis[0], nis[1], nis[2], nis[3]];
-        gl.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
+        g.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         if self.out.as_ref().is_none_or(|(t, _)| t.size != out_size) {
             let tex = target(gl, out_size, COLOUR, "upscaled frame");
             // Cleared once through wgpu, so it counts as holding a picture: otherwise wgpu
             // would wipe what MetalFX writes outside its sight before the first draw.
-            let mut enc = gl.device.create_command_encoder(&Default::default());
+            let mut enc = g.device.create_command_encoder(&Default::default());
             enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear upscaled frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -188,7 +190,7 @@ impl VideoUpscale {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            gl.queue.submit([enc.finish()]);
+            g.queue.submit([enc.finish()]);
             let tile = PageTile::from_texture(gl, tex.clone());
             self.out = Some((Target { tex, size: out_size }, tile));
         }
@@ -217,7 +219,7 @@ impl VideoUpscale {
         }
         let src_view = src_tex.create_view(&Default::default());
         let out_view = self.out.as_ref().unwrap().0.tex.create_view(&Default::default());
-        let mut enc = gl.device.create_command_encoder(&Default::default());
+        let mut enc = g.device.create_command_encoder(&Default::default());
         match how {
             Upscaler::Nis => {
                 let luma = keep(&mut self.luma, gl, size, LUMA, "nis brightness");
@@ -233,7 +235,7 @@ impl VideoUpscale {
                 self.pass(gl, &mut enc, &self.rcas, [&mid, &mid, &mid], &out_view);
             }
         }
-        gl.queue.submit([enc.finish()]);
+        g.queue.submit([enc.finish()]);
         &self.out.as_ref().unwrap().1
     }
 
@@ -244,7 +246,8 @@ impl VideoUpscale {
 
     /// One step: reads `from` (the picture, then NIS's brightness and edges) into `to`.
     fn pass(&self, gl: &Gl, enc: &mut wgpu::CommandEncoder, pipe: &wgpu::RenderPipeline, from: [&wgpu::TextureView; 3], to: &wgpu::TextureView) {
-        let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let g = gl.as_wgpu().expect("VideoUpscale requires wgpu backend");
+        let bind = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
             entries: &[
@@ -284,7 +287,7 @@ fn keep(slot: &mut Option<Target>, gl: &Gl, size: (u32, u32), format: wgpu::Text
 }
 
 fn target(gl: &Gl, (w, h): (u32, u32), format: wgpu::TextureFormat, label: &str) -> wgpu::Texture {
-    gl.device.create_texture(&wgpu::TextureDescriptor {
+    gl.as_wgpu().expect("VideoUpscale requires wgpu backend").device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: 1,
