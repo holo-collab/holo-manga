@@ -255,9 +255,19 @@ fn capture_modern_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     if !super::glass_on(st) || r.glass_tier == manga_platform::GlassTier::Fake {
         return;
     }
-    let hb = st.header_bottom().max(st.page_top());
+    let mut top_h = st.header_bottom().max(st.page_top());
+    if st.screen == manga_core::ui::Screen::Main(MainTab::Library) && st.library_flow() && !st.top_pinned() {
+        if let Some(f) = st.library_flow_layout() {
+            if let Some(sw) = f.switch.filter(|s| s.y + s.h > 0.0) {
+                top_h = top_h.max(sw.y + sw.h);
+            }
+            if let Some(ch) = f.chips.filter(|c| c.y + c.h > 0.0) {
+                top_h = top_h.max(ch.y + ch.h);
+            }
+        }
+    }
     let bar_top = st.bottom_bar_top();
-    let header = Rect::new(0.0, 0.0, st.width, (hb + 12.0 * st.density).min(st.height));
+    let header = Rect::new(0.0, 0.0, st.width, (top_h + 12.0 * st.density).min(st.height));
     let bottom = Rect::new(0.0, (bar_top - 16.0 * st.density).max(0.0), st.width, (st.height - (bar_top - 16.0 * st.density).max(0.0)).max(0.0));
     r.capture_backdrop(gl, batch, screen, &[header, bottom]);
 }
@@ -329,7 +339,6 @@ fn try_retained_impl(
     BODY_BATCH.with(|bcell| {
         let mut body = bcell.borrow_mut();
         body.clear();
-        body.rect(Rect::new(0.0, -overscan * 2.0, st.width, orig_h + extra_h + overscan * 4.0), Rgba::hex(bg(st)), 0.0);
         st.scroll_y = base_scroll_y;
         st.height = orig_h + extra_h;
         draw_fn(gl, r, &mut body, st);
@@ -380,19 +389,25 @@ pub(super) fn try_draw_retained_main(
     screen: (i32, i32),
     tab: MainTab,
 ) -> bool {
-    if !eligible_common(st)
-        || (st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active)
-        || (tab == MainTab::Library && st.library_flow() && !st.top_pinned() && super::glass_on(st))
-    {
+    if !eligible_common(st) || (st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active) {
         return false;
     }
     let Some(key) = main_key(st, r, pal, tab) else {
         return false;
     };
+    let modern_flow = tab == MainTab::Library && st.library_flow() && !st.top_pinned() && super::glass_on(st);
     let clip_top = if st.rows_under_header() { 0.0 } else { st.page_top() };
-    try_retained_impl(gl, r, batch, st, pal, screen, key, clip_top, |gl, r, b, st| {
-        draw_main_content(gl, r, b, st, tab);
-    })
+    let drew = try_retained_impl(gl, r, batch, st, pal, screen, key, clip_top, |gl, r, b, st| {
+        if modern_flow {
+            crate::library_draw::draw_flow_for_retained(gl, r, b, st);
+        } else {
+            draw_main_content(gl, r, b, st, tab);
+        }
+    });
+    if drew && modern_flow {
+        crate::library_draw::draw_flow_glass_overlays(gl, r, batch, st);
+    }
+    drew
 }
 
 /// Records the exact `max_scroll` computed by an immediate main-tab draw so the next scroll frame

@@ -191,20 +191,18 @@ fn draw_webtoon_chapter_pages(
         if mid_y >= cur_y && mid_y < cur_y + disp_h {
             visible = idx;
         }
-        if top + disp_h >= -200.0 && top <= h + 200.0 {
+        if top + disp_h > 0.0 && top < h {
             let key = key_opt.unwrap_or_else(|| key_for(idx));
             let dst = Rect::new((w - disp_w) * 0.5 + pan_x, top, disp_w, disp_h);
             if !page_pass.draw(gl, screen_u, &key, dst, 1.0) {
                 batch.rect(dst, Rgba::hex(0x141414), 0.0);
                 // Only animate loading spinners when the placeholder is actually inside the viewport
                 // so preloading off-screen webtoon pages never triggers 8 Hz full-screen redraws at rest.
-                if top + disp_h > 0.0 && top < h {
-                    draw_page_wait(
-                        gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
-                        page_progress.get(&idx).copied(), page_errors.get(&idx), retry_for(idx),
-                        retry_label, page_error_template, page_label_template,
-                    );
-                }
+                draw_page_wait(
+                    gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                    page_progress.get(&idx).copied(), page_errors.get(&idx), retry_for(idx),
+                    retry_label, page_error_template, page_label_template,
+                );
             }
         }
         cur_y += disp_h;
@@ -229,7 +227,10 @@ fn draw_webtoon_strip(
 ) {
     let d = st.density;
     let (w, h) = (st.width, st.height);
-    let footer = st.webtoon_footer();
+    let near_end = st.reader.as_ref().is_some_and(|rd| {
+        rd.strip_chapter_end_y <= 0.0 || rd.strip_scroll + h + 240.0 * d >= rd.strip_chapter_end_y
+    });
+    let footer = near_end.then(|| st.webtoon_footer()).flatten();
     let footer_h = footer.as_ref().map_or(0.0, |f| st.webtoon_footer_height(f));
     let labels = (retry_label, page_error_template, page_label_template);
 
@@ -297,7 +298,11 @@ fn draw_webtoon_strip(
         if cur_changed {
             reader.current_page = visible_center_page;
         }
-        let prev_name = reader.chapters.get(reader.chapter_idx + 1).map(|c| c.name.clone());
+        let prev_name = if pull_top > 8.0 * d {
+            reader.chapters.get(reader.chapter_idx + 1).map(|c| c.name.clone())
+        } else {
+            None
+        };
         (chapter_end_y, pull_top, cur_changed || next_changed || (reader.next_chapter.is_none() && reader.chapter_idx > 0), prev_name)
     };
 
@@ -334,7 +339,22 @@ pub(super) fn draw_reader_screen(
     screen: (i32, i32),
     screen_u: (u32, u32),
 ) {
-    manga_platform::gpu::clear(gl, screen);
+    let mode = st.reader.as_ref().map(|r| r.mode);
+    let has_pages = st.reader.as_ref().is_some_and(|r| !r.pages.is_empty());
+    let webtoon_full_cover = has_pages
+        && mode == Some(ReaderMode::Webtoon)
+        && st.reader.as_ref().is_some_and(|rd| {
+            rd.zoom <= 1.01
+                && rd.pan_x.abs() < 0.5
+                && rd.strip_pull_top <= 0.5
+                && rd.strip_chapter_end_y >= st.height
+                && rd.strip_scroll + st.height <= rd.strip_chapter_end_y + 0.5
+        });
+    if webtoon_full_cover {
+        manga_platform::gpu::discard_color(gl, screen);
+    } else {
+        manga_platform::gpu::clear(gl, screen);
+    }
 
     let wait_pal: &'static Palette = crate::palette::reader_content_palette(st);
     let d = st.density;
@@ -353,8 +373,6 @@ pub(super) fn draw_reader_screen(
     let page_error_template = st.tr("Couldn't load page {page_no}");
     let page_label_template = st.tr("Page {n}");
     let loading_chapter = st.tr("Loading chapter...");
-    let mode = st.reader.as_ref().map(|r| r.mode);
-    let has_pages = st.reader.as_ref().is_some_and(|r| !r.pages.is_empty());
 
     if has_pages && mode == Some(ReaderMode::Webtoon) {
         draw_webtoon_strip(

@@ -505,6 +505,14 @@ impl WgpuSurface {
         }
     }
 
+    /// Sets EGL swap interval on the GLES3 fallback backend (no-op on Vulkan).
+    pub fn set_swap_interval(&self, interval: i32) -> bool {
+        match &self.state {
+            BackendState::Gl { surface, .. } => surface.set_swap_interval(interval),
+            BackendState::Wgpu { .. } => false,
+        }
+    }
+
     /// Requests a display refresh rate on Android 11+ (API 30+); no-op on older API levels.
     pub fn set_frame_rate_with(&self, hz: f32, compatibility: i32) {
         type SetFrameRateFn = unsafe extern "C" fn(*mut ANativeWindow, f32, i8) -> i32;

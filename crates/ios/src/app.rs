@@ -207,6 +207,8 @@ struct App {
     tier_guard: Option<manga_platform::AutoTierGuard>,
     gpu_key: String,
     last_present: Option<Instant>,
+    pending_pages: VecDeque<(String, i32, u32, u32, Vec<u8>)>,
+    pending_covers: VecDeque<(String, u32, u32, Vec<u8>)>,
     last_system_poll: Option<Instant>,
     geo: Option<Geometry>,
     batch: Batch,
@@ -1234,10 +1236,7 @@ impl App {
                         self.state.on_cover_result(&key, true);
                         continue;
                     }
-                    match self.gfx.as_mut() {
-                        Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true),
-                        None => self.state.on_cover_result(&key, true),
-                    }
+                    self.pending_covers.push_back((key, w, h, rgba));
                 }
                 Msg::Repo(url, res) => {
                     match &res {
@@ -1267,21 +1266,16 @@ impl App {
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
                 Msg::Page { key, index, w, h, rgba } => {
                     self.state.on_page_arrived(&key, index);
-                    match self.gfx.as_mut() {
-                        Some(g) => {
-                            g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                            g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
-                        }
-                        None => {} // Reconcile missing uploads when drawing resumes.
-                    }
                     self.state.on_page_size(&key, index, w, h, &self.db);
                     // Sharpening while reading, pages near the one shown first.
                     if self.state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !self.state.reader_chapter_presharpened() {
                         let near = self.state.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
                         log::info!("sharpening page {index} ({w}x{h}){}", if near { ", near the one shown" } else { "" });
                         let model = self.sharpen_model(self.state.settings.npu_model_realesrgan);
-                        self.host.sharpen(holo_sharpen::Job::Page { key, index, w, h, rgba, model }, near);
+                        self.host.sharpen(holo_sharpen::Job::Page { key: key.clone(), index, w, h, rgba: rgba.clone(), model }, near);
                     }
+                    self.pending_pages.push_back((key, index, w, h, rgba));
+                    self.dirty = true;
                 }
                 Msg::Sharpened(holo_sharpen::Done::Page { key, index, w, h, rgba }) => {
                     let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
@@ -1387,6 +1381,19 @@ impl App {
             (top_pt * g.scale, g.bottom * g.scale, g.left * g.scale, g.right * g.scale)
         });
         let Some(g) = self.gfx.as_mut() else { return };
+        if !self.pending_pages.is_empty() {
+            self.pending_pages.retain(|(k, _, _, _, _)| self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+            let cur_pg = self.state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
+            if let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) {
+                if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
+                    g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                    g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
+                }
+            }
+            if !self.pending_pages.is_empty() {
+                self.dirty = true;
+            }
+        }
         g.resize((w, h));
         self.state.top_ins = top;
         self.state.bot_ins = bottom;
@@ -1736,7 +1743,22 @@ impl App {
         self.follow_status_bar(ui);
         self.deliver();
         self.poll_video();
-        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending();
+        if !self.pending_covers.is_empty() && !self.state.is_actively_scrolling() {
+            let mut uploaded = false;
+            manga_core::budget::drain_within(&mut self.pending_covers, Duration::from_micros(4000), |(key, w, h, rgba)| {
+                match self.gfx.as_mut() {
+                    Some(g) => {
+                        manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true);
+                        uploaded = true;
+                    }
+                    None => self.state.on_cover_result(&key, true),
+                }
+            });
+            if uploaded || !self.pending_covers.is_empty() {
+                self.dirty = true;
+            }
+        }
+        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending() || !self.pending_pages.is_empty() || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
         if self.dirty || animating {
             self.draw();
             self.stepped = false;
@@ -2072,6 +2094,8 @@ impl App {
             tier_guard: None,
             gpu_key: String::new(),
             last_present: None,
+            pending_pages: VecDeque::new(),
+            pending_covers: VecDeque::new(),
             last_system_poll: None,
             geo: None,
             batch: Batch::new(),

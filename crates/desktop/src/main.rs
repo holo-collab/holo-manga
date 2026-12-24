@@ -859,6 +859,7 @@ struct App {
     tier_guard: Option<manga_platform::AutoTierGuard>,
     gpu_key: String,
     last_present: Option<Instant>,
+    pending_pages: VecDeque<(String, i32, u32, u32, Vec<u8>)>,
     /// No graphics system could open the window: the program ends with a failure code.
     failed_to_start: bool,
     /// The window's pictures were said again after the first frame (Windows).
@@ -1997,20 +1998,15 @@ impl App {
             Msg::PageList { source_id, url, pages, err } => st.on_page_list_loaded(source_id, &url, pages, err, now as i64, db),
             Msg::Page { key, index, w, h, rgba } => {
                 st.on_page_arrived(&key, index);
-                match self.gfx.as_mut() {
-                    Some(g) => {
-                        g.pages.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                        g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
-                    }
-                    None => {} // Reconcile missing uploads when drawing resumes.
-                }
                 st.on_page_size(&key, index, w, h, db);
                 // Sharpening while reading, pages near the one shown first.
                 if st.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !st.reader_chapter_presharpened() {
                     let near = st.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
                     let model = sharpen_model(st, st.settings.npu_model_realesrgan);
-                    self.sharpen.add(sharpen::Job::Page { key, index, w, h, rgba, model }, near);
+                    self.sharpen.add(sharpen::Job::Page { key: key.clone(), index, w, h, rgba: rgba.clone(), model }, near);
                 }
+                self.pending_pages.push_back((key, index, w, h, rgba));
+                self.dirty = true;
             }
             Msg::Sharpened(sharpen::Done::Page { key, index, w, h, rgba }) => {
                 let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
@@ -2269,6 +2265,19 @@ impl App {
     fn draw_frame(&mut self) {
         self.sync_host();
         let Some(g) = self.gfx.as_mut() else { return };
+        if !self.pending_pages.is_empty() {
+            self.pending_pages.retain(|(k, _, _, _, _)| self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+            let cur_pg = self.state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
+            if let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) {
+                if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
+                    g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                    g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
+                }
+            }
+            if !self.pending_pages.is_empty() {
+                self.dirty = true;
+            }
+        }
         let (w, h) = g.size();
         let hdr = self.hdr_video && g.hdr_format.is_some();
         g.set_hdr(hdr);
@@ -3481,6 +3490,7 @@ fn main() {
         tier_guard: None,
         gpu_key: String::new(),
         last_present: None,
+        pending_pages: VecDeque::new(),
         failed_to_start: false,
         #[cfg(windows)]
         pictures_resent: false,

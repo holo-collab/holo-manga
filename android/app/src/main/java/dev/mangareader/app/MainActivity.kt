@@ -314,6 +314,7 @@ class MainActivity : Activity() {
                 return super.onTouchEvent(ev)
             }
         }
+        surfaceView.holder.setFormat(android.graphics.PixelFormat.RGBA_8888)
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 nativeSurfaceReady(holder.surface)

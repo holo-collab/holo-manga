@@ -8,7 +8,7 @@ use crate::gpu::{self, Gl};
 use manga_draw::Rect;
 use manga_draw::tiles::tile_rows;
 
-const MAX_CACHED_PAGES: usize = 16;
+const MAX_CACHED_PAGES: usize = 24;
 /// Graphics memory pages may use; long strips are big, so count bytes too.
 const MAX_CACHED_BYTES: usize = 384 << 20;
 /// Tallest piece of a page in one texture. Long webtoon strips are cut into

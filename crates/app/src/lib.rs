@@ -632,6 +632,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut app_data_dir = PathBuf::new();
     // Covers that arrived and wait for their turn into the graphics store.
     let mut pending_covers: std::collections::VecDeque<(String, u32, u32, Vec<u8>)> = std::collections::VecDeque::new();
+    let mut pending_pages: std::collections::VecDeque<(String, i32, u32, u32, Vec<u8>)> = std::collections::VecDeque::new();
     // Native holo-player (wgpu Vulkan + FFmpeg MediaCodec + rav1d AV1 + AAudio + libass).
     let mut holo_video: Option<HoloAndroidVideo> = None;
     let mut pending_holo_play: Option<(String, i64, Vec<String>, Vec<String>)> = None;
@@ -710,7 +711,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // A shown indicator or player timer wakes the loop at its exact deadline instead of
                     // forcing 30–120 FPS full-screen redraws while paused, locked, or checking library.
                     let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms()].into_iter().flatten().min();
-                    while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() {
+                    while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() && pending_pages.is_empty() {
                         if asked_hz > 0.0 {
                             let rem = IDLE_RATE_DROP.saturating_sub(last_activity.elapsed());
                             if rem.is_zero() {
@@ -725,7 +726,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                     }
                     if q.is_empty() && !dirty && !moving {
-                        if animating || spin_wake.is_some() || !pending_covers.is_empty() {
+                        if animating || spin_wake.is_some() || !pending_covers.is_empty() || !pending_pages.is_empty() {
                             let mut wait = if animating {
                                 33
                             } else if let Some(at) = spin_wake {
@@ -926,6 +927,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         if let Some(g) = gfx.as_mut().filter(|g| g.has_surface()) {
                             let (w, h) = g.size();
+                            // Avoid double-vsync stalls on DISABLE_TRIPLE_BUFFERING GLES3 devices
+                            // when native AChoreographer already paces frames to the display refresh.
+                            let _ = g.set_swap_interval(if native_vsync { 0 } else { 1 });
                             state.graphics_name = g.graphics_label();
                             state.width = w.max(1) as f32;
                             state.height = h.max(1) as f32;
@@ -1128,10 +1132,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         HostMsg::Page { key, index, w, h, rgba } => {
                             state.on_page_arrived(&key, index);
-                            if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                                pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                                pp.upload_rgba(g.gl(), key.clone(), w, h, &rgba);
-                            }
                             let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
                             if let Some(d) = db.as_ref() {
                                 state.on_page_size(&key, index, w, h, d);
@@ -1140,16 +1140,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 let prio = (index - cur_pg).abs() <= 2;
                                 enqueue_upscale(
                                     UpscaleJob::Page {
-                                        page_key: key,
+                                        page_key: key.clone(),
                                         page_index: index,
                                         w,
                                         h,
-                                        rgba,
+                                        rgba: rgba.clone(),
                                         use_realesrgan: state.settings.npu_model_realesrgan,
                                     },
                                     prio,
                                 );
                             }
+                            pending_pages.push_back((key, index, w, h, rgba));
                             dirty = true;
                         }
                         HostMsg::PageFailed { key, index, err } => {
@@ -1508,10 +1509,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::PageImageLoaded { page_key, page_index, w, h, rgba } => {
                     state.on_page_arrived(&page_key, page_index);
-                    if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                        pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                        pp.upload_rgba(g.gl(), page_key.clone(), w, h, &rgba);
-                    }
                     // Missing uploads recover through the reader's rate-limited reconciliation.
                     let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
                     if let Some(d) = db.as_ref() {
@@ -1522,16 +1519,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         let prio = (page_index - cur_pg).abs() <= 2;
                         enqueue_upscale(
                             UpscaleJob::Page {
-                                page_key,
+                                page_key: page_key.clone(),
                                 page_index,
                                 w,
                                 h,
-                                rgba,
+                                rgba: rgba.clone(),
                                 use_realesrgan: state.settings.npu_model_realesrgan,
                             },
                             prio,
                         );
                     }
+                    pending_pages.push_back((page_key, page_index, w, h, rgba));
                     dirty = true;
                 }
                 Msg::CoverLoaded { cover_key, w, h, rgba } => {
@@ -1909,8 +1907,28 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         );
         perf.phase(perf::Phase::Cmds);
 
-        // Covers go into the graphics store within a small budget per frame (the rest next frame).
-        if !pending_covers.is_empty() {
+        // Upload at most 1 reader page per frame (closest to current_page first) so a burst of
+        // decoded webtoon strips never stalls a 120 Hz scroll frame.
+        if !pending_pages.is_empty() {
+            if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                pending_pages.retain(|(k, _, _, _, _)| state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+                if !pending_pages.is_empty() {
+                    let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
+                    if let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) {
+                        if let Some((key, _, w, h, rgba)) = pending_pages.swap_remove_front(best_i) {
+                            pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                            pp.upload_rgba(g.gl(), key, w, h, &rgba);
+                            dirty = true;
+                        }
+                    }
+                }
+            } else {
+                pending_pages.clear();
+            }
+        }
+        // Covers go into the graphics store within a small budget per frame, deferred while
+        // actively flinging so `glTexSubImage2D` never stalls a 120 Hz frame or thrashes `RetainedUi`.
+        if !pending_covers.is_empty() && !state.is_actively_scrolling() {
             let mut uploaded_any = false;
             manga_core::budget::drain_within(&mut pending_covers, COVER_BUDGET, |(cover_key, w, h, rgba)| {
                 let ok = w > 0 && h > 0;

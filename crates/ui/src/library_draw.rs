@@ -130,6 +130,31 @@ pub(crate) fn draw_pull_spinner(batch: &mut Batch, st: &AppState) {
 /// Everything under the header: the switch, the chips, the notes, the Continue card, and the
 /// covers (or the empty page).
 pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    draw_flow_inner(gl, r, batch, st, false);
+}
+
+/// Same as `draw_flow`, optionally omitting the scrolling glass switch & category chips so they
+/// can be composited live on top of a GPU-resident `RetainedUi` card grid.
+pub(crate) fn draw_flow_for_retained(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    draw_flow_inner(gl, r, batch, st, true);
+}
+
+/// Draws the scrolling Modern Library switch & category strip outside the retained card grid.
+pub(crate) fn draw_flow_glass_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let Some(f) = st.library_flow_layout() else { return };
+    if st.top_pinned() {
+        return;
+    }
+    if f.switch.is_some_and(|s| s.y + s.h > 0.0) {
+        draw_media_switch(gl, r, batch, st);
+    }
+    if f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
+        draw_category_strip(gl, r, batch, st);
+    }
+}
+
+fn draw_flow_inner(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, skip_flow_glass: bool) {
     let pal = palette(st);
     let d = st.density;
     let Some(f) = st.library_flow_layout() else { return };
@@ -163,11 +188,13 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     if let Some(card) = f.continue_card.filter(|c| c.y + c.h > 0.0) {
         draw_continue_card(gl, r, batch, st, pal, card);
     }
-    if !pinned && f.switch.is_some_and(|s| s.y + s.h > 0.0) {
-        draw_media_switch(gl, r, batch, st);
-    }
-    if !pinned && f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
-        draw_category_strip(gl, r, batch, st);
+    if !skip_flow_glass {
+        if !pinned && f.switch.is_some_and(|s| s.y + s.h > 0.0) {
+            draw_media_switch(gl, r, batch, st);
+        }
+        if !pinned && f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
+            draw_category_strip(gl, r, batch, st);
+        }
     }
 }
 
