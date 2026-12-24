@@ -620,6 +620,7 @@ impl AppState {
             let (feed, query) = (self.browse_feed, self.browse_query.clone());
             self.set_browse_feed(feed, query);
             self.browse_stale = 1;
+            self.retry_library_covers_after_webview(None);
         } else {
             self.on_webview_closed();
         }
@@ -629,6 +630,7 @@ impl AppState {
     /// a login), so whatever failed to load on the screen underneath is asked for again.
     pub fn on_webview_closed(&mut self) {
         if self.browser_check.is_some() { return; }
+        self.retry_library_covers_after_webview(None);
         match self.screen {
             Screen::SourceBrowse if self.browse_error.is_some() && !self.browse_loading => {
                 if self.browse_items.is_empty() {

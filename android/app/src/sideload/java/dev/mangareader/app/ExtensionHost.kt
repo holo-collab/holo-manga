@@ -1039,31 +1039,53 @@ class ExtensionHost(private val context: Context) {
         val http = resolveSource(sourceId)?.source as? HttpSource
         val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {
-            val cached = DiskImageCache.readHit(file)
-                ?: (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
-                ?: oldHashFile?.let { DiskImageCache.readHit(it) }
-            val fresh = cached == null
-            val bytes = cached ?: run {
-                val downloaded = if (coverUrl.startsWith("http")) {
-                    val reqBuilder = Request.Builder().url(coverUrl)
-                    if (http != null) {
-                        reqBuilder.headers(http.headers)
-                    } else if (animeHttp != null) {
-                        reqBuilder.headers(animeHttp.headers)
-                    }
-                    val client = http?.client ?: animeHttp?.client ?: network.client
-                    runCatching {
-                        client.newCall(reqBuilder.build()).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body.bytes() else null
-                        }
-                    }.getOrNull()
-                } else {
-                    null
-                }
-                downloaded ?: keyFile?.let { DiskImageCache.readHit(it) } ?: return null
-            }
             val targetAspect = if (isBanner) 3.0f else (1f / 1.48f)
-            decodeAndCacheCover192(bytes, file, keyFile, fresh, targetAspect)
+            val primaryHit = DiskImageCache.readHit(file)
+            val legacyHit = if (primaryHit == null) {
+                (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
+                    ?: oldHashFile?.let { DiskImageCache.readHit(it) }
+            } else {
+                null
+            }
+            val cached = primaryHit ?: legacyHit
+            if (cached != null) {
+                val decoded = decodeAndCacheCover192(
+                    cached,
+                    file,
+                    keyFile,
+                    fresh = legacyHit != null,
+                    targetAspect = targetAspect,
+                )
+                if (decoded != null) {
+                    if (legacyHit == null && keyFile != null && !keyFile.isFile) {
+                        DiskImageCache.writeAtomic(keyFile, cached)
+                    }
+                    return decoded
+                }
+            }
+
+            val downloaded = if (coverUrl.startsWith("http")) {
+                val reqBuilder = Request.Builder().url(coverUrl)
+                if (http != null) {
+                    reqBuilder.headers(http.headers)
+                } else if (animeHttp != null) {
+                    reqBuilder.headers(animeHttp.headers)
+                }
+                val client = http?.client ?: animeHttp?.client ?: network.client
+                runCatching {
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body.bytes() else null
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (downloaded != null) {
+                val decoded = decodeAndCacheCover192(downloaded, file, keyFile, fresh = true, targetAspect = targetAspect)
+                if (decoded != null) return decoded
+            }
+            val fallback = keyFile?.let { DiskImageCache.readHit(it) } ?: return null
+            decodeAndCacheCover192(fallback, file, null, fresh = false, targetAspect = targetAspect)
         } catch (t: Throwable) {
             Log.w(TAG, "fetchCoverRgba failed ($coverUrl): ${t.message}")
             null

@@ -1931,3 +1931,120 @@ fn opening_cached_title_uses_storage_without_spinner_and_manual_refresh_still_fe
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { .. })));
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
 }
+
+#[test]
+fn backup_restore_actively_prefetches_covers_and_retries_after_extension_and_webview() {
+    let mut src_db = MangaDb::open_in_memory().unwrap();
+    for i in 0..4 {
+        src_db
+            .upsert_manga(&MangaItem {
+                source_id: 5,
+                url: format!("/m/{i}"),
+                title: format!("Manga {i}"),
+                thumbnail_url: format!("https://cdn.example/m{i}.jpg"),
+                in_library: true,
+                kind: 0,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    for i in 0..2 {
+        src_db
+            .upsert_manga(&MangaItem {
+                source_id: 99,
+                url: format!("/a/{i}"),
+                title: format!("Anime {i}"),
+                thumbnail_url: format!("https://i.animepahe.si/a{i}.jpg"),
+                in_library: true,
+                kind: 1,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let backup_path = std::env::temp_dir().join(format!("holo-restore-cover-prefetch-{}.tachibk", std::process::id()));
+    let _ = std::fs::remove_file(&backup_path);
+    crate::backup::create_tachibk_file_with(&src_db, &backup_path, false, &[]).unwrap();
+
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.settings.setup_done = true;
+    st.clock_ms = 1_000;
+    // Simulate a stale prior failure before restore.
+    st.cover_failures.insert("cov:99:/a/0".into(), (3, st.clock_ms + 300_000));
+
+    st.restore_backup(&mut db, &backup_path, false);
+    let _ = std::fs::remove_file(&backup_path);
+    assert!(st.cover_failures.is_empty(), "restore clears stale cover backoff");
+
+    // Bounded wave: first 4 library covers immediately queued in flight, remaining 2 buffered.
+    let first_wave: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchCoverImage { cover_key, .. } => Some(cover_key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first_wave.len(), 4);
+    assert_eq!(st.cover_prefetch_queue.len(), 2);
+
+    // Finish first wave -> remaining 2 pump automatically (both Manga and Anime sides covered).
+    for k in &first_wave {
+        st.on_cover_result(k, true);
+    }
+    let second_wave: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchCoverImage { cover_key, .. } => Some(cover_key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(second_wave.len(), 2);
+    assert!(st.cover_prefetch_queue.is_empty());
+
+    // Simulate the 2 AnimePahe covers failing because the extension wasn't installed yet.
+    for k in &second_wave {
+        st.on_cover_result(k, false);
+    }
+    assert!(st.cover_failures.contains_key("cov:99:/a/0"));
+    assert!(st.cover_failures.contains_key("cov:99:/a/1"));
+
+    // Installing/loading source 99 clears backoff and automatically re-prefetches both anime covers
+    // even while the UI is still on the Manga tab (`pending_source_covers`).
+    st.on_sources_loaded(vec![SourceInfo {
+        id: 99,
+        name: "AnimePahe".into(),
+        lang: "en".into(),
+        base_url: "https://animepahe.si".into(),
+        kind: 1,
+        ..Default::default()
+    }]);
+    let after_ext: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchCoverImage { cover_key, .. } => Some(cover_key),
+            _ => None,
+        })
+        .collect();
+    assert!(after_ext.contains(&"cov:99:/a/0".to_string()));
+    assert!(after_ext.contains(&"cov:99:/a/1".to_string()));
+
+    // Now switch to Anime tab and simulate Cloudflare failure followed by WebView solve.
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.on_cover_result("cov:99:/a/0", false);
+    st.on_cover_result("cov:99:/a/1", false);
+    st.take_cmds();
+    st.on_webview_closed();
+    let after_wv: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchCoverImage { cover_key, .. } => Some(cover_key),
+            _ => None,
+        })
+        .collect();
+    assert!(after_wv.contains(&"cov:99:/a/0".to_string()));
+    assert!(after_wv.contains(&"cov:99:/a/1".to_string()));
+}

@@ -168,6 +168,7 @@ impl AppState {
         }
         log::info!("site: web view done; retrying each failed command once");
         self.cmds.extend(check.requests);
+        self.retry_library_covers_after_webview(Some(&check.url));
         self.needs_redraw = true;
         true
     }

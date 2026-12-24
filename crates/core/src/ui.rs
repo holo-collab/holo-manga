@@ -1,7 +1,7 @@
 //! Complete 1:1 Mihon UI & Reader state machine for Holo Manga (`manga-reader-rs`).
 //! Pure Rust and fully host-testable; emits `AppCmd` actions executed by the Android host.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
@@ -473,6 +473,15 @@ pub struct AppState {
     /// Covers that arrived but had no place in the graphics store. Not asked for again until
     /// `cover_room_changed` (the page was touched, or the store grew).
     pub unplaced_covers: HashSet<String>,
+    /// Bounded background prefetch queue for library covers (e.g. right after backup restore,
+    /// extension installation, or solving a site's Cloudflare check) so off-screen covers are
+    /// fetched and saved to persistent storage before sites block again.
+    pub cover_prefetch_queue: VecDeque<(i64, String, String)>,
+    /// Cover keys currently in flight from `cover_prefetch_queue`.
+    pub cover_prefetch_inflight: HashSet<String>,
+    /// Restored library covers `(cover_key, thumbnail_url)` waiting for their source extension
+    /// to finish installing/loading (`source_id -> items`), covering both Manga and Anime sides.
+    pub(crate) pending_source_covers: HashMap<i64, Vec<(String, String)>>,
     /// Wall clock in ms, set by the host before each batch of work.
     pub clock_ms: u64,
     /// Library manga the last update left out because of the skip settings.
@@ -1185,6 +1194,9 @@ impl AppState {
             requested_covers: HashSet::new(),
             cover_failures: HashMap::new(),
             unplaced_covers: HashSet::new(),
+            cover_prefetch_queue: VecDeque::new(),
+            cover_prefetch_inflight: HashSet::new(),
+            pending_source_covers: HashMap::new(),
             clock_ms: 0,
             lib_sync_skipped: 0,
             auto_update: None,
@@ -2050,6 +2062,7 @@ impl AppState {
     /// (the host keeps a copy on disk). A failure waits 30 s, doubling up to 10 min.
     pub fn on_cover_result(&mut self, cover_key: &str, ok: bool) {
         self.requested_covers.remove(cover_key);
+        self.cover_prefetch_inflight.remove(cover_key);
         if ok {
             self.cover_failures.remove(cover_key);
         } else {
@@ -2057,18 +2070,179 @@ impl AppState {
             let wait = (30_000u64 << (fails - 1).min(5)).min(600_000);
             self.cover_failures.insert(cover_key.to_string(), (fails, self.clock_ms + wait));
         }
+        self.pump_cover_prefetch();
     }
 
     /// A cover came back but the graphics store has no place for it: it is no longer in flight,
     /// and the page does not ask again until there may be room.
     pub fn on_cover_unplaced(&mut self, cover_key: &str) {
         self.requested_covers.remove(cover_key);
+        self.cover_prefetch_inflight.remove(cover_key);
         self.unplaced_covers.insert(cover_key.to_string());
+        self.pump_cover_prefetch();
     }
 
     /// The page moved, or the store grew: covers that had no room may be asked for again.
     pub fn cover_room_changed(&mut self) {
         self.unplaced_covers.clear();
+    }
+
+    /// Clears backoff state after events that can unblock cover fetches (backup restore,
+    /// extension installation, solving Cloudflare in WebView, or clearing cache).
+    pub fn clear_cover_failures(&mut self) {
+        if !self.cover_failures.is_empty() || !self.unplaced_covers.is_empty() {
+            self.cover_failures.clear();
+            self.unplaced_covers.clear();
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Queues bounded background cover fetches for library titles so covers persist on disk
+    /// even before the user scrolls through the entire library.
+    pub fn queue_library_cover_prefetch(&mut self, db: Option<&MangaDb>, only_sources: Option<&HashSet<i64>>) {
+        let mut items: Vec<(i64, String, String)> = Vec::new();
+        if let Some(db) = db {
+            for kind in [0, 1] {
+                for m in db.list_library(None, "", kind).unwrap_or_default() {
+                    if !m.thumbnail_url.is_empty() {
+                        items.push((m.source_id, m.cover_key(), m.thumbnail_url));
+                    }
+                }
+            }
+            if self.private_unlocked {
+                for kind in [0, 1] {
+                    for m in db.list_private_library("", kind).unwrap_or_default() {
+                        if !m.thumbnail_url.is_empty() {
+                            items.push((m.source_id, m.cover_key(), m.thumbnail_url));
+                        }
+                    }
+                }
+            }
+        } else {
+            for m in &self.library {
+                if !m.thumbnail_url.is_empty() {
+                    items.push((m.source_id, m.cover_key(), m.thumbnail_url.clone()));
+                }
+            }
+            if self.private_unlocked {
+                for m in &self.private_library {
+                    if !m.thumbnail_url.is_empty() {
+                        items.push((m.source_id, m.cover_key(), m.thumbnail_url.clone()));
+                    }
+                }
+            }
+        }
+        let mut queued: HashSet<String> = self.cover_prefetch_queue.iter().map(|(_, k, _)| k.clone()).collect();
+        for (sid, key, url) in items {
+            if let Some(filter) = only_sources
+                && !filter.contains(&sid)
+            {
+                continue;
+            }
+            if self.requested_covers.contains(&key)
+                || self.cover_prefetch_inflight.contains(&key)
+                || !queued.insert(key.clone())
+            {
+                continue;
+            }
+            self.cover_prefetch_queue.push_back((sid, key, url));
+        }
+        self.pump_cover_prefetch();
+    }
+
+    /// Retries failed or source-matching library covers right after a WebView / Cloudflare solve
+    /// while fresh clearance cookies are in the jar.
+    pub(crate) fn retry_library_covers_after_webview(&mut self, site_url: Option<&str>) {
+        let had_failures = !self.cover_failures.is_empty();
+        let failed_keys: HashSet<String> = self.cover_failures.keys().cloned().collect();
+        self.clear_cover_failures();
+        let mut target_sources: HashSet<i64> = HashSet::new();
+        if let Some(src) = self.active_source.as_ref() {
+            target_sources.insert(src.id);
+        }
+        if let Some(m) = self.detail_manga.as_ref() {
+            target_sources.insert(m.source_id);
+        }
+        if let Some(url) = site_url {
+            let host = url
+                .split_once("://")
+                .map(|(_, r)| r)
+                .unwrap_or(url)
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !host.is_empty() {
+                for s in &self.sources {
+                    let sh = s
+                        .base_url
+                        .split_once("://")
+                        .map(|(_, r)| r)
+                        .unwrap_or(&s.base_url)
+                        .split(['/', '?', '#'])
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !sh.is_empty() && (sh == host || host.ends_with(&format!(".{sh}")) || sh.ends_with(&format!(".{host}"))) {
+                        target_sources.insert(s.id);
+                    }
+                }
+            }
+        }
+        if !had_failures && target_sources.is_empty() {
+            return;
+        }
+        let mut queued: HashSet<String> = self.cover_prefetch_queue.iter().map(|(_, k, _)| k.clone()).collect();
+        let mut to_add: Vec<(i64, String, String)> = Vec::new();
+        for m in self.library.iter().chain(self.private_library.iter().filter(|_| self.private_unlocked)) {
+            if m.thumbnail_url.is_empty() {
+                continue;
+            }
+            let key = m.cover_key();
+            if (failed_keys.contains(&key) || target_sources.contains(&m.source_id))
+                && !self.requested_covers.contains(&key)
+                && !self.cover_prefetch_inflight.contains(&key)
+                && queued.insert(key.clone())
+            {
+                to_add.push((m.source_id, key, m.thumbnail_url.clone()));
+            }
+        }
+        for sid in &target_sources {
+            if let Some(pending) = self.pending_source_covers.get(sid) {
+                for (key, url) in pending {
+                    if !self.requested_covers.contains(key)
+                        && !self.cover_prefetch_inflight.contains(key)
+                        && queued.insert(key.clone())
+                    {
+                        to_add.push((*sid, key.clone(), url.clone()));
+                    }
+                }
+            }
+        }
+        for item in to_add {
+            self.cover_prefetch_queue.push_back(item);
+        }
+        self.pump_cover_prefetch();
+    }
+
+    /// Keeps up to 4 background library cover prefetches in flight so covers persist to disk
+    /// without flooding rate-limited or Cloudflare-protected hosts.
+    pub fn pump_cover_prefetch(&mut self) {
+        const MAX_PREFETCH_INFLIGHT: usize = 4;
+        while self.cover_prefetch_inflight.len() < MAX_PREFETCH_INFLIGHT {
+            let Some((source_id, cover_key, url)) = self.cover_prefetch_queue.pop_front() else {
+                break;
+            };
+            if url.is_empty() || self.requested_covers.contains(&cover_key) {
+                continue;
+            }
+            if self.cover_failures.get(&cover_key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
+                continue;
+            }
+            self.requested_covers.insert(cover_key.clone());
+            self.cover_prefetch_inflight.insert(cover_key.clone());
+            self.cmds.push(AppCmd::FetchCoverImage { source_id, cover_key, url });
+        }
     }
 
     pub fn set_local_dir(&mut self, path: String, db: &MangaDb) {
@@ -2080,6 +2254,7 @@ impl AppState {
 
     /// The installed extensions' sources, with the local folder's in front when one is chosen.
     pub fn on_sources_loaded(&mut self, list: Vec<SourceInfo>) {
+        let prev_ids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         // The add-on's sources are ours to add, only while it is here: never taken from the host's list.
         self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID && !is_torrentio_source(s.id)).collect();
         if self.torrentio_ready {
@@ -2089,6 +2264,30 @@ impl AppState {
             self.add_local_source();
         }
         self.sync_installed_flags();
+        let newly_loaded: HashSet<i64> = self
+            .sources
+            .iter()
+            .map(|s| s.id)
+            .filter(|id| !prev_ids.contains(id))
+            .collect();
+        if !newly_loaded.is_empty() {
+            self.clear_cover_failures();
+            let mut queued: HashSet<String> = self.cover_prefetch_queue.iter().map(|(_, k, _)| k.clone()).collect();
+            for sid in &newly_loaded {
+                if let Some(items) = self.pending_source_covers.remove(sid) {
+                    for (key, url) in items {
+                        if !self.requested_covers.contains(&key)
+                            && !self.cover_prefetch_inflight.contains(&key)
+                            && queued.insert(key.clone())
+                        {
+                            self.cover_prefetch_queue.push_back((*sid, key, url));
+                        }
+                    }
+                }
+            }
+            self.queue_library_cover_prefetch(None, Some(&newly_loaded));
+            self.needs_redraw = true;
+        }
         // An Open pressed before the sites were here: once, and only if the person is still on that page.
         if let Some((pkg, screen, at)) = self.open_when_listed.take() {
             if self.screen == screen && self.clock_ms.saturating_sub(at) <= 10_000 {

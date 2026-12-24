@@ -371,6 +371,11 @@ impl AppState {
             Some(DataRow::LocalFolder) => self.cmds.push(AppCmd::PickLocalFolder),
             Some(DataRow::ClearCovers) => {
                 self.requested_covers.clear();
+                self.cover_failures.clear();
+                self.unplaced_covers.clear();
+                self.cover_prefetch_queue.clear();
+                self.cover_prefetch_inflight.clear();
+                self.pending_source_covers.clear();
                 self.cmds.push(AppCmd::ClearCoverCache);
                 self.toast(self.tr("Cover cache cleared"));
             }

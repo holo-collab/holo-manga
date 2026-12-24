@@ -171,6 +171,38 @@ impl AppState {
         self.load_from_db(db);
         self.setup_after_restore(&stats, db);
         self.requested_covers.clear();
+        self.cover_failures.clear();
+        self.unplaced_covers.clear();
+        self.cover_prefetch_queue.clear();
+        self.cover_prefetch_inflight.clear();
+        self.pending_source_covers.clear();
+        // Record restored titles whose extension isn't loaded yet so both Manga and Anime covers
+        // automatically prefetch the moment their extension installs/loads.
+        let loaded_sources: std::collections::HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        for kind in [0, 1] {
+            for m in db.list_library(None, "", kind).unwrap_or_default() {
+                if !m.thumbnail_url.is_empty() && !loaded_sources.contains(&m.source_id) {
+                    self.pending_source_covers
+                        .entry(m.source_id)
+                        .or_default()
+                        .push((m.cover_key(), m.thumbnail_url));
+                }
+            }
+            if self.private_unlocked {
+                for m in db.list_private_library("", kind).unwrap_or_default() {
+                    if !m.thumbnail_url.is_empty() && !loaded_sources.contains(&m.source_id) {
+                        self.pending_source_covers
+                            .entry(m.source_id)
+                            .or_default()
+                            .push((m.cover_key(), m.thumbnail_url));
+                    }
+                }
+            }
+        }
+        // Actively prefetch restored library covers in bounded waves so off-screen covers are saved
+        // to persistent storage immediately rather than staying blank until scrolled into view.
+        self.queue_library_cover_prefetch(Some(db), None);
+        self.needs_redraw = true;
         self.repo_extensions.clear();
         for repo in self.repos.clone() {
             self.request_repo_list(repo.url);

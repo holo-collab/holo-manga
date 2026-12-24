@@ -76,7 +76,7 @@ impl AndroidJsHost {
                 downloads: data.join("downloads"),
                 pages: data.join("js-pages"),
                 covers: data.join("js-covers"),
-                persistent_covers: None,
+                persistent_covers: Some(data.join("covers")),
             },
             pools: PoolSizes { lists: 4, search: 6, images: 4, downloads: 2 },
             // Match Kotlin APK covers (192x192) so mixed APK + JS lists never thrash SlotPool.

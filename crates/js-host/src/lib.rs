@@ -547,22 +547,46 @@ impl SharedCore {
         let file = dir.join(&url_name);
         let legacy = (persistent && persistent_dir.is_some()).then(|| self.cfg.paths.covers.join(&url_name));
         let key_file = persistent.then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
-        let cached = manga_core::disk_cache::read_hit(&file)
-            .or_else(|| legacy.as_ref().and_then(|p| manga_core::disk_cache::read_hit(p)));
-        let fresh = cached.is_none();
-        let bytes = cached
-            .ok_or_else(|| "cache miss".to_string())
-            .or_else(|_| self.fetch_cover_bytes(source, url))
-            .or_else(|err| {
-                if let Some(kf) = key_file.as_ref()
-                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
-                {
-                    return Ok(b);
+
+        // 1. Primary persistent cache hit (or legacy cache hit migrated straight into persistent storage).
+        let (cached, from_legacy) = match manga_core::disk_cache::read_hit(&file) {
+            Some(b) => (Some(b), false),
+            None => match legacy.as_ref().and_then(|p| manga_core::disk_cache::read_hit(p)) {
+                Some(b) => (Some(b), true),
+                None => (None, false),
+            },
+        };
+        if let Some(b) = cached {
+            if let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&b) {
+                if (w, h) != (cover_px, cover_px) {
+                    let sq = if is_banner {
+                        fit_aspect_square(&rgba, w, h, cover_px, 3.0)
+                    } else {
+                        manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px)
+                    };
+                    if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
+                        let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                        if let Some(kf) = key_file.as_ref() {
+                            let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                        }
+                    }
+                    return HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq };
                 }
-                Err(err)
-            });
-        match bytes.and_then(|b| manga_core::avif::decode_rgba(&b)) {
-            Ok((w, h, rgba)) if (w, h) != (cover_px, cover_px) || fresh => {
+                if from_legacy {
+                    let _ = manga_core::disk_cache::write_atomic(&file, &b);
+                }
+                if let Some(kf) = key_file.as_ref()
+                    && (from_legacy || !kf.is_file())
+                {
+                    let _ = manga_core::disk_cache::write_atomic(kf, &b);
+                }
+                return HostMsg::Cover { key, w, h, rgba };
+            }
+        }
+
+        // 2. Network fetch + decode; only persist when bytes decode as a real image.
+        match self.fetch_cover_bytes(source, url).and_then(|b| manga_core::avif::decode_rgba(&b)) {
+            Ok((w, h, rgba)) => {
                 let sq = if is_banner {
                     fit_aspect_square(&rgba, w, h, cover_px, 3.0)
                 } else {
@@ -576,8 +600,19 @@ impl SharedCore {
                 }
                 HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq }
             }
-            Ok((w, h, rgba)) => HostMsg::Cover { key, w, h, rgba },
             Err(e) => {
+                // 3. Persistent per-title fallback (`k_<hash>`) survives Cloudflare 403, HTTP 200 HTML
+                // challenge pages, offline mode, and rotated poster URLs.
+                if let Some(kf) = key_file.as_ref()
+                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
+                    && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&b)
+                {
+                    if (w, h) != (cover_px, cover_px) {
+                        let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px);
+                        return HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq };
+                    }
+                    return HostMsg::Cover { key, w, h, rgba };
+                }
                 log::debug!("cover {url}: {e}");
                 HostMsg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
             }
@@ -1083,6 +1118,91 @@ mod tests {
         remove_half_downloads(&dl, false);
         assert!(!part_stream.exists());
         assert!(done_dir.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persistent_cover_migrates_from_legacy_cache_and_survives_cloudflare_html() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("holo-js-host-cover-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let temp_covers = dir.join("caches/covers");
+        let persist_covers = dir.join("data/covers");
+        std::fs::create_dir_all(&temp_covers).unwrap();
+        std::fs::create_dir_all(&persist_covers).unwrap();
+
+        let cover_px = 64u32;
+        let rgba: Vec<u8> = [40u8, 120, 220, 255].repeat((cover_px * cover_px) as usize);
+        let jpeg = manga_core::disk_cache::encode_cover_jpeg(&rgba, cover_px, 85).unwrap();
+
+        // Seed ONLY the legacy temp cache (simulating an existing iOS Caches/covers file).
+        let old_url = "https://i.animepahe.si/old_poster.jpg";
+        let key = "cov:99:/anime/abc-123".to_string();
+        let legacy_file = temp_covers.join(manga_core::disk_cache::cover_url_name(old_url));
+        manga_core::disk_cache::write_atomic(&legacy_file, &jpeg).unwrap();
+
+        // Spin up a local HTTP server returning HTTP 200 Cloudflare HTML challenge page.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = "<html><title>Just a moment...</title><body>Cloudflare</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let jar = Arc::new(Jar::new(Some(dir.join("cookies.json"))));
+        let net: Arc<dyn Net> = Arc::new(holo_ext_js::net::Web::default());
+        let engine = Engine::new(dir.join("ext"), net, holo_ext_js::engine::Options::default());
+        let video: Arc<dyn holo_ext_js::stream::Client> =
+            Arc::new(holo_ext_js::stream::JarClient { agent: video_agent(), jar: jar.clone() });
+        let cfg = HostConfig {
+            paths: HostPaths {
+                downloads: dir.join("downloads"),
+                pages: dir.join("caches/pages"),
+                covers: temp_covers.clone(),
+                persistent_covers: Some(persist_covers.clone()),
+            },
+            pools: PoolSizes { lists: 1, search: 1, images: 1, downloads: 1 },
+            cover_px,
+            install_err_msg: "no",
+            toast_empty_settings: false,
+            setting_err_prefix: "",
+            keep_stream_parts: false,
+        };
+        let core = HostCore::new(engine, jar, None, video, cfg, Arc::new(|_| {}));
+
+        // 1. First read hits legacy cache and MUST migrate both url_file and key_file to persistent_covers.
+        match core.shared.cover(99, key.clone(), old_url) {
+            HostMsg::Cover { w, h, .. } => assert_eq!((w, h), (cover_px, cover_px)),
+            _ => panic!("expected HostMsg::Cover"),
+        }
+        assert!(persist_covers.join(manga_core::disk_cache::cover_url_name(old_url)).is_file());
+        assert!(persist_covers.join(manga_core::disk_cache::cover_key_name(&key)).is_file());
+
+        // 2. Simulate OS purging Library/Caches completely!
+        std::fs::remove_dir_all(&temp_covers).unwrap();
+
+        // 3. Even when poster URL rotates AND the site returns HTTP 200 Cloudflare HTML,
+        // the persistent key_file fallback MUST serve the valid cover instead of blanking it.
+        let cf_url = format!("http://127.0.0.1:{port}/new_poster.jpg");
+        match core.shared.cover(99, key.clone(), &cf_url) {
+            HostMsg::Cover { w, h, rgba, .. } => {
+                assert_eq!((w, h), (cover_px, cover_px));
+                assert_eq!(rgba.len(), (cover_px * cover_px * 4) as usize);
+            }
+            _ => panic!("expected persisted fallback HostMsg::Cover"),
+        }
+        let _ = srv.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
