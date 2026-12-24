@@ -45,6 +45,9 @@ pub struct PagePass {
     /// Where the HDR frame was drawn since `hdr_shown` was last asked.
     #[cfg(feature = "wgpu")]
     hdr_at: Option<Rect>,
+    /// Raw planar YUV video frame (`NV12`/`I420`) rendered directly by GLES3 fragment shader.
+    #[cfg(feature = "gl-fallback")]
+    yuv: Option<(String, gpu::YuvTile)>,
 }
 
 /// The video's own upscaler (FSR or NIS, which the app runs rather than mpv): which one,
@@ -81,6 +84,8 @@ impl PagePass {
             hdr: None,
             #[cfg(feature = "wgpu")]
             hdr_at: None,
+            #[cfg(feature = "gl-fallback")]
+            yuv: None,
         }
     }
 
@@ -100,11 +105,21 @@ impl PagePass {
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.pages.contains_key(key) || self.hdr_size(key).is_some()
+        self.pages.contains_key(key) || self.hdr_size(key).is_some() || self.yuv_size(key).is_some()
     }
 
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
-        self.pages.get(key).map(|p| (p.w, p.h)).or_else(|| self.hdr_size(key))
+        self.pages.get(key).map(|p| (p.w, p.h)).or_else(|| self.hdr_size(key)).or_else(|| self.yuv_size(key))
+    }
+
+    #[cfg(feature = "gl-fallback")]
+    fn yuv_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.yuv.as_ref().filter(|(k, gpu::YuvTile::Gl(_))| k == key).map(|(_, gpu::YuvTile::Gl(t))| (t.w, t.h))
+    }
+
+    #[cfg(not(feature = "gl-fallback"))]
+    fn yuv_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
     }
 
     #[cfg(feature = "wgpu")]
@@ -151,6 +166,12 @@ impl PagePass {
         {
             return;
         }
+        #[cfg(feature = "gl-fallback")]
+        if self.yuv.as_ref().is_some_and(|(k, _)| k == &key)
+            && let Some((_, old)) = self.yuv.take()
+        {
+            gpu::delete_yuv_tile(gl, old);
+        }
         self.tick += 1;
         if let Some(old) = self.pages.remove(&key) {
             Self::delete(gl, old);
@@ -190,6 +211,12 @@ impl PagePass {
         if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
             self.hdr = None;
         }
+        #[cfg(feature = "gl-fallback")]
+        if self.yuv.as_ref().is_some_and(|(k, _)| k == key)
+            && let Some((_, old)) = self.yuv.take()
+        {
+            gpu::delete_yuv_tile(gl, old);
+        }
         self.tick += 1;
         match self.pages.get_mut(key) {
             Some(p) if (p.w, p.h) == (w, h) && p.tiles.len() == 1 => p.last_used = self.tick,
@@ -217,12 +244,67 @@ impl PagePass {
         if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
             self.hdr = None;
         }
+        #[cfg(feature = "gl-fallback")]
+        if self.yuv.as_ref().is_some_and(|(k, _)| k == key)
+            && let Some((_, old)) = self.yuv.take()
+        {
+            gpu::delete_yuv_tile(gl, old);
+        }
         self.tick += 1;
         if let Some(old) = self.pages.remove(key) {
             Self::delete(gl, old);
         }
         let tile = gpu::PageTile::from_texture(gl, tex);
         self.pages.insert(key.to_string(), PageTex { tiles: vec![(tile, 0, h)], w, h, last_used: self.tick });
+        self.video.frame += 1;
+    }
+
+    /// Uploads an 8-bit planar YUV (`NV12` / `I420`) video frame directly to GLES3 textures
+    /// (zero CPU color conversion, 2.67× smaller upload bandwidth).
+    #[cfg(feature = "gl-fallback")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn video_yuv(
+        &mut self,
+        gl: &Gl,
+        key: &str,
+        w: u32,
+        h: u32,
+        uv_w: u32,
+        uv_h: u32,
+        y_stride: u32,
+        uv_stride: u32,
+        color_space: u8,
+        full_range: bool,
+        semiplanar: bool,
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+    ) {
+        if w == 0 || h == 0 || uv_w == 0 || uv_h == 0 {
+            return;
+        }
+        if let Some(old) = self.pages.remove(key) {
+            Self::delete(gl, old);
+        }
+        if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
+            self.hdr = None;
+        }
+        let matches = self.yuv.as_ref().is_some_and(|(k, gpu::YuvTile::Gl(t))| {
+            k == key && (t.w, t.h, t.uv_w, t.uv_h, t.semiplanar) == (w, h, uv_w, uv_h, semiplanar)
+        });
+        if !matches {
+            if let Some((_, old)) = self.yuv.take() {
+                gpu::delete_yuv_tile(gl, old);
+            }
+            if let Some(tile) = gpu::yuv_tile(gl, w, h, uv_w, uv_h, semiplanar) {
+                self.yuv = Some((key.to_string(), tile));
+            } else {
+                return;
+            }
+        }
+        if let Some((_, tile)) = self.yuv.as_mut() {
+            gpu::write_yuv_frame(gl, tile, y_stride, uv_stride, color_space, full_range, y, u, v);
+        }
         self.video.frame += 1;
     }
 
@@ -234,6 +316,12 @@ impl PagePass {
         #[cfg(feature = "wgpu")]
         if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
             self.hdr = None;
+        }
+        #[cfg(feature = "gl-fallback")]
+        if self.yuv.as_ref().is_some_and(|(k, _)| k == key)
+            && let Some((_, old)) = self.yuv.take()
+        {
+            gpu::delete_yuv_tile(gl, old);
         }
     }
 
@@ -247,6 +335,10 @@ impl PagePass {
         for (_, p) in self.pages.drain() {
             Self::delete(gl, p);
         }
+        #[cfg(feature = "gl-fallback")]
+        if let Some((_, old)) = self.yuv.take() {
+            gpu::delete_yuv_tile(gl, old);
+        }
     }
 
     pub fn draw(&mut self, gl: &Gl, screen: (u32, u32), key: &str, dst: Rect, alpha: f32) -> bool {
@@ -258,6 +350,13 @@ impl PagePass {
         if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
             gl.hole(dst);
             self.hdr_at = Some(dst);
+            return true;
+        }
+        #[cfg(feature = "gl-fallback")]
+        if let Some((k, tile)) = self.yuv.as_ref()
+            && k == key
+        {
+            self.pass.draw_yuv(gl, screen, tile, dst, alpha);
             return true;
         }
         let Some(entry) = self.pages.get_mut(key) else {

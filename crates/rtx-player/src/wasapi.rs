@@ -351,7 +351,6 @@ impl AudioClock {
         self.wake.1.notify_all();
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     pub(crate) fn wait_wake(&self, timeout: Duration) {
         let g = self.wake.0.lock().unwrap();
         let _ = self.wake.1.wait_timeout(g, timeout);
@@ -835,8 +834,25 @@ mod win {
         }
         clock.set_wasapi_live(true);
         let mut seen_flush = clock.flush_counter();
+        let mut ws_paused = false;
 
         while !stop.load(Ordering::Acquire) {
+            let want_paused = clock.is_paused();
+            if want_paused != ws_paused {
+                ws_paused = want_paused;
+                if ws_paused {
+                    let _ = unsafe { stop_fn(client.0) };
+                } else {
+                    let hr = unsafe { start_fn(client.0) };
+                    if hr < 0 {
+                        return LoopExit::DeviceLost(format!("Resume failed 0x{hr:08X}"));
+                    }
+                }
+            }
+            if ws_paused {
+                clock.wait_wake(Duration::from_secs(60));
+                continue;
+            }
             let cur_flush = clock.flush_counter();
             if cur_flush != seen_flush {
                 seen_flush = cur_flush;
@@ -1015,6 +1031,17 @@ mod linux_audio {
             let mut seen_flush = clock.flush_counter();
 
             while !stop.load(Ordering::Acquire) {
+                if clock.is_paused() {
+                    let mut ferr: c_int = 0;
+                    unsafe {
+                        let _ = pa_flush(pa, &mut ferr);
+                    }
+                    while !stop.load(Ordering::Acquire) && clock.is_paused() {
+                        clock.wait_wake(Duration::from_secs(60));
+                    }
+                    seen_flush = clock.flush_counter();
+                    continue;
+                }
                 let cur_flush = clock.flush_counter();
                 if cur_flush != seen_flush {
                     seen_flush = cur_flush;
@@ -1126,6 +1153,7 @@ mod macos_audio {
             in_packet_descs: *const c_void,
         ) -> i32;
         fn AudioQueueStart(in_aq: AudioQueueRef, in_start_time: *const c_void) -> i32;
+        fn AudioQueuePause(in_aq: AudioQueueRef) -> i32;
         fn AudioQueueStop(in_aq: AudioQueueRef, in_immediate: u8) -> i32;
         fn AudioQueueDispose(in_aq: AudioQueueRef, in_immediate: u8) -> i32;
         fn AudioQueueGetProperty(
@@ -1245,13 +1273,26 @@ mod macos_audio {
 
         clock.set_wasapi_live(true);
         let mut seen_flush = clock.flush_counter();
+        let mut aq_paused = false;
 
         while !stop.load(Ordering::Acquire) {
+            let want_paused = clock.is_paused();
+            if want_paused != aq_paused {
+                aq_paused = want_paused;
+                unsafe {
+                    if aq_paused {
+                        let _ = AudioQueuePause(queue);
+                    } else {
+                        let _ = AudioQueueStart(queue, std::ptr::null());
+                    }
+                }
+            }
             let cur_flush = clock.flush_counter();
             let mut need_restart = cur_flush != seen_flush;
             if need_restart {
                 seen_flush = cur_flush;
-            } else if !clock.is_paused() {
+                aq_paused = false;
+            } else if !aq_paused {
                 // On iOS, phone calls / Siri / route changes suspend the AudioQueue automatically.
                 // Detect `kAudioQueueProperty_IsRunning == 0` when playback resumes and restart it.
                 let mut running: u32 = 1;
@@ -1279,12 +1320,18 @@ mod macos_audio {
                     }
                     let _ = AudioQueueStart(queue, std::ptr::null());
                 }
+                if clock.is_paused() {
+                    unsafe {
+                        let _ = AudioQueuePause(queue);
+                    }
+                    aq_paused = true;
+                }
             }
             if stop.load(Ordering::Acquire) || clock.flush_counter() != seen_flush {
                 continue;
             }
-            let wait = if clock.is_paused() {
-                Duration::from_millis(500)
+            let wait = if aq_paused {
+                Duration::from_secs(60)
             } else {
                 Duration::from_millis(150)
             };
@@ -1338,6 +1385,7 @@ mod android_audio {
         set_error_cb: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioErrorCallback, *mut c_void),
         open_stream: unsafe extern "C" fn(*mut AAudioStreamBuilder, *mut *mut AAudioStream) -> i32,
         request_start: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        request_pause: Option<unsafe extern "C" fn(*mut AAudioStream) -> i32>,
         request_stop: unsafe extern "C" fn(*mut AAudioStream) -> i32,
         close: unsafe extern "C" fn(*mut AAudioStream) -> i32,
         get_state: unsafe extern "C" fn(*mut AAudioStream) -> i32,
@@ -1370,6 +1418,7 @@ mod android_audio {
                 let set_error_cb = *lib.get(b"AAudioStreamBuilder_setErrorCallback\0").ok()?;
                 let open_stream = *lib.get(b"AAudioStreamBuilder_openStream\0").ok()?;
                 let request_start = *lib.get(b"AAudioStream_requestStart\0").ok()?;
+                let request_pause = lib.get(b"AAudioStream_requestPause\0").ok().map(|s| *s);
                 let request_stop = *lib.get(b"AAudioStream_requestStop\0").ok()?;
                 let close = *lib.get(b"AAudioStream_close\0").ok()?;
                 let get_state = *lib.get(b"AAudioStream_getState\0").ok()?;
@@ -1389,6 +1438,7 @@ mod android_audio {
                     set_error_cb,
                     open_stream,
                     request_start,
+                    request_pause,
                     request_stop,
                     close,
                     get_state,
@@ -1516,6 +1566,7 @@ mod android_audio {
     const SL_SPEAKER_FRONT_RIGHT: u32 = 0x0000_0002;
     const SL_BYTEORDER_LITTLEENDIAN: u32 = 0x0000_0002;
     const SL_PLAYSTATE_STOPPED: u32 = 1;
+    const SL_PLAYSTATE_PAUSED: u32 = 2;
     const SL_PLAYSTATE_PLAYING: u32 = 3;
 
     #[repr(C)]
@@ -1779,8 +1830,22 @@ mod android_audio {
         if ok {
             log::info!("holo-player Android audio: OpenSL ES active (API {})", android_api_level());
             clock.set_wasapi_live(true);
+            let mut sl_paused = false;
             while !stop.load(Ordering::Acquire) {
-                clock.wait_wake(Duration::from_millis(250));
+                let want_paused = clock.is_paused();
+                if want_paused != sl_paused {
+                    sl_paused = want_paused;
+                    let state = if sl_paused { SL_PLAYSTATE_PAUSED } else { SL_PLAYSTATE_PLAYING };
+                    unsafe {
+                        let _ = ((**play_itf).set_play_state)(play_itf, state);
+                    }
+                }
+                let wait = if sl_paused {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_millis(250)
+                };
+                clock.wait_wake(wait);
             }
             clock.set_wasapi_live(false);
             unsafe {
@@ -1838,11 +1903,27 @@ mod android_audio {
             };
             clock.set_wasapi_live(true);
             let mut seen_flush = clock.flush_counter();
+            let mut aa_paused = false;
 
             while !stop.load(Ordering::Acquire) {
                 let state = unsafe { (api.get_state)(stream) };
                 if state == AAUDIO_STREAM_STATE_DISCONNECTED || unsafe { (*ctx_ptr).reopen.load(Ordering::Acquire) } {
                     break;
+                }
+                let want_paused = clock.is_paused();
+                if want_paused != aa_paused {
+                    aa_paused = want_paused;
+                    unsafe {
+                        if aa_paused {
+                            if let Some(rp) = api.request_pause {
+                                let _ = rp(stream);
+                            } else {
+                                let _ = (api.request_stop)(stream);
+                            }
+                        } else {
+                            let _ = (api.request_start)(stream);
+                        }
+                    }
                 }
                 let cur_flush = clock.flush_counter();
                 if cur_flush != seen_flush {
@@ -1851,8 +1932,8 @@ mod android_audio {
                 if stop.load(Ordering::Acquire) || unsafe { (*ctx_ptr).reopen.load(Ordering::Acquire) } {
                     break;
                 }
-                let wait = if clock.is_paused() {
-                    Duration::from_millis(500)
+                let wait = if aa_paused {
+                    Duration::from_secs(60)
                 } else {
                     Duration::from_millis(150)
                 };

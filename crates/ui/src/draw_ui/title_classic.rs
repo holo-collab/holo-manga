@@ -82,14 +82,19 @@ pub(super) fn draw_manga_detail(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let hb = st.header_bottom();
     let view_h = (st.page_bottom() - hb).max(1.0);
     let Some(m) = st.detail_manga.clone() else { return };
-    let visible_chs = st.visible_detail_chapters();
+    let view = st.title_rows_view();
+    let visible_chs = &*view.rows;
     let two_pane = st.detail_is_two_pane();
     let left_w = if two_pane { st.detail_left_pane_w() } else { st.width };
     let info_y0 = if two_pane { hb } else { hb - st.scroll_y };
 
-    draw_detail_hero(gl, r, batch, st, pal, &m, left_w, info_y0);
-    draw_detail_actions(gl, r, batch, st, pal, &m, left_w, info_y0);
-    let cur_local = draw_detail_synopsis_and_genres(gl, r, batch, st, pal, &m, two_pane, left_w, info_y0);
+    if two_pane || info_y0 + 180.0 * d >= hb {
+        draw_detail_hero(gl, r, batch, st, pal, &m, left_w, info_y0);
+    }
+    if two_pane || info_y0 + 245.0 * d >= hb {
+        draw_detail_actions(gl, r, batch, st, pal, &m, left_w, info_y0);
+    }
+    let cur_local = draw_detail_synopsis_and_genres(gl, r, batch, st, pal, &m, two_pane, left_w, hb, info_y0);
 
     let ch_h = 60.0 * d;
     let (ch_x, ch_w, ch_hdr_screen_y, ch_list_top_y, ch_clip_top) = if two_pane {
@@ -106,9 +111,9 @@ pub(super) fn draw_manga_detail(gl: &manga_platform::Gl, r: &mut Renderer, batch
         (0.0, st.width, info_y0 + hdr_local, info_y0 + hdr_local + 48.0 * d, hb)
     };
 
-    draw_detail_chapters(gl, r, batch, st, pal, &visible_chs, two_pane, ch_x, ch_w, ch_h, ch_list_top_y, ch_clip_top);
-    draw_detail_chapters_header(gl, r, batch, st, pal, &visible_chs, ch_x, ch_w, ch_hdr_screen_y);
-    draw_detail_fab(gl, r, batch, st, pal, two_pane, left_w);
+    draw_detail_chapters(gl, r, batch, st, pal, visible_chs, two_pane, ch_x, ch_w, ch_h, ch_list_top_y, ch_clip_top);
+    draw_detail_chapters_header(gl, r, batch, st, pal, visible_chs, view.dedup_count, ch_x, ch_w, ch_hdr_screen_y);
+    draw_detail_fab(gl, r, batch, st, pal, two_pane, left_w, &view.fab_parts);
 
     match st.title_body() {
         manga_core::ui::TitleBody::Loading => {
@@ -243,9 +248,25 @@ fn draw_detail_synopsis_and_genres(
     m: &MangaItem,
     two_pane: bool,
     left_w: f32,
+    hb: f32,
     info_y0: f32,
 ) -> f32 {
     let d = st.density;
+    let syn_key = (m.id, m.description.len(), m.genre.len(), st.detail_desc_expanded, two_pane, left_w.to_bits(), d.to_bits());
+    thread_local! {
+        static SYN_HEIGHT: std::cell::Cell<Option<((i64, usize, usize, bool, bool, u32, u32), f32, f32)>> = const { std::cell::Cell::new(None) };
+    }
+    if !two_pane
+        && let Some((k, cached_desc_b, cached_cur)) = SYN_HEIGHT.with(|c| c.get())
+        && k == syn_key
+        && info_y0 + cached_cur < hb
+    {
+        st.detail_desc_bottom_y = cached_desc_b;
+        st.detail_genre_chips.clear();
+        st.detail_genre_more = None;
+        st.detail_genre_less = None;
+        return cached_cur;
+    }
     let mut cur_local = 248.0 * d;
     if !m.description.trim().is_empty() {
         let max_lines = if two_pane { 12 } else if st.detail_desc_expanded { 14 } else { 3 };
@@ -315,6 +336,7 @@ fn draw_detail_synopsis_and_genres(
         }
         cur_local = gy0 + (rows.saturating_sub(1)) as f32 * 30.0 * d + 34.0 * d;
     }
+    SYN_HEIGHT.with(|c| c.set(Some((syn_key, st.detail_desc_bottom_y, cur_local))));
     cur_local
 }
 
@@ -450,6 +472,7 @@ fn draw_detail_chapters_header(
     st: &mut AppState,
     pal: &Palette,
     visible_chs: &[ChapterItem],
+    dedup_raw_count: usize,
     ch_x: f32,
     ch_w: f32,
     ch_hdr_screen_y: f32,
@@ -459,7 +482,7 @@ fn draw_detail_chapters_header(
     if !pal.round {
         batch.rect(Rect::new(ch_x, ch_hdr_screen_y + 47.0 * d, ch_w, d), Rgba::hex(pal.div), 0.0);
     }
-    let dedup_count = if st.settings.dedup_chapters { st.deduped_detail_chapters().len() } else { st.detail_chapters.len() };
+    let dedup_count = if st.settings.dedup_chapters { dedup_raw_count } else { st.detail_chapters.len() };
     let anime_detail = st.detail_unit_plural() == "episodes";
     let sec_title = if st.detail_loading && st.detail_chapters.is_empty() {
         if anime_detail { st.tr("Loading episodes...").into() } else { st.tr("Loading chapters...").into() }
@@ -501,7 +524,7 @@ fn draw_detail_chapters_header(
     }
 }
 
-fn draw_detail_fab(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, two_pane: bool, left_w: f32) {
+fn draw_detail_fab(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, two_pane: bool, left_w: f32, fab_parts: &(String, String)) {
     let d = st.density;
     let Some(fab) = st.detail_fab_rect() else { return };
     if two_pane {
@@ -510,9 +533,9 @@ fn draw_detail_fab(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         batch.rect(Rect::new(0.0, fab.y, st.width, st.height - fab.y), Rgba::hex(bg(st)), 0.0);
     }
     let b = if two_pane { fab } else { Rect::new(12.0 * d, fab.y + 4.0 * d, fab.w - 24.0 * d, fab.h - 8.0 * d) };
-    let (start, end) = st.detail_fab_label_parts();
+    let (start, end) = fab_parts;
     let room = b.w - 24.0 * d;
-    let flbl = r.shorten_keeping_end(&start, &end, pal.px(Role::Button, d), room, pal.weight(Role::Button));
+    let flbl = r.shorten_keeping_end(start, end, pal.px(Role::Button, d), room, pal.weight(Role::Button));
     draw_pill_badge(
         gl, r, batch, b, (pal.r_button * d).min(b.h * 0.5), Some(Rgba::hex(pal.accent)), None,
         &flbl, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), room, Rgba::hex(pal.on_main), pal.weight(Role::Button),

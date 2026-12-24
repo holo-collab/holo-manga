@@ -195,6 +195,22 @@ pub struct LookCtl {
 }
 
 /// A finished picture, top row first.
+/// Raw 8-bit planar YUV video frame (`NV12` when `semiplanar`, else `I420`) for GPU shader upload.
+pub struct YuvFrame {
+    pub w: u32,
+    pub h: u32,
+    pub uv_w: u32,
+    pub uv_h: u32,
+    pub y_stride: u32,
+    pub uv_stride: u32,
+    pub color_space: u8,
+    pub full_range: bool,
+    pub semiplanar: bool,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+}
+
 pub struct Frame {
     pub w: u32,
     pub h: u32,
@@ -205,6 +221,8 @@ pub struct Frame {
     pub hdr: bool,
     /// Zero-copy rendered GPU texture when produced by the native `wgpu` backend.
     pub texture: Option<wgpu::Texture>,
+    /// Raw 8-bit YUV planes for zero-CPU-conversion GPU shader upload on Direct GLES3.
+    pub yuv: Option<YuvFrame>,
 }
 
 pub(crate) enum In {
@@ -217,6 +235,7 @@ pub(crate) enum In {
 pub(crate) struct Shared {
     pub(crate) frame: Mutex<Option<Frame>>,
     pub(crate) spare: Mutex<Vec<Vec<u8>>>,
+    pub(crate) yuv_spare: Mutex<Vec<Vec<u8>>>,
 }
 
 /// A video playing. Dropping it stops the video.
@@ -293,6 +312,15 @@ impl Engine {
         let mut spare = self.shared.spare.lock().unwrap();
         if spare.len() < 3 {
             spare.push(rgba);
+        }
+    }
+
+    pub fn give_back_yuv(&self, yuv: YuvFrame) {
+        let mut spare = self.shared.yuv_spare.lock().unwrap();
+        for buf in [yuv.y, yuv.u, yuv.v] {
+            if buf.capacity() > 0 && spare.len() < 12 {
+                spare.push(buf);
+            }
         }
     }
 }
@@ -1369,7 +1397,7 @@ impl OutputStage {
         let t_dl = Instant::now();
         r.cuda.download(&mut buf, src)?;
         self.stats.borrow_mut().dl += t_dl.elapsed();
-        self.publish(shared, Frame { w: ow, h: oh, rgba: buf, hdr, texture: None }, note);
+        self.publish(shared, Frame { w: ow, h: oh, rgba: buf, hdr, texture: None, yuv: None }, note);
         Ok(())
     }
 
@@ -1382,7 +1410,7 @@ impl OutputStage {
             gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
         }
-        self.publish(shared, Frame { w, h, rgba: buf, hdr: false, texture: None }, note);
+        self.publish(shared, Frame { w, h, rgba: buf, hdr: false, texture: None, yuv: None }, note);
     }
 
     fn buffer(shared: &Shared, w: u32, h: u32) -> Vec<u8> {

@@ -199,6 +199,10 @@ impl SwSubRenderer {
         }
     }
 
+    fn has_active(&self) -> bool {
+        self.sub_size.0 > 0 && self.sub_size.1 > 0 && !self.sub_rgba.is_empty()
+    }
+
     fn overlay_onto(&self, dst: &mut [u8], dw: u32, dh: u32) {
         let (sw, sh) = self.sub_size;
         if sw == 0 || sh == 0 || self.sub_rgba.len() < (sw * sh * 4) as usize || dw == 0 || dh == 0 {
@@ -352,10 +356,23 @@ pub(crate) fn run(
     let mut has_first_frame = false;
     let mut want_seek_preview = false;
     let mut base_rgba: Vec<u8> = Vec::new();
+    let mut base_yuv: Option<crate::engine::YuvFrame> = None;
+    let mut pending_yuv: Option<crate::engine::YuvFrame>;
     let mut base_size = (0u32, 0u32);
     let mut frame_seq = 0u64;
     let mut drawn_frame_seq = u64::MAX;
     let mut empty_since: Option<Instant> = None;
+    let can_gpu_yuv = cfg!(target_os = "android") && opts.wgpu.is_none();
+
+    let take_yuv_buf = |shared: &Shared, need: usize| -> Vec<u8> {
+        let mut spare = shared.yuv_spare.lock().unwrap();
+        let mut buf = spare.pop().unwrap_or_else(|| Vec::with_capacity(need));
+        if buf.capacity() < need {
+            buf.reserve(need - buf.capacity());
+        }
+        buf.clear();
+        buf
+    };
 
     let res = loop {
         let should_stop = session.drain_ctls(&rx, &mut opts, &mut stage, note, |sess, _opts, _stage, eff| {
@@ -480,6 +497,7 @@ pub(crate) fn run(
         };
 
         let mut fresh_frame = false;
+        pending_yuv = None;
         if let Some(frame) = popped {
             let pts_ms = frame.pts_ms();
             let converted = match frame {
@@ -487,11 +505,90 @@ pub(crate) fn run(
                     w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, y, u, v, ..
                 } => {
                     let ok = if w > 0 && h > 0 {
-                        base_rgba.resize((w * h * 4) as usize, 255);
-                        convert_yuv_to_rgba(w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, &y, &u, &v, &mut base_rgba);
-                        base_size = (w, h);
-                        video_size = (w, h);
-                        true
+                        if can_gpu_yuv && bpc == 8 {
+                            let ys = y_stride_px.max(w as i32) as usize;
+                            let uvs = uv_stride_px.max(uv_w as i32) as usize;
+                            let y_need = ys * h as usize;
+                            let u_need = uvs * uv_h as usize * if semiplanar { 2 } else { 1 };
+                            let v_need = if semiplanar { 0 } else { uvs * uv_h as usize };
+                            if y.len() >= y_need && u.len() >= u_need && (semiplanar || v.len() >= v_need) {
+                                let mut cy = take_yuv_buf(&shared, y_need);
+                                cy.extend_from_slice(&y[..y_need]);
+                                let mut cu = take_yuv_buf(&shared, u_need);
+                                cu.extend_from_slice(&u[..u_need]);
+                                let mut cv = if semiplanar { Vec::new() } else { take_yuv_buf(&shared, v_need) };
+                                if !semiplanar {
+                                    cv.extend_from_slice(&v[..v_need]);
+                                }
+                                let yf = crate::engine::YuvFrame {
+                                    w,
+                                    h,
+                                    uv_w,
+                                    uv_h,
+                                    y_stride: ys as u32,
+                                    uv_stride: uvs as u32,
+                                    color_space,
+                                    full_range,
+                                    semiplanar,
+                                    y: cy,
+                                    u: cu,
+                                    v: cv,
+                                };
+                                if let Some(ref mut by) = base_yuv {
+                                    by.w = w;
+                                    by.h = h;
+                                    by.uv_w = uv_w;
+                                    by.uv_h = uv_h;
+                                    by.y_stride = ys as u32;
+                                    by.uv_stride = uvs as u32;
+                                    by.color_space = color_space;
+                                    by.full_range = full_range;
+                                    by.semiplanar = semiplanar;
+                                    by.y.clear();
+                                    by.y.extend_from_slice(&y[..y_need]);
+                                    by.u.clear();
+                                    by.u.extend_from_slice(&u[..u_need]);
+                                    by.v.clear();
+                                    if !semiplanar {
+                                        by.v.extend_from_slice(&v[..v_need]);
+                                    }
+                                } else {
+                                    base_yuv = Some(crate::engine::YuvFrame {
+                                        w,
+                                        h,
+                                        uv_w,
+                                        uv_h,
+                                        y_stride: ys as u32,
+                                        uv_stride: uvs as u32,
+                                        color_space,
+                                        full_range,
+                                        semiplanar,
+                                        y: y[..y_need].to_vec(),
+                                        u: u[..u_need].to_vec(),
+                                        v: if semiplanar { Vec::new() } else { v[..v_need].to_vec() },
+                                    });
+                                }
+                                pending_yuv = Some(yf);
+                                base_rgba.clear();
+                                base_size = (w, h);
+                                video_size = (w, h);
+                                true
+                            } else {
+                                base_rgba.resize((w * h * 4) as usize, 255);
+                                convert_yuv_to_rgba(w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, &y, &u, &v, &mut base_rgba);
+                                base_yuv = None;
+                                base_size = (w, h);
+                                video_size = (w, h);
+                                true
+                            }
+                        } else {
+                            base_rgba.resize((w * h * 4) as usize, 255);
+                            convert_yuv_to_rgba(w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, &y, &u, &v, &mut base_rgba);
+                            base_yuv = None;
+                            base_size = (w, h);
+                            video_size = (w, h);
+                            true
+                        }
                     } else {
                         false
                     };
@@ -508,6 +605,7 @@ pub(crate) fn run(
                         base_rgba.resize((w * h * 4) as usize, 255);
                         let cs = if av1.is_bt2020() { 2 } else { 0 };
                         convert_yuv_to_rgba(w, h, uv_w, uv_h, av1.bpc(), cs, av1.is_full_range(), false, ys, uvs, y, u, v, &mut base_rgba);
+                        base_yuv = None;
                         base_size = (w, h);
                         video_size = (w, h);
                         true
@@ -524,6 +622,7 @@ pub(crate) fn run(
                     Ok(FfEvent::VideoYuv { w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, y, u, v, .. }) => {
                         base_rgba.resize((w * h * 4) as usize, 255);
                         convert_yuv_to_rgba(w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, &y, &u, &v, &mut base_rgba);
+                        base_yuv = None;
                         base_size = (w, h);
                         video_size = (w, h);
                         session.pool.put(y);
@@ -561,18 +660,89 @@ pub(crate) fn run(
             );
 
         if !backgrounded && base_size.0 > 0 && (fresh_frame || session.needs_redraw || sub_changed || drawn_frame_seq != frame_seq) {
-            let need = base_rgba.len();
-            let mut out = shared.spare.lock().unwrap().pop().unwrap_or_else(|| Vec::with_capacity(need));
-            out.resize(need, 255);
-            out.copy_from_slice(&base_rgba);
-            sub_renderer.overlay_onto(&mut out, base_size.0, base_size.1);
-            stage.publish(
-                &shared,
-                Frame { w: base_size.0, h: base_size.1, rgba: out, hdr: false, texture: None },
-                note,
-            );
-            drawn_frame_seq = frame_seq;
-            session.needs_redraw = false;
+            if !sub_renderer.has_active() && can_gpu_yuv {
+                if let Some(yuv) = pending_yuv.take() {
+                    stage.publish(
+                        &shared,
+                        Frame { w: base_size.0, h: base_size.1, rgba: Vec::new(), hdr: false, texture: None, yuv: Some(yuv) },
+                        note,
+                    );
+                    drawn_frame_seq = frame_seq;
+                    session.needs_redraw = false;
+                } else if let Some(ref by) = base_yuv {
+                    let mut cy = take_yuv_buf(&shared, by.y.len());
+                    cy.extend_from_slice(&by.y);
+                    let mut cu = take_yuv_buf(&shared, by.u.len());
+                    cu.extend_from_slice(&by.u);
+                    let mut cv = if by.semiplanar { Vec::new() } else { take_yuv_buf(&shared, by.v.len()) };
+                    if !by.semiplanar {
+                        cv.extend_from_slice(&by.v);
+                    }
+                    let yuv = crate::engine::YuvFrame {
+                        w: by.w,
+                        h: by.h,
+                        uv_w: by.uv_w,
+                        uv_h: by.uv_h,
+                        y_stride: by.y_stride,
+                        uv_stride: by.uv_stride,
+                        color_space: by.color_space,
+                        full_range: by.full_range,
+                        semiplanar: by.semiplanar,
+                        y: cy,
+                        u: cu,
+                        v: cv,
+                    };
+                    stage.publish(
+                        &shared,
+                        Frame { w: base_size.0, h: base_size.1, rgba: Vec::new(), hdr: false, texture: None, yuv: Some(yuv) },
+                        note,
+                    );
+                    drawn_frame_seq = frame_seq;
+                    session.needs_redraw = false;
+                }
+            } else {
+                if base_rgba.is_empty() && let Some(ref by) = base_yuv {
+                    base_rgba.resize((by.w * by.h * 4) as usize, 255);
+                    convert_yuv_to_rgba(
+                        by.w,
+                        by.h,
+                        by.uv_w,
+                        by.uv_h,
+                        8,
+                        by.color_space,
+                        by.full_range,
+                        by.semiplanar,
+                        by.y_stride as i32,
+                        by.uv_stride as i32,
+                        &by.y,
+                        &by.u,
+                        &by.v,
+                        &mut base_rgba,
+                    );
+                }
+                if !base_rgba.is_empty() {
+                    let need = base_rgba.len();
+                    let mut out = shared.spare.lock().unwrap().pop().unwrap_or_else(|| Vec::with_capacity(need));
+                    out.resize(need, 255);
+                    out.copy_from_slice(&base_rgba);
+                    sub_renderer.overlay_onto(&mut out, base_size.0, base_size.1);
+                    stage.publish(
+                        &shared,
+                        Frame { w: base_size.0, h: base_size.1, rgba: out, hdr: false, texture: None, yuv: None },
+                        note,
+                    );
+                    drawn_frame_seq = frame_seq;
+                    session.needs_redraw = false;
+                }
+            }
+        }
+        if let Some(unused) = pending_yuv.take() {
+            let mut spare = shared.yuv_spare.lock().unwrap();
+            for buf in [unused.y, unused.u, unused.v] {
+                if buf.capacity() > 0 && spare.len() < 12 {
+                    spare.push(buf);
+                }
+            }
         }
 
         session.notify_state(buffering, video_size, note);
@@ -582,9 +752,16 @@ pub(crate) fn run(
             break Ok(());
         }
 
-        let wait_ms = if backgrounded || (session.paused && !session.needs_redraw) {
-            100
-        } else if let Some(pts) = next_pts_ms && !session.paused && !buffering {
+        if backgrounded || (session.paused && !session.needs_redraw && !want_seek_preview && has_first_frame) {
+            if let Ok(In::Ctl(c)) = rx.recv() {
+                if matches!(c, Ctl::Stop) {
+                    break Ok(());
+                }
+                session.pending_ctl = Some(c);
+            }
+            continue;
+        }
+        let wait_ms = if let Some(pts) = next_pts_ms && !session.paused && !buffering {
             (pts - session.clock.clock_ms()).clamp(2, 40) as u64
         } else {
             25

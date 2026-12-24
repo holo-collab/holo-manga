@@ -2024,6 +2024,24 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         if let Some(f) = hv.take_frame() {
                             if let Some(tex) = f.texture {
                                 pp.video_texture(g.gl(), draw_ui::VIDEO_FRAME, f.w, f.h, tex);
+                            } else if let Some(yuv) = f.yuv {
+                                pp.video_yuv(
+                                    g.gl(),
+                                    draw_ui::VIDEO_FRAME,
+                                    yuv.w,
+                                    yuv.h,
+                                    yuv.uv_w,
+                                    yuv.uv_h,
+                                    yuv.y_stride,
+                                    yuv.uv_stride,
+                                    yuv.color_space,
+                                    yuv.full_range,
+                                    yuv.semiplanar,
+                                    &yuv.y,
+                                    &yuv.u,
+                                    &yuv.v,
+                                );
+                                hv.give_back_yuv(yuv);
                             } else if !f.rgba.is_empty() && f.w > 0 && f.h > 0 {
                                 pp.video_frame(g.gl(), draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
                                 hv.give_back(f.rgba);

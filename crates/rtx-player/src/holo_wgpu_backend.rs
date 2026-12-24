@@ -1061,6 +1061,7 @@ pub(crate) fn run(
                         rgba: Vec::new(),
                         hdr: false,
                         texture: Some(out_tex),
+                        yuv: None,
                     },
                     note,
                 );
@@ -1089,6 +1090,15 @@ pub(crate) fn run(
                 session.pending_ctl = Some(c);
             }
         } else {
+            if !smooth_tick && (backgrounded || (session.paused && !session.needs_redraw && !want_seek_preview && has_first_frame)) {
+                if let Ok(In::Ctl(c)) = rx.recv() {
+                    if matches!(c, Ctl::Stop) {
+                        break Ok(());
+                    }
+                    session.pending_ctl = Some(c);
+                }
+                continue;
+            }
             let wait_ms = if backgrounded || (session.paused && !session.needs_redraw) {
                 100
             } else if smooth_tick {

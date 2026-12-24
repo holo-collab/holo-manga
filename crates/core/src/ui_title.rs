@@ -240,6 +240,8 @@ pub struct TitleRows {
     pub subs: Arc<Vec<String>>,
     pub main: Option<(String, String)>,
     pub up_to_date: bool,
+    pub dedup_count: usize,
+    pub fab_parts: (String, String),
 }
 
 /// The strings the page draws that only change with the title: the cover's key and the
@@ -478,6 +480,26 @@ impl AppState {
         Some((format!("{verb} · {name}"), end))
     }
 
+    fn title_fab_parts_from(&self, deduped: &[ChapterItem]) -> (String, String) {
+        let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let verb = match (started, anime) {
+            (true, false) => self.tr("Continue reading"),
+            (true, true) => self.tr("Continue watching"),
+            (false, false) => self.tr("Start reading"),
+            (false, true) => self.tr("Start watching"),
+        };
+        if deduped.is_empty() {
+            return (verb.to_string(), String::new());
+        }
+        let part_way = deduped.iter().position(|c| !c.read && (c.last_page_read > 0 || c.position_ms > 0));
+        let i = part_way.or_else(|| deduped.iter().rposition(|c| !c.read)).unwrap_or(0);
+        let ch = &deduped[i];
+        let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
+        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(", page {}", ch.last_page_read + 1) } else { String::new() };
+        (format!("{verb} · {name}"), end)
+    }
+
     /// The kept rows, built once per change.
     pub fn title_rows_view(&self) -> Arc<TitleRows> {
         let key = self.title_rows_key();
@@ -486,7 +508,16 @@ impl AppState {
                 return v.clone();
             }
         }
-        let rows = self.visible_detail_chapters();
+        let deduped = self.deduped_detail_chapters();
+        let dedup_count = deduped.len();
+        let fab_parts = self.title_fab_parts_from(&deduped);
+        let mut rows: Vec<ChapterItem> = deduped
+            .into_iter()
+            .filter(|c| !self.detail_unread_only || !c.read)
+            .collect();
+        if self.detail_chapters_asc {
+            rows.reverse();
+        }
         let now = self.clock_ms as i64;
         let subs: Vec<String> = rows
             .iter()
@@ -506,6 +537,8 @@ impl AppState {
             subs: Arc::new(subs),
             main: self.title_main_words_now(),
             up_to_date: !self.detail_chapters.is_empty() && self.detail_chapters.iter().all(|c| c.read),
+            dedup_count,
+            fab_parts,
         });
         *self.title_rows_cache.borrow_mut() = Some((key, v.clone()));
         self.title_row_builds.set(self.title_row_builds.get() + 1);
