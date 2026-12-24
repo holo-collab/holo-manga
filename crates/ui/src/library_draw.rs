@@ -183,11 +183,20 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
     let _ = top;
     let (nem, sem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let picking = st.selecting_titles();
-    for (i, item) in items.iter().enumerate() {
-        let Some(l) = st.library_list_row(i) else { return };
+    let row_h = first.row.h.max(1.0);
+    let first_i = ((cull_top - first.row.y) / row_h).floor().max(0.0) as usize;
+    let last_i = (((clip_bot - first.row.y) / row_h).ceil().max(0.0) as usize + 1).min(n);
+    let mut vis: Vec<(usize, manga_core::ui::LibListRow)> = Vec::with_capacity(last_i.saturating_sub(first_i));
+    for i in first_i..last_i {
+        let Some(l) = st.library_list_row(i) else { break };
         if l.row.y + l.row.h < cull_top || l.row.y > clip_bot {
             continue;
         }
+        vis.push((i, l));
+    }
+    // Layer 1: covers, dividers, badges, ticks
+    for &(i, l) in &vis {
+        let item = &items[i];
         if i > 0 {
             crate::parts::draw_card_divider_from(batch, pal, d, l.row, l.row.y, l.text_x);
         }
@@ -195,6 +204,17 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         if !draw_cover_thumb(r, batch, pal, l.cover, 6.0 * d, &key) {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
+        if l.badge.w > 0.0 {
+            batch.rect(l.badge, Rgba::hex(0x000000).with_alpha(0.75), l.badge.h * 0.5);
+        }
+        if picking {
+            let (cx, cy) = (l.tick.x + l.tick.w * 0.5, l.tick.y + l.tick.h * 0.5);
+            crate::parts::draw_tick(batch, pal, d, cx, cy, st.title_selected(item.id));
+        }
+    }
+    // Layer 2: titles, subtitles, badge numbers
+    for &(i, l) in &vis {
+        let item = &items[i];
         let ty = l.row.y + l.row.h * 0.5;
         r.text(gl, batch, &item.title, l.text_x, ty - 4.0 * d, nem, l.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         st.note_buf.clear();
@@ -206,12 +226,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
             let text = manga_core::ui::badge_str(item.unread_count, &mut buf);
             let (em, weight) = (pal.px(Role::Badge, d), pal.weight(Role::Badge));
             let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
-            batch.rect(l.badge, Rgba::hex(0x000000).with_alpha(0.75), l.badge.h * 0.5);
             r.text(gl, batch, text, l.badge.x + (l.badge.w - tw) * 0.5, label_baseline(l.badge.y, l.badge.h, em), em, l.badge.w, Rgba::hex(0xFFFFFF), weight);
-        }
-        if picking {
-            let (cx, cy) = (l.tick.x + l.tick.w * 0.5, l.tick.y + l.tick.h * 0.5);
-            crate::parts::draw_tick(batch, pal, d, cx, cy, st.title_selected(item.id));
         }
     }
 }

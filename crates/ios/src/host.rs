@@ -926,7 +926,7 @@ mod tests {
         let [Msg::Feed { items, more: false, err: None, .. }] = got.as_slice() else { panic!("a feed") };
         assert_eq!((items[0].source_id, items[0].title.as_str()), (77, "First"));
         let cover = items[0].thumbnail_url.clone();
-        let got = r.ask(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: cover });
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: cover, prefetch_only: false });
         assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX));
         let heads = r.heads.lock().unwrap().clone();
         let cover_head = heads.iter().find(|h| h.starts_with("GET /c.png")).unwrap();
@@ -1111,7 +1111,7 @@ mod tests {
         let none = r.ask(AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query: "zzz".into() });
         assert!(matches!(none.as_slice(), [Msg::GlobalSearch { items, err: None, .. }] if items.is_empty()));
 
-        let got = r.ask(AppCmd::FetchCoverImage { source_id: LOCAL_SOURCE_ID, cover_key: "k".into(), url: items[0].thumbnail_url.clone() });
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: LOCAL_SOURCE_ID, cover_key: "k".into(), url: items[0].thumbnail_url.clone(), prefetch_only: false });
         assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX), "the folder's cover.png is read from the file");
         let got = r.ask(AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url: items[0].url.clone(), manga_title: String::new(), background: false });
         let [Msg::Chapters { chapters, err: None, .. }] = got.as_slice() else { panic!("chapters") };
@@ -1137,14 +1137,14 @@ mod tests {
     fn a_cover_is_fetched_squared_and_kept_and_the_cache_can_be_cleared() {
         let r = rig("cover");
         let url = format!("{}/c.png", r.base);
-        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url: url.clone() });
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url: url.clone(), prefetch_only: false });
         assert!(matches!(got.as_slice(), [Msg::Cover { w, h, rgba, .. }] if (*w, *h, rgba.len()) == (COVER_PX, COVER_PX, (COVER_PX * COVER_PX * 4) as usize)));
         assert_eq!(std::fs::read_dir(r.paths.covers()).unwrap().count(), 1);
         let asked = r.heads.lock().unwrap().len();
-        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url });
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url, prefetch_only: false });
         assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX));
         assert_eq!(r.heads.lock().unwrap().len(), asked, "the second came from the file");
-        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url: "http://127.0.0.1:1/none.png".into() });
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url: "http://127.0.0.1:1/none.png".into(), prefetch_only: false });
         assert!(matches!(got.as_slice(), [Msg::Cover { w: 0, h: 0, .. }]), "one that can't be had is empty");
         r.host.handle(AppCmd::ClearCoverCache);
         for _ in 0..100 {

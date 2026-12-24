@@ -2332,7 +2332,7 @@ pub fn start() {
     }
     // Test aid: `--probe-cover=URL` fetches one picture through the cover path and says what came.
     if let Some(url) = arg("--probe-cover=") {
-        app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
+        app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url, prefetch_only: false });
     }
     // Test aid: `--tl-env` takes the translation service from the environment (HOLO_TL_ADDR, HOLO_TL_KEY,
     // HOLO_TL_MODEL) and keeps it; `--tl-forget` takes it away again (key file and settings).

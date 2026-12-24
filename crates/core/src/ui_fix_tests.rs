@@ -1976,7 +1976,7 @@ fn backup_restore_actively_prefetches_covers_and_retries_after_extension_and_web
     let _ = std::fs::remove_file(&backup_path);
     assert!(st.cover_failures.is_empty(), "restore clears stale cover backoff");
 
-    // Bounded wave: first 4 library covers immediately queued in flight, remaining 2 buffered.
+    // Bounded wave: first 2 library covers immediately queued in flight, remaining 4 buffered.
     let first_wave: Vec<String> = st
         .take_cmds()
         .into_iter()
@@ -1985,21 +1985,28 @@ fn backup_restore_actively_prefetches_covers_and_retries_after_extension_and_web
             _ => None,
         })
         .collect();
-    assert_eq!(first_wave.len(), 4);
-    assert_eq!(st.cover_prefetch_queue.len(), 2);
+    assert_eq!(first_wave.len(), 2);
+    assert_eq!(st.cover_prefetch_queue.len(), 4);
 
-    // Finish first wave -> remaining 2 pump automatically (both Manga and Anime sides covered).
-    for k in &first_wave {
-        st.on_cover_result(k, true);
+    // Finish waves -> remaining 4 pump automatically (both Manga and Anime sides covered).
+    let mut second_wave = Vec::new();
+    let mut wave = first_wave;
+    while !wave.is_empty() {
+        for k in &wave {
+            st.on_cover_result(k, true);
+        }
+        wave = st
+            .take_cmds()
+            .into_iter()
+            .filter_map(|c| match c {
+                AppCmd::FetchCoverImage { cover_key, .. } => Some(cover_key),
+                _ => None,
+            })
+            .collect();
+        if !wave.is_empty() {
+            second_wave = wave.clone();
+        }
     }
-    let second_wave: Vec<String> = st
-        .take_cmds()
-        .into_iter()
-        .filter_map(|c| match c {
-            AppCmd::FetchCoverImage { cover_key, .. } => Some(cover_key),
-            _ => None,
-        })
-        .collect();
     assert_eq!(second_wave.len(), 2);
     assert!(st.cover_prefetch_queue.is_empty());
 

@@ -44,6 +44,7 @@ class ExtensionHost(private val context: Context) {
     fun openSourceSettings(ctx: Context, sourceId: Long) {}
 
     fun reloadExtensions(): String = "[]"
+    fun ensureLoadedJson(): String = "[]"
     fun installedVersionsJson(): String = "{}"
     fun installedChanged(): Boolean = false
     fun installedVersionOf(pkgName: String): Long? = null
@@ -149,7 +150,7 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String): Triple<Int, Int, ByteArray>? {
+    fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String, prefetchOnly: Boolean = false): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
         val isBanner = coverKey.startsWith("meta_banw:")
         val persistent = coverKey.startsWith("cov:")
@@ -160,6 +161,9 @@ class ExtensionHost(private val context: Context) {
         val legacyDirFile = File(coverCacheDir(), urlName)
         val oldHashFile = if (isBanner) null else File(coverCacheDir(), DiskImageCache.legacyCoverName(coverUrl))
         val keyFile = if (persistent) File(coverPersistentDir(), DiskImageCache.coverKeyName(coverKey)) else null
+        if (prefetchOnly && ((file.isFile && file.length() > 0L) || (keyFile != null && keyFile.isFile && keyFile.length() > 0L))) {
+            return Triple(1, 1, ByteArray(0))
+        }
         return try {
             val targetAspect = if (isBanner) 3.0f else (1f / 1.48f)
             val primaryHit = DiskImageCache.readHit(file)

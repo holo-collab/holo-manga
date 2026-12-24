@@ -497,8 +497,34 @@ impl SharedCore {
     }
 
     pub fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
+        self.fetch_cover_bytes_opt(source, url, false)
+    }
+
+    pub fn fetch_cover_bytes_opt(&self, source: i64, url: &str, prefetch_only: bool) -> Result<Vec<u8>, String> {
         if !url.starts_with("http") {
             return Err("no address".to_string());
+        }
+        if prefetch_only && !Engine::is_loopback_cover_url(url) {
+            let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
+            let cached = self.cover_headers.lock().unwrap().get(&source).and_then(|(at, headers, intercept)| {
+                (at.elapsed() < COVER_HEADERS_FOR).then(|| (headers.clone(), *intercept))
+            });
+            if let Some((headers, intercept)) = cached {
+                let req = Request { headers, ..plain };
+                if intercept {
+                    let _guard = self.cover_intercept_lock.lock().unwrap();
+                    let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+                    if let Ok(b) = self.engine.image_bytes(source, &p) {
+                        return Ok(b);
+                    }
+                    if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
+                        entry.2 = false;
+                    }
+                }
+                return self.fetch(&req);
+            }
+            // Avoid booting 3-4s QuickJS extension VMs just for cold-start background cover prefetch.
+            return self.fetch(&plain);
         }
         let (req, intercept) = self.cover_request_info(source, url);
         if intercept {
@@ -520,6 +546,10 @@ impl SharedCore {
 
     /// Loads or fetches a cover, fits it to a `cover_px` square, and updates the disk cache.
     pub fn cover(&self, source: i64, key: String, url: &str) -> HostMsg {
+        self.cover_opt(source, key, url, false)
+    }
+
+    pub fn cover_opt(&self, source: i64, key: String, url: &str, prefetch_only: bool) -> HostMsg {
         let cover_px = self.cfg.cover_px;
         if source == LOCAL_SOURCE_ID || url.starts_with("file://") || url.starts_with("cbz://") {
             return match manga_core::local::decode_local_image(url, cover_px * 3) {
@@ -547,6 +577,12 @@ impl SharedCore {
         let file = dir.join(&url_name);
         let legacy = (persistent && persistent_dir.is_some()).then(|| self.cfg.paths.covers.join(&url_name));
         let key_file = persistent.then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
+        if prefetch_only
+            && (file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+                || key_file.as_ref().is_some_and(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)))
+        {
+            return HostMsg::Cover { key, w: 1, h: 1, rgba: Vec::new() };
+        }
 
         // 1. Primary persistent cache hit (or legacy cache hit migrated straight into persistent storage).
         let (cached, from_legacy) = match manga_core::disk_cache::read_hit(&file) {
@@ -585,7 +621,7 @@ impl SharedCore {
         }
 
         // 2. Network fetch + decode; only persist when bytes decode as a real image.
-        match self.fetch_cover_bytes(source, url).and_then(|b| manga_core::avif::decode_rgba(&b)) {
+        match self.fetch_cover_bytes_opt(source, url, prefetch_only).and_then(|b| manga_core::avif::decode_rgba(&b)) {
             Ok((w, h, rgba)) => {
                 let sq = if is_banner {
                     fit_aspect_square(&rgba, w, h, cover_px, 3.0)
@@ -1022,8 +1058,8 @@ impl HostCore {
                 let epoch = s.page_epoch.load(Ordering::Acquire);
                 self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
             }
-            AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || {
-                let msg = s.cover(source_id, cover_key, &url);
+            AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only } => self.images.run(move || {
+                let msg = s.cover_opt(source_id, cover_key, &url, prefetch_only);
                 s.send(msg);
             }),
             AppCmd::ClearCoverCache => {

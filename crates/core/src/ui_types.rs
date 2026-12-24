@@ -478,6 +478,7 @@ pub enum AppCmd {
         source_id: i64,
         cover_key: String,
         url: String,
+        prefetch_only: bool,
     },
     /// Save the current reader page image (or a normalized `[x, y, w, h]` crop) to Photos/Pictures or a file.
     SavePageImage {

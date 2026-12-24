@@ -5,6 +5,7 @@ mod chrome;
 mod migrate;
 mod player;
 mod reader;
+mod scroll_cache;
 mod settings;
 mod setup;
 mod tabs;
@@ -28,6 +29,7 @@ use crate::palette::{palette, Palette, Role};
 use crate::parts::draw_button;
 
 pub use player::fit_picture;
+pub use scroll_cache::take_retained_stats;
 
 pub(crate) use chrome::{
     draw_media_switch, draw_subpage_bar, draw_tab_badge, draw_tab_icon_filled_cached, sub_title_px,
@@ -394,12 +396,18 @@ fn draw_screen_body(
 ) {
     match st.screen.clone() {
         Screen::Main(tab) => {
-            draw_main_content(gl, r, batch, st, tab);
-            if st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active {
-                st.scroll_y = st.max_scroll.max(0.0);
-                batch.clear();
-                batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
+            if !scroll_cache::try_draw_retained_main(gl, r, batch, st, pal, screen, tab) {
                 draw_main_content(gl, r, batch, st, tab);
+                if st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active {
+                    st.scroll_y = st.max_scroll.max(0.0);
+                    batch.clear();
+                    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
+                    draw_main_content(gl, r, batch, st, tab);
+                }
+                scroll_cache::record_main_seen(st, r, pal, tab);
+            }
+            if tab == MainTab::Library {
+                tabs::draw_library_pinned_overlays(gl, r, batch, st);
             }
             if matches!(tab, MainTab::Library | MainTab::Updates) {
                 crate::library_draw::draw_pull_spinner(batch, st);
@@ -446,7 +454,10 @@ fn draw_screen_body(
         }
         Screen::MangaDetail if st.title_flow_on() => crate::title_draw::draw_title_glass(gl, r, batch, st, screen),
         Screen::MangaDetail => {
-            draw_manga_detail(gl, r, batch, st);
+            if !scroll_cache::try_draw_retained_title_classic(gl, r, batch, st, pal, screen) {
+                draw_manga_detail(gl, r, batch, st);
+                scroll_cache::record_title_seen(st, r, pal);
+            }
             let title = st.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_else(|| "Manga".into());
             if st.selecting_chapters() {
                 draw_selection_header(gl, r, batch, st);

@@ -2787,7 +2787,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             });
             true
         }
-        AppCmd::FetchCoverImage { source_id, cover_key, url } if *source_id == LOCAL_SOURCE_ID || is_saf_uri(url) => {
+        AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only: _ } if *source_id == LOCAL_SOURCE_ID || is_saf_uri(url) => {
             let key = cover_key.clone();
             let uri = url.clone();
             let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
@@ -3079,14 +3079,19 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     ],
                 )?;
             }
-            AppCmd::FetchCoverImage { source_id, cover_key, url } => {
+            AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only } => {
                 let jk = env.new_string(&cover_key)?;
                 let ju = env.new_string(&url)?;
                 env.call_method(
                     obj,
                     jni_str!("onFetchCoverImage"),
-                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;)V"),
-                    &[JValue::Long(source_id), JValue::Object(&jk), JValue::Object(&ju)],
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;Z)V"),
+                    &[
+                        JValue::Long(source_id),
+                        JValue::Object(&jk),
+                        JValue::Object(&ju),
+                        JValue::Bool(prefetch_only),
+                    ],
                 )?;
             }
             AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name, crop } => {

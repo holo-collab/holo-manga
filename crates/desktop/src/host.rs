@@ -1174,7 +1174,7 @@ mod tests {
         let Msg::Feed { items, err: None, .. } = r.next() else { panic!("expected feed") };
         assert_eq!(items[0].title, "First");
 
-        assert!(r.host.handle(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: items[0].thumbnail_url.clone() }).is_none());
+        assert!(r.host.handle(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: items[0].thumbnail_url.clone(), prefetch_only: false }).is_none());
         let Msg::Cover { w, .. } = r.next() else { panic!("expected cover") };
         assert_eq!(w, COVER_PX);
 
@@ -1396,7 +1396,7 @@ mod tests {
         let Msg::Feed { items, err: None, .. } = r.next() else { panic!("expected feed") };
         assert_eq!(items[0].title, "First JS");
 
-        assert!(r.host.handle(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: items[0].thumbnail_url.clone() }).is_none());
+        assert!(r.host.handle(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: items[0].thumbnail_url.clone(), prefetch_only: false }).is_none());
         let Msg::Cover { w, .. } = r.next() else { panic!("expected cover") };
         assert_eq!(w, COVER_PX);
 

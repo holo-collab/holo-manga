@@ -470,6 +470,10 @@ pub struct AppState {
     pub requested_covers: HashSet<String>,
     /// Covers that failed: `key -> (failures, retry not before clock_ms)`.
     pub cover_failures: HashMap<String, (u32, u64)>,
+    /// Per-host consecutive cover failures: `host -> (failures, cooldown_until clock_ms)`.
+    pub cover_host_failures: HashMap<String, (u32, u64)>,
+    /// Active cover request host lookup: `cover_key -> normalized host`.
+    pub cover_key_hosts: HashMap<String, String>,
     /// Covers that arrived but had no place in the graphics store. Not asked for again until
     /// `cover_room_changed` (the page was touched, or the store grew).
     pub unplaced_covers: HashSet<String>,
@@ -1195,6 +1199,8 @@ impl AppState {
             video_links: HashMap::new(),
             requested_covers: HashSet::new(),
             cover_failures: HashMap::new(),
+            cover_host_failures: HashMap::new(),
+            cover_key_hosts: HashMap::new(),
             unplaced_covers: HashSet::new(),
             cover_prefetch_queue: VecDeque::new(),
             cover_prefetch_inflight: HashSet::new(),
@@ -2045,6 +2051,16 @@ impl AppState {
         None
     }
 
+    fn cover_url_host(url: &str) -> String {
+        url.split_once("://")
+            .map(|(_, r)| r)
+            .unwrap_or(url)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    }
+
     pub fn request_cover_if_needed(&mut self, source_id: i64, cover_key: &str, url: &str) {
         if url.is_empty() || self.unplaced_covers.contains(cover_key) {
             return;
@@ -2057,12 +2073,22 @@ impl AppState {
         if self.cover_failures.get(cover_key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
             return;
         }
+        let host = Self::cover_url_host(url);
+        if !host.is_empty()
+            && self.cover_host_failures.get(&host).is_some_and(|&(fails, retry_at)| fails >= 2 && self.clock_ms < retry_at)
+        {
+            return;
+        }
         self.requested_covers.insert(cover_key.to_string());
         self.cover_wanted_visible.insert(cover_key.to_string());
+        if !host.is_empty() {
+            self.cover_key_hosts.insert(cover_key.to_string(), host);
+        }
         self.cmds.push(AppCmd::FetchCoverImage {
             source_id,
             cover_key: cover_key.to_string(),
             url: url.to_string(),
+            prefetch_only: false,
         });
     }
 
@@ -2075,16 +2101,26 @@ impl AppState {
     /// A cover answer came back. Either way it is no longer in flight, so a
     /// cover later pushed out of the image atlas is simply asked for again
     /// (the host keeps a copy on disk). A failure waits 30 s, doubling up to 10 min.
+    /// After 3 consecutive failures on the same host, cool down that host for 10 min.
     pub fn on_cover_result(&mut self, cover_key: &str, ok: bool) {
         self.requested_covers.remove(cover_key);
         self.cover_prefetch_inflight.remove(cover_key);
         self.cover_wanted_visible.remove(cover_key);
+        let host = self.cover_key_hosts.remove(cover_key);
         if ok {
             self.cover_failures.remove(cover_key);
+            if let Some(h) = host {
+                self.cover_host_failures.remove(&h);
+            }
         } else {
             let fails = self.cover_failures.get(cover_key).map_or(0, |f| f.0) + 1;
             let wait = (30_000u64 << (fails - 1).min(5)).min(600_000);
             self.cover_failures.insert(cover_key.to_string(), (fails, self.clock_ms + wait));
+            if let Some(h) = host {
+                let hf = self.cover_host_failures.get(&h).map_or(0, |f| f.0) + 1;
+                let h_wait = if hf >= 2 { 600_000 } else { 0 };
+                self.cover_host_failures.insert(h, (hf, self.clock_ms + h_wait));
+            }
         }
         self.pump_cover_prefetch();
     }
@@ -2107,8 +2143,9 @@ impl AppState {
     /// Clears backoff state after events that can unblock cover fetches (backup restore,
     /// extension installation, solving Cloudflare in WebView, or clearing cache).
     pub fn clear_cover_failures(&mut self) {
-        if !self.cover_failures.is_empty() || !self.unplaced_covers.is_empty() {
+        if !self.cover_failures.is_empty() || !self.unplaced_covers.is_empty() || !self.cover_host_failures.is_empty() {
             self.cover_failures.clear();
+            self.cover_host_failures.clear();
             self.unplaced_covers.clear();
             self.needs_redraw = true;
         }
@@ -2227,6 +2264,12 @@ impl AppState {
         }
         if site_url.is_some() && !target_sources.is_empty() {
             self.clear_cover_failures_for_sources(&target_sources);
+            if let Some(u) = site_url {
+                let h = Self::cover_url_host(u);
+                if !h.is_empty() {
+                    self.cover_host_failures.retain(|k, _| k != &h && !k.ends_with(&format!(".{h}")) && !h.ends_with(&format!(".{k}")));
+                }
+            }
         } else {
             self.clear_cover_failures();
         }
@@ -2266,10 +2309,13 @@ impl AppState {
         self.pump_cover_prefetch();
     }
 
-    /// Keeps up to 4 background library cover prefetches in flight so covers persist to disk
-    /// without flooding rate-limited or Cloudflare-protected hosts.
+    /// Keeps up to 2 background library cover prefetches in flight (paused during active scrolls)
+    /// so covers persist to disk without flooding CPU, network, or Cloudflare-protected hosts.
     pub fn pump_cover_prefetch(&mut self) {
-        const MAX_PREFETCH_INFLIGHT: usize = 4;
+        const MAX_PREFETCH_INFLIGHT: usize = 2;
+        if self.needs_scroll_frame() {
+            return;
+        }
         while self.cover_prefetch_inflight.len() < MAX_PREFETCH_INFLIGHT {
             let Some((source_id, cover_key, url)) = self.cover_prefetch_queue.pop_front() else {
                 break;
@@ -2280,9 +2326,18 @@ impl AppState {
             if self.cover_failures.get(&cover_key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
                 continue;
             }
+            let host = Self::cover_url_host(&url);
+            if !host.is_empty()
+                && self.cover_host_failures.get(&host).is_some_and(|&(fails, retry_at)| fails >= 2 && self.clock_ms < retry_at)
+            {
+                continue;
+            }
             self.requested_covers.insert(cover_key.clone());
             self.cover_prefetch_inflight.insert(cover_key.clone());
-            self.cmds.push(AppCmd::FetchCoverImage { source_id, cover_key, url });
+            if !host.is_empty() {
+                self.cover_key_hosts.insert(cover_key.clone(), host);
+            }
+            self.cmds.push(AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only: true });
         }
     }
 

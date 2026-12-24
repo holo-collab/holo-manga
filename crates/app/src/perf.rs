@@ -254,8 +254,9 @@ impl Perf {
             self.worst_phase = self.phase;
         }
         if now.duration_since(ws) >= WINDOW {
+            let (rh, rb, rm) = manga_ui::draw_ui::take_retained_stats();
             let mut line = format!(
-                "PERF win {:.1}s check={} frames={} glide={} over12={} over16={} over33={} worst={:.1} missed_refresh={} late_max={:.1} late_over8={} sum:",
+                "PERF win {:.1}s check={} frames={} glide={} over12={} over16={} over33={} worst={:.1} missed_refresh={} late_max={:.1} late_over8={} retained={}/{}/{} sum:",
                 ms(now.duration_since(ws)) / 1000.0,
                 checking as u8,
                 self.frames,
@@ -267,6 +268,9 @@ impl Perf {
                 self.missed,
                 self.late_max as f64 / 1e6,
                 self.late_over8,
+                rh,
+                rb,
+                rm,
             );
             for (i, name) in PHASES.iter().enumerate() {
                 line.push_str(&format!(" {name}={:.0}", ms(self.phase_sum[i])));

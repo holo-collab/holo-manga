@@ -356,8 +356,7 @@ pub(crate) fn run(
     let mut has_first_frame = false;
     let mut want_seek_preview = false;
     let mut base_rgba: Vec<u8> = Vec::new();
-    let mut base_yuv: Option<crate::engine::YuvFrame> = None;
-    let mut pending_yuv: Option<crate::engine::YuvFrame>;
+    let mut base_yuv: Option<Arc<crate::engine::YuvFrame>> = None;
     let mut base_size = (0u32, 0u32);
     let mut frame_seq = 0u64;
     let mut drawn_frame_seq = u64::MAX;
@@ -372,6 +371,16 @@ pub(crate) fn run(
         }
         buf.clear();
         buf
+    };
+    let recycle_yuv = |shared: &Shared, yuv: Arc<crate::engine::YuvFrame>| {
+        if let Ok(owned) = Arc::try_unwrap(yuv) {
+            let mut spare = shared.yuv_spare.lock().unwrap();
+            for buf in [owned.y, owned.u, owned.v] {
+                if buf.capacity() > 0 && spare.len() < 12 {
+                    spare.push(buf);
+                }
+            }
+        }
     };
 
     let res = loop {
@@ -497,7 +506,6 @@ pub(crate) fn run(
         };
 
         let mut fresh_frame = false;
-        pending_yuv = None;
         if let Some(frame) = popped {
             let pts_ms = frame.pts_ms();
             let converted = match frame {
@@ -512,6 +520,9 @@ pub(crate) fn run(
                             let u_need = uvs * uv_h as usize * if semiplanar { 2 } else { 1 };
                             let v_need = if semiplanar { 0 } else { uvs * uv_h as usize };
                             if y.len() >= y_need && u.len() >= u_need && (semiplanar || v.len() >= v_need) {
+                                if let Some(old) = base_yuv.take() {
+                                    recycle_yuv(&shared, old);
+                                }
                                 let mut cy = take_yuv_buf(&shared, y_need);
                                 cy.extend_from_slice(&y[..y_need]);
                                 let mut cu = take_yuv_buf(&shared, u_need);
@@ -520,7 +531,7 @@ pub(crate) fn run(
                                 if !semiplanar {
                                     cv.extend_from_slice(&v[..v_need]);
                                 }
-                                let yf = crate::engine::YuvFrame {
+                                base_yuv = Some(Arc::new(crate::engine::YuvFrame {
                                     w,
                                     h,
                                     uv_w,
@@ -533,42 +544,7 @@ pub(crate) fn run(
                                     y: cy,
                                     u: cu,
                                     v: cv,
-                                };
-                                if let Some(ref mut by) = base_yuv {
-                                    by.w = w;
-                                    by.h = h;
-                                    by.uv_w = uv_w;
-                                    by.uv_h = uv_h;
-                                    by.y_stride = ys as u32;
-                                    by.uv_stride = uvs as u32;
-                                    by.color_space = color_space;
-                                    by.full_range = full_range;
-                                    by.semiplanar = semiplanar;
-                                    by.y.clear();
-                                    by.y.extend_from_slice(&y[..y_need]);
-                                    by.u.clear();
-                                    by.u.extend_from_slice(&u[..u_need]);
-                                    by.v.clear();
-                                    if !semiplanar {
-                                        by.v.extend_from_slice(&v[..v_need]);
-                                    }
-                                } else {
-                                    base_yuv = Some(crate::engine::YuvFrame {
-                                        w,
-                                        h,
-                                        uv_w,
-                                        uv_h,
-                                        y_stride: ys as u32,
-                                        uv_stride: uvs as u32,
-                                        color_space,
-                                        full_range,
-                                        semiplanar,
-                                        y: y[..y_need].to_vec(),
-                                        u: u[..u_need].to_vec(),
-                                        v: if semiplanar { Vec::new() } else { v[..v_need].to_vec() },
-                                    });
-                                }
-                                pending_yuv = Some(yf);
+                                }));
                                 base_rgba.clear();
                                 base_size = (w, h);
                                 video_size = (w, h);
@@ -661,37 +637,7 @@ pub(crate) fn run(
 
         if !backgrounded && base_size.0 > 0 && (fresh_frame || session.needs_redraw || sub_changed || drawn_frame_seq != frame_seq) {
             if !sub_renderer.has_active() && can_gpu_yuv {
-                if let Some(yuv) = pending_yuv.take() {
-                    stage.publish(
-                        &shared,
-                        Frame { w: base_size.0, h: base_size.1, rgba: Vec::new(), hdr: false, texture: None, yuv: Some(yuv) },
-                        note,
-                    );
-                    drawn_frame_seq = frame_seq;
-                    session.needs_redraw = false;
-                } else if let Some(ref by) = base_yuv {
-                    let mut cy = take_yuv_buf(&shared, by.y.len());
-                    cy.extend_from_slice(&by.y);
-                    let mut cu = take_yuv_buf(&shared, by.u.len());
-                    cu.extend_from_slice(&by.u);
-                    let mut cv = if by.semiplanar { Vec::new() } else { take_yuv_buf(&shared, by.v.len()) };
-                    if !by.semiplanar {
-                        cv.extend_from_slice(&by.v);
-                    }
-                    let yuv = crate::engine::YuvFrame {
-                        w: by.w,
-                        h: by.h,
-                        uv_w: by.uv_w,
-                        uv_h: by.uv_h,
-                        y_stride: by.y_stride,
-                        uv_stride: by.uv_stride,
-                        color_space: by.color_space,
-                        full_range: by.full_range,
-                        semiplanar: by.semiplanar,
-                        y: cy,
-                        u: cu,
-                        v: cv,
-                    };
+                if let Some(yuv) = base_yuv.as_ref().map(Arc::clone) {
                     stage.publish(
                         &shared,
                         Frame { w: base_size.0, h: base_size.1, rgba: Vec::new(), hdr: false, texture: None, yuv: Some(yuv) },
@@ -733,14 +679,6 @@ pub(crate) fn run(
                     );
                     drawn_frame_seq = frame_seq;
                     session.needs_redraw = false;
-                }
-            }
-        }
-        if let Some(unused) = pending_yuv.take() {
-            let mut spare = shared.yuv_spare.lock().unwrap();
-            for buf in [unused.y, unused.u, unused.v] {
-                if buf.capacity() > 0 && spare.len() < 12 {
-                    spare.push(buf);
                 }
             }
         }

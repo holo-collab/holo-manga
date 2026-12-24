@@ -1,6 +1,7 @@
 //! Main 5 Mihon tabs (Library, Updates, History, Browse, More), category strip,
 //! Continue reading row, manga grid & list, and site rows.
 
+use std::fmt::Write;
 use manga_core::i18n::interpolate;
 use manga_core::model::{LibraryDisplay, Look, MangaItem};
 use manga_core::ui::glass_parts as gp;
@@ -328,8 +329,8 @@ fn draw_library_tab(
     batch: &mut Batch,
     st: &mut AppState,
     pal: &Palette,
-    cx: f32,
-    cw: f32,
+    _cx: f32,
+    _cw: f32,
     hb: f32,
     view_h: f32,
 ) {
@@ -344,7 +345,6 @@ fn draw_library_tab(
     let items = st.visible_library_shared();
     let total = st.lib_titles().len();
     let show_banner = st.has_library_banner() && total > 0;
-    let banner_y = content_top;
     if show_banner {
         content_top += 32.0 * d;
         content_h = (content_h - 32.0 * d).max(1.0);
@@ -369,16 +369,39 @@ fn draw_library_tab(
         let comfortable = st.settings.library_display == LibraryDisplay::ComfortableGrid;
         draw_manga_grid(gl, r, batch, st, &items, content_top, content_h, false, comfortable);
     }
+}
 
+/// Pinned Classic-Library overlays drawn outside the retained scroll cache so they never shift
+/// with `u_offset`.
+pub(super) fn draw_library_pinned_overlays(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &mut AppState,
+) {
+    if st.library_flow() {
+        return;
+    }
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.page_top();
+    let cx = st.content_left();
+    let cw = st.content_width();
+    let show_cats = st.library_strip();
+    let banner_y = hb + if show_cats { st.cat_strip_h() } else { 0.0 };
+    let total = st.lib_titles().len();
+    let show_banner = st.has_library_banner() && total > 0;
     if st.shows_continue_row() && !pal.round {
         draw_continue_row(gl, r, batch, st);
     }
     if show_banner {
-        draw_library_filter_banner(gl, r, batch, st, cx, cw, banner_y, items.len(), total);
+        let shown = st.visible_library_shared().len();
+        draw_library_filter_banner(gl, r, batch, st, cx, cw, banner_y, shown, total);
     }
     if show_cats {
         draw_category_strip(gl, r, batch, st);
     }
+    let _ = d;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -417,51 +440,63 @@ fn draw_updates_tab(
         crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
         return;
     }
-    let updates = st.updates.clone();
     let modern = pal.round;
     if modern {
         let shift = list_top - st.scroll_y;
         let rows = cells.iter().map(|c| (shift + c.y, c.h, matches!(c.row, UpdatesRow::Item(_))));
         crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (list_top, st.content_bottom()), rows, CARD_INSET);
     }
+    let bot = st.content_bottom();
     let mut prev_item = false;
-    for cell in cells {
-        let (ry, rh, row) = (cell.y, cell.h, cell.row.clone());
+    let mut vis_items: Vec<(f32, f32, f32, f32, bool, usize)> = Vec::with_capacity(20);
+    for cell in &cells {
+        let (ry, rh) = (cell.y, cell.h);
         let (cx, cw) = (cell.x, cell.w);
         let y = list_top + ry - st.scroll_y;
         let after_item = prev_item;
-        prev_item = matches!(row, UpdatesRow::Item(_));
-        if y + rh < list_top || y > st.content_bottom() {
+        prev_item = matches!(cell.row, UpdatesRow::Item(_));
+        if y + rh < list_top || y > bot {
             continue;
         }
-        match row {
+        match &cell.row {
             UpdatesRow::Note | UpdatesRow::Errors => {}
             UpdatesRow::AiringBanner => {
                 crate::third_party_draw::draw_updates_airing_banner(gl, r, batch, st, pal, Rect::new(cx, y, cw, rh));
             }
             UpdatesRow::Header(label) => {
-                draw_section_label(gl, r, batch, pal, d, &label, cx + 16.0 * d, y + 25.0 * d, cw - 32.0 * d);
+                draw_section_label(gl, r, batch, pal, d, label, cx + 16.0 * d, y + 25.0 * d, cw - 32.0 * d);
                 if !modern {
                     batch.rect(Rect::new(cx + 16.0 * d, y + rh - 2.0 * d, cw - 32.0 * d, d), Rgba::hex(pal.accent).with_alpha(0.35), 0.0);
                 }
             }
-            UpdatesRow::Item(i) => {
-                let u = &updates[i];
-                crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, rh, after_item, 56.0, CARD_INSET);
-                let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-                let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
-                let key = format!("cov:{}:{}", u.source_id, u.manga_url);
-                draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), u.source_id, &key, &u.thumbnail_url);
-                let unread = st.updates_group(i).iter().any(|&j| !updates[j].read);
-                let tc = if unread { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub) };
-                r.text(gl, batch, &u.manga_title, cx + 62.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), cw - 96.0 * d - 2.0 * sh, tc, pal.weight(Role::RowTitle));
-                let summary = st.updates_summary(i);
-                r.text(gl, batch, &summary, cx + 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), cw - 96.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-                if unread {
-                    batch.rect(Rect::new(cx + cw - 24.0 * d - sh, y + 29.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(pal.accent), pill(pal, 8.0 * d));
-                }
-            }
+            UpdatesRow::Item(i) => vis_items.push((cx, cw, y, rh, after_item, *i)),
         }
+    }
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    // Layer 1: chrome + covers
+    let mut key = std::mem::take(&mut st.key_buf);
+    for &(cx, cw, y, rh, after_item, i) in &vis_items {
+        crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, rh, after_item, 56.0, CARD_INSET);
+        let u = &st.updates[i];
+        let (sid, url) = (u.source_id, u.thumbnail_url.clone());
+        key.clear();
+        let _ = write!(key, "cov:{}:{}", u.source_id, u.manga_url);
+        let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
+        draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), sid, &key, &url);
+        let unread = st.updates_group(i).iter().any(|&j| !st.updates[j].read);
+        if unread {
+            batch.rect(Rect::new(cx + cw - 24.0 * d - sh, y + 29.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(pal.accent), pill(pal, 8.0 * d));
+        }
+    }
+    st.key_buf = key;
+    // Layer 2: text
+    for &(cx, cw, y, _rh, _after_item, i) in &vis_items {
+        let unread = st.updates_group(i).iter().any(|&j| !st.updates[j].read);
+        let tc = if unread { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub) };
+        let summary = st.updates_summary(i);
+        let title = &st.updates[i].manga_title;
+        r.text(gl, batch, title, cx + 62.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), cw - 96.0 * d - 2.0 * sh, tc, pal.weight(Role::RowTitle));
+        r.text(gl, batch, &summary, cx + 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), cw - 96.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     }
     if let Some(sync) = st.lib_sync.clone() {
         batch.rect(Rect::new(cx, hb, cw, banner_h), Rgba::hex(bar_fill(st, pal)), 0.0);
@@ -500,51 +535,72 @@ fn draw_history_tab(
         st.max_scroll = ((ly + lh + st.scroll_y - hb).max(side_end) - view_h).max(0.0);
     }
     let rw = st.history_row_w();
-    let hist = st.history.clone();
     let modern = pal.round;
+    let bot = st.content_bottom();
     if modern {
         let rows = layout.iter().map(|(y, h, row)| (*y, *h, matches!(row, HistoryRow::Item(_))));
-        crate::parts::draw_card_runs_at(batch, pal, d, cx, rw, (hb, st.content_bottom()), rows, CARD_INSET);
+        crate::parts::draw_card_runs_at(batch, pal, d, cx, rw, (hb, bot), rows, CARD_INSET);
     }
     let mut prev_item = false;
-    for (y, row_h, row) in layout {
-        let after_item = prev_item;
+    let mut vis_items: Vec<(f32, f32, bool, usize)> = Vec::with_capacity(20);
+    // Binary search first visible row in O(log N) instead of scanning all 8,122 rows every frame.
+    let start_idx = layout.partition_point(|&(y, h, _)| y + h < hb).saturating_sub(1);
+    for (idx, (y, row_h, row)) in layout.iter().enumerate().skip(start_idx) {
+        let after_item = if idx == start_idx && start_idx > 0 { matches!(layout[start_idx - 1].2, HistoryRow::Item(_)) } else { prev_item };
         prev_item = matches!(row, HistoryRow::Item(_));
-        if y + row_h < hb || y > st.content_bottom() {
+        if *y > bot {
+            break;
+        }
+        if y + row_h < hb {
             continue;
         }
-        let i = match row {
+        match row {
             HistoryRow::Header(label) => {
-                draw_section_label(gl, r, batch, pal, d, &label, cx + 16.0 * d, y + 25.0 * d, rw - 32.0 * d);
-                continue;
+                draw_section_label(gl, r, batch, pal, d, label, cx + 16.0 * d, y + 25.0 * d, rw - 32.0 * d);
             }
-            HistoryRow::Item(i) => i,
-        };
-        let h = &hist[i];
+            HistoryRow::Item(i) => vis_items.push((*y, *row_h, after_item, *i)),
+        }
+    }
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    // Layer 1: row chrome, covers, close icons
+    let mut key = std::mem::take(&mut st.key_buf);
+    for &(y, row_h, after_item, i) in &vis_items {
         crate::parts::draw_list_row_chrome(batch, pal, d, cx, rw, y, row_h, after_item, 57.0, CARD_INSET);
-        let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-        let thumb = Rect::new(cx + 14.0 * d + sh, y + 9.0 * d, 37.0 * d, 54.0 * d);
-        let key = format!("cov:{}:{}", h.source_id, h.manga_url);
-        draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), h.source_id, &key, &h.thumbnail_url);
-        let time = st.history_time(i);
-        let tw_time = r.measure(&time, pal.px(Role::RowDesc, d), 60.0 * d, pal.weight(Role::RowDesc));
-        let text_w = (rw - 63.0 * d - 64.0 * d - tw_time - 12.0 * d - 2.0 * sh).max(60.0);
-        r.text(gl, batch, &h.manga_title, cx + 63.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let sub = if st.kind() == 1 {
-            h.chapter_name.clone()
-        } else {
-            let pg = interpolate(st.tr("Page {n}"), &[("n", &(h.last_page_read + 1).to_string())]);
-            format!("{}{SEP}{pg}", h.chapter_name)
+        let (sid, murl, turl) = {
+            let h = &st.history[i];
+            (h.source_id, h.manga_url.as_str(), h.thumbnail_url.clone())
         };
-        r.text(gl, batch, &sub, cx + 63.0 * d + sh, y + 51.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.accent), pal.weight(Role::RowDesc));
+        key.clear();
+        let _ = write!(key, "cov:{sid}:{murl}");
+        let thumb = Rect::new(cx + 14.0 * d + sh, y + 9.0 * d, 37.0 * d, 54.0 * d);
+        draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), sid, &key, &turl);
         if let Some(xr) = st.history_remove_rect(i) {
-            r.text(gl, batch, &time, xr.x - tw_time - 4.0 * d, y + 40.0 * d, pal.px(Role::RowDesc, d), 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             let (xx, xy) = rect_center(xr);
             if pal.round {
                 draw_clear_mark(batch, pal, d, xx, xy);
             } else {
                 draw_close_icon(batch, xx, xy, d, Rgba::hex(pal.sub));
             }
+        }
+    }
+    st.key_buf = key;
+    // Layer 2: titles, subtitles, timestamps
+    let (rem_em, rem_w) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc));
+    let mut sub_buf = String::with_capacity(64);
+    for &(y, _row_h, _after_item, i) in &vis_items {
+        let time = st.history_time(i);
+        let tw_time = st.cached_text_w(&time, rem_em, || r.measure(&time, rem_em, 60.0 * d, rem_w));
+        let text_w = (rw - 63.0 * d - 64.0 * d - tw_time - 12.0 * d - 2.0 * sh).max(60.0);
+        let h = &st.history[i];
+        r.text(gl, batch, &h.manga_title, cx + 63.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        sub_buf.clear();
+        sub_buf.push_str(&h.chapter_name);
+        if st.kind() != 1 {
+            let _ = write!(sub_buf, "{SEP}{}", interpolate(st.tr("Page {n}"), &[("n", &(h.last_page_read + 1).to_string())]));
+        }
+        r.text(gl, batch, &sub_buf, cx + 63.0 * d + sh, y + 51.0 * d, rem_em, text_w, Rgba::hex(pal.accent), rem_w);
+        if let Some(xr) = st.history_remove_rect(i) {
+            r.text(gl, batch, &time, xr.x - tw_time - 4.0 * d, y + 40.0 * d, rem_em, 60.0 * d, Rgba::hex(pal.sub), rem_w);
         }
     }
     let bottom = st.content_bottom();
@@ -913,8 +969,13 @@ pub(crate) fn draw_manga_grid(
     let picking = flow && st.selecting_titles();
 
     let cov_r = pal.r_cover * d;
-    let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(24);
-    for i in 0..items.len() {
+    let step_y = (cell_h + g.gap_y).max(1.0);
+    let first_row = ((cull_top - (grid_top + g.pad_top - st.scroll_y)) / step_y).floor().max(0.0) as usize;
+    let last_row = (((clip_bot - (grid_top + g.pad_top - st.scroll_y)) / step_y).ceil().max(0.0) as usize + 1).min(rows);
+    let first_i = (first_row * cols).min(items.len());
+    let last_i = (last_row * cols).min(items.len());
+    let mut visible: Vec<(usize, Rect)> = Vec::with_capacity(last_i.saturating_sub(first_i));
+    for i in first_i..last_i {
         let rect = st.grid_card_rect(i, grid_top, comfortable);
         if rect.y + cell_h < cull_top || rect.y > clip_bot {
             continue;

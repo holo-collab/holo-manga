@@ -222,7 +222,7 @@ pub struct Frame {
     /// Zero-copy rendered GPU texture when produced by the native `wgpu` backend.
     pub texture: Option<wgpu::Texture>,
     /// Raw 8-bit YUV planes for zero-CPU-conversion GPU shader upload on Direct GLES3.
-    pub yuv: Option<YuvFrame>,
+    pub yuv: Option<Arc<YuvFrame>>,
 }
 
 pub(crate) enum In {
@@ -315,11 +315,13 @@ impl Engine {
         }
     }
 
-    pub fn give_back_yuv(&self, yuv: YuvFrame) {
-        let mut spare = self.shared.yuv_spare.lock().unwrap();
-        for buf in [yuv.y, yuv.u, yuv.v] {
-            if buf.capacity() > 0 && spare.len() < 12 {
-                spare.push(buf);
+    pub fn give_back_yuv(&self, yuv: Arc<YuvFrame>) {
+        if let Ok(owned) = Arc::try_unwrap(yuv) {
+            let mut spare = self.shared.yuv_spare.lock().unwrap();
+            for buf in [owned.y, owned.u, owned.v] {
+                if buf.capacity() > 0 && spare.len() < 12 {
+                    spare.push(buf);
+                }
             }
         }
     }

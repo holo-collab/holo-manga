@@ -214,7 +214,7 @@ impl HoloAndroidVideo {
         self.engine.give_back(rgba);
     }
 
-    pub fn give_back_yuv(&self, yuv: holo_rtx_player::engine::YuvFrame) {
+    pub fn give_back_yuv(&self, yuv: std::sync::Arc<holo_rtx_player::engine::YuvFrame>) {
         self.engine.give_back_yuv(yuv);
     }
 

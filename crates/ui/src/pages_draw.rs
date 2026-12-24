@@ -277,8 +277,13 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
     let mut first_in_day = true;
-    for (n, (ry, h, row)) in layout.iter().enumerate() {
+    // Binary search first visible row in O(log N) on 8,122-row histories.
+    let start_idx = layout.partition_point(|&(ry, h, _)| base + ry + h < cull).saturating_sub(1);
+    for (n, (ry, h, row)) in layout.iter().enumerate().skip(start_idx) {
         let y = &(base + ry);
+        if *y > bottom {
+            break;
+        }
         let on_screen = y + h >= cull && *y <= bottom;
         match row {
             HistoryRow::Header(label) => {
@@ -288,7 +293,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 }
             }
             HistoryRow::Item(i) => {
-                let was_first = first_in_day;
+                let was_first = if n == start_idx && start_idx > 0 { !matches!(layout[start_idx - 1].2, HistoryRow::Item(_)) } else { first_in_day };
                 first_in_day = false;
                 if !on_screen {
                     continue;

@@ -22,7 +22,7 @@ class BackgroundHost(private val ctx: Context) {
     fun start() {
         Thread {
             nativeStartBackground(this, ctx.filesDir.absolutePath)
-            nativeSourcesLoaded(ext.reloadExtensions())
+            nativeSourcesLoaded(ext.ensureLoadedJson())
             AutoUpdate.nativeAutoUpdateNow()
         }.start()
     }

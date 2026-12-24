@@ -78,10 +78,16 @@ class ExtensionHost(private val context: Context) {
     /** The source object behind an id, manga or anime (for settings screens). */
     fun sourceObject(sourceId: Long): Any? = resolveSource(sourceId)?.source ?: animeSources[sourceId]?.source
 
+    @Volatile private var lastSourcesJson: String? = null
+
     /** Loads the installed extensions if nothing has yet (a closed-app job starts without them). */
     fun ensureLoaded() {
         if (!loadedOnce) synchronized(this) { if (!loadedOnce) reloadExtensions() }
     }
+
+    @Synchronized
+    fun ensureLoadedJson(): String =
+        if (loadedOnce && lastSourcesJson != null) lastSourcesJson!! else reloadExtensions()
 
     /** The saved settings of a loaded source, null when no extension is loaded for it. */
     fun preferencesOf(sourceId: Long, name: String): android.content.SharedPreferences? =
@@ -320,7 +326,9 @@ class ExtensionHost(private val context: Context) {
             })
         }
         Log.i(TAG, "Loaded ${sources.size} Mihon sources and ${animeSources.size} anime sources from ${candidates.size} extension APKs")
-        return arr.toString()
+        val json = arr.toString()
+        lastSourcesJson = json
+        return json
     }
 
     private fun isExtension(pi: PackageInfo): Boolean {
@@ -1025,7 +1033,7 @@ class ExtensionHost(private val context: Context) {
         return out.toByteArray()
     }
 
-    fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String): Triple<Int, Int, ByteArray>? {
+    fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String, prefetchOnly: Boolean = false): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
         val isBanner = coverKey.startsWith("meta_banw:")
         val persistent = coverKey.startsWith("cov:")
@@ -1036,6 +1044,9 @@ class ExtensionHost(private val context: Context) {
         val legacyDirFile = File(coverCacheDir(), urlName)
         val oldHashFile = if (isBanner) null else File(coverCacheDir(), DiskImageCache.legacyCoverName(coverUrl))
         val keyFile = if (persistent) File(coverPersistentDir(), DiskImageCache.coverKeyName(coverKey)) else null
+        if (prefetchOnly && ((file.isFile && file.length() > 0L) || (keyFile != null && keyFile.isFile && keyFile.length() > 0L))) {
+            return Triple(1, 1, ByteArray(0))
+        }
         val http = resolveSource(sourceId)?.source as? HttpSource
         val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {

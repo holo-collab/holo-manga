@@ -372,12 +372,25 @@ fn draw_detail_chapters(
     let selecting = st.selecting_chapters();
     let tl_circle = st.shows_translate_circle() && !selecting;
 
-    for (row, ch) in visible_chs.iter().enumerate() {
-        let (ch_x, ch_w, rel) = if wide_cols { st.classic_chapter_cell(row) } else { (ch_x, ch_w, row as f32 * ch_h) };
+    let ch_h_safe = ch_h.max(1.0);
+    let cols_n = if wide_cols { st.title_cols().0.max(1) } else { 1 };
+    let first_r = ((ch_clip_top - ch_list_top_y) / ch_h_safe).floor().max(0.0) as usize;
+    let last_r = ((st.height - ch_list_top_y) / ch_h_safe).ceil().max(0.0) as usize + 1;
+    let start_i = (first_r * cols_n).min(visible_chs.len());
+    let end_i = (last_r * cols_n).min(visible_chs.len());
+    let mut vis: Vec<(usize, f32, f32, f32)> = Vec::with_capacity(end_i.saturating_sub(start_i));
+    for row in start_i..end_i {
+        let (rx, rw, rel) = if wide_cols { st.classic_chapter_cell(row) } else { (ch_x, ch_w, row as f32 * ch_h) };
         let cy = ch_list_top_y + rel;
         if cy + ch_h < ch_clip_top || cy > st.height {
             continue;
         }
+        vis.push((row, rx, rw, cy));
+    }
+
+    // Layer 1: all row backgrounds, dividers, unread dots, progress tracks, and end-glyph icons together
+    for &(row, ch_x, ch_w, cy) in &vis {
+        let ch = &visible_chs[row];
         let picked = st.chapter_is_selected(ch.id);
         if modern {
             if picked {
@@ -396,12 +409,44 @@ fn draw_detail_chapters(
         if !ch.read {
             batch.rect(Rect::new(ch_x + 16.0 * d + sh, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(pal.accent), pill(pal, 6.0 * d));
         }
+        if let Some(frac) = AppState::episode_progress(ch) {
+            let bw = ch_w - 32.0 * d - 2.0 * sh;
+            batch.rect(Rect::new(ch_x + 16.0 * d + sh, cy + ch_h - 3.0 * d, bw, 2.5 * d), Rgba::hex(pal.track).with_alpha(pal.track_alpha), 0.0);
+            batch.rect(Rect::new(ch_x + 16.0 * d + sh, cy + ch_h - 3.0 * d, bw * frac.max(0.02), 2.5 * d), Rgba::hex(pal.accent), 0.0);
+        } else if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id)
+            && total > 0
+        {
+            let frac = (done as f32 / total as f32).clamp(0.05, 1.0);
+            batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - 3.0 * d, (ch_w - 32.0 * d) * frac, 2.5 * d), Rgba::hex(pal.accent), 0.0);
+        }
+        let btn_cx = ch_x + ch_w - 30.0 * d;
+        let btn_cy = cy + ch_h * 0.5;
+        if selecting {
+            if picked {
+                crate::parts::draw_check_circle(batch, btn_cx, btn_cy, d, Rgba::hex(pal.accent));
+            } else {
+                let b = Rect::new(btn_cx - 10.5 * d, btn_cy - 10.5 * d, 21.0 * d, 21.0 * d);
+                batch.outline(b, Rgba::hex(pal.sub), 10.5 * d, 1.6 * d);
+            }
+        } else {
+            crate::title_draw::draw_end_glyph(gl, r, batch, pal, d, st.chapter_end(ch), btn_cx, btn_cy);
+        }
+    }
+
+    // Layer 2: all chapter titles, subtitles, and translate circles together in one UiFast run
+    let title_em = pal.px(Role::RowTitle, d);
+    let title_w = pal.weight(Role::RowTitle);
+    let sub_em = pal.px(Role::RowDesc, d);
+    let sub_w = pal.weight(Role::RowDesc);
+    let mut sub = String::with_capacity(96);
+    for &(row, ch_x, ch_w, cy) in &vis {
+        let ch = &visible_chs[row];
         let tc = if ch.read { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
         let nx = if ch.read { ch_x + 16.0 * d + sh } else { ch_x + 28.0 * d + sh };
         let text_max_w = ((ch_x + ch_w) - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
-        r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, pal.px(Role::RowTitle, d), text_max_w, tc, pal.weight(Role::RowTitle));
+        r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, title_em, text_max_w, tc, title_w);
 
-        let mut sub = String::new();
+        sub.clear();
         if st.sharpening_chapters.contains(&ch.id) {
             sub.push_str(st.tr("Downloaded · Sharpening..."));
         } else if !ch.downloaded_path.is_empty() {
@@ -428,37 +473,16 @@ fn draw_detail_chapters(
         if ch.last_page_read > 0 && !ch.read {
             push_sep(&mut sub, &interpolate(st.tr("Page {n}"), &[("n", &(ch.last_page_read + 1).to_string())]));
         }
-        let watched_frac = AppState::episode_progress(ch);
-        if let Some(frac) = watched_frac {
+        if AppState::episode_progress(ch).is_some() {
             push_sep(&mut sub, &interpolate(st.tr("Stopped at {pos} of {total}"), &[("pos", &fmt_ms(ch.position_ms)), ("total", &fmt_ms(ch.duration_ms))]));
-            let bw = ch_w - 32.0 * d - 2.0 * sh;
-            batch.rect(Rect::new(ch_x + 16.0 * d + sh, cy + ch_h - 3.0 * d, bw, 2.5 * d), Rgba::hex(pal.track).with_alpha(pal.track_alpha), 0.0);
-            batch.rect(Rect::new(ch_x + 16.0 * d + sh, cy + ch_h - 3.0 * d, bw * frac.max(0.02), 2.5 * d), Rgba::hex(pal.accent), 0.0);
         }
         if !sub.is_empty() {
             let sub_col = if !ch.downloaded_path.is_empty() { Rgba::hex(pal.green) } else { Rgba::hex(pal.sub) };
-            r.text(gl, batch, &sub, nx, cy + 47.0 * d, pal.px(Role::RowDesc, d), text_max_w, sub_col, pal.weight(Role::RowDesc));
-        }
-
-        let btn_cx = ch_x + ch_w - 30.0 * d;
-        let btn_cy = cy + ch_h * 0.5;
-        if selecting {
-            if picked {
-                crate::parts::draw_check_circle(batch, btn_cx, btn_cy, d, Rgba::hex(pal.accent));
-            } else {
-                let b = Rect::new(btn_cx - 10.5 * d, btn_cy - 10.5 * d, 21.0 * d, 21.0 * d);
-                batch.outline(b, Rgba::hex(pal.sub), 10.5 * d, 1.6 * d);
-            }
-        } else {
-            crate::title_draw::draw_end_glyph(gl, r, batch, pal, d, st.chapter_end(ch), btn_cx, btn_cy);
-            if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id)
-                && total > 0
-            {
-                let frac = (done as f32 / total as f32).clamp(0.05, 1.0);
-                batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - 3.0 * d, (ch_w - 32.0 * d) * frac, 2.5 * d), Rgba::hex(pal.accent), 0.0);
-            }
+            r.text(gl, batch, &sub, nx, cy + 47.0 * d, sub_em, text_max_w, sub_col, sub_w);
         }
         if tl_circle {
+            let btn_cx = ch_x + ch_w - 30.0 * d;
+            let btn_cy = cy + ch_h * 0.5;
             draw_translate_circle(gl, r, batch, st, ch, btn_cx - 48.0 * d, btn_cy, d, tl_text.as_deref());
         }
     }

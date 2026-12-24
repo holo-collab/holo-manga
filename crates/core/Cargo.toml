@@ -14,7 +14,7 @@ appstore = ["holo-track/appstore"]
 
 [dependencies]
 rav1d = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
-holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "a43566c14d1fa69dae060f38a5f0054ff6d81c40" }
+holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "97fcf4a45bd88f61b912664a4908f82ebf3e09cb" }
 manga-draw = { path = "../draw" }
 holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
