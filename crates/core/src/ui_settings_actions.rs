@@ -375,6 +375,7 @@ impl AppState {
                 self.unplaced_covers.clear();
                 self.cover_prefetch_queue.clear();
                 self.cover_prefetch_inflight.clear();
+                self.cover_wanted_visible.clear();
                 self.pending_source_covers.clear();
                 self.cmds.push(AppCmd::ClearCoverCache);
                 self.toast(self.tr("Cover cache cleared"));

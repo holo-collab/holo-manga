@@ -16,6 +16,12 @@ object CheckRules {
     /** How long a hidden page gets to clear an automatic check before it is taken to need a person. */
     const val HIDDEN_LIMIT_MS = 8_000L
 
+    /** Default cooldown after a failed check that may need user interaction. */
+    const val FAILED_TTL_MS = 60_000L
+
+    /** Longer cooldown after a hard site refusal (`BLOCKED`) to avoid spawning hidden WebViews. */
+    const val BLOCKED_TTL_MS = 10 * 60_000L
+
     enum class Verdict { WAIT, NEEDS_PERSON, BLOCKED, LOADED }
 
     /**
@@ -102,21 +108,21 @@ object CheckRules {
 }
 
 /** Sites whose check just failed: for a short while their other requests fail at once. */
-class FailedChecks(private val ttlMs: Long = 60_000L) {
-    private val at = ConcurrentHashMap<String, Long>()
+class FailedChecks(private val ttlMs: Long = CheckRules.FAILED_TTL_MS) {
+    private val expiresAt = ConcurrentHashMap<String, Long>()
 
-    fun failed(host: String, now: Long) {
-        at[host] = now
+    fun failed(host: String, now: Long, customTtlMs: Long = ttlMs) {
+        expiresAt[host] = now + customTtlMs
     }
 
     fun passed(host: String) {
-        at.remove(host)
+        expiresAt.remove(host)
     }
 
     fun recent(host: String, now: Long): Boolean {
-        val t = at[host] ?: return false
-        if (now - t > ttlMs) {
-            at.remove(host, t)
+        val until = expiresAt[host] ?: return false
+        if (now > until) {
+            expiresAt.remove(host, until)
             return false
         }
         return true

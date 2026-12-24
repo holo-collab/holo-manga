@@ -2048,3 +2048,28 @@ fn backup_restore_actively_prefetches_covers_and_retries_after_extension_and_web
     assert!(after_wv.contains(&"cov:99:/a/0".to_string()));
     assert!(after_wv.contains(&"cov:99:/a/1".to_string()));
 }
+
+#[test]
+fn background_cover_prefetch_stays_off_gpu_until_requested_and_source_clear_is_scoped() {
+    let mut st = AppState::new(2.0);
+    st.clock_ms = 10_000;
+    // Queue a background prefetch for source 10.
+    st.cover_prefetch_queue.push_back((10, "cov:10:/m/1".into(), "https://x.test/1.jpg".into()));
+    st.pump_cover_prefetch();
+    assert!(st.is_cover_prefetch_only("cov:10:/m/1"));
+
+    // Once an active screen draws the slot and asks for it, it is promoted to visible.
+    st.request_cover_if_needed(10, "cov:10:/m/1", "https://x.test/1.jpg");
+    assert!(!st.is_cover_prefetch_only("cov:10:/m/1"));
+    st.on_cover_result("cov:10:/m/1", true);
+    assert!(!st.cover_wanted_visible.contains("cov:10:/m/1"));
+
+    // Per-source failure clear leaves unrelated blocked hosts in backoff.
+    st.cover_failures.insert("cov:10:/m/1".into(), (2, st.clock_ms + 60_000));
+    st.cover_failures.insert("cov:20:/blocked/1".into(), (3, st.clock_ms + 300_000));
+    let mut only_10 = std::collections::HashSet::new();
+    only_10.insert(10);
+    st.clear_cover_failures_for_sources(&only_10);
+    assert!(!st.cover_failures.contains_key("cov:10:/m/1"));
+    assert!(st.cover_failures.contains_key("cov:20:/blocked/1"));
+}

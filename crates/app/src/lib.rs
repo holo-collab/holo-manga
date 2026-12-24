@@ -695,7 +695,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 // A shown indicator or player timer wakes the loop at its exact deadline instead of
                 // forcing 30–120 FPS full-screen redraws while paused, locked, or checking library.
                 let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms()].into_iter().flatten().min();
-                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() {
+                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() {
                     q = cvar.wait(q).unwrap();
                 }
                 if q.is_empty() && !dirty && !moving {
@@ -1116,7 +1116,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         HostMsg::Cover { key, w, h, rgba } => {
                             pending_covers.push_back((key, w, h, rgba));
-                            dirty = true;
                         }
                         HostMsg::DownloadProgress { chapter_id, done, total } => {
                             if state.on_chapter_download_progress(chapter_id, done, total) {
@@ -1483,7 +1482,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // here and goes to the graphics store a few at a time (see below), so a burst
                     // of covers never lands in one frame.
                     pending_covers.push_back((cover_key, w, h, rgba));
-                    dirty = true;
                 }
                 Msg::RepoMetaLoaded { url, json } => {
                     if let Some(d) = db.as_ref() {
@@ -1855,16 +1853,27 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 
         // Covers go into the graphics store within a small budget per frame (the rest next frame).
         if !pending_covers.is_empty() {
+            let mut uploaded_any = false;
             manga_core::budget::drain_within(&mut pending_covers, COVER_BUDGET, |(cover_key, w, h, rgba)| {
                 let ok = w > 0 && h > 0;
-                match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
-                    (true, Some(g), Some(rend)) => {
+                if !ok {
+                    state.on_cover_result(&cover_key, false);
+                    return;
+                }
+                if state.is_cover_prefetch_only(&cover_key) {
+                    // Already persisted on disk by the host; skip GPU atlas upload and redraw.
+                    state.on_cover_result(&cover_key, true);
+                    return;
+                }
+                match (gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                    (Some(g), Some(rend)) => {
                         manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, w, h, &rgba, true);
+                        uploaded_any = true;
                     }
-                    _ => state.on_cover_result(&cover_key, ok),
+                    _ => state.on_cover_result(&cover_key, true),
                 }
             });
-            if !pending_covers.is_empty() {
+            if uploaded_any || !pending_covers.is_empty() {
                 dirty = true;
             }
         }

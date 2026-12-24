@@ -1225,10 +1225,20 @@ impl App {
         for m in self.host.poll() {
             match m {
                 Msg::Cover { key, w, h, .. } if key == "probe" => log::info!("COVER PROBE {w}x{h}"),
-                Msg::Cover { key, w, h, rgba } => match self.gfx.as_mut() {
-                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true),
-                    None => self.state.on_cover_result(&key, false),
-                },
+                Msg::Cover { key, w, h, rgba } => {
+                    if w == 0 || h == 0 {
+                        self.state.on_cover_result(&key, false);
+                        continue;
+                    }
+                    if self.state.is_cover_prefetch_only(&key) {
+                        self.state.on_cover_result(&key, true);
+                        continue;
+                    }
+                    match self.gfx.as_mut() {
+                        Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true),
+                        None => self.state.on_cover_result(&key, true),
+                    }
+                }
                 Msg::Repo(url, res) => {
                     match &res {
                         Ok(_) if url == manga_core::ui::OFFICIAL_LIST => log::info!("extensions: published list loaded"),

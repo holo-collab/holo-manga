@@ -63,11 +63,20 @@ class CloudflareInterceptor(
             retry.close()
             if (!personCanTick && failedChecks.recent(host, System.currentTimeMillis())) throw IOException(CheckRules.error(code))
             val old = clearance(request)
-            if (!solveInWebView(request, old)) {
-                if (!personCanTick) failedChecks.failed(host, System.currentTimeMillis())
+            val verdict = solveInWebView(request, old)
+            if (verdict == null) {
+                failedChecks.passed(host)
+            } else {
+                if (!personCanTick) {
+                    val cooldown = if (verdict == CheckRules.Verdict.BLOCKED) {
+                        CheckRules.BLOCKED_TTL_MS
+                    } else {
+                        CheckRules.FAILED_TTL_MS
+                    }
+                    failedChecks.failed(host, System.currentTimeMillis(), cooldown)
+                }
                 throw IOException(CheckRules.error(code))
             }
-            failedChecks.passed(host)
         } finally {
             lock.unlock()
         }
@@ -106,7 +115,7 @@ class CloudflareInterceptor(
         }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun solveInWebView(request: Request, old: Cookie?): Boolean {
+    private fun solveInWebView(request: Request, old: Cookie?): CheckRules.Verdict? {
         val latch = CountDownLatch(1)
         var solved = false
         var webView: WebView? = null
@@ -185,7 +194,7 @@ class CloudflareInterceptor(
             }
         }
         Log.i(TAG, "Cloudflare check for ${request.url.host}: ${if (solved) "passed" else "not passed"}${if (verdict != CheckRules.Verdict.WAIT) " ($verdict after ${System.currentTimeMillis() - started} ms)" else ""}")
-        return solved
+        return if (solved) null else verdict
     }
 
     companion object {

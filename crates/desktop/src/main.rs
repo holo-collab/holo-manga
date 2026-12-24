@@ -2016,10 +2016,17 @@ impl App {
             }
             Msg::DownloadDone { chapter_id, dir, err } => st.on_chapter_download_done(chapter_id, dir, err, db),
             Msg::Cover { key, w, h, rgba } => {
-                let ok = w > 0 && h > 0;
+                if w == 0 || h == 0 {
+                    st.on_cover_result(&key, false);
+                    return;
+                }
+                if st.is_cover_prefetch_only(&key) {
+                    st.on_cover_result(&key, true);
+                    return;
+                }
                 match self.gfx.as_mut() {
                     Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, st, &key, w, h, &rgba, true),
-                    None => st.on_cover_result(&key, ok),
+                    None => st.on_cover_result(&key, true),
                 }
             }
             Msg::Repo(url, res) => st.on_repo_result(&url, res, db),

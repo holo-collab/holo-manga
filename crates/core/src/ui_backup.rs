@@ -175,6 +175,7 @@ impl AppState {
         self.unplaced_covers.clear();
         self.cover_prefetch_queue.clear();
         self.cover_prefetch_inflight.clear();
+        self.cover_wanted_visible.clear();
         self.pending_source_covers.clear();
         // Record restored titles whose extension isn't loaded yet so both Manga and Anime covers
         // automatically prefetch the moment their extension installs/loads.

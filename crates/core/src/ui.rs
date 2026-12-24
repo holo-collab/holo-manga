@@ -479,6 +479,8 @@ pub struct AppState {
     pub cover_prefetch_queue: VecDeque<(i64, String, String)>,
     /// Cover keys currently in flight from `cover_prefetch_queue`.
     pub cover_prefetch_inflight: HashSet<String>,
+    /// Cover keys requested by an active screen (not purely background-prefetched).
+    pub cover_wanted_visible: HashSet<String>,
     /// Restored library covers `(cover_key, thumbnail_url)` waiting for their source extension
     /// to finish installing/loading (`source_id -> items`), covering both Manga and Anime sides.
     pub(crate) pending_source_covers: HashMap<i64, Vec<(String, String)>>,
@@ -1196,6 +1198,7 @@ impl AppState {
             unplaced_covers: HashSet::new(),
             cover_prefetch_queue: VecDeque::new(),
             cover_prefetch_inflight: HashSet::new(),
+            cover_wanted_visible: HashSet::new(),
             pending_source_covers: HashMap::new(),
             clock_ms: 0,
             lib_sync_skipped: 0,
@@ -2043,18 +2046,30 @@ impl AppState {
     }
 
     pub fn request_cover_if_needed(&mut self, source_id: i64, cover_key: &str, url: &str) {
-        if url.is_empty() || self.requested_covers.contains(cover_key) || self.unplaced_covers.contains(cover_key) {
+        if url.is_empty() || self.unplaced_covers.contains(cover_key) {
+            return;
+        }
+        if self.requested_covers.contains(cover_key) {
+            // Promote an in-flight background prefetch so its arrival uploads to the GPU atlas.
+            self.cover_wanted_visible.insert(cover_key.to_string());
             return;
         }
         if self.cover_failures.get(cover_key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
             return;
         }
         self.requested_covers.insert(cover_key.to_string());
+        self.cover_wanted_visible.insert(cover_key.to_string());
         self.cmds.push(AppCmd::FetchCoverImage {
             source_id,
             cover_key: cover_key.to_string(),
             url: url.to_string(),
         });
+    }
+
+    /// True when a cover key is only an off-screen background prefetch (already saved to disk by
+    /// the host) and does not need GPU atlas upload or a UI redraw on arrival.
+    pub fn is_cover_prefetch_only(&self, cover_key: &str) -> bool {
+        self.cover_prefetch_inflight.contains(cover_key) && !self.cover_wanted_visible.contains(cover_key)
     }
 
     /// A cover answer came back. Either way it is no longer in flight, so a
@@ -2063,6 +2078,7 @@ impl AppState {
     pub fn on_cover_result(&mut self, cover_key: &str, ok: bool) {
         self.requested_covers.remove(cover_key);
         self.cover_prefetch_inflight.remove(cover_key);
+        self.cover_wanted_visible.remove(cover_key);
         if ok {
             self.cover_failures.remove(cover_key);
         } else {
@@ -2078,6 +2094,7 @@ impl AppState {
     pub fn on_cover_unplaced(&mut self, cover_key: &str) {
         self.requested_covers.remove(cover_key);
         self.cover_prefetch_inflight.remove(cover_key);
+        self.cover_wanted_visible.remove(cover_key);
         self.unplaced_covers.insert(cover_key.to_string());
         self.pump_cover_prefetch();
     }
@@ -2093,6 +2110,26 @@ impl AppState {
         if !self.cover_failures.is_empty() || !self.unplaced_covers.is_empty() {
             self.cover_failures.clear();
             self.unplaced_covers.clear();
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Clears cover failure backoff only for the specified source IDs so unrelated blocked or
+    /// 410 cover hosts do not retry repeatedly when another source loads or clears Cloudflare.
+    pub fn clear_cover_failures_for_sources(&mut self, source_ids: &HashSet<i64>) {
+        if source_ids.is_empty() {
+            return;
+        }
+        let matches = |k: &str| {
+            k.strip_prefix("cov:")
+                .and_then(|rest| rest.split_once(':'))
+                .and_then(|(id, _)| id.parse::<i64>().ok())
+                .is_some_and(|id| source_ids.contains(&id))
+        };
+        let before = self.cover_failures.len() + self.unplaced_covers.len();
+        self.cover_failures.retain(|k, _| !matches(k));
+        self.unplaced_covers.retain(|k| !matches(k));
+        if self.cover_failures.len() + self.unplaced_covers.len() != before {
             self.needs_redraw = true;
         }
     }
@@ -2155,7 +2192,6 @@ impl AppState {
     pub(crate) fn retry_library_covers_after_webview(&mut self, site_url: Option<&str>) {
         let had_failures = !self.cover_failures.is_empty();
         let failed_keys: HashSet<String> = self.cover_failures.keys().cloned().collect();
-        self.clear_cover_failures();
         let mut target_sources: HashSet<i64> = HashSet::new();
         if let Some(src) = self.active_source.as_ref() {
             target_sources.insert(src.id);
@@ -2188,6 +2224,11 @@ impl AppState {
                     }
                 }
             }
+        }
+        if site_url.is_some() && !target_sources.is_empty() {
+            self.clear_cover_failures_for_sources(&target_sources);
+        } else {
+            self.clear_cover_failures();
         }
         if !had_failures && target_sources.is_empty() {
             return;
@@ -2271,7 +2312,7 @@ impl AppState {
             .filter(|id| !prev_ids.contains(id))
             .collect();
         if !newly_loaded.is_empty() {
-            self.clear_cover_failures();
+            self.clear_cover_failures_for_sources(&newly_loaded);
             let mut queued: HashSet<String> = self.cover_prefetch_queue.iter().map(|(_, k, _)| k.clone()).collect();
             for sid in &newly_loaded {
                 if let Some(items) = self.pending_source_covers.remove(sid) {

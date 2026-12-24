@@ -94,4 +94,14 @@ class CheckRulesTest {
         f.passed("mangadot.test")
         assertFalse(f.recent("mangadot.test", 30_000))
     }
+
+    @Test
+    fun blockedVerdictUsesLongerCooldownThanOrdinaryFailure() {
+        val f = FailedChecks(ttlMs = CheckRules.FAILED_TTL_MS)
+        f.failed("blocked.test", 1_000, CheckRules.BLOCKED_TTL_MS)
+        f.failed("person.test", 1_000, CheckRules.FAILED_TTL_MS)
+        assertTrue(f.recent("blocked.test", 1_000 + 120_000))
+        assertFalse(f.recent("person.test", 1_000 + 120_000))
+        assertFalse(f.recent("blocked.test", 1_000 + CheckRules.BLOCKED_TTL_MS + 1))
+    }
 }
