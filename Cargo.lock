@@ -2042,7 +2042,7 @@ dependencies = [
 [[package]]
 name = "holo-glass"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=1bed3434cc3507003c65fd7c66239f18dc8d8581#1bed3434cc3507003c65fd7c66239f18dc8d8581"
+source = "git+https://github.com/holo-collab/holo-glass?rev=51b10328c97d8d5a35521fe1dc29918b06fff552#51b10328c97d8d5a35521fe1dc29918b06fff552"
 dependencies = [
  "glow 0.18.0",
  "holo-glass-draw",
@@ -2052,7 +2052,7 @@ dependencies = [
 [[package]]
 name = "holo-glass-draw"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=1bed3434cc3507003c65fd7c66239f18dc8d8581#1bed3434cc3507003c65fd7c66239f18dc8d8581"
+source = "git+https://github.com/holo-collab/holo-glass?rev=51b10328c97d8d5a35521fe1dc29918b06fff552#51b10328c97d8d5a35521fe1dc29918b06fff552"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -2062,7 +2062,7 @@ dependencies = [
 [[package]]
 name = "holo-glass-platform"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=1bed3434cc3507003c65fd7c66239f18dc8d8581#1bed3434cc3507003c65fd7c66239f18dc8d8581"
+source = "git+https://github.com/holo-collab/holo-glass?rev=51b10328c97d8d5a35521fe1dc29918b06fff552#51b10328c97d8d5a35521fe1dc29918b06fff552"
 dependencies = [
  "ab_glyph",
  "bytemuck",
