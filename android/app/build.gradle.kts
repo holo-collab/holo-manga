@@ -66,7 +66,7 @@ android {
     defaultConfig {
         applicationId = "dev.mangareader.app"
         targetSdk = 36
-        versionCode = 16
+        versionCode = 17
         versionName = "0.3.2"
     }
 
@@ -108,12 +108,14 @@ android {
             dimension = "tier"
             minSdk = 26
             ndk { abiFilters += "arm64-v8a" }
+            proguardFile("proguard-rules.pro")
         }
         create("play") {
             dimension = "tier"
             applicationId = "app.holocollab.manga"
             minSdk = 26
             ndk { abiFilters += "arm64-v8a" }
+            proguardFile("proguard-play.pro")
         }
         create("liteArm64") {
             dimension = "tier"
@@ -123,6 +125,7 @@ android {
             // and the extensions, built for newer phones, call them where they were.
             minSdk = 24
             ndk { abiFilters += "arm64-v8a" }
+            proguardFile("proguard-rules.pro")
         }
         create("liteArmv7") {
             dimension = "tier"
@@ -132,6 +135,7 @@ android {
             // and the extensions, built for newer phones, call them where they were.
             minSdk = 24
             ndk { abiFilters += "armeabi-v7a" }
+            proguardFile("proguard-rules.pro")
         }
     }
 
@@ -153,13 +157,11 @@ android {
 
     buildTypes {
         release {
-            // Keep extension-host ABI intact via proguard-rules.pro while shrinking unused DEX/res.
+            // Flavor-specific ProGuard rules: sideload flavors keep extension-host ABI via
+            // proguard-rules.pro; Play uses slim proguard-play.pro for full R8 DEX optimization.
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = if (hasPlaySigning && buildingPlayRelease) {
                 signingConfigs.getByName("playRelease")
             } else {
