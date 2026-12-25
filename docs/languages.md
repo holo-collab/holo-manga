@@ -2,9 +2,18 @@
 
 # Interface Languages
 
-Desktop, Android and iOS offer language selection during setup and at **More → Settings → Appearance → App language**.
-The app follows the device by default. English and an initial Indonesian translation are bundled.
-Some screens and native dialogs still use English. This setting leaves manga translation and source filters unchanged.
+Desktop, Android, and iOS offer language selection during setup and at **More → Settings → Appearance → App language**.
+The app follows the device language by default. **7 interface languages** are bundled offline:
+
+- **English** (`en`)
+- **Bahasa Indonesia** (`id`)
+- **Español** (`es`)
+- **简体中文** (`zh`)
+- **한국어** (`ko`)
+- **日本語** (`ja`)
+- **हिन्दी** (`hi`)
+
+This setting changes the app UI only and leaves manga translation targets and extension language filters unchanged.
 
 Contribute through [holo-translations](https://github.com/holo-collab/holo-translations) or read [translations/README.md](../translations/README.md).
 Maintainers can sync reviewed catalogs from the app checkout:
