@@ -256,6 +256,8 @@ struct App {
     /// Test aid `--queue-translate`: a chapter to queue once the pack and the key are known.
     queue_after: Option<(manga_core::model::ChapterItem, manga_core::model::MangaItem)>,
     always_awake: bool,
+    /// `catch_up()` ran on cold launch before installed extensions finished loading; retry once `Msg::Sources` arrives.
+    pending_catch_up: bool,
     /// A stream being made ready for its separate sound (its address), and the result once it is.
     play_pending: Option<String>,
     /// Test aid (`--no-fallback`): Apple's player only, to see what it says about a file.
@@ -1254,6 +1256,17 @@ impl App {
                 Msg::Sources(list) => {
                     self.state.on_sources_loaded(list);
                     self.state.save_settings_if_changed(&self.db);
+                    if self.state.pending_auto_update {
+                        let n = self.state.flush_pending_auto_update(crate::bg::now_s(), &self.db);
+                        if n > 0 {
+                            self.ask_gate.check_by_itself();
+                        }
+                        log::info!("deferred background update started once sources loaded: {n} titles queued");
+                    }
+                    if self.pending_catch_up {
+                        self.pending_catch_up = false;
+                        self.catch_up();
+                    }
                 }
                 Msg::Versions(codes, names, checksums) => {
                     self.state.on_installed_versions(codes);
@@ -1867,6 +1880,7 @@ fn ensure_app(why: i32) {
         if open_failed.is_none() {
             app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
         }
+        app.state.cmds.push(AppCmd::ReloadExtensions);
         crate::video::register_interruptions(on_audio_interruption);
     APP.with(|a| *a.borrow_mut() = Some(app));
         log::info!("background task {why}: the app started with no screen");
@@ -1953,15 +1967,32 @@ impl App {
     }
 
     /// Asks the system for the next run of a task (or takes the request back when the setting is off).
+    /// Uses the remaining time since `last_auto_update` / `last_auto_backup` so opening the app
+    /// does not repeatedly push `earliestBeginDate` another full 24h into the future.
     fn reschedule(&mut self, kind: i32) {
         let s = &self.state.settings;
-        let (hours, charging, on) = if kind == crate::bg::UPDATE { (s.auto_update_hours, s.auto_update_charging, s.auto_update_hours > 0) } else { (s.auto_backup_hours, false, s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty()) };
+        let (hours, last, charging, on) = if kind == crate::bg::UPDATE {
+            (s.auto_update_hours, s.last_auto_update, s.auto_update_charging, s.auto_update_hours > 0)
+        } else {
+            (s.auto_backup_hours, s.last_auto_backup, false, s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty())
+        };
         if !on {
             crate::bg::cancel(kind);
             return;
         }
-        let r = crate::bg::schedule(kind, hours, charging);
-        log::info!("background task {kind}: asked to run in {hours} h: {}", if r == 0 { "taken".to_string() } else { format!("refused ({r})") });
+        let now = crate::bg::now_s();
+        let period = hours as i64 * 3600;
+        let secs = if last > 0 {
+            (last + period - now).max(60) as f64
+        } else {
+            period as f64
+        };
+        let r = crate::bg::schedule_in_secs(kind, secs, charging);
+        log::info!(
+            "background task {kind}: asked to run in {:.0}s (interval {hours}h): {}",
+            secs,
+            if r == 0 { "taken".to_string() } else { format!("refused ({r})") }
+        );
     }
 
     /// A background task starts (the system's, or a test's).
@@ -1976,10 +2007,15 @@ impl App {
                 return;
             }
             let n = self.state.start_auto_update(crate::bg::now_s(), &self.db);
+            if self.state.pending_auto_update
+                && !self.state.cmds.iter().any(|c| matches!(c, AppCmd::ReloadExtensions))
+            {
+                self.state.cmds.push(AppCmd::ReloadExtensions);
+            }
             if n > 0 {
                 self.ask_gate.check_by_itself();
             }
-            log::info!("background update: {n} titles queued");
+            log::info!("background update: {n} titles queued (pending={})", self.state.pending_auto_update);
             start_headless_loop();
             // Nothing to wait for (an empty library): the answer is already in the queue.
             self.headless_step();
@@ -2027,6 +2063,10 @@ impl App {
         if self.always_awake || !self.state.settings.setup_done {
             return;
         }
+        if !self.state.sources_loaded {
+            self.pending_catch_up = true;
+            return;
+        }
         let now = crate::bg::now_s();
         let s = &self.state.settings;
         if self.state.auto_update_due(now) && self.state.lib_sync.is_none() && !(s.auto_update_wifi_only && crate::bg::metered() == 1) {
@@ -2034,11 +2074,13 @@ impl App {
             if n > 0 {
                 self.ask_gate.check_by_itself();
             }
+            self.reschedule(crate::bg::UPDATE);
             log::info!("automatic update came due: {n} titles queued");
         }
         let s = &self.state.settings;
         if s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty() && now - s.last_auto_backup >= s.auto_backup_hours as i64 * 3600 {
             self.auto_backup_now();
+            self.reschedule(crate::bg::BACKUP);
         }
     }
 
@@ -2162,6 +2204,7 @@ impl App {
             play_ready: None,
             awake_until_video: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--awake-until-video"),
             always_awake: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
+            pending_catch_up: false,
             shots: if cfg!(feature = "appstore") { Vec::new() } else { arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default() },
             shots_dir: paths.documents.join("shots"),
             video: None,

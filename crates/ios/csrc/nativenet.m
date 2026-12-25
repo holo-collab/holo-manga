@@ -110,6 +110,7 @@ static NSURLSession *shared_send_session(int proxy_port, HoloNet **delegate_out)
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         cfg.HTTPShouldSetCookies = NO;
         cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        cfg.HTTPMaximumConnectionsPerHost = 12;
         cfg.timeoutIntervalForRequest = 60;
         cfg.timeoutIntervalForResource = 180;
         cfg.URLCache = nil;

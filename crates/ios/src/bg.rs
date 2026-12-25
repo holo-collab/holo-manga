@@ -108,6 +108,11 @@ pub fn schedule(kind: i32, hours: u32, charging: bool) -> i32 {
     sys::schedule(kind, hours as f64 * 3600.0, charging)
 }
 
+/// Asks the system to run `kind` no earlier than `secs` seconds from now.
+pub fn schedule_in_secs(kind: i32, secs: f64, charging: bool) -> i32 {
+    sys::schedule(kind, secs.max(60.0), charging)
+}
+
 static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Asks to show notifications, once a run (the system itself asks only the first time).

@@ -1990,6 +1990,7 @@ impl App {
             },
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
+                st.flush_pending_auto_update((now / 1000) as i64, db);
                 st.save_settings_if_changed(db);
             }
             Msg::Feed { source_id, page, items, more, err } => st.on_source_feed_loaded(source_id, page, items, more, err, db),

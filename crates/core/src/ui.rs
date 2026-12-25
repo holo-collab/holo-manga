@@ -498,6 +498,10 @@ pub struct AppState {
     pub lib_sync_skipped: usize,
     /// An automatic check is running; `true` inside means the anime side is still to come.
     pub auto_update: Option<bool>,
+    /// True once the host has delivered the initial installed extension/source list.
+    pub sources_loaded: bool,
+    /// An automatic update was requested before `sources_loaded` became true and must run as soon as sources arrive.
+    pub pending_auto_update: bool,
     /// The repo whose Remove button was tapped once, and until when a second tap removes it.
     pub repo_remove_armed: Option<(i64, u64)>,
     /// When the library list was last rebuilt during an update.
@@ -1214,6 +1218,8 @@ impl AppState {
             clock_ms: 0,
             lib_sync_skipped: 0,
             auto_update: None,
+            sources_loaded: false,
+            pending_auto_update: false,
             repo_remove_armed: None,
             lib_reload_ms: 0,
             check_writes_elsewhere: false,
@@ -2355,6 +2361,7 @@ impl AppState {
 
     /// The installed extensions' sources, with the local folder's in front when one is chosen.
     pub fn on_sources_loaded(&mut self, list: Vec<SourceInfo>) {
+        self.sources_loaded = true;
         let prev_ids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         // The add-on's sources are ours to add, only while it is here: never taken from the host's list.
         self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID && !is_torrentio_source(s.id)).collect();

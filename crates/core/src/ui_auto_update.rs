@@ -51,9 +51,19 @@ impl AppState {
             }
             return 0;
         }
+        // Cold launch or headless background wake before extensions finish loading: defer instead
+        // of queuing 0 titles and stamping `last_auto_update = now_s` for another 24 hours.
+        // Only genuinely empty libraries finish immediately without waiting for sources.
+        let manga = oldest_checked_first(db.list_library(None, "", 0).unwrap_or_default(), db);
+        let has_any = !manga.is_empty()
+            || !db.list_library(None, "", 1).unwrap_or_default().is_empty();
+        if has_any && !self.sources_loaded && self.sources.is_empty() {
+            self.pending_auto_update = true;
+            return 0;
+        }
+        self.pending_auto_update = false;
         self.settings.last_auto_update = now_s;
         let _ = db.save_settings(&self.settings);
-        let manga = oldest_checked_first(db.list_library(None, "", 0).unwrap_or_default(), db);
         let n = self.queue_sync_of(manga, false);
         if n > 0 {
             self.auto_update = Some(true);
@@ -61,6 +71,15 @@ impl AppState {
         }
         self.auto_update = Some(false);
         self.start_auto_anime(db)
+    }
+
+    /// Runs an automatic update that was deferred until installed extensions finished loading.
+    pub fn flush_pending_auto_update(&mut self, now_s: i64, db: &MangaDb) -> usize {
+        if self.pending_auto_update && (self.sources_loaded || !self.sources.is_empty()) {
+            self.pending_auto_update = false;
+            return self.start_auto_update(now_s, db);
+        }
+        0
     }
 
     fn start_auto_anime(&mut self, db: &MangaDb) -> usize {
@@ -96,7 +115,7 @@ impl AppState {
 
     /// The desktop app's clock, called now and then while it is open.
     pub fn tick_auto_update(&mut self, now_s: i64, db: &MangaDb) {
-        if self.desktop && self.lib_sync.is_none() && self.auto_update_due(now_s) {
+        if self.desktop && (self.sources_loaded || !self.sources.is_empty()) && self.lib_sync.is_none() && self.auto_update_due(now_s) {
             self.start_auto_update(now_s, db);
         }
     }

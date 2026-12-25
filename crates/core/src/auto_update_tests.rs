@@ -254,3 +254,31 @@ fn stopping_an_automatic_update_ends_the_whole_run() {
     assert!(queued(&st).is_empty(), "the anime side is not started after a Stop");
     assert!(st.auto_update.is_none());
 }
+
+#[test]
+fn cold_start_defers_auto_update_until_sources_load_without_burning_schedule() {
+    let db = MangaDb::open_in_memory().unwrap();
+    db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "One Piece".into(), in_library: true, kind: 0, ..Default::default() }).unwrap();
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    st.settings.auto_update_hours = 24;
+    st.settings.last_auto_update = 0;
+    db.save_settings(&st.settings).unwrap();
+    st.cmds.clear();
+
+    // Before extensions finish loading (`sources_loaded == false`, `sources` empty),
+    // start_auto_update must defer instead of queuing 0 titles and stamping `last_auto_update`.
+    assert_eq!(st.start_auto_update(5 * DAY, &db), 0);
+    assert!(st.pending_auto_update);
+    assert!(queued(&st).is_empty());
+    assert!(!finished(&st), "must not signal finished before sources even load");
+    assert_eq!(db.load_settings().last_auto_update, 0, "must not burn the 24h schedule");
+
+    // Once extensions finish loading, flush_pending_auto_update queues the real titles and stamps last_auto_update.
+    st.on_sources_loaded(vec![SourceInfo { id: 5, name: "M".into(), ..Default::default() }]);
+    let n = st.flush_pending_auto_update(5 * DAY + 2, &db);
+    assert_eq!(n, 1);
+    assert!(!st.pending_auto_update);
+    assert_eq!(queued(&st), vec!["/m"]);
+    assert_eq!(db.load_settings().last_auto_update, 5 * DAY + 2);
+}

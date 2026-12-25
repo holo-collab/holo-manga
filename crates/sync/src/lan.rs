@@ -37,12 +37,12 @@ const LAN_MAX_CONCURRENT_CONNS: usize = 6;
 const LAN_MAX_ACTIVE_PER_IP: usize = 2;
 const LAN_MAX_BAD_CONNS_PER_IP: usize = 3;
 const LAN_MAX_BAD_CONNS_TOTAL: usize = 20;
-const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(2);
-const HANDSHAKE_TOTAL_DEADLINE: Duration = Duration::from_secs(5);
+const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TOTAL_DEADLINE: Duration = Duration::from_secs(12);
 const TRANSFER_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSFER_TOTAL_DEADLINE: Duration = Duration::from_secs(60);
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const PIN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const DOMAIN_RECV_CONFIRM: &[u8] = b"holo-lan-v2:confirm:recv";
@@ -374,17 +374,19 @@ fn generate_pin() -> Result<String, String> {
         .collect())
 }
 
-pub fn seal_lan_payload(key: &[u8; 32], payload: &LanTransferPayload) -> Result<Vec<u8>, String> {
+fn compress_lan_payload(payload: &LanTransferPayload) -> Result<Vec<u8>, String> {
     let raw = serde_json::to_vec(payload).map_err(|e| format!("json serialize: {e}"))?;
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     gz.write_all(&raw).map_err(|e| format!("gzip encode: {e}"))?;
-    let compressed = gz.finish().map_err(|e| format!("gzip finish: {e}"))?;
+    gz.finish().map_err(|e| format!("gzip finish: {e}"))
+}
 
+fn encrypt_compressed_lan_payload(key: &[u8; 32], compressed: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce = [0u8; 24];
     getrandom::getrandom(&mut nonce).map_err(|e| format!("csprng: {e}"))?;
     let cipher = XChaCha20Poly1305::new(key.into());
     let ct = cipher
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &compressed, aad: AAD_LAN_V2 })
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: compressed, aad: AAD_LAN_V2 })
         .map_err(|_| "local transfer encryption failed".to_string())?;
 
     let mut frame = Vec::with_capacity(24 + ct.len());
@@ -394,6 +396,13 @@ pub fn seal_lan_payload(key: &[u8; 32], payload: &LanTransferPayload) -> Result<
         return Err("Library snapshot exceeds 64 MB local transfer limit".into());
     }
     Ok(frame)
+}
+
+pub fn seal_lan_payload(key: &[u8; 32], payload: &LanTransferPayload) -> Result<Vec<u8>, String> {
+    let mut compressed = compress_lan_payload(payload)?;
+    let frame = encrypt_compressed_lan_payload(key, &compressed);
+    compressed.zeroize();
+    frame
 }
 
 pub fn open_lan_payload(key: &[u8; 32], frame: &[u8]) -> Result<LanTransferPayload, String> {
@@ -558,7 +567,8 @@ enum SendAttemptErr {
 fn try_send_to_ip(
     ip: &str,
     target: &LanTarget,
-    payload: &LanTransferPayload,
+    compressed_payload: &[u8],
+    title_count: usize,
 ) -> Result<String, SendAttemptErr> {
     let addr: SocketAddr = format!("{ip}:{}", target.port)
         .parse()
@@ -614,8 +624,9 @@ fn try_send_to_ip(
         return Err(SendAttemptErr::AuthFailed);
     }
 
-    // 3. Seal payload & send ClientConfirm || frame_len(4 BE) || encrypted frame
-    let mut frame = seal_lan_payload(&keys.data_key, payload).map_err(SendAttemptErr::TransferFailed)?;
+    // 3. Encrypt pre-compressed payload & send ClientConfirm || frame_len(4 BE) || encrypted frame
+    let mut frame = encrypt_compressed_lan_payload(&keys.data_key, compressed_payload)
+        .map_err(SendAttemptErr::TransferFailed)?;
     let _ = stream.set_write_timeout(Some(TRANSFER_IO_TIMEOUT));
     let len_bytes = (frame.len() as u32).to_be_bytes();
     let write_res = stream
@@ -642,23 +653,36 @@ fn try_send_to_ip(
             "Other device failed transfer confirmation".into(),
         ));
     }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
 
-    Ok(format!("Sent {} titles to {ip}", payload.snapshot.manga.len()))
+    Ok(format!("Sent {title_count} titles to {ip}"))
 }
 
 /// Sends a mutually-authenticated encrypted snapshot + optional sync settings over LAN to the QR/PIN target.
 pub fn send_lan_transfer(raw_target: &str, payload: &LanTransferPayload) -> Result<String, String> {
     let target = LanTarget::parse(raw_target)?;
+    // Serialize & gzip-compress ONCE before opening the TCP socket so slow/large libraries never
+    // stall the receiver's handshake deadline waiting for ClientConfirm.
+    let mut compressed = compress_lan_payload(payload)?;
+    let title_count = payload.snapshot.manga.len();
     for ip in &target.ips {
-        match try_send_to_ip(ip, &target, payload) {
-            Ok(msg) => return Ok(msg),
+        match try_send_to_ip(ip, &target, &compressed, title_count) {
+            Ok(msg) => {
+                compressed.zeroize();
+                return Ok(msg);
+            }
             Err(SendAttemptErr::ConnectOrProbeFailed) => continue,
             Err(SendAttemptErr::AuthFailed) => {
+                compressed.zeroize();
                 return Err("Invalid pairing code or untrusted device".into());
             }
-            Err(SendAttemptErr::TransferFailed(msg)) => return Err(msg),
+            Err(SendAttemptErr::TransferFailed(msg)) => {
+                compressed.zeroize();
+                return Err(msg);
+            }
         }
     }
+    compressed.zeroize();
     Err("Couldn't reach the other device. Make sure both devices are on the same Wi-Fi network.".into())
 }
 
@@ -1080,6 +1104,10 @@ fn handle_client(mut stream: TcpStream, ip: IpAddr, ctx: Arc<AcceptCtx>) {
     ack[1..].copy_from_slice(&keys.ack_mac);
     let _ = stream.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT));
     let _ = stream.write_all(&ack).and_then(|_| stream.flush());
+    // Graceful half-close + brief drain so the sender reads ServerAck before the socket closes.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.read(&mut [0u8; 1]);
 
     (ctx.emit)(Event::LanReceived { payload });
     ctx.cancel.store(true, Ordering::SeqCst);

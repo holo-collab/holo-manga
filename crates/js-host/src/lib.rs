@@ -248,10 +248,12 @@ pub struct SharedCore {
     pub video: Arc<dyn Client>,
     cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
     cover_intercept_lock: Mutex<()>,
+    update_source_locks: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     pub cancelled: Mutex<HashSet<i64>>,
     pub search_epoch: AtomicU64,
     pub page_epoch: AtomicU64,
     pub feed_epoch: AtomicU64,
+    pub update_epoch: AtomicU64,
     pub cfg: HostConfig,
     send: HostSender,
 }
@@ -412,6 +414,19 @@ impl SharedCore {
             return;
         }
         let p = PageRef { index, url: page_url, image_url };
+        // Fast path: if `image_url` is already cached on disk, decode immediately without waiting
+        // on the extension's JS VM (which may be busy with a background library update).
+        if p.image_url.starts_with("http") {
+            let direct_cf = self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, &p.image_url));
+            if let Some(cached) = manga_core::disk_cache::read_hit(&direct_cf)
+                && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&cached)
+            {
+                if self.page_epoch.load(Ordering::Acquire) == epoch {
+                    self.send(HostMsg::Page { key, index, w, h, rgba });
+                }
+                return;
+            }
+        }
         let req_info = self.engine.image_request_info(source, &p);
         if self.page_epoch.load(Ordering::Acquire) != epoch {
             return;
@@ -483,17 +498,10 @@ impl SharedCore {
                 return (Request { headers: headers.clone(), ..plain }, *intercept);
             }
         }
-        match self.engine.cover_request_info(source, url) {
-            Ok((r, intercept)) => {
-                let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
-                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
-                (Request { headers, ..plain }, intercept)
-            }
-            Err(e) => {
-                log::info!("cover headers for {source}: {e}");
-                (plain, false)
-            }
-        }
+        let (r, intercept) = self.engine.cover_request_info(source, url);
+        let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
+        self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
+        (Request { headers, ..plain }, intercept)
     }
 
     pub fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
@@ -514,7 +522,7 @@ impl SharedCore {
                 if intercept {
                     let _guard = self.cover_intercept_lock.lock().unwrap();
                     let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
-                    if let Ok(b) = self.engine.image_bytes(source, &p) {
+                    if let Ok(b) = self.engine.cover_image_bytes(source, &p) {
                         return Ok(b);
                     }
                     if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
@@ -531,7 +539,7 @@ impl SharedCore {
             // Serialize intercepted cover fetches so image workers don't queue ahead of reader pages.
             let _guard = self.cover_intercept_lock.lock().unwrap();
             let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
-            match self.engine.image_bytes(source, &p) {
+            match self.engine.cover_image_bytes(source, &p) {
                 Ok(b) => return Ok(b),
                 Err(err) => {
                     log::debug!("cover intercept fallback for {source} {url}: {err}");
@@ -797,6 +805,8 @@ pub struct HostCore {
     /// Dedicated pool for background library update checks so they never starve foreground taps.
     pub updates: Pool,
     pub search: Pool,
+    /// Dedicated pool for active reader pages so cover prefetches never delay Page 1.
+    pub pages: Pool,
     pub images: Pool,
     pub downloads: Pool,
 }
@@ -820,10 +830,12 @@ impl HostCore {
             video,
             cover_headers: Mutex::default(),
             cover_intercept_lock: Mutex::default(),
+            update_source_locks: Mutex::default(),
             cancelled: Mutex::default(),
             search_epoch: AtomicU64::new(0),
             page_epoch: AtomicU64::new(0),
             feed_epoch: AtomicU64::new(0),
+            update_epoch: AtomicU64::new(0),
             cfg,
             send,
         });
@@ -852,6 +864,7 @@ impl HostCore {
             lists: Pool::new(pools.lists, "lists"),
             updates: Pool::new(pools.lists.clamp(2, 4), "updates"),
             search: Pool::new(pools.search, "search"),
+            pages: Pool::new(pools.images.clamp(2, 4), "pages"),
             images: Pool::new(pools.images, "images"),
             downloads: Pool::new(pools.downloads, "downloads"),
         }
@@ -1013,11 +1026,37 @@ impl HostCore {
                 let err = got.as_ref().err().cloned();
                 s.send(HostMsg::Details { item: Box::new(got.map(|t| convert::manga_item(source_id, anime, &t)).unwrap_or_default()), err });
             }),
+            AppCmd::StopLibraryFetch => {
+                s.update_epoch.fetch_add(1, Ordering::SeqCst);
+            }
             AppCmd::FetchChapters { source_id, manga_url, manga_title, background } => {
                 let pool = if background { &self.updates } else { &self.lists };
+                let update_epoch = s.update_epoch.load(Ordering::Acquire);
                 pool.run(move || {
+                    if background && s.update_epoch.load(Ordering::Acquire) != update_epoch {
+                        return;
+                    }
+                    // Serialize background library updates per source (1 in-flight per extension)
+                    // and submit them in the VM's low-priority lane so foreground reader pages
+                    // immediately preempt updates on the same source.
+                    let _src_lock = background.then(|| {
+                        s.update_source_locks
+                            .lock()
+                            .unwrap()
+                            .entry(source_id)
+                            .or_insert_with(|| Arc::new(Mutex::new(())))
+                            .clone()
+                    });
+                    let _src_guard = _src_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+                    if background && s.update_epoch.load(Ordering::Acquire) != update_epoch {
+                        return;
+                    }
                     let t = Instant::now();
-                    let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
+                    let got = if background {
+                        s.engine.chapters_with_title_bg(source_id, &manga_url, &manga_title)
+                    } else {
+                        s.engine.chapters_with_title(source_id, &manga_url, &manga_title)
+                    };
                     log::info!(
                         "chapters {source_id}: {} in {} ms",
                         got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
@@ -1047,7 +1086,7 @@ impl HostCore {
                 if source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") =>
             {
                 let epoch = s.page_epoch.load(Ordering::Acquire);
-                self.images.run(move || {
+                self.pages.run(move || {
                     if s.page_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
@@ -1056,7 +1095,7 @@ impl HostCore {
             }
             AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
                 let epoch = s.page_epoch.load(Ordering::Acquire);
-                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
+                self.pages.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
             }
             AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only } => self.images.run(move || {
                 let msg = s.cover_opt(source_id, cover_key, &url, prefetch_only);

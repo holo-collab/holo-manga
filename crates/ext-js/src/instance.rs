@@ -4,11 +4,11 @@
 
 use crate::net::{self, Net};
 use crate::vm::{Imports, Limits};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// The module's bytes: the installed file mapped into memory (its pages are the file's, so they
@@ -109,6 +109,75 @@ type Reply = Sender<Result<Vec<u8>, String>>;
 struct Job {
     cmd: String,
     reply: Reply,
+    /// Set once the VM thread dequeues this job, or if the caller already timed out before start.
+    claimed: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct JobQueue {
+    high: VecDeque<Job>,
+    low: VecDeque<Job>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct PriorityQueue {
+    state: Mutex<JobQueue>,
+    ready: Condvar,
+}
+
+impl PriorityQueue {
+    fn push(&self, job: Job, low_priority: bool) -> bool {
+        let mut q = self.state.lock().unwrap();
+        if q.closed {
+            return false;
+        }
+        if low_priority {
+            q.low.push_back(job);
+        } else {
+            q.high.push_back(job);
+        }
+        self.ready.notify_one();
+        true
+    }
+
+    fn pop(&self) -> Option<Job> {
+        let mut q = self.state.lock().unwrap();
+        loop {
+            while let Some(job) = q.high.pop_front().or_else(|| q.low.pop_front()) {
+                if !job.claimed.swap(true, Ordering::AcqRel) {
+                    return Some(job);
+                }
+            }
+            if q.closed {
+                return None;
+            }
+            q = self.ready.wait(q).unwrap();
+        }
+    }
+
+    fn close_and_drain(&self, err: &str) {
+        let drained = {
+            let mut q = self.state.lock().unwrap();
+            q.closed = true;
+            let mut v = Vec::with_capacity(q.high.len() + q.low.len());
+            v.extend(q.high.drain(..));
+            v.extend(q.low.drain(..));
+            self.ready.notify_all();
+            v
+        };
+        for job in drained {
+            if !job.claimed.swap(true, Ordering::AcqRel) {
+                let _ = job.reply.send(Err(err.to_string()));
+            }
+        }
+    }
+
+    fn close(&self) {
+        let mut q = self.state.lock().unwrap();
+        q.closed = true;
+        self.ready.notify_all();
+    }
 }
 
 /// How a module ended, for the requests that were waiting for it.
@@ -122,7 +191,7 @@ struct Status {
 }
 
 pub struct Instance {
-    jobs: Mutex<Option<Sender<Job>>>,
+    jobs: Arc<PriorityQueue>,
     status: Arc<Status>,
     thread: Option<std::thread::JoinHandle<()>>,
     pub started: Instant,
@@ -142,7 +211,7 @@ fn ending(error: &str, memory: u64, limits: Limits) -> String {
 struct Ctx<'a> {
     setup: &'a Setup,
     status: Arc<Status>,
-    jobs: Receiver<Job>,
+    jobs: Arc<PriorityQueue>,
     current: Option<Reply>,
     pending: Vec<u8>,
     challenge: Option<String>,
@@ -307,15 +376,15 @@ impl Imports for Ctx<'_> {
         if self.status.abandoned.load(Ordering::SeqCst) {
             return -1;
         }
-        match self.jobs.recv() {
-            Ok(job) => {
+        match self.jobs.pop() {
+            Some(job) => {
                 self.timing = Some((job.cmd.split(' ').next().unwrap_or("").to_string(), Instant::now(), Duration::ZERO));
                 self.current = Some(job.reply);
                 self.pending = job.cmd.into_bytes();
                 self.pending.len() as i32
             }
             // Nobody holds the instance any more: the module ends.
-            Err(_) => -1,
+            None => -1,
         }
     }
 
@@ -335,7 +404,8 @@ impl Instance {
     /// Starts the module on its own thread. It loads in the background: a module that doesn't
     /// load fails the first command with the reason.
     pub fn start(setup: Setup) -> Result<Instance, String> {
-        let (tx, rx) = channel::<Job>();
+        let jobs = Arc::new(PriorityQueue::default());
+        let jobs_bg = jobs.clone();
         let status = Arc::new(Status::default());
         let st = status.clone();
         let thread = std::thread::Builder::new()
@@ -346,7 +416,7 @@ impl Instance {
                 unsafe {
                     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
                 }
-                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()) };
+                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: jobs_bg, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
                 let bytes = setup.code.bytes();
                 let run_res = if bytes.starts_with(b"\0asm") {
@@ -378,12 +448,10 @@ impl Instance {
                 st.ended.store(true, Ordering::SeqCst);
                 ctx.answer(Err(why.clone()));
                 // Whatever was still queued fails the same way.
-                while let Ok(job) = ctx.jobs.try_recv() {
-                    let _ = job.reply.send(Err(why.clone()));
-                }
+                ctx.jobs.close_and_drain(&why);
             })
             .map_err(|e| format!("couldn't start the extension: {e}"))?;
-        Ok(Instance { jobs: Mutex::new(Some(tx)), status, thread: Some(thread), started: Instant::now() })
+        Ok(Instance { jobs, status, thread: Some(thread), started: Instant::now() })
     }
 
     /// False once the module has ended (a trap, or it could not load) or a command it was given
@@ -397,18 +465,30 @@ impl Instance {
         self.status.ended.load(Ordering::SeqCst)
     }
 
-    /// Sends one command and waits for its binary answer, at most [limit]. Commands run in order.
+    /// Sends one command and waits for its binary answer, at most [limit].
+    /// High-priority commands (foreground reader pages, chapter lists, search) always run ahead
+    /// of low-priority background work (library updates, cover header probes).
     pub fn ask_bytes(&self, cmd: &str, limit: Duration) -> Result<Vec<u8>, String> {
+        self.ask_bytes_priority(cmd, limit, false)
+    }
+
+    pub fn ask_bytes_priority(&self, cmd: &str, limit: Duration, low_priority: bool) -> Result<Vec<u8>, String> {
         let (reply, answer) = channel();
-        let sent = self.jobs.lock().unwrap().as_ref().map(|j| j.send(Job { cmd: cmd.to_string(), reply }).is_ok()).unwrap_or(false);
-        if !sent {
+        let claimed = Arc::new(AtomicBool::new(false));
+        if !self.jobs.push(Job { cmd: cmd.to_string(), reply, claimed: claimed.clone() }, low_priority) {
             return Err(self.why());
         }
         match answer.recv_timeout(limit) {
             Ok(r) => r,
             Err(RecvTimeoutError::Timeout) => {
-                // It is still working on that command: end it at its next call to the app, so it
-                // does not go on in the background and hold up the commands that follow.
+                // If this command hasn't even started executing on the VM yet (e.g. a low-priority
+                // background update waited while foreground pages ran), cancel just this queued job
+                // instead of killing a healthy VM!
+                if !claimed.swap(true, Ordering::AcqRel) {
+                    return Err(format!("the extension was busy for {} s", limit.as_secs()));
+                }
+                // It is actively running on the VM and hung: end it at its next host call so it
+                // does not block commands that follow.
                 self.status.abandoned.store(true, Ordering::SeqCst);
                 Err(format!("the extension didn't answer within {} s", limit.as_secs()))
             }
@@ -431,7 +511,7 @@ impl Drop for Instance {
     /// ends at its next call to the app; the thread is not waited for.
     fn drop(&mut self) {
         self.status.abandoned.store(true, Ordering::SeqCst);
-        self.jobs.lock().unwrap().take();
+        self.jobs.close();
         drop(self.thread.take());
     }
 }
@@ -452,7 +532,7 @@ mod tests {
         }
         let net = Arc::new(Fake(AtomicUsize::new(0)));
         let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default(), js_module: None };
-        let (_, jobs) = channel();
+        let jobs = Arc::new(PriorityQueue::default());
         let (reply, got) = channel();
         let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None };
         let req = b"GET\nhttps://site.example/list\n0\n0\n";
@@ -501,5 +581,32 @@ mod tests {
         p.set("k", None);
         assert_eq!(Prefs::load(f).get("k"), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn priority_queue_preempts_low_priority_and_skips_cancelled_jobs() {
+        let q = PriorityQueue::default();
+        let make = |cmd: &str| {
+            let (reply, _rx) = channel();
+            let claimed = Arc::new(AtomicBool::new(false));
+            (Job { cmd: cmd.into(), reply, claimed: claimed.clone() }, claimed)
+        };
+        let (bg1, bg1_claimed) = make("chapters_bg_1");
+        let (bg2, _bg2_claimed) = make("chapters_bg_2");
+        let (fg1, _fg1_claimed) = make("image_page_1");
+        let (fg2, _fg2_claimed) = make("image_page_2");
+        assert!(q.push(bg1, true));
+        assert!(q.push(bg2, true));
+        assert!(q.push(fg1, false));
+        assert!(q.push(fg2, false));
+
+        // Simulate bg1 timing out while queued: marking it claimed before pop skips it cleanly.
+        assert!(!bg1_claimed.swap(true, Ordering::AcqRel));
+
+        assert_eq!(q.pop().unwrap().cmd, "image_page_1");
+        assert_eq!(q.pop().unwrap().cmd, "image_page_2");
+        assert_eq!(q.pop().unwrap().cmd, "chapters_bg_2");
+        q.close();
+        assert!(q.pop().is_none());
     }
 }

@@ -541,11 +541,15 @@ impl Engine {
     }
 
     fn ask_bytes_with_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<Vec<u8>, String> {
+        self.ask_bytes_with_opts(source, word, rest, limit, false)
+    }
+
+    fn ask_bytes_with_opts(&self, source: i64, word: &str, rest: &str, limit: Duration, low_priority: bool) -> Result<Vec<u8>, String> {
         let (pkg, lang) = self.find(source)?;
         let r = self.running(&pkg)?;
         r.in_use.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let guard = InUse(&r);
-        let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), limit);
+        let got = r.inst.ask_bytes_priority(&format!("{word} {lang} {}", arg(rest)), limit, low_priority);
         *r.last_used.lock().unwrap() = Instant::now();
         drop(guard);
         let mut evicted = Vec::new();
@@ -577,6 +581,11 @@ impl Engine {
 
     fn ask_with_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<String, String> {
         self.ask_bytes_with_limit(source, word, rest, limit).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn ask_bg(&self, source: i64, word: &str, rest: &str) -> Result<String, String> {
+        self.ask_bytes_with_opts(source, word, rest, self.opts.ask_limit, true)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
     pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<(Vec<Title>, bool), String> {
@@ -669,13 +678,30 @@ impl Engine {
     }
 
     pub fn chapters_with_title(&self, source: i64, url: &str, title: &str) -> Result<Vec<Chapter>, String> {
+        self.chapters_with_title_opts(source, url, title, false)
+    }
+
+    /// Background library-update chapter fetch: runs in the extension VM's low-priority lane so
+    /// foreground reader pages (`pages`, `image`, `image_bytes`) always preempt it immediately.
+    pub fn chapters_with_title_bg(&self, source: i64, url: &str, title: &str) -> Result<Vec<Chapter>, String> {
+        self.chapters_with_title_opts(source, url, title, true)
+    }
+
+    fn chapters_with_title_opts(&self, source: i64, url: &str, title: &str, low_priority: bool) -> Result<Vec<Chapter>, String> {
         let (w2, w1) = if self.is_anime(source) { ("episodes2", "episodes") } else { ("chapters2", "chapters") };
+        let call = |word: &str, rest: &str| {
+            if low_priority {
+                self.ask_bg(source, word, rest)
+            } else {
+                self.ask(source, word, rest)
+            }
+        };
         let text = if title.is_empty() {
-            self.ask(source, w1, url)?
+            call(w1, url)?
         } else {
-            match self.ask(source, w2, &format!("{}\t{}", field(url), field(title))) {
-                Ok(got) if got.trim() == "unknown command" => self.ask(source, w1, url)?,
-                Err(e) if e.contains("unknown command") => self.ask(source, w1, url)?,
+            match call(w2, &format!("{}\t{}", field(url), field(title))) {
+                Ok(got) if got.trim() == "unknown command" => call(w1, url)?,
+                Err(e) if e.contains("unknown command") => call(w1, url)?,
                 other => other?,
             }
         };
@@ -725,6 +751,12 @@ impl Engine {
         self.ask_bytes_with_limit(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)
     }
 
+    /// Low-priority variant for intercepted cover images so they never preempt reader pages.
+    pub fn cover_image_bytes(&self, source: i64, page: &PageRef) -> Result<Vec<u8>, String> {
+        let limit = Duration::from_secs(30).min(self.opts.ask_limit);
+        self.ask_bytes_with_opts(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit, true)
+    }
+
     pub fn is_loopback_cover_url(url: &str) -> bool {
         let u = url.trim_start();
         u.starts_with("http://127.0.0.1")
@@ -734,11 +766,14 @@ impl Engine {
     }
 
     /// The request for a cover, with the source's headers and whether interceptors must handle it.
-    pub fn cover_request_info(&self, source: i64, url: &str) -> Result<(Request, bool), String> {
+    pub fn cover_request_info(&self, source: i64, url: &str) -> (Request, bool) {
         if Self::is_loopback_cover_url(url) {
-            return Ok((Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, true));
+            return (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, true);
         }
-        parse_request_info(&self.ask(source, "cover", url)?)
+        match self.ask_bg(source, "cover", url) {
+            Ok(s) => parse_request_info(&s).unwrap_or_else(|_| (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, false)),
+            Err(_) => (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, false),
+        }
     }
 
     /// The request for a cover, with the source's headers.

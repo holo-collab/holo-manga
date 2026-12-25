@@ -61,6 +61,7 @@ pub struct BleNearbyUiState {
     pub mtu: usize,
     pub transport: BleTransport,
     pub(crate) using_lan_ctrl: bool,
+    pub(crate) ctrl_disconnected: bool,
     pub(crate) transfer_start_ms: u64,
     pub(crate) pending_payload: Option<LanTransferPayload>,
     pub(crate) sender: Option<BleSenderSession>,
@@ -119,6 +120,7 @@ impl AppState {
             mtu: 185,
             transport: BleTransport::Bluetooth,
             using_lan_ctrl: false,
+            ctrl_disconnected: false,
             transfer_start_ms: 0,
             pending_payload: Some(payload),
             sender: None,
@@ -144,6 +146,7 @@ impl AppState {
             mtu: 185,
             transport: BleTransport::Bluetooth,
             using_lan_ctrl: false,
+            ctrl_disconnected: false,
             transfer_start_ms: 0,
             pending_payload: None,
             sender: None,
@@ -455,51 +458,8 @@ impl AppState {
     }
 
     pub fn on_ble_tick(&mut self, now_ms: u64, db: &MangaDb) {
-        // 0. Drain zero-config LAN discovery / TCP control events (enables Desktop without Bluetooth!).
-        let mut lan_events = Vec::new();
-        if let Some(b) = self.ble_nearby.as_ref()
-            && let Some(lan) = b.lan_handle.as_ref()
-        {
-            while let Some(ev) = lan.try_recv() {
-                lan_events.push(ev);
-            }
-        }
-        for ev in lan_events {
-            match ev {
-                NearbyLanEvent::PeerFound { id, name } => {
-                    // RSSI = 0 places Wi-Fi LAN peers above BLE peers (negative dBm).
-                    self.on_ble_peer_found(id, name, 0);
-                }
-                NearbyLanEvent::Connected => {
-                    let is_recv_adv = self.ble_nearby.as_ref().is_some_and(|b| {
-                        b.mode == BleModalMode::Receive && matches!(b.phase, BleNearbyPhase::Advertising)
-                    });
-                    if is_recv_adv {
-                        if let Some(b) = self.ble_nearby.as_mut() {
-                            b.using_lan_ctrl = true;
-                            b.transport = BleTransport::Wifi;
-                        }
-                        self.cmds.push(AppCmd::BleStop);
-                    }
-                    self.on_ble_connected(512);
-                }
-                NearbyLanEvent::Rx(data) => {
-                    self.on_ble_rx(&data, now_ms, db);
-                }
-                NearbyLanEvent::Error(msg) => {
-                    if self.ble_nearby.as_ref().is_some_and(|b| b.using_lan_ctrl) {
-                        self.on_ble_error(msg);
-                    }
-                }
-                NearbyLanEvent::Disconnected => {
-                    if self.ble_nearby.as_ref().is_some_and(|b| b.using_lan_ctrl) {
-                        self.on_ble_disconnected();
-                    }
-                }
-            }
-        }
-
-        // 1. Drain any events from the encrypted Wi-Fi fast-path upgrade thread.
+        // 0. Drain encrypted Wi-Fi fast-path events FIRST so SentOverWifi / ReceivedOverWifi
+        // always win if the peer closes the BLE/LAN control channel in the same tick.
         let mut wifi_events = Vec::new();
         if let Some(b) = self.ble_nearby.as_ref()
             && let Some(h) = b.wifi_handle.as_ref()
@@ -581,6 +541,17 @@ impl AppState {
                     self.needs_redraw = true;
                 }
                 BleWifiEvent::FallbackToBle => {
+                    let ctrl_dead = self.ble_nearby.as_ref().is_some_and(|b| b.ctrl_disconnected);
+                    if ctrl_dead {
+                        if let Some(b) = self.ble_nearby.as_mut() {
+                            b.wifi_handle = None;
+                            b.lan_handle = None;
+                            b.phase = BleNearbyPhase::Error("Nearby device disconnected".into());
+                        }
+                        self.cmds.push(AppCmd::BleStop);
+                        self.needs_redraw = true;
+                        continue;
+                    }
                     let step = {
                         let Some(b) = self.ble_nearby.as_mut() else { continue };
                         b.wifi_handle = None;
@@ -590,6 +561,50 @@ impl AppState {
                     };
                     if let Some(st) = step {
                         self.apply_ble_step(st, db);
+                    }
+                }
+            }
+        }
+
+        // 1. Drain zero-config LAN discovery / TCP control events (enables Desktop without Bluetooth!).
+        let mut lan_events = Vec::new();
+        if let Some(b) = self.ble_nearby.as_ref()
+            && let Some(lan) = b.lan_handle.as_ref()
+        {
+            while let Some(ev) = lan.try_recv() {
+                lan_events.push(ev);
+            }
+        }
+        for ev in lan_events {
+            match ev {
+                NearbyLanEvent::PeerFound { id, name } => {
+                    // RSSI = 0 places Wi-Fi LAN peers above BLE peers (negative dBm).
+                    self.on_ble_peer_found(id, name, 0);
+                }
+                NearbyLanEvent::Connected => {
+                    let is_recv_adv = self.ble_nearby.as_ref().is_some_and(|b| {
+                        b.mode == BleModalMode::Receive && matches!(b.phase, BleNearbyPhase::Advertising)
+                    });
+                    if is_recv_adv {
+                        if let Some(b) = self.ble_nearby.as_mut() {
+                            b.using_lan_ctrl = true;
+                            b.transport = BleTransport::Wifi;
+                        }
+                        self.cmds.push(AppCmd::BleStop);
+                    }
+                    self.on_ble_connected(512);
+                }
+                NearbyLanEvent::Rx(data) => {
+                    self.on_ble_rx(&data, now_ms, db);
+                }
+                NearbyLanEvent::Error(msg) => {
+                    if self.ble_nearby.as_ref().is_some_and(|b| b.using_lan_ctrl) {
+                        self.on_ble_error(msg);
+                    }
+                }
+                NearbyLanEvent::Disconnected => {
+                    if self.ble_nearby.as_ref().is_some_and(|b| b.using_lan_ctrl) {
+                        self.on_ble_disconnected();
                     }
                 }
             }
@@ -615,6 +630,14 @@ impl AppState {
             {
                 return;
             }
+            // Once upgraded to the independent encrypted Wi-Fi fast-path socket, a control-channel
+            // error (e.g. receiver closing BLE/LAN control after accepting/finishing) must NOT abort
+            // the Wi-Fi transfer; let wifi_handle deliver SentOverWifi/ReceivedOverWifi or FallbackToBle.
+            if b.wifi_handle.is_some() {
+                b.lan_handle = None;
+                b.ctrl_disconnected = true;
+                return;
+            }
             if !matches!(b.phase, BleNearbyPhase::DoneSend { .. } | BleNearbyPhase::DoneReceive { .. }) {
                 b.lan_handle = None;
                 b.wifi_handle = None;
@@ -633,6 +656,13 @@ impl AppState {
             | BleNearbyPhase::Error(_)
             | BleNearbyPhase::Scanning
             | BleNearbyPhase::Advertising => {}
+            _ if b.wifi_handle.is_some() => {
+                // Receiver drops the BLE/LAN control channel immediately upon receiving the payload
+                // over Wi-Fi, which can race ahead of SentOverWifi arriving on the Wi-Fi data socket.
+                // Keep wifi_handle alive so the cryptographic ACK completes cleanly.
+                b.lan_handle = None;
+                b.ctrl_disconnected = true;
+            }
             _ => {
                 b.lan_handle = None;
                 b.wifi_handle = None;
@@ -711,5 +741,76 @@ impl AppState {
             }
         }
         self.needs_redraw = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn transferring_sender_with_wifi() -> (MangaDb, AppState, mpsc::Sender<BleWifiEvent>) {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(1.0);
+        let (tx, rx) = mpsc::channel();
+        st.ble_nearby = Some(BleNearbyUiState {
+            mode: BleModalMode::Send,
+            phase: BleNearbyPhase::Transferring {
+                peer_name: "Xperia XZ2 Compact".into(),
+                done_bytes: 1024,
+                total_bytes: 2048,
+                kbps: 400,
+                transport: BleTransport::Wifi,
+            },
+            device_name: "SH-04H".into(),
+            peers: Vec::new(),
+            selected_peer_name: "Xperia XZ2 Compact".into(),
+            mtu: 247,
+            transport: BleTransport::Wifi,
+            using_lan_ctrl: true,
+            ctrl_disconnected: false,
+            transfer_start_ms: 1000,
+            pending_payload: None,
+            sender: None,
+            receiver: None,
+            wifi_handle: Some(BleWifiHandle::from_receiver(rx)),
+            lan_handle: None,
+        });
+        (db, st, tx)
+    }
+
+    #[test]
+    fn control_disconnect_during_wifi_transfer_does_not_fail_before_sent_ack() {
+        let (db, mut st, tx) = transferring_sender_with_wifi();
+        // Receiver drops the BLE/LAN control channel right after importing the Wi-Fi payload.
+        st.on_ble_disconnected();
+        let b = st.ble_nearby.as_ref().unwrap();
+        assert!(b.ctrl_disconnected);
+        assert!(b.wifi_handle.is_some());
+        assert!(matches!(b.phase, BleNearbyPhase::Transferring { .. }), "must not fail while Wi-Fi ACK is in flight: {:?}", b.phase);
+
+        // Sender's Wi-Fi socket then completes with SentOverWifi.
+        tx.send(BleWifiEvent::SentOverWifi { titles: 396, peer_name: "Xperia XZ2 Compact".into() }).unwrap();
+        st.on_ble_tick(2000, &db);
+        assert_eq!(
+            st.ble_nearby.as_ref().unwrap().phase,
+            BleNearbyPhase::DoneSend {
+                titles: 396,
+                peer_name: "Xperia XZ2 Compact".into(),
+                transport: BleTransport::Wifi,
+            }
+        );
+    }
+
+    #[test]
+    fn wifi_fallback_after_control_disconnect_reports_clean_error() {
+        let (db, mut st, tx) = transferring_sender_with_wifi();
+        st.on_ble_disconnected();
+        tx.send(BleWifiEvent::FallbackToBle).unwrap();
+        st.on_ble_tick(2000, &db);
+        assert_eq!(
+            st.ble_nearby.as_ref().unwrap().phase,
+            BleNearbyPhase::Error("Nearby device disconnected".into())
+        );
     }
 }

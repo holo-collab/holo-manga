@@ -1056,6 +1056,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             js_sources = list;
                             state.on_sources_loaded(merge_hybrid_sources(&apk_sources, &js_sources));
                             if let Some(d) = db.as_ref() {
+                                state.flush_pending_auto_update(now_ms() / 1000, d);
                                 state.save_settings_if_changed(d);
                             }
                             dirty = true;
@@ -1443,6 +1444,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     apk_sources = serde_json::from_str(&json).unwrap_or_default();
                     state.on_sources_loaded(merge_hybrid_sources(&apk_sources, &js_sources));
                     if let Some(d) = db.as_ref() {
+                        state.flush_pending_auto_update(now_ms() / 1000, d);
                         state.save_settings_if_changed(d);
                     }
                     dirty = true;

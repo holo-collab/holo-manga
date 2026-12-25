@@ -53,7 +53,7 @@ const DOMAIN_ACK: &[u8] = b"holo-ble-v1:ack";
 const DOMAIN_WIFI_TOKEN: &[u8] = b"holo-ble-v1:wifi-token";
 const DOMAIN_WIFI_HINT_AAD: &[u8] = b"holo-ble-v1:wifi-hint";
 const WIFI_UPGRADE_MAGIC: &[u8; 4] = b"HBLW";
-const WIFI_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
+const WIFI_CONNECT_TIMEOUT: Duration = Duration::from_millis(2000);
 const WIFI_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const WIFI_LISTEN_TIMEOUT: Duration = Duration::from_secs(20);
 const WIFI_CHUNK_BYTES: usize = 32 * 1024;
@@ -116,6 +116,15 @@ pub struct BleWifiHandle {
 }
 
 impl BleWifiHandle {
+    /// Creates a handle backed by a caller-provided event receiver (for unit tests).
+    #[doc(hidden)]
+    pub fn from_receiver(rx: mpsc::Receiver<BleWifiEvent>) -> Self {
+        Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        }
+    }
+
     pub fn try_recv(&self) -> Option<BleWifiEvent> {
         self.rx.try_recv().ok()
     }
@@ -464,6 +473,11 @@ fn spawn_wifi_listener(
                         fin[1..].copy_from_slice(&ack_mac);
                         let _ = stream.write_all(&fin);
                         let _ = stream.flush();
+                        // Graceful half-close + brief drain so the sender is guaranteed to read
+                        // the 33-byte cryptographic ACK before we close the TCP socket.
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                        let _ = stream.read(&mut [0u8; 1]);
                         let _ = tx.send(BleWifiEvent::ReceivedOverWifi(payload));
                         return;
                     }
@@ -558,6 +572,7 @@ fn spawn_wifi_sender(
             && fin[0] == 0x00
             && bool::from(fin[1..33].ct_eq(&ack_mac))
         {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             let _ = tx.send(BleWifiEvent::SentOverWifi { titles, peer_name });
         } else if !cancel_bg.load(Ordering::Relaxed) {
             let _ = tx.send(BleWifiEvent::FallbackToBle);
