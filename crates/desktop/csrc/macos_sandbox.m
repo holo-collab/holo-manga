@@ -214,3 +214,47 @@ void hm_mac_setup_menu(void) {
         }
     });
 }
+
+// 7. Apple Event kAEGetURL handler for custom URL scheme (`holomanga://add-repo`,
+// `holomanga://add-extension`). Completely App Sandbox-safe (zero sockets or private APIs).
+typedef void (*hm_mac_url_cb)(const char *url);
+static hm_mac_url_cb g_url_cb = NULL;
+
+@interface HoloMacUrlHandler : NSObject
+- (void)handleGetURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
+@end
+
+@implementation HoloMacUrlHandler
+- (void)handleGetURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
+    (void)replyEvent;
+    NSString *url = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
+    if (url && url.UTF8String && g_url_cb) {
+        g_url_cb(url.UTF8String);
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+}
+@end
+
+static HoloMacUrlHandler *g_url_handler = nil;
+
+void hm_mac_install_url_handler(hm_mac_url_cb cb) {
+    static dispatch_once_t once;
+    g_url_cb = cb;
+    dispatch_once(&once, ^{
+        dispatch_block_t install = ^{
+            @autoreleasepool {
+                g_url_handler = [[HoloMacUrlHandler alloc] init];
+                [[NSAppleEventManager sharedAppleEventManager]
+                    setEventHandler:g_url_handler
+                        andSelector:@selector(handleGetURLEvent:withReplyEvent:)
+                      forEventClass:kInternetEventClass
+                         andEventID:kAEGetURL];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            install();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), install);
+        }
+    });
+}

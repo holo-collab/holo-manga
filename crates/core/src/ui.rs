@@ -34,6 +34,8 @@ mod ui_private_vault;
 #[path = "ui_repos.rs"]
 mod ui_repos;
 pub use ui_repos::repo_label;
+#[path = "ui_deeplink.rs"]
+mod ui_deeplink;
 #[path = "ui_nav.rs"]
 mod ui_nav;
 #[path = "ui_sync_lib.rs"]
@@ -355,6 +357,8 @@ pub struct AppState {
     pub repo_failed: HashMap<String, String>,
     /// Lists marked incompatible on this platform (e.g. desktop/iOS Wasm/JS repos on Android).
     pub repo_incompatible: HashSet<String>,
+    /// Extensions waiting to install automatically once their repo index loads after a confirmed deep link.
+    pub pending_deeplink_installs: Vec<crate::deeplink::PendingDeepLinkInstall>,
     /// An extension's Open was pressed before the list of installed sites had it (right after an
     /// install): its package, the page it was pressed on and when. The list opens it when it comes, within a few seconds.
     pub open_when_listed: Option<(String, Screen, u64)>,
@@ -1129,6 +1133,7 @@ impl AppState {
             repo_fetched_at: HashMap::new(),
             repo_failed: HashMap::new(),
             repo_incompatible: HashSet::new(),
+            pending_deeplink_installs: Vec::new(),
             open_when_listed: None,
             ext_query: String::new(),
             ext_lang_filter: "LANG".into(),

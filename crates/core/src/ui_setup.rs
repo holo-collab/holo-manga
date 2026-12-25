@@ -945,6 +945,7 @@ impl AppState {
             self.needs_redraw = true;
         }
         if failed {
+            self.clear_failed_deeplink_pending(&norm);
             self.maybe_report_pending_sources_done();
         }
         if self.setup_restored.as_ref().is_some_and(|r| r.pending_install)

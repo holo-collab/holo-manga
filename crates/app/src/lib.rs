@@ -60,6 +60,8 @@ enum Msg {
     Tracking(holo_track::Event),
     /// A sign-in return address (`holomanga://...`) from the browser.
     TrackerReturn(String),
+    /// A website deep link (`holomanga://add-repo`, `holomanga://add-extension`, or sideload `tachiyomi://`/`aniyomi://`).
+    DeepLink(String),
     /// A tracking job came due: send what waits.
     TrackingNow,
     VideosLoaded { json: String, error: String },
@@ -330,6 +332,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::Tracking { .. } => "Tracking",
         Msg::Sync { .. } => "Sync",
         Msg::TrackerReturn { .. } => "TrackerReturn",
+        Msg::DeepLink { .. } => "DeepLink",
         Msg::TrackingNow { .. } => "TrackingNow",
         Msg::VideosLoaded { .. } => "VideosLoaded",
         Msg::VideoResolved { .. } => "VideoResolved",
@@ -895,6 +898,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::TrackerReturn(url) => {
                     state.on_tracking_return(url);
                     dirty = true;
+                }
+                Msg::DeepLink(url) => {
+                    if let Some(d) = db.as_ref() {
+                        if state.on_deep_link(&url, !cfg!(feature = "appstore"), d) {
+                            dirty = true;
+                        }
+                    }
                 }
                 Msg::TrackingNow => {
                     if state.tracking_on() {
@@ -3726,6 +3736,15 @@ pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativeAutoUpdateNow(_
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTrackerReturn(mut env: EnvUnowned<'_>, _this: JObject<'_>, url: JString<'_>) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::TrackerReturn(jstr(env, &url)));
+        Ok(())
+    });
+}
+
+/// A website opened an add-repo or add-extension deep link.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDeepLink(mut env: EnvUnowned<'_>, _this: JObject<'_>, url: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::DeepLink(jstr(env, &url)));
         Ok(())
     });
 }

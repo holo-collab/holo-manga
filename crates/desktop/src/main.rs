@@ -57,6 +57,7 @@ mod player;
 mod video;
 mod prompt;
 mod reduce_motion;
+mod single_instance;
 mod ble;
 mod script;
 mod settings_panel;
@@ -2138,6 +2139,15 @@ impl App {
                 }
                 self.dirty = true;
             }
+            Msg::DeepLink(url) => {
+                if let Some(g) = self.gfx.as_ref() {
+                    g.window.set_minimized(false);
+                    g.window.focus_window();
+                }
+                if st.on_deep_link(&url, false, db) {
+                    self.dirty = true;
+                }
+            }
             Msg::Db(reply) => st.on_db_reply(reply, db),
             Msg::BackupPicked { path, create, private } => {
                 if create {
@@ -3362,6 +3372,12 @@ fn main() {
         show_startup_failure(&format!("Holo Manga couldn't make its folder {}: {e}", data.display()));
         std::process::exit(1);
     }
+    let startup_link = single_instance::cli_deep_link();
+    if let Some(ref url) = startup_link {
+        if single_instance::try_forward(&data, url) {
+            return;
+        }
+    }
     bookmarks::restore_all(&data);
     let event_loop = match EventLoop::<Msg>::with_user_event().build() {
         Ok(el) => el,
@@ -3375,6 +3391,21 @@ fn main() {
         let _ = proxy.lock().unwrap().send_event(m);
     });
     let window_send = send.clone();
+    bookmarks::install_macos_url_handler(window_send.clone());
+    if !std::env::args().any(|a| a.starts_with("--shot") || a.starts_with("--bench")) {
+        single_instance::start_listener(&data, window_send.clone());
+    }
+    #[cfg(windows)]
+    {
+        let is_automated_run = std::env::var_os("HOLO_SHOT").is_some()
+            || std::env::var_os("HOLO_SCRIPT").is_some()
+            || std::env::args().any(|a| a.starts_with("--shot") || a.starts_with("--bench"));
+        if !is_automated_run {
+            if let Ok(exe) = std::env::current_exe() {
+                single_instance::register_windows_protocol(&exe);
+            }
+        }
+    }
     // The bot-check window (and libmpv on Windows), unpacked from inside this program on first start.
     let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
     // The single-file build adds itself to the app menu, so it shows its name and icon.
@@ -3437,6 +3468,9 @@ fn main() {
     tracking::start_up(&mut state, &data, &db);
     sync::start_up(&mut state, &db);
     state.show_setup_if_needed();
+    if let Some(url) = startup_link {
+        state.on_deep_link(&url, false, &db);
+    }
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
     if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
         state.debug_sample_errors(&db);

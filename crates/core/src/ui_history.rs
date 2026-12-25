@@ -52,6 +52,10 @@ pub enum Confirm {
     RestartApp,
     /// Clear all recorded reading/watching statistics (synced via reset watermark).
     ResetStatistics,
+    /// Add an extension repository requested by a website deep link.
+    AddDeepLinkRepo { repo_url: String, name: Option<String> },
+    /// Add its repository if needed and install an extension requested by a website deep link.
+    InstallDeepLinkExtension { repo_url: Option<String>, pkg: String, display: String },
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78

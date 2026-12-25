@@ -9,6 +9,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="dev.mangareader.app" />
             </intent-filter>
+            <!-- One-click repository & extension links (sideload builds only). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tachiyomi" android:host="add-repo" />
+                <data android:scheme="tachiyomi" android:host="add-extension" />
+                <data android:scheme="aniyomi" android:host="add-repo" />
+                <data android:scheme="aniyomi" android:host="add-extension" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

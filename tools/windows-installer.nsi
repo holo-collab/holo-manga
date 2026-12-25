@@ -144,6 +144,12 @@ Section "${APP_NAME} (required)" SecApp
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
+
+  ; Register holomanga:// URL protocol for one-click website repo/extension adding
+  WriteRegStr HKCU "Software\Classes\holomanga" "" "URL:Holo Manga Protocol"
+  WriteRegStr HKCU "Software\Classes\holomanga" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\holomanga\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
+  WriteRegStr HKCU "Software\Classes\holomanga\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
 SectionEnd
 
 Section "Desktop Shortcut" SecDesktop
@@ -171,4 +177,5 @@ Section "Uninstall"
 
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "${APP_REG_KEY}"
+  DeleteRegKey HKCU "Software\Classes\holomanga"
 SectionEnd

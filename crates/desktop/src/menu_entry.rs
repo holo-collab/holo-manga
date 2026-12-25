@@ -9,7 +9,7 @@ pub fn text(exe: &Path, icon: &Path) -> String {
     let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`").replace('$', "\\$");
     format!(
         "[Desktop Entry]\nType=Application\nName=Holo Manga\nComment=Read manga and watch anime from Mihon and Aniyomi extensions\n\
-         Exec=\"{exe}\"\nIcon={}\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\n",
+         Exec=\"{exe}\" %u\nIcon={}\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\nMimeType=x-scheme-handler/holomanga;\n",
         icon.display()
     )
 }
@@ -33,7 +33,14 @@ pub fn install(share: &Path, exe: &Path) -> bool {
         std::fs::write(&entry, &want).map_err(|e| e.to_string())
     };
     match write() {
-        Ok(()) => true,
+        Ok(()) => {
+            let _ = std::process::Command::new("xdg-mime")
+                .args(["default", "holo-manga.desktop", "x-scheme-handler/holomanga"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            true
+        }
         Err(e) => {
             log::warn!("couldn't add the menu entry: {e}");
             false
@@ -75,7 +82,7 @@ pub fn package_files(root: &Path) -> Result<(), String> {
     let entry = share.join("applications/holo-manga.desktop");
     std::fs::create_dir_all(entry.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = "[Desktop Entry]\nType=Application\nName=Holo Manga\nComment=Read manga and watch anime from Mihon and Aniyomi extensions\n\
-                Exec=holo-manga\nIcon=holo-manga\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\n";
+                Exec=holo-manga %u\nIcon=holo-manga\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\nMimeType=x-scheme-handler/holomanga;\n";
     std::fs::write(&entry, text).map_err(|e| e.to_string())?;
     // What software centres show for the package: name, summary, description and icon.
     let info = share.join("metainfo/io.github.holo_collab.HoloManga.metainfo.xml");
@@ -131,7 +138,8 @@ mod tests {
         let t = text(Path::new("/home/a/Apps/holo manga"), Path::new("/home/a/.local/share/icons/hicolor/128x128/apps/holo-manga.png"));
         assert!(t.starts_with("[Desktop Entry]\n"), "{t}");
         assert!(t.contains("\nName=Holo Manga\n"));
-        assert!(t.contains("\nExec=\"/home/a/Apps/holo manga\"\n"), "{t}");
+        assert!(t.contains("\nExec=\"/home/a/Apps/holo manga\" %u\n"), "{t}");
+        assert!(t.contains("\nMimeType=x-scheme-handler/holomanga;\n"), "{t}");
         assert!(t.contains("\nIcon=/home/a/.local/share/icons/hicolor/128x128/apps/holo-manga.png\n"));
         assert!(t.contains("\nStartupWMClass=holo-manga\n"));
         assert!(t.contains("\nType=Application\n"));
@@ -172,7 +180,8 @@ mod tests {
         let root = dir("package");
         package_files(&root).unwrap();
         let entry = std::fs::read_to_string(root.join("usr/share/applications/holo-manga.desktop")).unwrap();
-        assert!(entry.contains("\nExec=holo-manga\n"), "{entry}");
+        assert!(entry.contains("\nExec=holo-manga %u\n"), "{entry}");
+        assert!(entry.contains("\nMimeType=x-scheme-handler/holomanga;\n"), "{entry}");
         assert!(entry.contains("\nIcon=holo-manga\n"), "{entry}");
         assert!(entry.contains("\nStartupWMClass=holo-manga\n"));
         for size in [64, 128, 256, 512] {

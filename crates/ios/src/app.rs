@@ -537,8 +537,12 @@ impl App {
                 self.dirty = true;
             }
             Ev::Url(url) => {
-                // A sign-in coming back (taken only while one is going on).
-                if crate::tracking::is_return(&url) {
+                // Website deep link (`holomanga://add-repo` or `holomanga://add-extension`).
+                if self.state.on_deep_link(&url, false, &self.db) {
+                    log::info!("a deep link arrived: {}", url.split('?').next().unwrap_or(""));
+                    self.dirty = true;
+                } else if crate::tracking::is_return(&url) {
+                    // A sign-in coming back (taken only while one is going on).
                     log::info!("a sign-in return arrived: {}", url.split('?').next().unwrap_or(""));
                     self.state.on_tracking_return(crate::tracking::normalize_return(&url));
                     self.dirty = true;

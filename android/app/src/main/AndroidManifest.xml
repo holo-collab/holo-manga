@@ -66,6 +66,8 @@
                 <data android:scheme="holomanga" android:host="bangumi-auth" />
                 <data android:scheme="holomanga" android:host="hikka-auth" />
                 <data android:scheme="holomanga" android:host="mangabaka-auth" />
+                <data android:scheme="holomanga" android:host="add-repo" />
+                <data android:scheme="holomanga" android:host="add-extension" />
             </intent-filter>
         </activity>
         <service

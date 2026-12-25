@@ -874,7 +874,8 @@ impl AppState {
         if let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && ui_setup::norm_repo_url(u) == norm) {
             entry.2 = incompatible_status;
         }
-        self.repo_incompatible.insert(norm);
+        self.repo_incompatible.insert(norm.clone());
+        self.clear_failed_deeplink_pending(&norm);
         self.maybe_report_pending_sources_done();
         self.needs_redraw = true;
     }

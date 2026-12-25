@@ -14,6 +14,24 @@ mod sys {
         fn hm_mac_create_bookmark(path: *const c_char, out: *mut u8, cap: usize) -> isize;
         fn hm_mac_start_bookmark(bytes: *const u8, len: usize, out_path: *mut c_char, path_cap: usize) -> i32;
         fn hm_mac_setup_menu();
+        fn hm_mac_install_url_handler(cb: extern "C" fn(*const c_char));
+    }
+
+    static URL_SENDER: std::sync::OnceLock<crate::host::Sender> = std::sync::OnceLock::new();
+
+    extern "C" fn on_mac_url(raw: *const c_char) {
+        if raw.is_null() {
+            return;
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+        if let Some(send) = URL_SENDER.get() {
+            send(crate::host::Msg::DeepLink(s));
+        }
+    }
+
+    pub fn install_url_handler(send: crate::host::Sender) {
+        let _ = URL_SENDER.set(send);
+        unsafe { hm_mac_install_url_handler(on_mac_url) };
     }
 
     fn store_path(data: &Path) -> PathBuf {
@@ -74,6 +92,7 @@ mod sys {
     pub fn save_folder(_data: &Path, _key: &str, _folder: &str) {}
     pub fn restore_all(_data: &Path) {}
     pub fn setup_menu() {}
+    pub fn install_url_handler(_send: crate::host::Sender) {}
 }
 
 pub fn save_folder(data: &Path, key: &str, folder: &str) {
@@ -86,4 +105,8 @@ pub fn restore_all(data: &Path) {
 
 pub fn setup_macos_menu() {
     sys::setup_menu();
+}
+
+pub fn install_macos_url_handler(send: crate::host::Sender) {
+    sys::install_url_handler(send);
 }

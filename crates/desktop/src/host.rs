@@ -96,6 +96,8 @@ pub enum Msg {
     Pad(manga_core::ui::PadEvent),
     /// App self-update check, download, install, or failure news.
     AppUpdate(AppUpdateNews),
+    /// A website deep link (`holomanga://add-repo` or `holomanga://add-extension`).
+    DeepLink(String),
 }
 
 impl From<HostMsg> for Msg {

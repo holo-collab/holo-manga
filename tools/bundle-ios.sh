@@ -146,7 +146,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>
-<dict><key>CFBundleURLName</key><string>Tracker sign-in</string><key>CFBundleURLSchemes</key><array><string>holomanga</string></array></dict>
+<dict><key>CFBundleURLName</key><string>Holo Manga</string><key>CFBundleURLSchemes</key><array><string>holomanga</string></array></dict>
 $comick_url_entry
 </array>
 <key>UIApplicationSceneManifest</key><dict>

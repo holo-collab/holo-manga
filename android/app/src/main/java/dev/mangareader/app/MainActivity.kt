@@ -419,9 +419,11 @@ class MainActivity : Activity() {
         reportAddonDisk()
         onReloadExtensions()
         handleBackupIntent(intent)
-        // A sign-in return can start the app afresh: it waits for the engine, then goes in.
+        // A sign-in return or website deep link can start the app afresh: it waits for the engine, then goes in.
         intent?.dataString?.let { TrackerReturn.receive(it) }
         TrackerReturn.engineReady { nativeTrackerReturn(it) }
+        intent?.dataString?.let { DeepLink.receive(it) }
+        DeepLink.engineReady { nativeDeepLink(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
@@ -430,6 +432,7 @@ class MainActivity : Activity() {
         captureDebugUpdateUrl(intent)
         if (intent != null) handleBackupIntent(intent)
         intent?.dataString?.let { TrackerReturn.receive(it) }
+        intent?.dataString?.let { DeepLink.receive(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
@@ -1218,6 +1221,8 @@ class MainActivity : Activity() {
     fun onTrackingIdle(retry: Boolean) = TrackingJob.idle(retry)
 
     private external fun nativeTrackerReturn(url: String)
+
+    private external fun nativeDeepLink(url: String)
 
     fun onScheduleAutoBackup(hours: Int, folder: String, keep: Int) {
         AutoBackup.schedule(applicationContext, hours, folder, keep)

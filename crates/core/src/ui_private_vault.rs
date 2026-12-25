@@ -352,6 +352,12 @@ impl AppState {
             Confirm::RestartApp => {
                 self.cmds.push(AppCmd::RestartForAppUpdate);
             }
+            Confirm::AddDeepLinkRepo { repo_url, name } => {
+                self.run_confirm_add_deeplink_repo(repo_url, name, db);
+            }
+            Confirm::InstallDeepLinkExtension { repo_url, pkg, display } => {
+                self.run_confirm_install_deeplink_extension(repo_url, pkg, display, db);
+            }
             Confirm::ResetStatistics => {
                 let now = ui_player::wall_ms();
                 self.usage_tracker.pause_reader(now, self.tz_offset_ms, db, true);

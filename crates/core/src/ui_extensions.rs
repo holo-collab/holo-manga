@@ -118,6 +118,7 @@ impl AppState {
         self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
         self.merge_repo_extensions(rows);
         let started = self.try_install_lan_pending_sources();
+        self.try_install_deeplink_pending(Some(&key));
         let guided = self.maybe_report_pending_sources_done();
         if started > 0 {
             if guided {

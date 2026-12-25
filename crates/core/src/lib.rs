@@ -12,6 +12,7 @@ pub mod db;
 mod db_settings;
 pub mod db_sync;
 pub mod db_worker;
+pub mod deeplink;
 pub mod disk_cache;
 pub mod lib_search;
 pub mod local;

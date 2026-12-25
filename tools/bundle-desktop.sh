@@ -208,7 +208,7 @@ if [ "$os" = macos ]; then
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
-            <key>CFBundleURLName</key><string>Tracker sign-in</string>
+            <key>CFBundleURLName</key><string>Holo Manga</string>
             <key>CFBundleURLSchemes</key><array><string>holomanga</string></array>
         </dict>
     </array>

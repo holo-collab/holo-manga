@@ -434,7 +434,13 @@ pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let Some((b, buttons)) = st.history_dialog_rects() else { return };
     let danger = !matches!(
         dlg.confirm,
-        Some(manga_core::ui::Confirm::InstallAppUpdate | manga_core::ui::Confirm::OpenAppRelease | manga_core::ui::Confirm::RestartApp)
+        Some(
+            manga_core::ui::Confirm::InstallAppUpdate
+                | manga_core::ui::Confirm::OpenAppRelease
+                | manga_core::ui::Confirm::RestartApp
+                | manga_core::ui::Confirm::AddDeepLinkRepo { .. }
+                | manga_core::ui::Confirm::InstallDeepLinkExtension { .. }
+        )
     );
     draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &dlg.title, &dlg.text, &dlg.go, 4, danger);
 }
