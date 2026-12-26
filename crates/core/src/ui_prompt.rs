@@ -117,9 +117,9 @@ impl PhonePrompt {
 
     fn text_question(kind: i32, title: String, hint: String, initial: String, turn: u32) -> PhonePrompt {
         let class = match kind {
-            PROMPT_TRANSLATE_KEY | PROMPT_TRACK_PASTE | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY => InputClass::Password,
+            PROMPT_TRANSLATE_KEY | PROMPT_TRACK_PASTE | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY | PROMPT_LAN_CACHE_KEY => InputClass::Password,
             PROMPT_ADD_REPO | PROMPT_EDIT_REPO | PROMPT_TRANSLATE_ADDRESS | PROMPT_SETUP_MANGA_LIST | PROMPT_SETUP_ANIME_LIST | PROMPT_TORRENTIO_LINK | PROMPT_ADDON_SOURCE | PROMPT_SYNC_URL => InputClass::Url,
-            PROMPT_TRANSLATE_MODEL | PROMPT_TRACK_DATE | PROMPT_LAN_CODE => InputClass::Plain,
+            PROMPT_TRANSLATE_MODEL | PROMPT_TRACK_DATE | PROMPT_LAN_CODE | PROMPT_LAN_CACHE_PEER => InputClass::Plain,
             PROMPT_TRACK_PROGRESS | PROMPT_TRACK_SCORE => InputClass::Number,
             _ => InputClass::Text,
         };

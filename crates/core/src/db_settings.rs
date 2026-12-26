@@ -175,11 +175,17 @@ impl MangaDb {
                         "sync_include_private" => s.sync_include_private = v == "1",
                         "sync_last_ok_ms" => s.sync_last_ok_ms = v.parse().unwrap_or(0),
                         "sync_last_err" => s.sync_last_err = v,
+                        "cache_pool_mb" => s.cache_pool_mb = v.parse().unwrap_or(crate::disk_cache::DEFAULT_CACHE_POOL_MB),
+                        "cache_ttl_days" => s.cache_ttl_days = v.parse().unwrap_or(crate::disk_cache::DEFAULT_CACHE_TTL_DAYS),
+                        "lan_cache_share" => s.lan_cache_share = v == "1",
+                        "lan_cache_use" => s.lan_cache_use = v != "0",
+                        "lan_cache_peer" => s.lan_cache_peer = v,
                         _ => {}
                     }
                 }
             }
         }
+        crate::disk_cache::set_cache_policy_from_settings(s.cache_pool_mb, s.cache_ttl_days);
         self.set_sync_active(!s.sync_url.trim().is_empty());
         if old_anime4k && !saw_upscaler {
             s.player_upscaler = "anime4k".into();
@@ -310,7 +316,13 @@ impl MangaDb {
             put("sync_include_private", bool_str(s.sync_include_private))?;
             put("sync_last_ok_ms", &s.sync_last_ok_ms.to_string())?;
             put("sync_last_err", &s.sync_last_err)?;
+            put("cache_pool_mb", &s.cache_pool_mb.to_string())?;
+            put("cache_ttl_days", &s.cache_ttl_days.to_string())?;
+            put("lan_cache_share", bool_str(s.lan_cache_share))?;
+            put("lan_cache_use", bool_str(s.lan_cache_use))?;
+            put("lan_cache_peer", &s.lan_cache_peer)?;
 
+            crate::disk_cache::set_cache_policy_from_settings(s.cache_pool_mb, s.cache_ttl_days);
             self.set_sync_active(!s.sync_url.trim().is_empty());
             Ok(())
         })

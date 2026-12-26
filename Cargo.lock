@@ -2134,6 +2134,7 @@ version = "0.3.4"
 dependencies = [
  "holo-ext-js",
  "holo-securedns",
+ "holo-sync-client",
  "libc",
  "log",
  "manga-core",

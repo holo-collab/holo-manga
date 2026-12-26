@@ -630,6 +630,9 @@ impl AppState {
                     if let Some(idx) = self.hub_row_at(rel_y) {
                         if let Some(sec) = self.hub_sections().get(idx).copied() {
                             self.push_screen(Screen::SettingsSub(sec));
+                            if sec == SettingsSection::DataStorage {
+                                self.cmds.push(AppCmd::RefreshCacheStatus);
+                            }
                         }
                     }
                 }

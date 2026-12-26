@@ -8,6 +8,7 @@ pub mod nearby_lan;
 pub mod crypto;
 pub mod http;
 pub mod lan;
+pub mod lan_cache;
 pub mod proto;
 pub mod qr_fountain;
 pub mod store;
@@ -21,8 +22,13 @@ pub use ble::{
 pub use nearby_lan::{NEARBY_LAN_UDP_PORT, NearbyLanEvent, NearbyLanHandle};
 
 pub use crypto::{
-    VaultKeys, access_key_path, derive_vault_keys, open_delta_json, open_snapshot_json,
+    LanCacheKeys, MIN_LAN_CACHE_KEY_LEN, VaultKeys, access_key_path, active_lan_cache_passphrase,
+    derive_lan_cache_keys, derive_vault_keys, lan_cache_key_path, open_delta_json, open_snapshot_json,
     passphrase_path, read_secret, save_secret, seal_delta_json, seal_snapshot_json, secret_exists,
+};
+pub use lan_cache::{
+    LAN_CACHE_TCP_PORT, LAN_CACHE_UDP_PORT, LanCacheConfig, LanCachePaths, LanCacheService,
+    LanCacheStatus, LanEpisodeHit, is_private_lan_ip, parse_lan_peer_addr,
 };
 pub use http::{Transport, UreqTransport, config_ready};
 pub use lan::{

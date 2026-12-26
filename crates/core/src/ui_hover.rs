@@ -744,6 +744,7 @@ impl AppState {
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::DiySync => self.sync_rows().len(),
             SettingsSection::LanTransfer => self.lan_transfer_rows().len(),
+            SettingsSection::LanCache => self.lan_cache_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::About => 8 - self.hidden_settings_rows(sec).len(),

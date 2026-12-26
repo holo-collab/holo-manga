@@ -31,6 +31,7 @@ mod perf;
 mod vsync;
 
 static DB_WORKER: OnceLock<manga_core::db_worker::DbWorker> = OnceLock::new();
+static LAN_CACHE: OnceLock<Arc<holo_sync_client::LanCacheService>> = OnceLock::new();
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -833,10 +834,20 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         let native_net: Option<Arc<dyn holo_ext_js::net::Net>> = clone_activity(activity.as_ref())
                             .map(|act| Arc::new(AndroidOkHttpNet { act }) as Arc<dyn holo_ext_js::net::Net>);
                         let host = js_host::AndroidJsHost::start(&data_dir, native_net, Arc::new(|m| send(Msg::JsHost(m))));
+                        host.set_device_name(android_device_name());
+                        let _ = LAN_CACHE.set(host.lan_cache());
                         host.load_installed();
                         js_host = Some(host);
                     }
                     state.sync_startup_probe(&opened);
+                    if !background {
+                        state.emit_lan_cache_config(None);
+                        state.cmds.push(AppCmd::UpdateCachePolicy {
+                            pool_mb: state.settings.cache_pool_mb,
+                            ttl_days: state.settings.cache_ttl_days,
+                        });
+                        state.cmds.push(AppCmd::RefreshCacheStatus);
+                    }
                     // A run with no window has no one to report the add-on: it reads the disk itself.
                     if background {
                         state.on_headless_start(&data_dir);
@@ -1229,6 +1240,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         HostMsg::OpenPage { url, title } => {
                             state.cmds.push(AppCmd::OpenWebView { url, title });
+                            dirty = true;
+                        }
+                        HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
+                            state.on_cache_status(used_bytes, files, lan_key_set, lan);
                             dirty = true;
                         }
                         HostMsg::Toast(msg) => {
@@ -3293,6 +3308,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::ClearCoverCache => {
                 env.call_method(obj, jni_str!("onClearCoverCache"), jni_sig!("()V"), &[])?;
             }
+            AppCmd::UpdateCachePolicy { pool_mb, ttl_days } => {
+                env.call_method(
+                    obj,
+                    jni_str!("onUpdateCachePolicy"),
+                    jni_sig!("(II)V"),
+                    &[JValue::Int(pool_mb as i32), JValue::Int(ttl_days as i32)],
+                )?;
+            }
+            AppCmd::ConfigureLanCache { .. } | AppCmd::RefreshCacheStatus => {}
             AppCmd::SetKeepScreenOn(on) => {
                 env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
@@ -5084,6 +5108,51 @@ pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeDecodeQr
         }
         if let Some(s) = fallback {
             out = env.new_string(s)?.into_raw();
+        }
+        Ok(())
+    });
+    out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLanCacheFetchCover(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    url: JString<'_>,
+    key: JString<'_>,
+) -> jni::sys::jbyteArray {
+    let mut out: jni::sys::jbyteArray = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(lan) = LAN_CACHE.get() else {
+            return Ok(());
+        };
+        let u = jstr(env, &url);
+        let k = jstr(env, &key);
+        if let Some(bytes) = lan.fetch_cover(&u, &k) {
+            lan.notify_changed();
+            out = env.byte_array_from_slice(&bytes)?.into_raw();
+        }
+        Ok(())
+    });
+    out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLanCacheFetchPage(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    source_id: jlong,
+    url: JString<'_>,
+) -> jni::sys::jbyteArray {
+    let mut out: jni::sys::jbyteArray = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(lan) = LAN_CACHE.get() else {
+            return Ok(());
+        };
+        let u = jstr(env, &url);
+        if let Some(bytes) = lan.fetch_page(source_id, &u, None, None) {
+            lan.notify_changed();
+            out = env.byte_array_from_slice(&bytes)?.into_raw();
         }
         Ok(())
     });

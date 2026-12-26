@@ -143,6 +143,10 @@ class ExtensionHost(private val context: Context) {
         pageCacheDir().listFiles()?.forEach { it.delete() }
     }
 
+    fun trimCachePool() {
+        DiskImageCache.trimPool(listOf(pageCacheDir(), coverCacheDir()))
+    }
+
     fun clearCloudflareClearance(url: String) {
         val httpUrl = url.toHttpUrlOrNull() ?: return
         runCatching {
@@ -167,20 +171,25 @@ class ExtensionHost(private val context: Context) {
         }
         return try {
             val targetAspect = if (isBanner) 3.0f else (1f / 1.48f)
-            val primaryHit = DiskImageCache.readHit(file)
+            val primaryHit = DiskImageCache.readHit(file, pinned = persistent)
             val legacyHit = if (primaryHit == null) {
-                (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
-                    ?: oldHashFile?.let { DiskImageCache.readHit(it) }
+                (if (persistent) DiskImageCache.readHit(legacyDirFile, pinned = true) else null)
+                    ?: oldHashFile?.let { DiskImageCache.readHit(it, pinned = persistent) }
             } else {
                 null
             }
-            val cached = primaryHit ?: legacyHit
+            val lanHit = if (primaryHit == null && legacyHit == null) {
+                MainActivity.fetchLanCacheCover(cacheUrl, coverKey)
+            } else {
+                null
+            }
+            val cached = primaryHit ?: legacyHit ?: lanHit
             if (cached != null) {
                 val decoded = decodeAndCacheCover192(
                     cached,
                     file,
                     keyFile,
-                    fresh = legacyHit != null,
+                    fresh = legacyHit != null || lanHit != null,
                     targetAspect = targetAspect,
                 )
                 if (decoded != null) {
@@ -203,6 +212,16 @@ class ExtensionHost(private val context: Context) {
             if (downloaded != null) {
                 val decoded = decodeAndCacheCover192(downloaded, file, keyFile, fresh = true, targetAspect = targetAspect)
                 if (decoded != null) return decoded
+            }
+            val lateLan = MainActivity.fetchLanCacheCover(cacheUrl, coverKey)
+            if (lateLan != null) {
+                val decoded = decodeAndCacheCover192(lateLan, file, keyFile, fresh = true, targetAspect = targetAspect)
+                if (decoded != null) {
+                    if (!persistent) {
+                        DiskImageCache.trimPoolThrottled(listOf(pageCacheDir(), coverCacheDir()), lateLan.size.toLong())
+                    }
+                    return decoded
+                }
             }
             val fallback = keyFile?.let { DiskImageCache.readHit(it) } ?: return null
             decodeAndCacheCover192(fallback, file, null, fresh = false, targetAspect = targetAspect)

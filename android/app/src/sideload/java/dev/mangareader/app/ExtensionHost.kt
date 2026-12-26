@@ -819,18 +819,23 @@ class ExtensionHost(private val context: Context) {
                         }
                         cacheFile.delete()
                     }
-                    val bytes = downloadPageBytes(http, p, address, onProgress)
+                    val lanBytes = if (address.startsWith("http")) {
+                        MainActivity.fetchLanCachePage(sourceId, address)
+                    } else {
+                        null
+                    }
+                    val bytes = lanBytes ?: downloadPageBytes(http, p, address, onProgress)
                     val decoded = kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
                         decodePageToRgba(bytes)
                     } ?: throw IllegalStateException("The image couldn't be decoded")
                     if (cacheFile != null) {
                         // Return decoded RGBA immediately; optimize, write, and throttled-trim off the display path.
-                        val cacheDir = pageCacheDir()
+                        val cacheDirs = listOf(pageCacheDir(), coverCacheDir())
                         pageCacheWriter.execute {
                             runCatching {
                                 val toStore = optimizePageBytes(bytes)
                                 if (DiskImageCache.writeAtomic(cacheFile, toStore)) {
-                                    DiskImageCache.trimLruThrottled(cacheDir, toStore.size.toLong())
+                                    DiskImageCache.trimPoolThrottled(cacheDirs, toStore.size.toLong())
                                 }
                             }
                         }
@@ -1022,6 +1027,10 @@ class ExtensionHost(private val context: Context) {
         pageCacheDir().listFiles()?.forEach { it.delete() }
     }
 
+    fun trimCachePool() {
+        DiskImageCache.trimPool(listOf(pageCacheDir(), coverCacheDir()))
+    }
+
     /** Reads a response body, reporting whole-percent progress when the size is known. */
     private fun readWithProgress(body: okhttp3.ResponseBody, onProgress: ((Int) -> Unit)?): ByteArray {
         val total = body.contentLength()
@@ -1064,25 +1073,33 @@ class ExtensionHost(private val context: Context) {
         val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {
             val targetAspect = if (isBanner) 3.0f else (1f / 1.48f)
-            val primaryHit = DiskImageCache.readHit(file)
+            val primaryHit = DiskImageCache.readHit(file, pinned = persistent)
             val legacyHit = if (primaryHit == null) {
-                (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
-                    ?: oldHashFile?.let { DiskImageCache.readHit(it) }
+                (if (persistent) DiskImageCache.readHit(legacyDirFile, pinned = true) else null)
+                    ?: oldHashFile?.let { DiskImageCache.readHit(it, pinned = persistent) }
             } else {
                 null
             }
-            val cached = primaryHit ?: legacyHit
+            val lanHit = if (primaryHit == null && legacyHit == null) {
+                MainActivity.fetchLanCacheCover(cacheUrl, coverKey)
+            } else {
+                null
+            }
+            val cached = primaryHit ?: legacyHit ?: lanHit
             if (cached != null) {
                 val decoded = decodeAndCacheCover192(
                     cached,
                     file,
                     keyFile,
-                    fresh = legacyHit != null,
+                    fresh = legacyHit != null || lanHit != null,
                     targetAspect = targetAspect,
                 )
                 if (decoded != null) {
-                    if (legacyHit == null && keyFile != null && !keyFile.isFile) {
+                    if (legacyHit == null && lanHit == null && keyFile != null && !keyFile.isFile) {
                         DiskImageCache.writeAtomic(keyFile, cached)
+                    }
+                    if (!persistent && lanHit != null) {
+                        DiskImageCache.trimPoolThrottled(listOf(pageCacheDir(), coverCacheDir()), cached.size.toLong())
                     }
                     return decoded
                 }
@@ -1107,6 +1124,16 @@ class ExtensionHost(private val context: Context) {
             if (downloaded != null) {
                 val decoded = decodeAndCacheCover192(downloaded, file, keyFile, fresh = true, targetAspect = targetAspect)
                 if (decoded != null) return decoded
+            }
+            val lateLan = MainActivity.fetchLanCacheCover(cacheUrl, coverKey)
+            if (lateLan != null) {
+                val decoded = decodeAndCacheCover192(lateLan, file, keyFile, fresh = true, targetAspect = targetAspect)
+                if (decoded != null) {
+                    if (!persistent) {
+                        DiskImageCache.trimPoolThrottled(listOf(pageCacheDir(), coverCacheDir()), lateLan.size.toLong())
+                    }
+                    return decoded
+                }
             }
             val fallback = keyFile?.let { DiskImageCache.readHit(it) } ?: return null
             decodeAndCacheCover192(fallback, file, null, fresh = false, targetAspect = targetAspect)

@@ -21,15 +21,18 @@ pub enum DataRow {
     BackupKeep,
     LocalFolder,
     ClearCovers,
+    CacheLimit,
+    CacheTtl,
     ClearHistory,
     ClearDownloads,
     ClearPrivate,
     DiySync,
     LanTransfer,
+    LanCache,
 }
 
 impl DataRow {
-    pub const ALL: [DataRow; 13] = [
+    pub const ALL: [DataRow; 16] = [
         DataRow::CreateBackup,
         DataRow::PrivateBackup,
         DataRow::RestoreBackup,
@@ -38,11 +41,14 @@ impl DataRow {
         DataRow::BackupKeep,
         DataRow::LocalFolder,
         DataRow::ClearCovers,
+        DataRow::CacheLimit,
+        DataRow::CacheTtl,
         DataRow::ClearHistory,
         DataRow::ClearDownloads,
         DataRow::ClearPrivate,
         DataRow::DiySync,
         DataRow::LanTransfer,
+        DataRow::LanCache,
     ];
 
     /// Where the row is on the page.
@@ -89,6 +95,8 @@ pub enum Choice {
     TrackAfterMarkRead,
     AutoBackup,
     AutoBackupKeep,
+    CacheLimit,
+    CacheTtl,
     /// The Torrentio add-on's page: how much kept videos may take, and the upload limit.
     TorrentioStore,
     TorrentioUpload,
@@ -579,6 +587,8 @@ impl AppState {
             SettingsSection::DataStorage => match DataRow::from_index(idx) {
                 Some(DataRow::AutoBackup) => Some(Choice::AutoBackup),
                 Some(DataRow::BackupKeep) => Some(Choice::AutoBackupKeep),
+                Some(DataRow::CacheLimit) => Some(Choice::CacheLimit),
+                Some(DataRow::CacheTtl) => Some(Choice::CacheTtl),
                 _ => None,
             },
             SettingsSection::Torrentio => self.torrentio_choice_at(idx),
@@ -750,6 +760,14 @@ impl AppState {
             Choice::AutoBackupKeep => (
                 AUTO_BACKUP_KEEP.iter().map(|k| k.to_string()).collect(),
                 pos(AUTO_BACKUP_KEEP.iter().position(|&k| k == s.auto_backup_keep)),
+            ),
+            Choice::CacheLimit => (
+                CACHE_POOL_MB_CHOICES.iter().map(|&mb| self.tr(cache_pool_label(mb)).to_string()).collect(),
+                pos(CACHE_POOL_MB_CHOICES.iter().position(|&mb| mb == s.cache_pool_mb)),
+            ),
+            Choice::CacheTtl => (
+                CACHE_TTL_DAYS_CHOICES.iter().map(|&d| self.tr(cache_ttl_label(d)).to_string()).collect(),
+                pos(CACHE_TTL_DAYS_CHOICES.iter().position(|&d| d == s.cache_ttl_days)),
             ),
         }
     }
@@ -1069,6 +1087,14 @@ impl AppState {
             }
             Choice::AutoBackupKeep => {
                 self.set_auto_backup_keep(AUTO_BACKUP_KEEP[i.min(AUTO_BACKUP_KEEP.len() - 1)], db);
+                return;
+            }
+            Choice::CacheLimit => {
+                self.set_cache_pool_mb(CACHE_POOL_MB_CHOICES[i.min(CACHE_POOL_MB_CHOICES.len() - 1)], db);
+                return;
+            }
+            Choice::CacheTtl => {
+                self.set_cache_ttl_days(CACHE_TTL_DAYS_CHOICES[i.min(CACHE_TTL_DAYS_CHOICES.len() - 1)], db);
                 return;
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => {}

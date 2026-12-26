@@ -98,6 +98,13 @@ pub enum Msg {
     AppUpdate(AppUpdateNews),
     /// A website deep link (`holomanga://add-repo` or `holomanga://add-extension`).
     DeepLink(String),
+    /// Live persistent cache pool usage + direct LAN cache peer status.
+    CacheStatus {
+        used_bytes: u64,
+        files: usize,
+        lan_key_set: bool,
+        lan: holo_sync_client::LanCacheStatus,
+    },
 }
 
 impl From<HostMsg> for Msg {
@@ -126,6 +133,9 @@ impl From<HostMsg> for Msg {
             HostMsg::Subtitle { url, text, err } => Msg::Subtitle { url, text, err },
             HostMsg::Settings { source_id, json, err } => Msg::Settings { source: source_id, json, err },
             HostMsg::OpenPage { url, title } => Msg::OpenPage { url, title },
+            HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
+                Msg::CacheStatus { used_bytes, files, lan_key_set, lan }
+            }
             HostMsg::Toast(t) => Msg::Toast(t),
         }
     }
@@ -358,7 +368,7 @@ impl Host {
                 downloads: data.join("downloads"),
                 pages: data.join("pages"),
                 covers: data.join("covers"),
-                persistent_covers: None,
+                persistent_covers: Some(data.join("covers-library")),
             },
             pools: PoolSizes { lists: 4, search: 8, images: 6, downloads: 2 },
             cover_px: COVER_PX,
@@ -373,6 +383,7 @@ impl Host {
         };
         let pnet = pnet.map(|r| r as Arc<dyn Net>);
         let core = HostCore::new(engine, jar, pnet, video, cfg, host_send);
+        core.shared.set_lan_cache_context(data.to_path_buf(), crate::detect_device_name());
         let extra = Arc::new(DesktopExtra {
             core: core.shared.clone(),
             net,

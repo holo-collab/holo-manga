@@ -1323,6 +1323,9 @@ impl App {
                 Msg::Feed { source_id, page, items, more, err } => self.state.on_source_feed_loaded(source_id, page, items, more, err, &self.db),
                 Msg::GlobalSearch { source_id, query, items, err } => self.state.on_global_search_loaded(source_id, &query, items, err),
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
+                Msg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
+                    self.state.on_cache_status(used_bytes, files, lan_key_set, lan);
+                }
                 Msg::Details { item, err } => self.state.on_manga_details_loaded(*item, err, &self.db),
                 Msg::Chapters { source_id, url, chapters, err } => self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db),
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
@@ -2444,6 +2447,12 @@ pub fn start() {
     let mut app = App::new(state, db, &paths, &args);
     let _ = app.db.set_local_device_name(&crate::probe::device_name());
     app.state.sync_startup_probe(&app.db);
+    app.state.emit_lan_cache_config(None);
+    app.state.cmds.push(AppCmd::UpdateCachePolicy {
+        pool_mb: app.state.settings.cache_pool_mb,
+        ttl_days: app.state.settings.cache_ttl_days,
+    });
+    app.state.cmds.push(AppCmd::RefreshCacheStatus);
     if on_file {
         app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
     }

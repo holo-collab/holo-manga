@@ -2194,6 +2194,9 @@ impl App {
             // A title's page is for reading: the person's own browser, which stays open. The
             // bot-check window would close it the moment it loads without a check.
             Msg::OpenPage { url, .. } => open_in_browser(&url),
+            Msg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
+                st.on_cache_status(used_bytes, files, lan_key_set, lan);
+            }
             Msg::WebClosed { url, err } => match err {
                 None => {
                     self.host.reset_extensions_for_url(&url);
@@ -3533,6 +3536,12 @@ fn main() {
     });
     let sharpen_send = window_send.clone();
     let sharpen = sharpen::Worker::start(move |d| sharpen_send(Msg::Sharpened(d)));
+    state.emit_lan_cache_config(None);
+    state.cmds.push(AppCmd::UpdateCachePolicy {
+        pool_mb: state.settings.cache_pool_mb,
+        ttl_days: state.settings.cache_ttl_days,
+    });
+    state.cmds.push(AppCmd::RefreshCacheStatus);
     let mut app = App {
         host,
         browser,

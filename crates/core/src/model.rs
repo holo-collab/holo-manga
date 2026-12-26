@@ -970,6 +970,16 @@ pub struct AppSettings {
     pub sync_last_ok_ms: i64,
     /// Last sync error shown on the DIY Sync settings page (cleared on success).
     pub sync_last_err: String,
+    /// Dedicated persistent cache pool size limit in MiB (`0` = unlimited).
+    pub cache_pool_mb: u32,
+    /// Sliding expiry in days for unused persistent cache entries (`0` = never expire).
+    pub cache_ttl_days: u32,
+    /// Opt-in: share this device's cached covers/pages & non-private downloads with paired LAN peers.
+    pub lan_cache_share: bool,
+    /// Reuse cached covers/pages & downloaded chapters/episodes from paired LAN peers before network.
+    pub lan_cache_use: bool,
+    /// Optional explicit LAN / Tailscale peer IP:port (strictly local/private IPs only; never Cloudflare).
+    pub lan_cache_peer: String,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -1100,6 +1110,11 @@ impl Default for AppSettings {
             sync_include_private: true,
             sync_last_ok_ms: 0,
             sync_last_err: String::new(),
+            cache_pool_mb: crate::disk_cache::DEFAULT_CACHE_POOL_MB,
+            cache_ttl_days: crate::disk_cache::DEFAULT_CACHE_TTL_DAYS,
+            lan_cache_share: false,
+            lan_cache_use: true,
+            lan_cache_peer: String::new(),
         }
     }
 }

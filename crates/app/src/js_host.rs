@@ -71,11 +71,16 @@ impl AndroidJsHost {
                 jar: jar.clone(),
             })
         };
+        let cache_root = data
+            .parent()
+            .map(|p| p.join("cache"))
+            .filter(|p| p.is_dir() || std::fs::create_dir_all(p).is_ok())
+            .unwrap_or_else(|| data.to_path_buf());
         let cfg = HostConfig {
             paths: HostPaths {
                 downloads: data.join("downloads"),
-                pages: data.join("js-pages"),
-                covers: data.join("js-covers"),
+                pages: cache_root.join("pages"),
+                covers: cache_root.join("covers"),
                 persistent_covers: Some(data.join("covers")),
             },
             pools: PoolSizes { lists: 4, search: 6, images: 4, downloads: 2 },
@@ -88,6 +93,14 @@ impl AndroidJsHost {
         };
         let core = HostCore::new(engine, jar, Some(route as Arc<dyn Net>), video, cfg, send);
         Self { core, data_dir: data.to_path_buf() }
+    }
+
+    pub fn set_device_name(&self, name: String) {
+        self.core.shared.set_lan_cache_context(self.data_dir.clone(), name);
+    }
+
+    pub fn lan_cache(&self) -> Arc<holo_sync_client::LanCacheService> {
+        self.core.shared.lan_cache.clone()
     }
 
     pub fn load_installed(&self) {
@@ -259,9 +272,14 @@ impl AndroidJsHost {
             | AppCmd::StopLibraryFetch
             | AppCmd::CancelDownload { .. }
             | AppCmd::ClearCoverCache
+            | AppCmd::UpdateCachePolicy { .. }
             | AppCmd::ClearAllDownloads => {
                 let _ = self.core.handle_common(cmd.clone());
                 CmdRoute::Both
+            }
+            AppCmd::ConfigureLanCache { .. } | AppCmd::RefreshCacheStatus => {
+                let _ = self.core.handle_common(cmd.clone());
+                CmdRoute::Consumed
             }
             AppCmd::SetSecureDns { mode, provider } => {
                 holo_securedns::set(*mode, *provider);

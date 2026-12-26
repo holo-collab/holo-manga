@@ -72,6 +72,13 @@ pub enum Msg {
     },
     /// Background DB save / library read reply.
     Db(manga_core::db_worker::DbReply),
+    /// Live persistent cache pool usage + direct LAN cache peer status.
+    CacheStatus {
+        used_bytes: u64,
+        files: usize,
+        lan_key_set: bool,
+        lan: holo_sync_client::LanCacheStatus,
+    },
 }
 
 impl From<HostMsg> for Msg {
@@ -100,6 +107,9 @@ impl From<HostMsg> for Msg {
             HostMsg::Subtitle { url, text, err } => Msg::Subtitle { url, text, err },
             HostMsg::Settings { source_id, json, err } => Msg::Settings { source_id, json, err },
             HostMsg::OpenPage { url, title } => Msg::OpenPage { url, title },
+            HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
+                Msg::CacheStatus { used_bytes, files, lan_key_set, lan }
+            }
             HostMsg::Toast(t) => Msg::Toast(t),
         }
     }
@@ -217,6 +227,7 @@ impl Host {
             wake_core();
         });
         let core = HostCore::new(engine, jar, pnet, video, cfg, host_send);
+        core.shared.set_lan_cache_context(paths.data.clone(), crate::probe::device_name());
         let extra = Arc::new(IosExtra {
             core: core.shared.clone(),
             relay_net,

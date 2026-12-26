@@ -1540,3 +1540,79 @@ fn desktop_without_bluetooth_transfers_via_lan_nearby_discovery() {
     assert!(matches!(st_rx.ble_nearby.as_ref().map(|b| &b.phase), Some(BleNearbyPhase::DoneReceive { titles: 1, transport: BleTransport::Wifi, .. })));
     assert_eq!(db_rx.list_library(None, "", 0).unwrap()[0].title, "Desktop LAN Nearby Manga");
 }
+
+#[test]
+fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.take_cmds();
+
+    // Default cache policy: 512 MB / 30 days, LAN reuse on, LAN share opt-in off.
+    assert_eq!(st.settings.cache_pool_mb, 512);
+    assert_eq!(st.settings.cache_ttl_days, 30);
+    assert!(!st.settings.lan_cache_share);
+    assert!(st.settings.lan_cache_use);
+
+    // Update pool cap & TTL via Settings helpers -> persisted in SQLite & emits UpdateCachePolicy.
+    st.set_cache_pool_mb(1024, &db);
+    st.set_cache_ttl_days(14, &db);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::UpdateCachePolicy { pool_mb: 1024, ttl_days: 14 })));
+
+    let reloaded = db.load_settings();
+    assert_eq!(reloaded.cache_pool_mb, 1024);
+    assert_eq!(reloaded.cache_ttl_days, 14);
+
+    // Navigate to Local network cache from DataStorage -> LanCache row.
+    st.settings_row_tap(SettingsSection::DataStorage, DataRow::LanCache.index(), &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanCache));
+    assert_eq!(st.settings_rows(SettingsSection::LanCache).len(), 5);
+    st.take_cmds();
+
+    // Reject public internet / Cloudflare URLs for LAN cache peer!
+    st.on_prompt_result(
+        crate::ui::PROMPT_LAN_CACHE_PEER,
+        "https://holo-sync.example.workers.dev".into(),
+        &db,
+    );
+    assert!(st.settings.lan_cache_peer.is_empty());
+    st.on_prompt_result(crate::ui::PROMPT_LAN_CACHE_PEER, "1.1.1.1:48221".into(), &db);
+    assert!(st.settings.lan_cache_peer.is_empty());
+
+    // Accept local LAN & Tailscale private IPs and persist cleanly.
+    st.on_prompt_result(crate::ui::PROMPT_LAN_CACHE_PEER, "192.168.1.50".into(), &db);
+    assert_eq!(st.settings.lan_cache_peer, "192.168.1.50:48221");
+    st.on_prompt_result(crate::ui::PROMPT_LAN_CACHE_PEER, "100.64.2.9:48221".into(), &db);
+    assert_eq!(st.settings.lan_cache_peer, "100.64.2.9:48221");
+    assert_eq!(db.load_settings().lan_cache_peer, "100.64.2.9:48221");
+
+    // Toggle Share ON + set standalone LAN key (>= 6 chars).
+    st.settings_row_tap(SettingsSection::LanCache, 0, &db);
+    assert!(st.settings.lan_cache_share);
+    st.on_prompt_result(crate::ui::PROMPT_LAN_CACHE_KEY, "12345".into(), &db);
+    assert!(!st.lan_cache_key_set, "short key < 6 chars must be rejected");
+    st.on_prompt_result(crate::ui::PROMPT_LAN_CACHE_KEY, "lan-key-ok".into(), &db);
+    assert!(st.lan_cache_key_set);
+
+    // Report host status -> summary reflects live sharing, peers, and bytes reused.
+    st.on_cache_status(
+        42 * 1024 * 1024,
+        120,
+        true,
+        holo_sync_client::LanCacheStatus {
+            sharing: true,
+            listen_addr: "192.168.1.10:48221".into(),
+            peer_count: 1,
+            peer_names: vec!["Desktop (192.168.1.50)".into()],
+            hits_served: 3,
+            bytes_served: 2 * 1024 * 1024,
+            hits_reused: 9,
+            bytes_reused: 12 * 1024 * 1024,
+        },
+    );
+    let summary = st.lan_cache_summary();
+    assert!(summary.contains("192.168.1.10:48221"), "{summary}");
+    assert!(summary.contains("1 LAN peer"), "{summary}");
+    assert!(summary.contains("9 reused"), "{summary}");
+}

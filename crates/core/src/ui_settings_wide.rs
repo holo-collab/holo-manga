@@ -382,10 +382,11 @@ impl AppState {
             SettingsSection::AiService => self.ai_service_rows(),
             SettingsSection::DiySync => self.sync_rows(),
             SettingsSection::LanTransfer => self.lan_transfer_rows(),
+            SettingsSection::LanCache => self.lan_cache_rows(),
             _ => self.translation_rows(),
         };
         let rows: Vec<(&str, String, SetRowKind)> = match sec {
-            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::DiySync | SettingsSection::LanTransfer => translation
+            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::DiySync | SettingsSection::LanTransfer | SettingsSection::LanCache => translation
                 .iter()
                 .map(|(t, s, end)| {
                     let k = match end {
@@ -572,7 +573,32 @@ impl AppState {
                         },
                         SetRowKind::Action("Choose"),
                     ),
-                    DataRow::ClearCovers => ("Clear cover cache", String::new(), SetRowKind::Action("Clear")),
+                    DataRow::ClearCovers => (
+                        "Clear cover cache",
+                        if self.cache_pool_used_bytes > 0 {
+                            format!(
+                                "{} used (pages & browse covers)",
+                                crate::disk_cache::format_bytes(self.cache_pool_used_bytes)
+                            )
+                        } else {
+                            String::new()
+                        },
+                        SetRowKind::Action("Clear"),
+                    ),
+                    DataRow::CacheLimit => (
+                        "Cache size limit",
+                        if self.cache_pool_used_bytes > 0 {
+                            format!("{} currently cached", crate::disk_cache::format_bytes(self.cache_pool_used_bytes))
+                        } else {
+                            self.tr("Pages and browse covers (library covers stay pinned)").into()
+                        },
+                        SetRowKind::Value(self.tr(cache_pool_label(self.settings.cache_pool_mb)).into()),
+                    ),
+                    DataRow::CacheTtl => (
+                        "Cache expiry (unused)",
+                        self.tr("Resets automatically each time an entry is used").into(),
+                        SetRowKind::Value(self.tr(cache_ttl_label(self.settings.cache_ttl_days)).into()),
+                    ),
                     DataRow::ClearHistory => ("Clear all history", String::new(), SetRowKind::Action("Clear")),
                     DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
                     DataRow::ClearPrivate => (
@@ -582,6 +608,7 @@ impl AppState {
                     ),
                     DataRow::DiySync => ("DIY cloud sync", self.diy_sync_summary(), SetRowKind::Action("")),
                     DataRow::LanTransfer => ("Nearby & Wi-Fi transfer", self.lan_transfer_summary(), SetRowKind::Action("")),
+                    DataRow::LanCache => ("Local network cache", self.lan_cache_summary(), SetRowKind::Action("")),
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),
@@ -716,6 +743,7 @@ impl AppState {
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::DiySync => self.sync_rows().len(),
             SettingsSection::LanTransfer => self.lan_transfer_rows().len(),
+            SettingsSection::LanCache => self.lan_cache_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),

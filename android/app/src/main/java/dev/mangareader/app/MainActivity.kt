@@ -109,6 +109,12 @@ class MainActivity : Activity() {
                 act.main.post { act.nativeAppUpdateNews(5, false, 0L, 0L, message) }
             }
         }
+
+        fun fetchLanCacheCover(url: String, key: String): ByteArray? =
+            activeRef?.get()?.runCatching { nativeLanCacheFetchCover(url, key) }?.getOrNull()
+
+        fun fetchLanCachePage(sourceId: Long, url: String): ByteArray? =
+            activeRef?.get()?.runCatching { nativeLanCacheFetchPage(sourceId, url) }?.getOrNull()
         init {
             System.loadLibrary("mangareader")
         }
@@ -2395,6 +2401,11 @@ class MainActivity : Activity() {
         ioPool.execute { extHost.clearCoverCache() }
     }
 
+    fun onUpdateCachePolicy(poolMb: Int, ttlDays: Int) {
+        DiskImageCache.setCachePolicy(poolMb, ttlDays)
+        ioPool.execute { extHost.trimCachePool() }
+    }
+
     private val downloadCancels = DownloadCancels()
 
     fun onCancelDownload(chapterId: Long) {
@@ -3048,6 +3059,8 @@ class MainActivity : Activity() {
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)
     private external fun nativeToast(msg: String)
+    external fun nativeLanCacheFetchCover(url: String, key: String): ByteArray?
+    external fun nativeLanCacheFetchPage(sourceId: Long, url: String): ByteArray?
 }
 
 /** Where a list's `repo.json` is: beside its index (same rule as the engine's repo_base). */

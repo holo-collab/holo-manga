@@ -34,6 +34,9 @@ mod ui_private_vault;
 #[path = "ui_repos.rs"]
 mod ui_repos;
 pub use ui_repos::repo_label;
+pub use ui_sync::{
+    cache_pool_label, cache_ttl_label, CACHE_POOL_MB_CHOICES, CACHE_TTL_DAYS_CHOICES,
+};
 #[path = "ui_deeplink.rs"]
 mod ui_deeplink;
 #[path = "ui_nav.rs"]
@@ -472,6 +475,9 @@ pub struct AppState {
     // Cover fetch dedupe & chapter downloads
     /// Covers asked for and not answered yet.
     pub requested_covers: HashSet<String>,
+    /// In-flight covers started before a LAN peer was discovered; if their remote attempt fails,
+    /// skip backoff and immediately retry against the newly available LAN peer.
+    pub lan_retry_inflight_covers: HashSet<String>,
     /// Covers that failed: `key -> (failures, retry not before clock_ms)`.
     pub cover_failures: HashMap<String, (u32, u64)>,
     /// Per-host consecutive cover failures: `host -> (failures, cooldown_until clock_ms)`.
@@ -671,6 +677,17 @@ pub struct AppState {
     pub sync_health_note: String,
     pub sync_startup_done: bool,
     pub sync_seed_tried: bool,
+    /// Persistent cache pool + direct LAN cache peer live status (reported by host).
+    pub cache_pool_used_bytes: u64,
+    pub cache_pool_files: usize,
+    pub lan_cache_key_set: bool,
+    pub lan_cache_sharing: bool,
+    pub lan_cache_listen_addr: String,
+    pub lan_cache_peers: Vec<String>,
+    pub lan_cache_hits_served: u64,
+    pub lan_cache_bytes_served: u64,
+    pub lan_cache_hits_reused: u64,
+    pub lan_cache_bytes_reused: u64,
     /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
     pub lan_qr: Option<LanQrUiState>,
     /// Interactive crop overlay while saving a selected panel in the manga reader.
@@ -1207,6 +1224,7 @@ impl AppState {
             player: None,
             video_links: HashMap::new(),
             requested_covers: HashSet::new(),
+            lan_retry_inflight_covers: HashSet::new(),
             cover_failures: HashMap::new(),
             cover_host_failures: HashMap::new(),
             cover_key_hosts: HashMap::new(),
@@ -1303,6 +1321,16 @@ impl AppState {
             sync_health_note: String::new(),
             sync_startup_done: false,
             sync_seed_tried: false,
+            cache_pool_used_bytes: 0,
+            cache_pool_files: 0,
+            lan_cache_key_set: false,
+            lan_cache_sharing: false,
+            lan_cache_listen_addr: String::new(),
+            lan_cache_peers: Vec::new(),
+            lan_cache_hits_served: 0,
+            lan_cache_bytes_served: 0,
+            lan_cache_hits_reused: 0,
+            lan_cache_bytes_reused: 0,
             lan_qr: None,
             reader_crop: None,
             offline_qr: None,
@@ -2119,10 +2147,13 @@ impl AppState {
         self.cover_wanted_visible.remove(cover_key);
         let host = self.cover_key_hosts.remove(cover_key);
         if ok {
+            self.lan_retry_inflight_covers.remove(cover_key);
             self.cover_failures.remove(cover_key);
             if let Some(h) = host {
                 self.cover_host_failures.remove(&h);
             }
+        } else if self.lan_retry_inflight_covers.remove(cover_key) {
+            self.needs_redraw = true;
         } else {
             let fails = self.cover_failures.get(cover_key).map_or(0, |f| f.0) + 1;
             let wait = (30_000u64 << (fails - 1).min(5)).min(600_000);

@@ -1,8 +1,10 @@
 //! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
 
 use holo_sync_client::{
-    Event, Job, LanSyncSettings, LanTarget, LanTransferPayload, SyncConfig, SyncSecret,
-    crypto::MIN_PASSPHRASE_LEN,
+    Event, Job, LanCacheStatus, LanSyncSettings, LanTarget, LanTransferPayload, SyncConfig,
+    SyncSecret,
+    crypto::{MIN_LAN_CACHE_KEY_LEN, MIN_PASSPHRASE_LEN},
+    parse_lan_peer_addr,
     qr_fountain::QrFountainEncoder,
 };
 
@@ -10,9 +12,9 @@ use crate::addons::is_torrentio_source;
 use crate::db::MangaDb;
 use crate::model::LOCAL_SOURCE_ID;
 use crate::ui::{
-    glass_parts as gp, AppCmd, AppState, MainTab, PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY,
-    PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd, Screen, SettingsSection, ToastAction,
-    OFFICIAL_ADULT_LIST, OFFICIAL_LIST,
+    glass_parts as gp, AppCmd, AppState, MainTab, PROMPT_LAN_CACHE_KEY, PROMPT_LAN_CACHE_PEER,
+    PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY, PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd,
+    Screen, Secret, SettingsSection, ToastAction, OFFICIAL_ADULT_LIST, OFFICIAL_LIST,
 };
 use crate::ui::ui_setup;
 use manga_draw::Rect;
@@ -37,6 +39,38 @@ pub const LAN_IMPORT_ROW: usize = 6;
 pub const LAN_OFFLINE_QR_SEND_ROW: usize = 7;
 pub const LAN_OFFLINE_QR_SCAN_ROW: usize = 8;
 pub const LAN_TRANSFER_ROW_COUNT: usize = 9;
+
+pub const CACHE_POOL_MB_CHOICES: [u32; 6] = [256, 512, 1024, 2048, 4096, 0];
+pub const CACHE_TTL_DAYS_CHOICES: [u32; 5] = [7, 14, 30, 90, 0];
+
+pub fn cache_pool_label(mb: u32) -> &'static str {
+    match mb {
+        0 => "Unlimited",
+        256 => "256 MB",
+        512 => "512 MB",
+        1024 => "1 GB",
+        2048 => "2 GB",
+        4096 => "4 GB",
+        _ => "512 MB",
+    }
+}
+
+pub fn cache_ttl_label(days: u32) -> &'static str {
+    match days {
+        0 => "Never",
+        7 => "7 days",
+        14 => "14 days",
+        30 => "30 days",
+        90 => "90 days",
+        _ => "30 days",
+    }
+}
+
+pub const LAN_CACHE_SHARE_ROW: usize = 0;
+pub const LAN_CACHE_REUSE_ROW: usize = 1;
+pub const LAN_CACHE_KEY_ROW: usize = 2;
+pub const LAN_CACHE_PEER_ROW: usize = 3;
+pub const LAN_CACHE_REFRESH_ROW: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LanQrPhase {
@@ -412,6 +446,7 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
                 self.cmds
                     .push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(trimmed))));
+                self.emit_lan_cache_config(None);
                 if self.sync_passphrase_set {
                     self.toast(self.tr("Sync passphrase saved"));
                 } else {
@@ -1462,6 +1497,287 @@ impl AppState {
         }
         if self.screen == Screen::SettingsSub(SettingsSection::DiySync) {
             self.save_settings_if_changed(db);
+        }
+    }
+
+    pub fn set_cache_pool_mb(&mut self, mb: u32, db: &MangaDb) {
+        self.settings.cache_pool_mb = mb;
+        let _ = db.save_settings(&self.settings);
+        self.cmds.push(AppCmd::UpdateCachePolicy {
+            pool_mb: self.settings.cache_pool_mb,
+            ttl_days: self.settings.cache_ttl_days,
+        });
+        self.needs_redraw = true;
+    }
+
+    pub fn cycle_cache_pool_mb(&mut self, db: &MangaDb) {
+        let cur = CACHE_POOL_MB_CHOICES
+            .iter()
+            .position(|&m| m == self.settings.cache_pool_mb)
+            .unwrap_or(1);
+        let next = CACHE_POOL_MB_CHOICES[(cur + 1) % CACHE_POOL_MB_CHOICES.len()];
+        self.set_cache_pool_mb(next, db);
+    }
+
+    pub fn set_cache_ttl_days(&mut self, days: u32, db: &MangaDb) {
+        self.settings.cache_ttl_days = days;
+        let _ = db.save_settings(&self.settings);
+        self.cmds.push(AppCmd::UpdateCachePolicy {
+            pool_mb: self.settings.cache_pool_mb,
+            ttl_days: self.settings.cache_ttl_days,
+        });
+        self.needs_redraw = true;
+    }
+
+    pub fn cycle_cache_ttl_days(&mut self, db: &MangaDb) {
+        let cur = CACHE_TTL_DAYS_CHOICES
+            .iter()
+            .position(|&d| d == self.settings.cache_ttl_days)
+            .unwrap_or(2);
+        let next = CACHE_TTL_DAYS_CHOICES[(cur + 1) % CACHE_TTL_DAYS_CHOICES.len()];
+        self.set_cache_ttl_days(next, db);
+    }
+
+    pub fn emit_lan_cache_config(&mut self, set_key: Option<Secret>) {
+        self.cmds.push(AppCmd::ConfigureLanCache {
+            share: self.settings.lan_cache_share,
+            reuse: self.settings.lan_cache_use,
+            manual_peer: self.settings.lan_cache_peer.clone(),
+            incognito: self.settings.incognito_mode,
+            set_key,
+        });
+    }
+
+    /// Updates live cache pool usage and LAN cache peer/hit status reported by the host.
+    pub fn on_cache_status(
+        &mut self,
+        used_bytes: u64,
+        files: usize,
+        lan_key_set: bool,
+        lan: LanCacheStatus,
+    ) {
+        let gained_peer = lan.peer_names.iter().any(|p| !self.lan_cache_peers.contains(p));
+        self.cache_pool_used_bytes = used_bytes;
+        self.cache_pool_files = files;
+        self.lan_cache_key_set = lan_key_set;
+        self.lan_cache_sharing = lan.sharing;
+        self.lan_cache_listen_addr = lan.listen_addr;
+        self.lan_cache_peers = lan.peer_names;
+        self.lan_cache_hits_served = lan.hits_served;
+        self.lan_cache_bytes_served = lan.bytes_served;
+        self.lan_cache_hits_reused = lan.hits_reused;
+        self.lan_cache_bytes_reused = lan.bytes_reused;
+        // When a LAN peer comes online (including right after cold start), clear failed covers
+        // and mark any still-in-flight covers to retry without backoff if their remote fetch fails.
+        if gained_peer {
+            self.lan_retry_inflight_covers.extend(self.requested_covers.iter().cloned());
+            self.clear_cover_failures();
+        }
+        self.needs_redraw = true;
+    }
+
+    pub fn lan_cache_has_key(&self) -> bool {
+        self.sync_passphrase_set || self.lan_cache_key_set
+    }
+
+    pub fn lan_cache_summary(&self) -> String {
+        if self.settings.incognito_mode {
+            return self.tr("Paused in Incognito").into();
+        }
+        if !self.settings.lan_cache_share && !self.settings.lan_cache_use {
+            return self.tr("Off").into();
+        }
+        if !self.lan_cache_has_key() {
+            return self.tr("Set Sync or LAN cache key").into();
+        }
+        let mut parts = Vec::new();
+        if self.lan_cache_sharing && !self.lan_cache_listen_addr.is_empty() {
+            parts.push(format!("Sharing {}", self.lan_cache_listen_addr));
+        } else if self.settings.lan_cache_share {
+            parts.push(self.tr("Sharing").into());
+        }
+        if !self.lan_cache_peers.is_empty() {
+            parts.push(format!("{} LAN peer(s)", self.lan_cache_peers.len()));
+        } else if self.settings.lan_cache_use && parts.is_empty() {
+            parts.push(self.tr("Listening on LAN").into());
+        }
+        if self.lan_cache_hits_reused > 0 {
+            parts.push(format!(
+                "{} reused ({})",
+                self.lan_cache_hits_reused,
+                crate::disk_cache::format_bytes(self.lan_cache_bytes_reused)
+            ));
+        }
+        parts.join(" · ")
+    }
+
+    pub fn lan_cache_rows(&self) -> Vec<(String, String, RowEnd)> {
+        let s = &self.settings;
+        let share_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if self.lan_cache_sharing && !self.lan_cache_listen_addr.is_empty() {
+            if self.lan_cache_hits_served > 0 {
+                format!(
+                    "{} · {} served ({})",
+                    self.lan_cache_listen_addr,
+                    self.lan_cache_hits_served,
+                    crate::disk_cache::format_bytes(self.lan_cache_bytes_served)
+                )
+            } else {
+                format!("{} · LAN only", self.lan_cache_listen_addr)
+            }
+        } else if s.lan_cache_share && !self.lan_cache_has_key() {
+            self.tr("Needs Sync passphrase or LAN key below").into()
+        } else {
+            self.tr("Serve cached covers, pages & downloads on Wi-Fi").into()
+        };
+
+        let reuse_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if !self.lan_cache_peers.is_empty() {
+            self.lan_cache_peers.join(", ")
+        } else if !self.lan_cache_has_key() {
+            self.tr("Needs Sync passphrase or LAN key below").into()
+        } else {
+            self.tr("Stays on local network only (never uses Cloudflare)").into()
+        };
+
+        let key_note = if self.sync_passphrase_set {
+            self.tr("Using DIY sync passphrase automatically").into()
+        } else if self.lan_cache_key_set {
+            self.tr("Standalone LAN key set").into()
+        } else {
+            self.tr("Not set (tap to set a LAN key)").into()
+        };
+
+        let peer_note = if s.lan_cache_peer.trim().is_empty() {
+            self.tr("Auto-discover on Wi-Fi (optional manual IP for Tailscale)").into()
+        } else {
+            s.lan_cache_peer.trim().to_string()
+        };
+
+        let stats_note = if self.lan_cache_hits_reused > 0 || self.lan_cache_hits_served > 0 {
+            format!(
+                "Reused {} ({}) · Served {} ({})",
+                self.lan_cache_hits_reused,
+                crate::disk_cache::format_bytes(self.lan_cache_bytes_reused),
+                self.lan_cache_hits_served,
+                crate::disk_cache::format_bytes(self.lan_cache_bytes_served),
+            )
+        } else {
+            self.tr("Probe LAN devices and update stats").into()
+        };
+
+        vec![
+            (
+                self.tr("Share cache on LAN").into(),
+                share_note,
+                RowEnd::Toggle(s.lan_cache_share),
+            ),
+            (
+                self.tr("Reuse cache from LAN peers").into(),
+                reuse_note,
+                RowEnd::Toggle(s.lan_cache_use),
+            ),
+            (
+                self.tr("LAN cache key").into(),
+                key_note,
+                RowEnd::Action(""),
+            ),
+            (
+                self.tr("Manual LAN / Tailscale peer").into(),
+                peer_note,
+                RowEnd::Action(""),
+            ),
+            (
+                self.tr("Scan LAN peers").into(),
+                stats_note,
+                RowEnd::Action("Scan"),
+            ),
+        ]
+    }
+
+    pub fn on_lan_cache_row(&mut self, idx: usize, db: &MangaDb) {
+        match idx {
+            LAN_CACHE_SHARE_ROW => {
+                self.settings.lan_cache_share = !self.settings.lan_cache_share;
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+                if self.settings.lan_cache_share && !self.lan_cache_has_key() {
+                    self.toast(self.tr("Set a Sync passphrase or LAN cache key to start sharing"));
+                }
+            }
+            LAN_CACHE_REUSE_ROW => {
+                self.settings.lan_cache_use = !self.settings.lan_cache_use;
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+            }
+            LAN_CACHE_KEY_ROW => {
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_LAN_CACHE_KEY,
+                    title: self.tr("LAN cache key").into(),
+                    hint: if self.sync_passphrase_set {
+                        self.tr("Optional — already using your DIY sync passphrase").into()
+                    } else {
+                        self.tr("Same key on your devices (at least 6 characters)").into()
+                    },
+                    initial: String::new(),
+                });
+            }
+            LAN_CACHE_PEER_ROW => {
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_LAN_CACHE_PEER,
+                    title: self.tr("Manual LAN / Tailscale peer").into(),
+                    hint: "192.168.1.10:48221 or 100.64.x.x:48221".into(),
+                    initial: self.settings.lan_cache_peer.clone(),
+                });
+            }
+            LAN_CACHE_REFRESH_ROW => {
+                self.cmds.push(AppCmd::RefreshCacheStatus);
+                self.toast(self.tr("Scanning local network for peers..."));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_lan_cache_prompt(&mut self, kind: i32, raw_text: String, db: &MangaDb) {
+        let trimmed = raw_text.trim().to_string();
+        match kind {
+            PROMPT_LAN_CACHE_KEY => {
+                if !trimmed.is_empty() && trimmed.chars().count() < MIN_LAN_CACHE_KEY_LEN {
+                    self.toast(self.tr("LAN cache key must be at least 6 characters"));
+                    return;
+                }
+                self.lan_cache_key_set = !trimmed.is_empty();
+                self.emit_lan_cache_config(Some(Secret(trimmed)));
+                if self.lan_cache_key_set {
+                    self.toast(self.tr("LAN cache key saved"));
+                } else {
+                    self.toast(self.tr("Standalone LAN cache key cleared"));
+                }
+            }
+            PROMPT_LAN_CACHE_PEER => {
+                if trimmed.is_empty() {
+                    self.settings.lan_cache_peer.clear();
+                    let _ = db.save_settings(&self.settings);
+                    self.emit_lan_cache_config(None);
+                    self.toast(self.tr("Manual LAN peer cleared (auto-discovery active)"));
+                    return;
+                }
+                match parse_lan_peer_addr(&trimmed) {
+                    Ok(addr) => {
+                        self.settings.lan_cache_peer = addr.to_string();
+                        let _ = db.save_settings(&self.settings);
+                        self.emit_lan_cache_config(None);
+                        self.cmds.push(AppCmd::RefreshCacheStatus);
+                        self.toast(format!("LAN peer set to {addr}"));
+                    }
+                    Err(msg) => {
+                        self.toast(msg);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

@@ -33,6 +33,9 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | SavePageImage { .. }
             | ExportVideoClip { .. }
             | ClearCoverCache
+            | UpdateCachePolicy { .. }
+            | ConfigureLanCache { .. }
+            | RefreshCacheStatus
             | FetchRepoIndex { .. }
             | InstallExtension { .. }
             | RemoveExtension { .. }

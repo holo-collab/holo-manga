@@ -361,6 +361,7 @@ impl AppState {
         SettingsSection::Extension => self.on_ext_setting_row(idx),
         SettingsSection::DiySync => self.on_sync_row(idx, db),
         SettingsSection::LanTransfer => self.on_lan_transfer_row(idx, db),
+        SettingsSection::LanCache => self.on_lan_cache_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -377,13 +378,21 @@ impl AppState {
                 self.cover_prefetch_inflight.clear();
                 self.cover_wanted_visible.clear();
                 self.pending_source_covers.clear();
+                self.cache_pool_used_bytes = 0;
+                self.cache_pool_files = 0;
                 self.cmds.push(AppCmd::ClearCoverCache);
                 self.toast(self.tr("Cover cache cleared"));
             }
+            Some(DataRow::CacheLimit) => self.cycle_cache_pool_mb(db),
+            Some(DataRow::CacheTtl) => self.cycle_cache_ttl_days(db),
             Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
             Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
             Some(DataRow::DiySync) => self.push_screen(Screen::SettingsSub(SettingsSection::DiySync)),
             Some(DataRow::LanTransfer) => self.push_screen(Screen::SettingsSub(SettingsSection::LanTransfer)),
+            Some(DataRow::LanCache) => {
+                self.push_screen(Screen::SettingsSub(SettingsSection::LanCache));
+                self.cmds.push(AppCmd::RefreshCacheStatus);
+            }
             Some(DataRow::ClearPrivate) => {
                 if self.private_count == 0 {
                     self.clear_private_armed = false;
@@ -738,6 +747,9 @@ impl AppState {
             }
             PROMPT_LAN_CODE => {
                 self.on_qr_scanned(trimmed, db);
+            }
+            PROMPT_LAN_CACHE_KEY | PROMPT_LAN_CACHE_PEER => {
+                self.on_lan_cache_prompt(kind, trimmed, db);
             }
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {

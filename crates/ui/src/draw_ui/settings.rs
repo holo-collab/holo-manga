@@ -408,7 +408,7 @@ pub(super) fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch
             SettingsSection::Reader => LineIcon::Reader,
             SettingsSection::Player => LineIcon::Player,
             SettingsSection::Browse => LineIcon::Compass,
-            SettingsSection::DataStorage | SettingsSection::DiySync | SettingsSection::LanTransfer => LineIcon::Data,
+            SettingsSection::DataStorage | SettingsSection::DiySync | SettingsSection::LanTransfer | SettingsSection::LanCache => LineIcon::Data,
             SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
             SettingsSection::Tracking => LineIcon::Retry,
             SettingsSection::Torrentio | SettingsSection::Extension => LineIcon::Player,

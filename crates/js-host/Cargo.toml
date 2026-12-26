@@ -7,6 +7,7 @@ description = "Shared JavaScript extension host worker core for desktop and iOS"
 [dependencies]
 holo-ext-js = { path = "../ext-js" }
 holo-securedns = { path = "../securedns" }
+holo-sync-client = { path = "../sync" }
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
 manga-ext-host = { path = "../ext-host" }

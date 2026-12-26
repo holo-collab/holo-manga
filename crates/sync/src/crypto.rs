@@ -17,6 +17,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const SALT_DOMAIN: &[u8] = b"holo-sync-v1:salt:";
 const VAULT_DOMAIN: &[u8] = b"holo-sync-v1:vault:";
+const LAN_CACHE_TAG_DOMAIN: &[u8] = b"holo-lan-cache-v1:tag:";
+const LAN_CACHE_AUTH_DOMAIN: &[u8] = b"holo-lan-cache-v1:auth:";
+const LAN_CACHE_SHORT_DOMAIN: &[u8] = b"holo-lan-cache-v1:short:";
 const AAD_DELTA: &[u8] = b"HOLO-SYNC-V1:DELTA";
 const AAD_SNAPSHOT: &[u8] = b"HOLO-SYNC-V1:SNAPSHOT";
 const MAGIC: &[u8; 4] = b"HSY1";
@@ -47,6 +50,86 @@ impl std::fmt::Debug for VaultKeys {
 }
 
 pub const MIN_PASSPHRASE_LEN: usize = 12;
+pub const MIN_LAN_CACHE_KEY_LEN: usize = 6;
+
+/// Domain-separated LAN cache discovery tag and bearer token.
+/// Completely separated from the Cloudflare/internet sync `auth_token` so LAN cache requests
+/// never reuse or expose cloud sync credentials.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct LanCacheKeys {
+    #[zeroize(skip)]
+    pub tag: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for LanCacheKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanCacheKeys")
+            .field("tag", &self.tag)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl VaultKeys {
+    /// Derives domain-separated LAN cache credentials from an existing DIY Sync vault.
+    pub fn lan_cache_keys(&self) -> LanCacheKeys {
+        let mut tag_h = Sha256::new();
+        tag_h.update(LAN_CACHE_TAG_DOMAIN);
+        tag_h.update(self.vault_id.as_bytes());
+        let tag = hex_lower(&tag_h.finalize()[..8]);
+
+        let mut tok_h = Sha256::new();
+        tok_h.update(LAN_CACHE_AUTH_DOMAIN);
+        tok_h.update(self.enc_key);
+        let token = B64_URL.encode(tok_h.finalize());
+
+        LanCacheKeys { tag, token }
+    }
+}
+
+/// Derives LAN cache credentials from a passphrase.
+/// Passphrases >= 12 chars match `derive_vault_keys(p).lan_cache_keys()` identically so devices
+/// sharing a DIY Sync passphrase authenticate on LAN with zero extra setup; shorter standalone
+/// LAN keys (6..11 chars) are also supported when Cloud Sync is not configured.
+pub fn derive_lan_cache_keys(passphrase: &str) -> Result<LanCacheKeys, String> {
+    let trimmed = passphrase.trim();
+    if trimmed.is_empty() {
+        return Err("LAN cache passphrase is required".into());
+    }
+    let len = trimmed.chars().count();
+    if len < MIN_LAN_CACHE_KEY_LEN {
+        return Err(format!("LAN cache passphrase must be at least {MIN_LAN_CACHE_KEY_LEN} characters"));
+    }
+    if len >= MIN_PASSPHRASE_LEN {
+        return derive_vault_keys(trimmed).map(|vk| vk.lan_cache_keys());
+    }
+    let mut salt_hash = Sha256::new();
+    salt_hash.update(LAN_CACHE_SHORT_DOMAIN);
+    salt_hash.update(trimmed.as_bytes());
+    let salt_digest = salt_hash.finalize();
+
+    let params = argon2::Params::new(ARGON_M_KIB, ARGON_T_COST, ARGON_P_COST, Some(64))
+        .map_err(|e| format!("argon2 params: {e}"))?;
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut out = [0u8; 64];
+    argon
+        .hash_password_into(trimmed.as_bytes(), &salt_digest[..16], &mut out)
+        .map_err(|e| format!("argon2 hash: {e}"))?;
+
+    let mut tag_h = Sha256::new();
+    tag_h.update(LAN_CACHE_TAG_DOMAIN);
+    tag_h.update(&out[..32]);
+    let tag = hex_lower(&tag_h.finalize()[..8]);
+
+    let mut tok_h = Sha256::new();
+    tok_h.update(LAN_CACHE_AUTH_DOMAIN);
+    tok_h.update(&out[32..64]);
+    let token = B64_URL.encode(tok_h.finalize());
+
+    out.zeroize();
+    Ok(LanCacheKeys { tag, token })
+}
 
 /// Derives `(vault_id, auth_token, enc_key)` deterministically from `passphrase` via `Argon2id`.
 pub fn derive_vault_keys(passphrase: &str) -> Result<VaultKeys, String> {
@@ -163,6 +246,20 @@ pub fn passphrase_path(data_dir: &Path) -> PathBuf {
 
 pub fn access_key_path(data_dir: &Path) -> PathBuf {
     secret_path(data_dir, "sync_access_key")
+}
+
+pub fn lan_cache_key_path(data_dir: &Path) -> PathBuf {
+    secret_path(data_dir, "lan_cache_key")
+}
+
+/// Returns `(passphrase, using_sync_vault)` for LAN cache auth: prefers the DIY Sync vault
+/// passphrase when configured so paired Sync devices share LAN cache with zero extra setup,
+/// falling back to a standalone `lan_cache_key` secret when Cloud Sync is not set up.
+pub fn active_lan_cache_passphrase(data_dir: &Path) -> Option<(String, bool)> {
+    if let Some(p) = read_secret(&passphrase_path(data_dir)) {
+        return Some((p, true));
+    }
+    read_secret(&lan_cache_key_path(data_dir)).map(|p| (p, false))
 }
 
 pub fn save_secret(path: &Path, value: &str) -> std::io::Result<()> {

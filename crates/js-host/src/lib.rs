@@ -288,6 +288,12 @@ pub enum HostMsg {
     Subtitle { url: String, text: String, err: String },
     Settings { source_id: i64, json: String, err: String },
     OpenPage { url: String, title: String },
+    CacheStatus {
+        used_bytes: u64,
+        files: usize,
+        lan_key_set: bool,
+        lan: holo_sync_client::LanCacheStatus,
+    },
     Toast(String),
 }
 
@@ -488,11 +494,75 @@ pub struct SharedCore {
     send: HostSender,
     /// Single-thread background writer for page disk cache optimize/write/trim so page display never blocks on disk I/O.
     cache_writer: Pool,
+    /// Direct local-network (LAN / Tailscale) cache sharing & reuse service (never uses Cloudflare).
+    pub lan_cache: Arc<holo_sync_client::LanCacheService>,
+    /// Data directory (for `manga.db` & `secrets/`) and human-readable device name for LAN beacons.
+    lan_ctx: Mutex<(PathBuf, String)>,
 }
 
 impl SharedCore {
     pub fn send(&self, m: HostMsg) {
         (self.send)(m);
+    }
+
+    pub fn set_lan_cache_context(&self, data_dir: PathBuf, device_name: String) {
+        *self.lan_ctx.lock().unwrap() = (data_dir, device_name);
+    }
+
+    /// Returns the directories governed by the bounded persistent cache pool (reader pages +
+    /// ephemeral browse covers). Never includes pinned `persistent_covers` or `downloads`.
+    pub fn managed_cache_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.cfg.paths.pages.clone()];
+        if self.cfg.paths.persistent_covers.is_some() && self.cfg.paths.covers != self.cfg.paths.pages {
+            dirs.push(self.cfg.paths.covers.clone());
+        }
+        dirs
+    }
+
+    pub fn send_cache_status(&self) {
+        let dirs = self.managed_cache_dirs();
+        let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let (used_bytes, files) = manga_core::disk_cache::pool_stats(&refs);
+        let (data_dir, _) = self.lan_ctx.lock().unwrap().clone();
+        let lan_key_set = holo_sync_client::secret_exists(&holo_sync_client::lan_cache_key_path(&data_dir));
+        let lan = self.lan_cache.status();
+        self.send(HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan });
+    }
+
+    pub fn configure_lan_cache(
+        &self,
+        share: bool,
+        reuse: bool,
+        manual_peer: String,
+        incognito: bool,
+        set_key: Option<manga_core::ui::Secret>,
+    ) {
+        let (data_dir, device_name) = self.lan_ctx.lock().unwrap().clone();
+        if let Some(secret) = set_key {
+            let _ = holo_sync_client::save_secret(&holo_sync_client::lan_cache_key_path(&data_dir), &secret.0);
+        }
+        let keys = holo_sync_client::active_lan_cache_passphrase(&data_dir)
+            .and_then(|(pass, _)| holo_sync_client::derive_lan_cache_keys(&pass).ok());
+        let db_path = data_dir.join("manga.db");
+        self.lan_cache.reconfigure(holo_sync_client::LanCacheConfig {
+            device_name,
+            share_enabled: share,
+            reuse_enabled: reuse,
+            incognito,
+            manual_peer,
+            keys,
+            paths: holo_sync_client::LanCachePaths {
+                pages: self.cfg.paths.pages.clone(),
+                covers: self.cfg.paths.covers.clone(),
+                persistent_covers: self.cfg.paths.persistent_covers.clone(),
+                downloads: self.cfg.paths.downloads.clone(),
+                db_path: db_path.is_file().then_some(db_path),
+            },
+        });
+        if reuse && !incognito {
+            self.lan_cache.probe_now();
+        }
+        self.send_cache_status();
     }
 
     /// Sends installed extensions' sources, version codes, names, and checksums from disk metadata.
@@ -633,6 +703,17 @@ impl SharedCore {
             if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
                 return Ok(cached);
             }
+            if let Some(lan_bytes) = self.lan_cache.fetch_page(source, cache_addr, None, None) {
+                let managed = self.managed_cache_dirs();
+                let to_write = lan_bytes.clone();
+                self.cache_writer.run(move || {
+                    if manga_core::disk_cache::write_atomic(&cf, &to_write).is_ok() {
+                        let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
+                        manga_core::disk_cache::trim_pool_throttled(&refs, to_write.len() as u64);
+                    }
+                });
+                return Ok(lan_bytes);
+            }
         }
         if intercept {
             self.engine.image_bytes(source, &p)
@@ -684,6 +765,27 @@ impl SharedCore {
             }
             return;
         }
+        // Fast LAN reuse: check local-network peer cache before hitting remote CDN / JS VM.
+        if cache_addr.starts_with("http")
+            && let Some(lan_bytes) = self.lan_cache.fetch_page(source, cache_addr, None, Some(index))
+            && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&lan_bytes)
+        {
+            if self.page_epoch.load(Ordering::Acquire) == epoch {
+                self.send(HostMsg::Page { key, index, w, h, rgba });
+            }
+            self.send_cache_status();
+            if let Some(cf) = cache_file {
+                let managed = self.managed_cache_dirs();
+                self.cache_writer.run(move || {
+                    let stored = manga_core::disk_cache::optimize_page_bytes(&lan_bytes);
+                    if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
+                        let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
+                        manga_core::disk_cache::trim_pool_throttled(&refs, stored.len() as u64);
+                    }
+                });
+            }
+            return;
+        }
         let got = req_info.and_then(|(req, intercept)| {
             if self.page_epoch.load(Ordering::Acquire) != epoch {
                 return Err(String::new());
@@ -718,16 +820,12 @@ impl SharedCore {
                 // Deliver decoded RGBA to the UI immediately BEFORE optimizing/writing/trimming disk cache.
                 self.send(HostMsg::Page { key, index, w, h, rgba });
                 if let Some(cf) = cache_file {
-                    let pages_dir = self.cfg.paths.pages.clone();
+                    let managed = self.managed_cache_dirs();
                     self.cache_writer.run(move || {
                         let stored = manga_core::disk_cache::optimize_page_bytes(&raw_bytes);
                         if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
-                            manga_core::disk_cache::trim_lru_throttled(
-                                &pages_dir,
-                                manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
-                                manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
-                                stored.len() as u64,
-                            );
+                            let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
+                            manga_core::disk_cache::trim_pool_throttled(&refs, stored.len() as u64);
                         }
                     });
                 }
@@ -882,10 +980,17 @@ impl SharedCore {
             return HostMsg::Cover { key, w: 1, h: 1, rgba: Vec::new() };
         }
 
-        // 1. Primary persistent cache hit (or legacy cache hit migrated straight into persistent storage).
-        let (cached, from_legacy) = match manga_core::disk_cache::read_hit(&file) {
+        // 1. Primary persistent cache hit (pinned library covers never expire by TTL; browse covers use sliding TTL).
+        let read_cover = |p: &Path| {
+            if persistent {
+                manga_core::disk_cache::read_hit_pinned(p)
+            } else {
+                manga_core::disk_cache::read_hit(p)
+            }
+        };
+        let (cached, from_legacy) = match read_cover(&file) {
             Some(b) => (Some(b), false),
-            None => match legacy.as_ref().and_then(|p| manga_core::disk_cache::read_hit(p)) {
+            None => match legacy.as_ref().and_then(|p| read_cover(p)) {
                 Some(b) => (Some(b), true),
                 None => (None, false),
             },
@@ -918,6 +1023,32 @@ impl SharedCore {
             }
         }
 
+        // 1.5. Direct LAN peer cover reuse (skips Cloudflare / remote CDN completely when paired peer has it).
+        if let Some(lan_bytes) = self.lan_cache.fetch_cover(&cache_key_url, &key)
+            && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&lan_bytes)
+        {
+            let sq = if (w, h) == (cover_px, cover_px) {
+                rgba
+            } else if is_banner {
+                fit_aspect_square(&rgba, w, h, cover_px, 3.0)
+            } else {
+                manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px)
+            };
+            if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
+                let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                if let Some(kf) = key_file.as_ref() {
+                    let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                }
+                if !persistent {
+                    let managed = self.managed_cache_dirs();
+                    let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
+                    manga_core::disk_cache::trim_pool_throttled(&refs, encoded.len() as u64);
+                }
+            }
+            self.send_cache_status();
+            return HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq };
+        }
+
         // 2. Network fetch + decode; only persist when bytes decode as a real image.
         match self.fetch_cover_bytes_opt(source, url, prefetch_only).and_then(|b| manga_core::avif::decode_rgba(&b)) {
             Ok((w, h, rgba)) => {
@@ -931,14 +1062,45 @@ impl SharedCore {
                     if let Some(kf) = key_file.as_ref() {
                         let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
                     }
+                    if !persistent {
+                        let managed = self.managed_cache_dirs();
+                        let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
+                        manga_core::disk_cache::trim_pool_throttled(&refs, encoded.len() as u64);
+                    }
                 }
                 HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq }
             }
             Err(e) => {
+                // 2.5. Late LAN peer fallback: if a paired peer finished UDP discovery while the
+                // cold-start remote request was failing, reuse the cover immediately.
+                if let Some(lan_bytes) = self.lan_cache.fetch_cover(&cache_key_url, &key)
+                    && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&lan_bytes)
+                {
+                    let sq = if (w, h) == (cover_px, cover_px) {
+                        rgba
+                    } else if is_banner {
+                        fit_aspect_square(&rgba, w, h, cover_px, 3.0)
+                    } else {
+                        manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px)
+                    };
+                    if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
+                        let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                        if let Some(kf) = key_file.as_ref() {
+                            let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                        }
+                        if !persistent {
+                            let managed = self.managed_cache_dirs();
+                            let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
+                            manga_core::disk_cache::trim_pool_throttled(&refs, encoded.len() as u64);
+                        }
+                    }
+                    self.send_cache_status();
+                    return HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq };
+                }
                 // 3. Persistent per-title fallback (`k_<hash>`) survives Cloudflare 403, HTTP 200 HTML
                 // challenge pages, offline mode, and rotated poster URLs.
                 if let Some(kf) = key_file.as_ref()
-                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
+                    && let Some(b) = manga_core::disk_cache::read_hit_pinned(kf)
                     && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&b)
                 {
                     if (w, h) != (cover_px, cover_px) {
@@ -1009,7 +1171,17 @@ impl SharedCore {
                     return Err("Cancelled".to_string());
                 }
                 let (req, intercept) = self.engine.image_request_info(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
-                if intercept {
+                let cache_addr = if req.url.is_empty() { p.image_url.as_str() } else { req.url.as_str() };
+                let local_hit = cache_addr
+                    .starts_with("http")
+                    .then(|| self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr)))
+                    .and_then(|cf| manga_core::disk_cache::read_hit(&cf));
+                let reused = local_hit.or_else(|| {
+                    self.lan_cache.fetch_page(source, cache_addr, Some(url), Some(i as i32))
+                });
+                if let Some(bytes) = reused {
+                    Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
+                } else if intercept {
                     let bytes = self.engine.image_bytes(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
                     Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
                 } else {
@@ -1047,6 +1219,19 @@ impl SharedCore {
         let progress = |d: i32, t: i32| self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: d, total: t });
         let r = (|| {
             self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: 0, total: 0 });
+            // Reuse an already-downloaded MP4/MKV directly from a paired LAN peer at local Wi-Fi speed.
+            if self.lan_cache.download_episode_to(source, url, &part.join("video.mp4"), &progress, &cancelled)? {
+                let dummy = episodes::Chosen {
+                    title: "LAN".into(),
+                    url: String::new(),
+                    headers: Vec::new(),
+                    subtitles: Vec::new(),
+                };
+                episodes::finish(self.video.as_ref(), &dummy, &part, "video.mp4")?;
+                let _ = std::fs::remove_dir_all(&done);
+                std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
+                return Ok(Some(done.clone()));
+            }
             let (mut cands, lazy) = episodes::candidates(&self.engine.videos(source, url)?);
             if cands.is_empty() {
                 for tok in lazy {
@@ -1115,6 +1300,12 @@ impl HostCore {
     ) -> HostCore {
         remove_half_downloads(&cfg.paths.downloads, cfg.keep_stream_parts);
         let pools = cfg.pools;
+        let default_data_dir = cfg
+            .paths
+            .downloads
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| cfg.paths.downloads.clone());
         let shared = Arc::new(SharedCore {
             engine,
             jar,
@@ -1132,8 +1323,16 @@ impl HostCore {
             cfg,
             send,
             cache_writer: Pool::new_background(1, "page-cache"),
+            lan_cache: holo_sync_client::LanCacheService::new(),
+            lan_ctx: Mutex::new((default_data_dir, "Holo Manga".into())),
         });
         let sig = shared.engine.idle_signal();
+        let weak_lan = Arc::downgrade(&shared);
+        shared.lan_cache.set_on_change(Arc::new(move || {
+            if let Some(s) = weak_lan.upgrade() {
+                s.send_cache_status();
+            }
+        }));
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
             loop {
@@ -1393,12 +1592,38 @@ impl HostCore {
                 let c1 = s.cfg.paths.covers.clone();
                 let c2 = s.cfg.paths.persistent_covers.clone();
                 let p = s.cfg.paths.pages.clone();
+                let s2 = s.clone();
                 self.images.run(move || {
                     let _ = std::fs::remove_dir_all(c1);
                     if let Some(c2) = c2 {
                         let _ = std::fs::remove_dir_all(c2);
                     }
                     let _ = std::fs::remove_dir_all(p);
+                    s2.send_cache_status();
+                })
+            }
+            AppCmd::UpdateCachePolicy { pool_mb, ttl_days } => {
+                manga_core::disk_cache::set_cache_policy_from_settings(pool_mb, ttl_days);
+                let s2 = s.clone();
+                self.images.run(move || {
+                    let dirs = s2.managed_cache_dirs();
+                    let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+                    let _ = manga_core::disk_cache::trim_pool(&refs, manga_core::disk_cache::cache_policy());
+                    s2.send_cache_status();
+                })
+            }
+            AppCmd::ConfigureLanCache { share, reuse, manual_peer, incognito, set_key } => {
+                let s2 = s.clone();
+                self.lists.run(move || {
+                    s2.configure_lan_cache(share, reuse, manual_peer, incognito, set_key);
+                })
+            }
+            AppCmd::RefreshCacheStatus => {
+                let s2 = s.clone();
+                self.lists.run(move || {
+                    s2.lan_cache.probe_now();
+                    std::thread::sleep(Duration::from_millis(200));
+                    s2.send_cache_status();
                 })
             }
             AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, .. } => {
@@ -1423,11 +1648,38 @@ impl HostCore {
             }
             AppCmd::FetchVideos { source_id, episode_url } => self.playback.run(move || {
                 let t = Instant::now();
+                let lan_hit = s.lan_cache.find_episode(source_id, &episode_url);
                 let got = s.engine.videos(source_id, &episode_url);
                 log::info!("videos {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |_| "ok".into()), t.elapsed().as_millis());
-                s.send(match got {
-                    Ok(json) => HostMsg::Videos { json: anime::wrap_servers(source_id, &json), err: String::new() },
-                    Err(err) => HostMsg::Videos { json: "[]".into(), err },
+                let lan_server = lan_hit.map(|hit| {
+                    let mut hdrs = serde_json::Map::new();
+                    for (k, v) in hit.headers {
+                        hdrs.insert(k, serde_json::Value::String(v));
+                    }
+                    serde_json::json!({
+                        "name": format!("LAN ({})", hit.peer_name),
+                        "token": "",
+                        "lazy": false,
+                        "videos": [{
+                            "token": "",
+                            "title": format!("LAN · {}", hit.peer_name),
+                            "url": hit.url,
+                            "preferred": true,
+                            "headers": hdrs,
+                            "bytes": hit.size_bytes,
+                        }]
+                    })
+                });
+                s.send(match (got, lan_server) {
+                    (Ok(json), Some(lan_srv)) => {
+                        let wrapped = anime::wrap_servers(source_id, &json);
+                        let mut arr = serde_json::from_str::<Vec<serde_json::Value>>(&wrapped).unwrap_or_default();
+                        arr.insert(0, lan_srv);
+                        HostMsg::Videos { json: serde_json::Value::Array(arr).to_string(), err: String::new() }
+                    }
+                    (Ok(json), None) => HostMsg::Videos { json: anime::wrap_servers(source_id, &json), err: String::new() },
+                    (Err(_), Some(lan_srv)) => HostMsg::Videos { json: serde_json::Value::Array(vec![lan_srv]).to_string(), err: String::new() },
+                    (Err(err), None) => HostMsg::Videos { json: "[]".into(), err },
                 });
             }),
             AppCmd::LoadHoster { token } => self.playback.run(move || {

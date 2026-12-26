@@ -149,6 +149,8 @@ pub enum SettingsSection {
     DiySync,
     /// Ephemeral local Wi-Fi QR/code transfer; opened from Data and storage.
     LanTransfer,
+    /// Direct local-network (LAN / Tailscale) cache & download reuse; opened from Data and storage.
+    LanCache,
     About,
 }
 
@@ -156,7 +158,7 @@ impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
     /// page): the AI service form, the Torrentio add-on's page, DIY cloud sync, and Wi-Fi transfer.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync | SettingsSection::LanTransfer)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync | SettingsSection::LanTransfer | SettingsSection::LanCache)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -191,6 +193,7 @@ impl SettingsSection {
             SettingsSection::Extension => "Extension settings",
             SettingsSection::DiySync => "DIY cloud sync",
             SettingsSection::LanTransfer => "Nearby & Wi-Fi transfer",
+            SettingsSection::LanCache => "Local network cache",
             SettingsSection::About => "About",
         }
     }
@@ -626,6 +629,22 @@ pub enum AppCmd {
         is_private: bool,
     },
     ClearCoverCache,
+    /// Apply updated persistent cache size limit (MiB, 0 = unlimited) & sliding TTL (days, 0 = never),
+    /// trigger immediate off-thread trim, and report updated usage back to `AppState`.
+    UpdateCachePolicy {
+        pool_mb: u32,
+        ttl_days: u32,
+    },
+    /// Live-reconfigure direct LAN cache sharing/reuse (strictly LAN/Tailscale; never Cloudflare).
+    ConfigureLanCache {
+        share: bool,
+        reuse: bool,
+        manual_peer: String,
+        incognito: bool,
+        set_key: Option<Secret>,
+    },
+    /// Ask host for live cache pool usage + LAN cache peer/hit status (and trigger a LAN probe).
+    RefreshCacheStatus,
     /// A library update is running: show or refresh its progress notification.
     LibraryUpdateProgress {
         done: usize,
@@ -829,6 +848,10 @@ pub const PROMPT_SYNC_PASSPHRASE: i32 = 22;
 pub const PROMPT_SYNC_ACCESS_KEY: i32 = 23;
 /// Manual pairing code (`IP:PORT-PIN`) or QR URI fallback for LAN library transfer.
 pub const PROMPT_LAN_CODE: i32 = 24;
+/// Standalone local LAN cache key (used only when DIY Sync passphrase is not set).
+pub const PROMPT_LAN_CACHE_KEY: i32 = 25;
+/// Optional explicit LAN / Tailscale peer IP:port (strictly private/local IPs; never Cloudflare).
+pub const PROMPT_LAN_CACHE_PEER: i32 = 26;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 pub(crate) const STOP_NOT_TAP: f32 = 150.0;
