@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "holo-browser"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "manga-ext-host",
  "serde_json",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "holo-desktop"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "holo-ext-js"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "flate2",
  "getrandom 0.2.17",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "holo-ios"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "block2 0.6.2",
  "cc",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "holo-js-host"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "holo-ext-js",
  "holo-securedns",
@@ -2145,7 +2145,7 @@ dependencies = [
 
 [[package]]
 name = "holo-logsafe"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "log",
 ]
@@ -2170,14 +2170,14 @@ dependencies = [
 
 [[package]]
 name = "holo-packfile"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "sha2 0.11.3",
 ]
 
 [[package]]
 name = "holo-rtx-player"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "ash",
  "glow 0.18.0",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "holo-securedns"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -2208,7 +2208,7 @@ dependencies = [
 
 [[package]]
 name = "holo-sharpen"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "cc",
@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "holo-sync-client"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "holo-track"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.2.17",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "holo-translate"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2774,7 +2774,7 @@ checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
 
 [[package]]
 name = "manga-app"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "ab_glyph",
  "android_logger",
@@ -2805,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "manga-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2831,14 +2831,14 @@ dependencies = [
 
 [[package]]
 name = "manga-draw"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "holo-glass-draw",
 ]
 
 [[package]]
 name = "manga-ext-host"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "flate2",
  "http",
@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "manga-platform"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bytemuck",
  "cc",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "manga-ui"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "glow 0.18.0",
  "holo-glass",
