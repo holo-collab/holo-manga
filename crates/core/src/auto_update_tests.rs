@@ -282,3 +282,130 @@ fn cold_start_defers_auto_update_until_sources_load_without_burning_schedule() {
     assert_eq!(queued(&st), vec!["/m"]);
     assert_eq!(db.load_settings().last_auto_update, 5 * DAY + 2);
 }
+
+#[test]
+fn interrupted_auto_update_resumes_only_unchecked_titles_and_updates_checked_time() {
+    let (db, mut st) = state();
+    for url in ["/m2", "/m3"] {
+        db.upsert_manga(&MangaItem { source_id: 5, url: url.into(), title: url.into(), in_library: true, ..Default::default() }).unwrap();
+    }
+    st.load_from_db(&db);
+    st.settings.auto_update_hours = 24;
+    db.save_settings(&st.settings).unwrap();
+    st.sources = vec![
+        SourceInfo { id: 5, name: "M".into(), ..Default::default() },
+        SourceInfo { id: 9, name: "A".into(), kind: 1, ..Default::default() },
+    ];
+    st.sources_loaded = true;
+    st.cmds.clear();
+
+    // Wake #1 starts the cycle and checks only 1 of 3 manga before OS background expires.
+    assert_eq!(st.start_auto_update(10 * DAY, &db), 3);
+    assert!(db.load_settings().auto_update_cycle_ms > 0);
+    st.on_chapters_loaded(5, "/m", vec![ChapterItem { url: "/m/1".into(), name: "Ch 1".into(), ..Default::default() }], None, 10 * DAY * 1000 + 50, &db);
+    assert_eq!(st.pause_library_sync_for_background(10 * DAY * 1000 + 100, &db), 2);
+    assert!(st.lib_sync.is_none());
+    // Because the cycle did not finish, auto_update_due stays true for the next wake (15 min later).
+    assert!(st.auto_update_due(10 * DAY + 900));
+    assert!(st.has_pending_update_resume(10 * DAY + 900));
+
+    // Wake #2 resumes ONLY the 2 unchecked manga (/m is NOT re-queued).
+    st.cmds.clear();
+    assert_eq!(st.start_auto_update(10 * DAY + 900, &db), 2);
+    let q = queued(&st);
+    assert!(!q.contains(&"/m".to_string()), "already-checked /m must be skipped: {q:?}");
+    assert_eq!(q.len(), 2);
+    for u in q {
+        st.on_chapters_loaded(5, &u, vec![], None, (10 * DAY + 901) * 1000, &db);
+    }
+    // Manga side is now 100% done -> last_checked_manga updated, anime side queued.
+    assert!(st.settings.last_checked_manga > 0);
+    st.on_chapters_loaded(9, "/a", vec![], None, (10 * DAY + 902) * 1000, &db);
+    assert!(st.settings.last_checked_anime > 0);
+    assert_eq!(db.load_settings().auto_update_cycle_ms, 0, "cycle cleared once all sides complete");
+    assert!(!st.auto_update_due(10 * DAY + 905), "now waits full 24h interval");
+}
+
+#[test]
+fn interrupted_manual_update_resumes_unchecked_and_stall_watchdog_unwedges() {
+    let (db, mut st) = state();
+    for url in ["/m2", "/m3"] {
+        db.upsert_manga(&MangaItem { source_id: 5, url: url.into(), title: url.into(), in_library: true, ..Default::default() }).unwrap();
+    }
+    st.load_from_db(&db);
+    st.sources = vec![SourceInfo { id: 5, name: "M".into(), ..Default::default() }];
+    st.sources_loaded = true;
+    st.clock_ms = 10_000;
+    assert_eq!(st.queue_library_sync(), 3);
+    let started_ms = st.lib_sync.as_ref().unwrap().started_ms;
+    st.on_chapters_loaded(5, "/m", vec![ChapterItem { url: "/m/1".into(), name: "Ch 1".into(), ..Default::default() }], None, started_ms + 50, &db);
+    assert_eq!(st.pause_library_sync_for_background(started_ms + 100, &db), 2);
+    assert!(db.load_settings().manual_sync_resume_ms > 0);
+
+    // Resuming queues only the 2 unchecked titles.
+    st.cmds.clear();
+    let now_s = (started_ms / 1000) + 60;
+    assert_eq!(st.resume_interrupted_manual_sync(now_s, &db), 2);
+    let q = queued(&st);
+    assert_eq!(q.len(), 2);
+    assert!(!q.contains(&"/m".to_string()));
+
+    // Stall watchdog finishes cleanly if 90s elapse with zero answers.
+    st.clock_ms = 10_000;
+    st.touch_sync_progress(10_000);
+    assert!(!st.check_sync_stall(99_999, &db));
+    assert!(st.check_sync_stall(100_000, &db));
+    assert!(st.lib_sync.is_none());
+    assert_eq!(st.update_errors.len(), 2);
+}
+
+#[test]
+fn deleted_title_mid_sync_does_not_wedge_check_saved() {
+    let (db, mut st) = state();
+    st.check_writes_elsewhere = true;
+    assert_eq!(st.queue_library_sync(), 1);
+    st.on_check_saved(
+        CheckSaved { source_id: 5, manga_url: "/m".into(), found: false, manga_id: 0, title: String::new(), result: Ok(0) },
+        &db,
+    );
+    assert!(st.lib_sync.is_none(), "missing DB title must still drain pending");
+}
+
+#[test]
+fn anime_update_errors_do_not_overwrite_manga_update_errors() {
+    let (db, mut st) = state();
+    st.settings.auto_update_hours = 24;
+    st.sources_loaded = true;
+    st.cmds.clear();
+
+    // Auto-update checks Manga first (fails with 403), then Anime (fails with 503).
+    assert_eq!(st.start_auto_update(10 * DAY, &db), 1);
+    st.on_chapters_loaded(5, "/m", vec![], Some("HTTP error 403".into()), 10 * DAY * 1000, &db);
+    // Anime side is now queued; finish Anime with a different error.
+    assert_eq!(queued(&st), vec!["/m", "/a"]);
+    st.on_chapters_loaded(9, "/a", vec![], Some("HTTP error 503".into()), 10 * DAY * 1000 + 1, &db);
+
+    // On Manga side, Manga's error MUST still be visible and untouched by Anime!
+    st.set_media_kind(MediaKind::Manga, &db);
+    assert!(st.shows_update_errors_strip());
+    assert_eq!(st.update_errors_line(), "1 failed to update");
+    let mg = st.update_error_groups();
+    assert_eq!(mg.len(), 1);
+    assert_eq!(mg[0].items[0].source_id, 5);
+
+    // On Anime side, only Anime's error is shown!
+    st.set_media_kind(MediaKind::Anime, &db);
+    assert!(st.shows_update_errors_strip());
+    assert_eq!(st.update_errors_line(), "1 failed to update");
+    let ag = st.update_error_groups();
+    assert_eq!(ag.len(), 1);
+    assert_eq!(ag[0].items[0].source_id, 9);
+
+    // Re-running a clean Anime check must NOT erase Manga's errors!
+    st.queue_library_sync();
+    st.on_chapters_loaded(9, "/a", vec![], None, 10 * DAY * 1000 + 50, &db);
+    assert!(!st.shows_update_errors_strip(), "anime side is now clean");
+    st.set_media_kind(MediaKind::Manga, &db);
+    assert!(st.shows_update_errors_strip(), "manga errors must survive anime check");
+    assert_eq!(st.update_errors_line(), "1 failed to update");
+}

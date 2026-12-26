@@ -3209,8 +3209,14 @@ impl ApplicationHandler<Msg> for App {
         if self.state.tick_indicator(now) {
             self.dirty = true;
         }
-        // The automatic library check, when its interval has passed.
+        if self.state.check_sync_stall(now, &self.db) {
+            self.dirty = true;
+        }
+        // The automatic library check (and any interrupted manual check), when due.
         let checking = self.state.lib_sync.is_some();
+        if !checking && (self.state.sources_loaded || !self.state.sources.is_empty()) && self.state.settings.manual_sync_resume_ms > 0 {
+            self.state.resume_interrupted_manual_sync((now / 1000) as i64, &self.db);
+        }
         self.state.tick_auto_update((now / 1000) as i64, &self.db);
         // And the automatic backup.
         let toasts = self.state.active_toast().is_some();

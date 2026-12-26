@@ -742,7 +742,7 @@ impl Engine {
         let (w2, w1) = if self.is_anime(source) { ("episodes2", "episodes") } else { ("chapters2", "chapters") };
         let call = |word: &str, rest: &str| {
             if low_priority {
-                self.ask_bg_limit(source, word, rest, Duration::from_secs(45))
+                self.ask_bg_limit(source, word, rest, Duration::from_secs(25))
             } else {
                 self.ask(source, word, rest)
             }

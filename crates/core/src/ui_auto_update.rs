@@ -34,15 +34,33 @@ impl AppState {
             || self.lib_sync.is_some()
     }
 
-    /// The interval has passed since the last automatic check (`now_s` in seconds).
+    /// The interval has passed since the last automatic check (`now_s` in seconds), or an
+    /// earlier automatic check cycle was interrupted mid-run and still has unchecked titles.
     pub fn auto_update_due(&self, now_s: i64) -> bool {
         let h = self.settings.auto_update_hours;
-        h > 0 && now_s - self.settings.last_auto_update >= h as i64 * 3600
+        if h == 0 {
+            return false;
+        }
+        if self.settings.auto_update_cycle_ms > 0 {
+            return true;
+        }
+        now_s - self.settings.last_auto_update >= h as i64 * 3600
+    }
+
+    /// True when either a scheduled auto-update cycle or an interrupted foreground manual update
+    /// still has unchecked titles waiting to resume in background or on next open.
+    pub fn has_pending_update_resume(&self, now_s: i64) -> bool {
+        let now_ms = now_s.saturating_mul(1000);
+        let manual = self.settings.manual_sync_resume_ms > 0
+            && now_ms.saturating_sub(self.settings.manual_sync_resume_ms) < 6 * 3_600_000;
+        let auto = self.settings.auto_update_hours > 0 && self.settings.auto_update_cycle_ms > 0;
+        manual || auto
     }
 
     /// Checks the whole manga library, then the whole anime library, whichever side is
-    /// showing and whatever the library search says. Returns how many titles the first
-    /// step queued; `AutoUpdateFinished` follows once nothing is left.
+    /// showing and whatever the library search says. When resuming an interrupted cycle
+    /// (`auto_update_cycle_ms > 0`), skips titles already updated during this cycle so
+    /// time-bounded mobile background runs always make forward progress to 100%.
     pub fn start_auto_update(&mut self, now_s: i64, db: &MangaDb) -> usize {
         if self.lib_sync.is_some() || self.auto_update.is_some() {
             {
@@ -54,23 +72,166 @@ impl AppState {
         // Cold launch or headless background wake before extensions finish loading: defer instead
         // of queuing 0 titles and stamping `last_auto_update = now_s` for another 24 hours.
         // Only genuinely empty libraries finish immediately without waiting for sources.
-        let manga = oldest_checked_first(db.list_library(None, "", 0).unwrap_or_default(), db);
-        let has_any = !manga.is_empty()
-            || !db.list_library(None, "", 1).unwrap_or_default().is_empty();
+        let manga_all = db.list_library(None, "", 0).unwrap_or_default();
+        let anime_all = db.list_library(None, "", 1).unwrap_or_default();
+        let has_any = !manga_all.is_empty() || !anime_all.is_empty();
         if has_any && !self.sources_loaded && self.sources.is_empty() {
             self.pending_auto_update = true;
             return 0;
         }
         self.pending_auto_update = false;
+        let now_ms = now_s.saturating_mul(1000).max(1);
+        let period_ms = (self.settings.auto_update_hours.max(1) as i64).saturating_mul(3_600_000);
+        let resuming = self.settings.auto_update_cycle_ms > 0
+            && now_ms.saturating_sub(self.settings.auto_update_cycle_ms) < period_ms;
+        let cycle_ms = if resuming { self.settings.auto_update_cycle_ms } else { now_ms };
         self.settings.last_auto_update = now_s;
+        self.settings.auto_update_cycle_ms = if has_any { cycle_ms } else { 0 };
         let _ = db.save_settings(&self.settings);
+
+        let manga = oldest_unchecked_first(manga_all, db, if resuming { cycle_ms } else { 0 });
         let n = self.queue_sync_of(manga, false);
         if n > 0 {
+            if let Some(sync) = self.lib_sync.as_mut() {
+                sync.started_ms = cycle_ms;
+            }
             self.auto_update = Some(true);
             return n;
         }
         self.auto_update = Some(false);
-        self.start_auto_anime(db)
+        self.start_auto_anime(db, resuming)
+    }
+
+    /// Resumes a foreground-initiated manual update that was interrupted by OS background
+    /// expiration/kill, queuing only titles not yet updated since `manual_sync_resume_ms`.
+    pub fn resume_interrupted_manual_sync(&mut self, now_s: i64, db: &MangaDb) -> usize {
+        if self.lib_sync.is_some() || self.auto_update.is_some() {
+            return 0;
+        }
+        let since_ms = self.settings.manual_sync_resume_ms;
+        if since_ms <= 0 {
+            return 0;
+        }
+        let now_ms = now_s.saturating_mul(1000);
+        if now_ms.saturating_sub(since_ms) >= 6 * 3_600_000 {
+            self.settings.manual_sync_resume_ms = 0;
+            let _ = db.save_settings(&self.settings);
+            return 0;
+        }
+        if !self.sources_loaded && self.sources.is_empty() {
+            return 0;
+        }
+        let anime = self.settings.manual_sync_resume_anime;
+        let items = db.list_library(None, "", i32::from(anime)).unwrap_or_default();
+        let remaining = oldest_unchecked_first(items, db, since_ms);
+        let n = self.queue_sync_of(remaining, anime);
+        if n == 0 {
+            self.settings.manual_sync_resume_ms = 0;
+            if anime {
+                self.settings.last_checked_anime = now_ms;
+            } else {
+                self.settings.last_checked_manga = now_ms;
+            }
+            let _ = db.save_settings(&self.settings);
+            self.refresh_checked_ms(db);
+        } else if let Some(sync) = self.lib_sync.as_mut() {
+            sync.started_ms = since_ms;
+        }
+        n
+    }
+
+    /// Checkpoints an in-progress library update when the OS expires a background task window
+    /// (iOS `BGTask` / `BGContinuedProcessingTask` expiration, Android `JobService.onStopJob`).
+    /// Keeps all saved chapter updates in SQLite, stops in-flight network fetches cleanly, and
+    /// leaves the resumable checkpoint set so the next wake finishes only the remaining titles.
+    pub fn pause_library_sync_for_background(&mut self, now_ms: i64, db: &MangaDb) -> usize {
+        let Some(sync) = self.lib_sync.take() else { return 0 };
+        let remaining = sync.pending.len();
+        self.cmds.push(AppCmd::StopLibraryFetch);
+        if self.check_writes_elsewhere {
+            self.stopped_pending = sync.pending;
+        }
+        if self.auto_update.take().is_some() {
+            // Keep `auto_update_cycle_ms` non-zero so the next wake resumes unchecked titles.
+            if self.settings.auto_update_cycle_ms == 0 {
+                self.settings.auto_update_cycle_ms = if sync.started_ms > 0 { sync.started_ms } else { now_ms.max(1) };
+                let _ = db.save_settings(&self.settings);
+            }
+        } else if !sync.retry && remaining > 0 {
+            let since = if self.settings.manual_sync_resume_ms > 0
+                && self.settings.manual_sync_resume_anime == sync.anime
+            {
+                self.settings.manual_sync_resume_ms
+            } else if sync.started_ms > 0 {
+                sync.started_ms
+            } else {
+                now_ms.max(1)
+            };
+            self.settings.manual_sync_resume_ms = since;
+            self.settings.manual_sync_resume_anime = sync.anime;
+            let _ = db.save_settings(&self.settings);
+        }
+        if sync.updates_dirty {
+            if self.check_writes_elsewhere {
+                self.ask_library_read(true);
+            } else {
+                self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                self.updates_generation += 1;
+                self.reload_library(db);
+            }
+        }
+        remaining
+    }
+
+    /// Resets the foreground stall timer when returning from OS background sleep so time spent
+    /// suspended never trips the active watchdog immediately upon resume.
+    pub fn touch_sync_progress(&mut self, now_ms: u64) {
+        if let Some(sync) = self.lib_sync.as_mut() {
+            sync.last_progress_ms = now_ms;
+        }
+    }
+
+    /// Watchdog for active foreground updates: if zero titles answer for 90 consecutive active
+    /// seconds, cancels stuck host fetches and finishes the check cleanly with timeout errors so
+    /// the progress pill can never spin forever.
+    pub fn check_sync_stall(&mut self, now_ms: u64, db: &MangaDb) -> bool {
+        const STALL_MS: u64 = 90_000;
+        let stalled = self.lib_sync.as_ref().is_some_and(|s| {
+            !s.pending.is_empty() && now_ms.saturating_sub(s.last_progress_ms) >= STALL_MS
+        });
+        if !stalled {
+            return false;
+        }
+        let Some(mut sync) = self.lib_sync.take() else { return false };
+        let stuck_keys: Vec<(i64, String)> = sync.pending.drain().collect();
+        log::warn!(
+            "library sync stalled for >=90s ({}/{} done, {} stuck); finishing cleanly",
+            sync.done,
+            sync.total,
+            stuck_keys.len()
+        );
+        self.cmds.push(AppCmd::StopLibraryFetch);
+        for (sid, url) in stuck_keys {
+            let (manga_id, title) = db
+                .get_manga_by_source_url(sid, &url)
+                .ok()
+                .flatten()
+                .map(|m| (m.id, m.title))
+                .unwrap_or_default();
+            sync.done += 1;
+            sync.failed += 1;
+            sync.errors.push(crate::ui::UpdateError {
+                manga_id,
+                source_id: sid,
+                title,
+                source: self.source_label(sid),
+                reason: "Timed out waiting for source".into(),
+                anime: sync.anime,
+            });
+        }
+        self.finish_library_sync(sync, db);
+        self.continue_auto_update(db);
+        true
     }
 
     /// Runs an automatic update that was deferred until installed extensions finished loading.
@@ -82,15 +243,22 @@ impl AppState {
         0
     }
 
-    fn start_auto_anime(&mut self, db: &MangaDb) -> usize {
-        let anime = oldest_checked_first(db.list_library(None, "", 1).unwrap_or_default(), db);
+    fn start_auto_anime(&mut self, db: &MangaDb, filter_since_cycle: bool) -> usize {
+        let cycle_ms = if filter_since_cycle { self.settings.auto_update_cycle_ms } else { 0 };
+        let anime = oldest_unchecked_first(db.list_library(None, "", 1).unwrap_or_default(), db, cycle_ms);
         let n = self.queue_sync_of(anime, true);
         if n == 0 {
             self.auto_update = None;
-            {
-                let retry = std::mem::take(&mut self.auto_update_retry);
-                self.cmds.push(AppCmd::AutoUpdateFinished { retry });
+            let retry = std::mem::take(&mut self.auto_update_retry);
+            if !retry && self.settings.auto_update_cycle_ms != 0 {
+                self.settings.auto_update_cycle_ms = 0;
+                let _ = db.save_settings(&self.settings);
             }
+            self.cmds.push(AppCmd::AutoUpdateFinished { retry });
+        } else if let Some(sync) = self.lib_sync.as_mut()
+            && self.settings.auto_update_cycle_ms > 0
+        {
+            sync.started_ms = self.settings.auto_update_cycle_ms;
         }
         n
     }
@@ -100,14 +268,16 @@ impl AppState {
         match self.auto_update {
             Some(true) => {
                 self.auto_update = Some(false);
-                self.start_auto_anime(db);
+                self.start_auto_anime(db, true);
             }
             Some(false) => {
                 self.auto_update = None;
-                {
                 let retry = std::mem::take(&mut self.auto_update_retry);
+                if !retry && self.settings.auto_update_cycle_ms != 0 {
+                    self.settings.auto_update_cycle_ms = 0;
+                    let _ = db.save_settings(&self.settings);
+                }
                 self.cmds.push(AppCmd::AutoUpdateFinished { retry });
-            }
             }
             None => {}
         }
@@ -169,11 +339,15 @@ impl AppCmd {
     }
 }
 
-/// Android stops background work after about ten minutes, so a big library may not
-/// finish in one run. Checking the titles checked longest ago first means each run,
-/// even a cut-short one, reaches the ones the last run missed.
-fn oldest_checked_first(mut items: Vec<MangaItem>, db: &MangaDb) -> Vec<MangaItem> {
+/// Mobile background tasks are time-bounded (~30s on iOS `BGAppRefreshTask`, ~10 min on Android).
+/// Checking the titles checked longest ago first — and filtering out titles already checked since
+/// `skip_since_ms` when resuming an interrupted cycle — guarantees every wake advances the library
+/// toward 100% completion instead of restarting from title 0.
+fn oldest_unchecked_first(mut items: Vec<MangaItem>, db: &MangaDb, skip_since_ms: i64) -> Vec<MangaItem> {
     let when = db.last_checked();
+    if skip_since_ms > 0 {
+        items.retain(|m| when.get(&m.id).copied().unwrap_or(0) < skip_since_ms);
+    }
     items.sort_by_key(|m| when.get(&m.id).copied().unwrap_or(0));
     items
 }

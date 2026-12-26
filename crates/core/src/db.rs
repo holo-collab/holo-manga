@@ -942,6 +942,16 @@ impl MangaDb {
             .unwrap_or(0)
     }
 
+    /// Stamps `manga.last_updated = now_ms` without modifying chapters (used when a valid
+    /// empty-chapter response completes so resumable update cycles don't re-check the title).
+    pub fn touch_last_updated(&self, manga_id: i64, now_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE manga SET last_updated = ?1 WHERE id = ?2",
+            params![now_ms, manga_id],
+        )?;
+        Ok(())
+    }
+
     pub fn refresh_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
         if chapters.is_empty() {
             return Ok(0);

@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Which background task.
 pub const UPDATE: i32 = 0;
 pub const BACKUP: i32 = 1;
+/// Short daytime `BGAppRefreshTask` (`$id.refresh`) for incremental library update chunks on battery.
+pub const REFRESH: i32 = 2;
+/// iOS 26+ user-initiated `BGContinuedProcessingTask` (`$id.update.continue.*`).
+pub const CONTINUED: i32 = 3;
 
 #[cfg(target_os = "ios")]
 mod sys {
@@ -16,6 +20,10 @@ mod sys {
         fn hb_cancel(kind: c_int);
         fn hb_pending() -> c_int;
         fn hb_finish(kind: c_int, ok: c_int);
+        fn hb_continue_begin(title: *const c_char, subtitle: *const c_char, total: c_int) -> c_int;
+        fn hb_continue_progress(done: c_int, total: c_int, title: *const c_char, subtitle: *const c_char);
+        fn hb_continue_end(ok: c_int);
+        fn hb_continue_active() -> c_int;
         fn hb_metered() -> c_int;
         fn hb_main_async(f: extern "C" fn());
         fn hn_status() -> c_int;
@@ -41,6 +49,25 @@ mod sys {
     }
     pub fn finish(kind: i32, ok: bool) {
         unsafe { hb_finish(kind, ok as c_int) }
+    }
+    pub fn continue_begin(title: &str, subtitle: &str, total: usize) -> i32 {
+        unsafe { hb_continue_begin(c(title).as_ptr(), c(subtitle).as_ptr(), total.min(i32::MAX as usize) as c_int) }
+    }
+    pub fn continue_progress(done: usize, total: usize, title: &str, subtitle: &str) {
+        unsafe {
+            hb_continue_progress(
+                done.min(i32::MAX as usize) as c_int,
+                total.min(i32::MAX as usize) as c_int,
+                c(title).as_ptr(),
+                c(subtitle).as_ptr(),
+            )
+        }
+    }
+    pub fn continue_end(ok: bool) {
+        unsafe { hb_continue_end(ok as c_int) }
+    }
+    pub fn continue_active() -> bool {
+        unsafe { hb_continue_active() != 0 }
     }
     pub fn metered() -> i32 {
         unsafe { hb_metered() }
@@ -75,6 +102,14 @@ mod sys {
         0
     }
     pub fn finish(_: i32, _: bool) {}
+    pub fn continue_begin(_: &str, _: &str, _: usize) -> i32 {
+        -1
+    }
+    pub fn continue_progress(_: usize, _: usize, _: &str, _: &str) {}
+    pub fn continue_end(_: bool) {}
+    pub fn continue_active() -> bool {
+        false
+    }
     pub fn metered() -> i32 {
         -1
     }
@@ -90,7 +125,7 @@ mod sys {
     pub fn remove(_: &str) {}
 }
 
-pub use sys::{cancel, finish, main_async, metered, pending, post, post_quiet, remove, status};
+pub use sys::{cancel, continue_active, continue_begin, continue_end, continue_progress, finish, main_async, metered, pending, post, post_quiet, remove, status};
 
 #[cfg(target_os = "ios")]
 extern "C" fn on_task(kind: i32) {

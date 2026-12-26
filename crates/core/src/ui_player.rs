@@ -1105,9 +1105,11 @@ impl AppState {
         let bar = self.player_seekbar_rect();
         let drawer = self.player_drawer_rect();
         let one_hand = self.player_one_hand_rects();
-        // A finger that goes down in the strip the phone keeps for its Back gesture is the
-        // phone's: no seek, no brightness, no volume, no time bar.
+        // A finger that goes down in the strip the phone keeps for its Back gesture, or
+        // strictly inside the OS status bar cutout at the very top, belongs to the system:
+        // never fire player taps, drags, or episode switches from a status-bar pull.
         let in_strip = self.in_gesture_strip(x);
+        let in_status_bar = !self.desktop && self.top_ins > 0.0 && y < self.top_ins;
         // Bed-safe palm-rejection bezel strip on the active hand side.
         let in_palm = one_hand.is_some_and(|oh| x >= oh.palm_strip.x && x <= oh.palm_strip.x + oh.palm_strip.w);
         // With the "can't play" card up the time bar is not drawn, so it does not seek either.
@@ -1119,7 +1121,7 @@ impl AppState {
         p.unlock_hold_start = None;
         if p.drawer_open && drawer.contains(x, y) {
             p.drag = Drag::Drawer { last_y: y };
-        } else if in_palm {
+        } else if in_palm || in_status_bar {
             p.drag = Drag::PalmIgnored;
         } else if in_strip {
             p.drag = Drag::Done;
@@ -2304,13 +2306,21 @@ impl AppState {
     pub fn on_playback_error(&mut self, msg: &str) {
         let plain = Self::plain_playback_reason(msg);
         let msg = plain.as_str();
-        if self.player.as_ref().is_some_and(|p| p.from_saved_links) {
-            self.replace_saved_links();
-            return;
-        }
-        // Another version or compatible lazy hoster of this episode may play: try it before showing a failure.
-        if self.try_next_server_or_hoster() {
-            return;
+        // A mid-playback local HW decoder or pixel-conversion error (e.g. VideoToolbox session
+        // invalidation after status-bar / Control Center pull) must never silently switch to a
+        // different server/video; surface the error on the same episode so the user can retry.
+        let low = msg.to_ascii_lowercase();
+        let local_decode_err = low.contains("video decode") || low.contains("pixel format conversion");
+        let already_playing = self.player.as_ref().is_some_and(|p| p.started && p.position_ms > 5_000);
+        if !(local_decode_err && already_playing) {
+            if self.player.as_ref().is_some_and(|p| p.from_saved_links) {
+                self.replace_saved_links();
+                return;
+            }
+            // Another version or compatible lazy hoster of this episode may play: try it before showing a failure.
+            if self.try_next_server_or_hoster() {
+                return;
+            }
         }
         let Some(p) = self.player.as_mut() else { return };
         p.error = Some(plain_module_error(msg));
@@ -2328,6 +2338,26 @@ impl AppState {
         self.player_progress(db, true);
         if self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
             self.save_reader_progress(now, db);
+        }
+        // Persist any in-flight manual library update checkpoint so an OS background kill/jetsam
+        // resumes only the remaining unchecked titles instead of losing progress.
+        if let Some(sync) = self.lib_sync.as_ref()
+            && self.auto_update.is_none()
+            && !sync.retry
+            && !sync.pending.is_empty()
+        {
+            let since = if self.settings.manual_sync_resume_ms > 0 && self.settings.manual_sync_resume_anime == sync.anime {
+                self.settings.manual_sync_resume_ms
+            } else if sync.started_ms > 0 {
+                sync.started_ms
+            } else {
+                now.max(1)
+            };
+            if self.settings.manual_sync_resume_ms != since || self.settings.manual_sync_resume_anime != sync.anime {
+                self.settings.manual_sync_resume_ms = since;
+                self.settings.manual_sync_resume_anime = sync.anime;
+                let _ = db.save_settings(&self.settings);
+            }
         }
         self.on_usage_pause(now, db);
     }

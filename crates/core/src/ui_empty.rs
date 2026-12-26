@@ -160,7 +160,7 @@ impl AppState {
         if self.update_errors_has_reasons() {
             return Some(self.one_button_page(EmptyIcon::Retry, self.tr("Some updates failed"), "", Some(self.tr("Review failures"))));
         }
-        let title = if self.update_stopped.is_some() {
+        let title = if self.active_update_stopped().is_some() {
             self.tr("Update stopped")
         } else if self.updates_checked_ms <= 0 {
             if anime { self.tr("Check for new episodes") } else { self.tr("Check for new chapters") }

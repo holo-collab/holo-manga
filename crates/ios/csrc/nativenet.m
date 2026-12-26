@@ -82,27 +82,50 @@ typedef struct {
 }
 @end
 
-static NSURLSession *shared_send_session(int proxy_port, HoloNet **delegate_out) {
-    static NSLock *lock = nil;
-    static NSMutableDictionary<NSNumber *, NSURLSession *> *sessions = nil;
-    static NSMutableDictionary<NSNumber *, HoloNet *> *delegates = nil;
+static NSLock *g_send_lock = nil;
+static NSMutableDictionary<NSNumber *, NSURLSession *> *g_send_sessions = nil;
+static NSMutableDictionary<NSNumber *, HoloNet *> *g_send_delegates = nil;
+
+static void init_send_pool(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        lock = [NSLock new];
-        sessions = [NSMutableDictionary new];
-        delegates = [NSMutableDictionary new];
+        g_send_lock = [NSLock new];
+        g_send_sessions = [NSMutableDictionary new];
+        g_send_delegates = [NSMutableDictionary new];
     });
+}
+
+// Invalidates all pooled HTTP/2 sessions after iOS background suspension so any zombie
+// kernel-reclaimed sockets immediately unblock with NSURLErrorCancelled instead of stalling
+// for 20-60s waiting on dead TCP connections.
+void hn_reset_sessions(void) {
+    init_send_pool();
+    NSArray<NSURLSession *> *to_cancel = nil;
+    [g_send_lock lock];
+    if (g_send_sessions.count > 0) {
+        to_cancel = [g_send_sessions.allValues copy];
+        [g_send_sessions removeAllObjects];
+        [g_send_delegates removeAllObjects];
+    }
+    [g_send_lock unlock];
+    for (NSURLSession *s in to_cancel) {
+        [s invalidateAndCancel];
+    }
+}
+
+static NSURLSession *shared_send_session(int proxy_port, HoloNet **delegate_out) {
+    init_send_pool();
     NSNumber *key = @(proxy_port > 0 ? proxy_port : 0);
-    [lock lock];
-    NSURLSession *s = sessions[key];
-    HoloNet *d = delegates[key];
+    [g_send_lock lock];
+    NSURLSession *s = g_send_sessions[key];
+    HoloNet *d = g_send_delegates[key];
     if (!s || !d) {
-        if (sessions.count >= 4) {
-            for (NSNumber *oldKey in sessions.allKeys) {
+        if (g_send_sessions.count >= 4) {
+            for (NSNumber *oldKey in g_send_sessions.allKeys) {
                 if (![oldKey isEqual:@0]) {
-                    [sessions[oldKey] finishTasksAndInvalidate];
-                    [sessions removeObjectForKey:oldKey];
-                    [delegates removeObjectForKey:oldKey];
+                    [g_send_sessions[oldKey] finishTasksAndInvalidate];
+                    [g_send_sessions removeObjectForKey:oldKey];
+                    [g_send_delegates removeObjectForKey:oldKey];
                     break;
                 }
             }
@@ -111,8 +134,8 @@ static NSURLSession *shared_send_session(int proxy_port, HoloNet **delegate_out)
         cfg.HTTPShouldSetCookies = NO;
         cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
         cfg.HTTPMaximumConnectionsPerHost = 12;
-        cfg.timeoutIntervalForRequest = 60;
-        cfg.timeoutIntervalForResource = 180;
+        cfg.timeoutIntervalForRequest = 30;
+        cfg.timeoutIntervalForResource = 60;
         cfg.URLCache = nil;
         if (proxy_port > 0) {
             // The lookup proxy on the loopback (it handles CONNECT, so only secure addresses use it; a plain http address is looked up by the system).
@@ -121,10 +144,10 @@ static NSURLSession *shared_send_session(int proxy_port, HoloNet **delegate_out)
         d = [HoloNet new];
         NSOperationQueue *q = [NSOperationQueue new];
         s = [NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:q];
-        sessions[key] = s;
-        delegates[key] = d;
+        g_send_sessions[key] = s;
+        g_send_delegates[key] = d;
     }
-    [lock unlock];
+    [g_send_lock unlock];
     *delegate_out = d;
     return s;
 }
@@ -162,7 +185,9 @@ void hn_send(const char *method, const char *url, const char *hdrs, const uint8_
         NSURLSessionDataTask *t = [s dataTaskWithRequest:req];
         [delegate registerTask:h forIdentifier:t.taskIdentifier];
         [t resume];
-        if (dispatch_semaphore_wait(h.done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_s + 5) * NSEC_PER_SEC)) != 0) {
+        // Use wall-clock time so time spent suspended by iOS immediately expires dead pre-suspend
+        // requests instead of blocking for another full timeout interval after resume.
+        if (dispatch_semaphore_wait(h.done, dispatch_walltime(NULL, (int64_t)(timeout_s + 5) * NSEC_PER_SEC)) != 0) {
             [delegate takeTaskFor:t];
             [t cancel];
             out->error = dupstr(@"timed out");

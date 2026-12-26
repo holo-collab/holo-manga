@@ -131,6 +131,7 @@
   "Biometric unlock disabled": "Biometric unlock disabled",
   "Biometric unlock enabled for Private Library": "Biometric unlock enabled for Private Library",
   "Biometric unlock failed": "Biometric unlock failed",
+  "Biometric unlock is no longer set up. Unlock with password": "Biometric unlock is no longer set up. Unlock with password",
   "Biometrics changed — enter password": "Biometrics changed — enter password",
   "Brightness": "Brightness",
   "Brightness  {percent}%": "Brightness  {percent}%",

@@ -285,16 +285,27 @@ struct App {
     video: Option<crate::video::Video>,
     video_said: VideoSaid,
     housekeeping: crate::playback::Housekeeping,
-    /// The system's background task being run now (`bg::UPDATE` or `bg::BACKUP`).
+    /// The system's background task being run now (`bg::UPDATE`, `bg::BACKUP`, `bg::REFRESH`, or `HLS_EVENTS`).
     bg_running: Option<i32>,
     /// True while pumping long work (library update / download) during iOS's ~30s `beginBackgroundTask` grace window.
     bg_grace: bool,
+    /// True while an iOS 26+ `BGContinuedProcessingTask` is actively keeping a foreground-started update alive.
+    bg_continued: bool,
+    /// True once iOS expired the background window (so pooled HTTP/2 sockets must be reset on resume).
+    bg_suspended: bool,
+    /// Background wake arrived for an interrupted manual update before installed extensions finished loading.
+    pending_bg_manual_resume: bool,
     /// When the system's notification question may come (see `bg::AskGate`).
     ask_gate: crate::bg::AskGate,
     /// Throttle for in-place progress notifications so iOS Notification Center updates smoothly.
     last_progress_note: Option<Instant>,
     secure_test: bool,
     bio_test: u8,
+    /// True when SQLite opened on disk (false if fell back to in-memory DB); never wipe
+    /// Keychain biometric items unless the real on-disk DB confirmed no vault exists.
+    db_on_file: bool,
+    /// True once an active foreground check confirmed orphan-keychain cleanup ran.
+    bio_orphan_checked: bool,
     /// The library file (the backup job reads it on its own).
     db_path: std::path::PathBuf,
     /// The keyboard's letters go to the app's own question box or the search line.
@@ -365,16 +376,34 @@ pub fn activity(on: bool) {
         // The graphics chip is not the app's once it is not in front: translation and sharpening wait.
         holo_infer::pause(!on);
         if on {
-            if app.housekeeping.in_background() {
-                let resumed = app.housekeeping.on_foreground(
+            if app.housekeeping.in_background() || app.housekeeping.in_inactive() {
+                let resumed = app.housekeeping.on_active(
                     app.video.as_mut().map(|v| v as &mut dyn crate::playback::PlayerOps),
                 );
                 if resumed {
-                    log::info!("video: foreground resumed playback");
+                    log::info!("video: active resumed playback");
                 }
             }
+            app.refresh_biometrics(true);
             app.dirty = true;
             app.catch_up();
+        } else {
+            // Cancel any half-started touch (e.g. pulling down Notification Center / Control Center
+            // from the top status bar) so stale drags never linger or trigger stray taps on return.
+            if app.finger.take().is_some() {
+                app.touch_cancel();
+            }
+            // Pause video & set Background(true) while inactive/covered (Control Center,
+            // Notification Center, private cover) so VideoToolbox/Metal never submit GPU work
+            // while obscured or advance episodes behind the cover.
+            let st = app.video.as_ref().map(|v| crate::playback::Engine::snapshot(v));
+            let saved = app.housekeeping.on_inactive(
+                st.as_ref(),
+                app.video.as_mut().map(|v| v as &mut dyn crate::playback::PlayerOps),
+            );
+            if let (Some(st), Some(pos_ms)) = (st, saved) {
+                app.state.on_playback_state(false, st.buffering, pos_ms, st.dur_ms, st.w, st.h, &app.db);
+            }
         }
     });
 }
@@ -400,6 +429,14 @@ pub fn background() {
         // As on Android, leaving the app locks the private library again and closes any open Wi-Fi import port.
         if app.state.private_unlocked && !app.state.private_bio_busy {
             app.state.lock_private_library(&app.db);
+            if app.state.player.is_none() && app.video.is_some() {
+                // Immediately release the private video engine so returning to foreground can never
+                // briefly resume private audio before `tick()` drains `AppCmd::StopPlayer`.
+                uikit::with_ui(|ui| app.stop_video(ui));
+                if app.video.is_some() {
+                    app.video = None;
+                }
+            }
         }
         if app.state.close_lan_qr_if_listening(&app.db) {
             app.state.cmds.retain(|c| !crate::sync::handle(c));
@@ -427,6 +464,13 @@ pub fn foreground() {
         crate::probe::background_time(false);
         holo_securedns::shared().clear();
         crate::web::ensure_lookup_proxy_alive();
+        if std::mem::take(&mut app.bg_suspended) {
+            // Invalidate stale pre-suspend HTTP/2 sockets so any in-flight update unblocks instantly.
+            crate::native_net::reset_sessions();
+            log::info!("foreground: reset pooled NSURLSession connections after background suspension");
+        }
+        app.state.touch_sync_progress(now_ms());
+        app.refresh_biometrics(false);
         app.log_next_draw = true;
         app.dirty = true;
     });
@@ -1310,6 +1354,14 @@ impl App {
                         }
                         log::info!("deferred background update started once sources loaded: {n} titles queued");
                     }
+                    if self.pending_bg_manual_resume {
+                        self.pending_bg_manual_resume = false;
+                        let n = self.state.resume_interrupted_manual_sync(crate::bg::now_s(), &self.db);
+                        log::info!("deferred background manual-update resume started once sources loaded: {n} titles queued");
+                        if n == 0 && matches!(self.bg_running, Some(crate::bg::UPDATE | crate::bg::REFRESH)) && self.state.lib_sync.is_none() {
+                            self.bg_end(true);
+                        }
+                    }
                     if self.pending_catch_up {
                         self.pending_catch_up = false;
                         self.catch_up();
@@ -1827,6 +1879,9 @@ impl App {
         if self.state.tick_indicator(now) {
             self.dirty = true;
         }
+        if self.state.check_sync_stall(now, &self.db) {
+            self.dirty = true;
+        }
         // The player's own clock: its bars and labels go away when their time is up, a held
         // finger turns into the fast-forward hold.
         if self.state.player_wants_tick() {
@@ -1958,10 +2013,24 @@ fn start_headless_loop() {
     });
 }
 
-/// The system started a background task (`kind` 0 or 1), or is about to end it (10 or 11). On the main thread.
+/// The system started a background task (`kind` 0=UPDATE, 1=BACKUP, 2=REFRESH, 3=CONTINUED),
+/// or is about to end it (10..=13). On the main thread.
 pub fn background_task(kind: i32) {
+    if kind == crate::bg::CONTINUED {
+        with_app(|a| {
+            a.bg_continued = true;
+            a.sync_bg_pump();
+            start_headless_loop();
+            log::info!("iOS 26 BGContinuedProcessingTask active for library update");
+        });
+        return;
+    }
+    if kind == crate::bg::CONTINUED + 10 {
+        with_app(|a| a.bg_continued_expired());
+        return;
+    }
     if kind >= 10 {
-        with_app(|a| a.bg_end(false));
+        with_app(|a| a.bg_expired(kind - 10));
         return;
     }
     ensure_app(kind);
@@ -1982,6 +2051,7 @@ fn ensure_app(why: i32) {
         crate::sync::init(&paths.data, Arc::new(uikit::wake));
     crate::ble::init(Arc::new(uikit::wake));
         let mut app = App::new(st, db, &paths, &[]);
+        app.db_on_file = open_failed.is_none();
         if open_failed.is_none() {
             app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
         }
@@ -2005,7 +2075,7 @@ pub fn hls_relaunch(done: *mut std::ffi::c_void) {
 }
 
 /// The "task" number of serving the system's relaunch for the stream downloads (not a scheduled task).
-const HLS_EVENTS: i32 = 2;
+const HLS_EVENTS: i32 = 4;
 
 /// A background task or foreground-to-background grace window is active (safe to call from any thread).
 fn bg_active() -> bool {
@@ -2039,33 +2109,55 @@ impl App {
     fn bg_cmd(&mut self, cmd: AppCmd) {
         match cmd {
             AppCmd::LibraryUpdateProgress { done, total, title, anime } => {
+                let (head, body) = crate::bg::update_progress_text(&self.state, done, total, &title, anime);
+                if done == 0 && total > 0 && uikit::is_active() && self.bg_running.is_none() {
+                    let rc = crate::bg::continue_begin(&head, &body, total);
+                    log::info!(
+                        "BGContinuedProcessingTask request ({total} titles): {}",
+                        match rc {
+                            0 => "submitted".to_string(),
+                            -1 => "unavailable (iOS < 26)".to_string(),
+                            other => format!("declined ({other})"),
+                        }
+                    );
+                }
                 let due = done == 0
                     || (total > 0 && done >= total)
                     || self.last_progress_note.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
                 if due {
                     self.last_progress_note = Some(Instant::now());
+                    crate::bg::continue_progress(done, total, &head, &body);
                     let id = if anime { "library-update-progress-anime" } else { "library-update-progress-manga" };
-                    let (head, body) = crate::bg::update_progress_text(&self.state, done, total, &title, anime);
                     crate::bg::post_quiet(id, &head, &body);
+                } else if self.bg_continued {
+                    // Keep iOS 26 BGContinuedProcessingTask's NSProgress advancing continuously so
+                    // the scheduler never mistakes a multi-hundred-title sync for a stalled task.
+                    crate::bg::continue_progress(done, total, &head, &body);
                 }
             }
             AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
                 self.last_progress_note = None;
+                let clean = !stopped && !no_connection && unreached == 0;
+                crate::bg::continue_end(clean);
+                self.bg_continued = false;
+                self.sync_bg_pump();
                 crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
                 if let Some((head, body)) = crate::bg::update_text(&self.state, new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
                     crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
                 }
-                // If BGProcessingTask resumed a foreground-initiated manual update (where `auto_update`
-                // is None), finish the background task cleanly as soon as that sync completes.
-                if self.bg_running == Some(crate::bg::UPDATE)
+                // Refresh background schedules now that this side finished (clears short resume timers).
+                self.reschedule(crate::bg::UPDATE);
+                // If BGProcessingTask/BGAppRefreshTask resumed an interrupted manual update (where
+                // `auto_update` is None), finish the background task cleanly as soon as it completes.
+                if matches!(self.bg_running, Some(crate::bg::UPDATE | crate::bg::REFRESH))
                     && self.state.auto_update.is_none()
                     && self.state.lib_sync.is_none()
                 {
-                    self.bg_end(true);
+                    self.bg_end(clean);
                 }
             }
             AppCmd::AutoUpdateFinished { retry } => {
-                if self.bg_running == Some(crate::bg::UPDATE) {
+                if matches!(self.bg_running, Some(crate::bg::UPDATE | crate::bg::REFRESH)) {
                     self.bg_end(!retry);
                 } else if retry {
                     // No network when it came due: asked again later.
@@ -2083,27 +2175,50 @@ impl App {
     }
 
     /// Asks the system for the next run of a task (or takes the request back when the setting is off).
-    /// Uses the remaining time since `last_auto_update` / `last_auto_backup` so opening the app
-    /// does not repeatedly push `earliestBeginDate` another full 24h into the future.
+    /// For library updates, schedules BOTH `BGProcessingTask` (long idle/charging sweep) AND
+    /// `BGAppRefreshTask` (frequent daytime chunks on battery), using a short continuation cadence
+    /// whenever an interrupted update cycle still has unchecked titles.
     fn reschedule(&mut self, kind: i32) {
+        let now = crate::bg::now_s();
         let s = &self.state.settings;
-        let (hours, last, charging, on) = if kind == crate::bg::UPDATE {
-            (s.auto_update_hours, s.last_auto_update, s.auto_update_charging, s.auto_update_hours > 0)
-        } else {
-            (s.auto_backup_hours, s.last_auto_backup, false, s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty())
-        };
+        if kind == crate::bg::UPDATE || kind == crate::bg::REFRESH {
+            let needs_resume = self.state.has_pending_update_resume(now) || self.state.lib_sync.is_some();
+            if s.auto_update_hours == 0 && !needs_resume {
+                crate::bg::cancel(crate::bg::UPDATE);
+                crate::bg::cancel(crate::bg::REFRESH);
+                return;
+            }
+            let charging = s.auto_update_charging;
+            let (proc_secs, refresh_secs) = if needs_resume {
+                (60.0, 15.0 * 60.0)
+            } else {
+                let period = s.auto_update_hours as i64 * 3600;
+                let rem = if s.last_auto_update > 0 {
+                    (s.last_auto_update + period - now).max(60) as f64
+                } else {
+                    period as f64
+                };
+                (rem, rem.max(15.0 * 60.0))
+            };
+            let r_proc = crate::bg::schedule_in_secs(crate::bg::UPDATE, proc_secs, charging);
+            let r_ref = crate::bg::schedule_in_secs(crate::bg::REFRESH, refresh_secs, false);
+            log::info!(
+                "background update scheduled (resume={needs_resume}): processing in {:.0}s ({}), refresh in {:.0}s ({})",
+                proc_secs,
+                if r_proc == 0 { "taken".to_string() } else { format!("refused ({r_proc})") },
+                refresh_secs,
+                if r_ref == 0 { "taken".to_string() } else { format!("refused ({r_ref})") },
+            );
+            return;
+        }
+        let (hours, last, on) = (s.auto_backup_hours, s.last_auto_backup, s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty());
         if !on {
             crate::bg::cancel(kind);
             return;
         }
-        let now = crate::bg::now_s();
         let period = hours as i64 * 3600;
-        let secs = if last > 0 {
-            (last + period - now).max(60) as f64
-        } else {
-            period as f64
-        };
-        let r = crate::bg::schedule_in_secs(kind, secs, charging);
+        let secs = if last > 0 { (last + period - now).max(60) as f64 } else { period as f64 };
+        let r = crate::bg::schedule_in_secs(kind, secs, false);
         log::info!(
             "background task {kind}: asked to run in {:.0}s (interval {hours}h): {}",
             secs,
@@ -2114,27 +2229,62 @@ impl App {
     /// Updates the cross-thread atomic flag polled by `"bg-loop"`.
     fn sync_bg_pump(&self) {
         BG_PUMP_ACTIVE.store(
-            self.bg_running.is_some() || self.bg_grace,
+            self.bg_running.is_some() || self.bg_grace || self.bg_continued,
             std::sync::atomic::Ordering::Release,
         );
     }
 
     /// Called on the main thread right before iOS ends the ~30s `beginBackgroundTask` grace window.
-    /// Flushes already-fetched chapter writes to SQLite and schedules a `BGProcessingTask` handoff
-    /// if a library update is still in progress so iOS can finish it in the background.
+    /// If iOS 26's `BGContinuedProcessingTask` is active, keeps pumping cleanly; otherwise flushes
+    /// progress to SQLite, marks sockets for reset on next foreground, and schedules both
+    /// `BGAppRefreshTask` + `BGProcessingTask` handoffs to finish the remaining unchecked titles.
     fn bg_grace_expired(&mut self) {
         self.headless_step();
         self.bg_grace = false;
+        if self.bg_continued || crate::bg::continue_active() {
+            self.bg_continued = true;
+            self.sync_bg_pump();
+            log::info!("background grace ended; iOS 26 BGContinuedProcessingTask keeps library update running");
+            return;
+        }
+        self.bg_suspended = true;
         self.sync_bg_pump();
         if let Some(sync) = self.state.lib_sync.as_ref() {
             let remaining = sync.pending.len();
-            let charging = self.state.settings.auto_update_charging;
-            let r = crate::bg::schedule_in_secs(crate::bg::UPDATE, 60.0, charging);
+            self.state.on_closing(&self.db);
+            self.reschedule(crate::bg::UPDATE);
             log::info!(
-                "background grace expired with library update still running ({remaining} remaining); scheduled BGProcessingTask handoff in 60s: {}",
-                if r == 0 { "taken".to_string() } else { format!("refused ({r})") }
+                "background grace expired with library update still running ({remaining} remaining); saved resume checkpoint and scheduled BGProcessingTask + BGAppRefreshTask"
             );
         }
+    }
+
+    /// Called when iOS 26 expires (or the user cancels from Live Activity) a `BGContinuedProcessingTask`.
+    fn bg_continued_expired(&mut self) {
+        self.headless_step();
+        self.bg_continued = false;
+        self.bg_grace = false;
+        self.bg_suspended = true;
+        self.sync_bg_pump();
+        let remaining = self.state.pause_library_sync_for_background(now_ms() as i64, &self.db);
+        self.headless_step();
+        crate::native_net::reset_sessions();
+        self.reschedule(crate::bg::UPDATE);
+        crate::bg::continue_end(false);
+        log::info!("BGContinuedProcessingTask expired ({remaining} titles remaining); checkpointed and rescheduled");
+    }
+
+    /// Called when iOS expires a `BGProcessingTask` (`UPDATE`/`BACKUP`) or `BGAppRefreshTask` (`REFRESH`).
+    fn bg_expired(&mut self, kind: i32) {
+        self.headless_step();
+        if kind == crate::bg::UPDATE || kind == crate::bg::REFRESH {
+            let remaining = self.state.pause_library_sync_for_background(now_ms() as i64, &self.db);
+            self.headless_step();
+            crate::native_net::reset_sessions();
+            log::info!("background task {kind} expired ({remaining} titles remaining); saved resumable checkpoint");
+        }
+        self.bg_suspended = true;
+        self.bg_end(false);
     }
 
     /// A background task starts (the system's, or a test's).
@@ -2142,28 +2292,50 @@ impl App {
         log::info!("background task {kind}: begins");
         self.bg_running = Some(kind);
         self.sync_bg_pump();
-        if kind == crate::bg::UPDATE {
-            let s = &self.state.settings;
-            if s.auto_update_wifi_only && crate::bg::metered() == 1 {
+        if kind == crate::bg::UPDATE || kind == crate::bg::REFRESH {
+            if std::mem::take(&mut self.bg_suspended) {
+                crate::native_net::reset_sessions();
+            }
+            if self.state.settings.auto_update_wifi_only && crate::bg::metered() == 1 {
                 log::info!("background update: skipped (mobile data)");
                 self.bg_end(true);
                 return;
             }
-            // If a manual or earlier library update is already in progress in memory (paused when
-            // the user locked the phone), keep pumping it to completion instead of calling
-            // `start_auto_update()` (which would immediately emit `AutoUpdateFinished` and quit).
+            // If a manual or earlier library update is already in progress in memory, keep pumping it.
             if let Some(sync) = self.state.lib_sync.as_ref() {
-                log::info!("background update: resuming in-progress library update ({} remaining)", sync.pending.len());
+                log::info!("background update: resuming in-memory library update ({} remaining)", sync.pending.len());
+                self.state.touch_sync_progress(now_ms());
                 start_headless_loop();
                 self.headless_step();
                 return;
             }
-            if s.auto_update_hours == 0 {
+            let now = crate::bg::now_s();
+            // First check if a foreground manual update was interrupted by OS suspend/kill.
+            if self.state.settings.manual_sync_resume_ms > 0 {
+                if !self.state.sources_loaded && self.state.sources.is_empty() {
+                    self.pending_bg_manual_resume = true;
+                    if !self.state.cmds.iter().any(|c| matches!(c, AppCmd::ReloadExtensions)) {
+                        self.state.cmds.push(AppCmd::ReloadExtensions);
+                    }
+                    log::info!("background update: waiting for extensions to resume interrupted manual update");
+                    start_headless_loop();
+                    self.headless_step();
+                    return;
+                }
+                let n = self.state.resume_interrupted_manual_sync(now, &self.db);
+                if n > 0 {
+                    log::info!("background update: resumed interrupted manual update ({n} remaining titles)");
+                    start_headless_loop();
+                    self.headless_step();
+                    return;
+                }
+            }
+            if self.state.settings.auto_update_hours == 0 {
                 log::info!("background update: skipped (off)");
                 self.bg_end(true);
                 return;
             }
-            let n = self.state.start_auto_update(crate::bg::now_s(), &self.db);
+            let n = self.state.start_auto_update(now, &self.db);
             if self.state.pending_auto_update
                 && !self.state.cmds.iter().any(|c| matches!(c, AppCmd::ReloadExtensions))
             {
@@ -2172,7 +2344,7 @@ impl App {
             if n > 0 {
                 self.ask_gate.check_by_itself();
             }
-            log::info!("background update: {n} titles queued (pending={})", self.state.pending_auto_update);
+            log::info!("background update (kind={kind}): {n} titles queued (pending={})", self.state.pending_auto_update);
             start_headless_loop();
             // Nothing to wait for (an empty library): the answer is already in the queue.
             self.headless_step();
@@ -2235,6 +2407,13 @@ impl App {
             return;
         }
         let now = crate::bg::now_s();
+        let s = &self.state.settings;
+        if self.state.lib_sync.is_none() && s.manual_sync_resume_ms > 0 {
+            let n = self.state.resume_interrupted_manual_sync(now, &self.db);
+            if n > 0 {
+                log::info!("resumed interrupted manual library update on open: {n} remaining titles");
+            }
+        }
         let s = &self.state.settings;
         if self.state.auto_update_due(now) && self.state.lib_sync.is_none() && !(s.auto_update_wifi_only && crate::bg::metered() == 1) {
             let n = self.state.start_auto_update(now, &self.db);
@@ -2379,13 +2558,47 @@ impl App {
             housekeeping: crate::playback::Housekeeping::default(),
             bg_running: None,
             bg_grace: false,
+            bg_continued: false,
+            bg_suspended: false,
+            pending_bg_manual_resume: false,
             ask_gate: Default::default(),
             last_progress_note: None,
             secure_test: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--secure-test"),
             bio_test: u8::from(!cfg!(feature = "appstore") && args.iter().any(|a| a == "--bio-selftest")),
+            db_on_file: false,
+            bio_orphan_checked: false,
             db_path: paths.db(),
             #[cfg(feature = "samples")]
             covers_painted: false,
+        }
+    }
+    /// Refreshes Face ID / Touch ID capability and enrolled-key status. Called both at startup
+    /// and on foreground/active transitions so iOS app prewarming or locked-device launches
+    /// (such as right after a TestFlight update) never latch `private_has_bio = false`, and
+    /// orphaned keychain keys are only cleared once the real on-disk DB is active in foreground.
+    fn refresh_biometrics(&mut self, allow_orphan_clear: bool) {
+        if self.state.private_bio_busy {
+            return;
+        }
+        let (can, why) = crate::privacy::can();
+        self.state.private_can_bio = can;
+        if !self.state.private_vault_exists {
+            if allow_orphan_clear && self.db_on_file && !self.bio_orphan_checked && uikit::is_active() {
+                self.bio_orphan_checked = true;
+                let (has, status) = crate::privacy::has_status();
+                if has {
+                    log::info!("face id: clearing orphaned keychain key (no local private vault, status={status})");
+                    crate::privacy::clear();
+                }
+            }
+            self.state.private_has_bio = false;
+        } else {
+            let (has, status) = crate::privacy::has_status();
+            let prev = self.state.private_has_bio;
+            self.state.private_has_bio = has;
+            if prev != has || (!has && status != -25300) {
+                log::info!("face id: can={can} ({why}), key_kept={has}, keychain_status={status}");
+            }
         }
     }
 }
@@ -2475,6 +2688,7 @@ pub fn start() {
     crate::sync::init(&paths.data, Arc::new(uikit::wake));
     crate::ble::init(Arc::new(uikit::wake));
     let mut app = App::new(state, db, &paths, &args);
+    app.db_on_file = on_file;
     let _ = app.db.set_local_device_name(&crate::probe::device_name());
     app.state.sync_startup_probe(&app.db);
     app.state.emit_lan_cache_config(None);
@@ -2540,24 +2754,14 @@ pub fn start() {
             }
         });
     }
-    // Face ID: whether the phone can check a face, and whether a key is kept for the private library.
-    // On iOS, Keychain items survive app uninstall; if no local private vault exists yet, clear any
-    // orphaned key from a previous install so Face ID never returns a stale mismatched key.
-    {
+    // Face ID: check capability and enrolled key status. Never clear keychain items during
+    // prewarm/background launch or when the on-disk library failed to open; `activity(true)`
+    // refreshes again once active and unlocked.
+    app.refresh_biometrics(true);
+    if args.iter().any(|a| a == "--bio-status") {
         let (can, why) = crate::privacy::can();
-        app.state.private_can_bio = can;
-        if !app.state.private_vault_exists {
-            if crate::privacy::has() {
-                log::info!("face id: clearing orphaned keychain key (no local private vault)");
-                crate::privacy::clear();
-            }
-            app.state.private_has_bio = false;
-        } else {
-            app.state.private_has_bio = crate::privacy::has();
-        }
-        if args.iter().any(|a| a == "--bio-status") {
-            log::info!("face id: can {can} ({why}), key kept {}", app.state.private_has_bio);
-        }
+        let (has, status) = crate::privacy::has_status();
+        log::info!("face id: can {can} ({why}), key kept {has} (status {status})");
     }
     // Test aids: `--bg-run=update|backup` runs what the system's background task would run (the system's own timing cannot be tried here).
     match arg("--bg-run=").as_deref() {

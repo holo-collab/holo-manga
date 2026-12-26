@@ -523,18 +523,20 @@ pub struct AppState {
     /// the host's thread.
     stopped_pending: HashSet<(i64, String)>,
     /// The last check was stopped by the person: (titles that had answered, titles it was to check).
-    /// Kept until the next check starts.
+    /// Kept separately for Manga and Anime until the next check on that side starts.
     pub update_stopped: Option<(usize, usize)>,
+    pub update_stopped_anime: Option<(usize, usize)>,
     /// The phone's offset from UTC in ms, for grouping updates by local day.
     pub tz_offset_ms: i64,
     /// Tracking: which list sites are signed in. Empty for people who never sign in.
     pub tracking: TrackingState,
     /// The running library update, if any.
     pub lib_sync: Option<LibrarySync>,
-    /// Titles the last finished library update could not check, and why.
+    /// Titles the last finished library update could not check, and why (tagged per side via `anime`).
     pub update_errors: Vec<UpdateError>,
-    /// How many titles the last whole update was to check (for "Checked 199 of 389").
+    /// How many titles the last whole update was to check (for "Checked 199 of 389"), per side.
     pub update_run_total: usize,
+    pub update_run_total_anime: usize,
     /// The update errors page: the opened cause, its technical details, and its full title list.
     pub ue_open: Option<String>,
     pub ue_details: bool,
@@ -1245,11 +1247,13 @@ impl AppState {
             lib_read_again: None,
             stopped_pending: HashSet::new(),
             update_stopped: None,
+            update_stopped_anime: None,
             tz_offset_ms: 0,
             tracking: TrackingState::default(),
             lib_sync: None,
             update_errors: Vec::new(),
             update_run_total: 0,
+            update_run_total_anime: 0,
             ue_open: None,
             ue_details: false,
             ue_all: false,

@@ -101,6 +101,7 @@ struct HoloFf {
     volatile LONG d3d11_zero_copy;
     int hw_frames_decoded;
     int hw_fallback_tried;
+    int hw_recover_count;
     char video_codec[32];
 
     TrackSlot audio_tracks[MAX_AUDIO_TRACKS];
@@ -2434,6 +2435,85 @@ static int try_fallback_sw_video(HoloFf* ctx, char* err, int err_len) {
     return 1;
 }
 
+// Mid-playback hardware decoder recovery: iOS VideoToolbox returns `kVTInvalidSessionErr`
+// (-12903) after Notification Center / Control Center / background transitions, and
+// Android MediaCodec / Windows D3D11VA / Linux VAAPI/CUDA can similarly lose their HW
+// decode session mid-stream. Recreate the HW decoder (or fall back to SW) at `last_vpts_ms`
+// instead of failing the stream and causing the UI to switch to another server/video.
+static int try_recover_hw_video(HoloFf* ctx, char* err, int err_len) {
+    if (!ctx->hwaccel_active || ctx->hw_frames_decoded <= 0 || ctx->hw_recover_count >= 3) return 0;
+    if (ctx->video_idx < 0 || (unsigned)ctx->video_idx >= ctx->fmt->nb_streams) return 0;
+    AVStream* st = ctx->fmt->streams[ctx->video_idx];
+    ctx->hw_recover_count++;
+    int64_t resume_ms = ctx->last_vpts_ms > 0 ? ctx->last_vpts_ms : ctx->start_ms;
+    if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+
+    // Refresh platform HW device context cleanly before reopening the HW decoder.
+#ifdef _WIN32
+    if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
+    int hw_ready = (!hwdec_disabled() &&
+        av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) >= 0 &&
+        ctx->hw_device_ctx && d3d11_can_decode(ctx->hw_device_ctx, st->codecpar));
+#elif defined(__APPLE__)
+    if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
+    int hw_ready = (!hwdec_disabled() &&
+        av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
+        ctx->hw_device_ctx);
+#elif defined(__ANDROID__)
+    int hw_ready = (!hwdec_disabled() && android_mediacodec_name(st->codecpar->codec_id) != NULL);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    int hw_ready = 0;
+    if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
+    if (!hwdec_disabled()) {
+        if (ctx->hw_pix_fmt == AV_PIX_FMT_CUDA &&
+            av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0) >= 0 &&
+            ctx->hw_device_ctx) {
+            hw_ready = 1;
+        } else if (ctx->hw_pix_fmt == AV_PIX_FMT_VAAPI) {
+            const char* nodes[] = { "/dev/dri/renderD128", "/dev/dri/renderD129", NULL };
+            for (int ni = 0; ni < 3; ni++) {
+                if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VAAPI, nodes[ni], NULL, 0) >= 0 &&
+                    ctx->hw_device_ctx) {
+                    hw_ready = 1;
+                    break;
+                }
+            }
+        }
+    }
+#else
+    int hw_ready = 0;
+#endif
+
+    char rerr[256];
+    rerr[0] = '\0';
+    int opened = 0;
+    if (hw_ready && open_video_decoder(ctx, ctx->video_idx, 1, rerr, sizeof(rerr)) == 0) {
+        ctx->hwaccel_active = 1;
+        opened = 1;
+    } else {
+        ctx->hwaccel_active = 0;
+        if (st->codecpar->codec_id == AV_CODEC_ID_AV1) {
+            ctx->video_is_av1 = 1;
+            opened = 1;
+        } else if (open_video_decoder(ctx, ctx->video_idx, 0, err, err_len) == 0) {
+            opened = 1;
+        }
+    }
+    if (!opened) return -1;
+
+    // Seek back to the nearest keyframe at `resume_ms` so the fresh decoder starts cleanly;
+    // on non-seekable streams keep reading forward from the next keyframe.
+    if (holo_ff_seek(ctx, resume_ms) < 0) {
+        av_packet_unref(ctx->pkt);
+        av_packet_unref(ctx->pending_pkt);
+        ctx->has_buffered_av_pkt = 0;
+        if (ctx->vdec) avcodec_flush_buffers(ctx->vdec);
+        ctx->flushing_v = 0;
+        ctx->eof_input = 0;
+    }
+    return 1;
+}
+
 int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
     if (!ctx || !ctx->fmt || !out) return -1;
     clear_last_ff_err();
@@ -2554,6 +2634,8 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                     av_frame_unref(ctx->hw_sw_frame);
                     int fb = try_fallback_sw_video(ctx, err, err_len);
                     if (fb > 0) continue;
+                    int rec = try_recover_hw_video(ctx, err, err_len);
+                    if (rec > 0) continue;
                     set_err(err, err_len, "pixel format conversion failed");
                     out->kind = HOLO_FF_EVENT_ERROR;
                     return -1;
@@ -2565,6 +2647,8 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                 av_frame_unref(ctx->vframe);
                 int fb = try_fallback_sw_video(ctx, err, err_len);
                 if (fb > 0) continue;
+                int rec = try_recover_hw_video(ctx, err, err_len);
+                if (rec > 0) continue;
                 set_av_err(err, err_len, "video decode", r);
                 out->kind = HOLO_FF_EVENT_ERROR;
                 return -1;
@@ -2667,9 +2751,11 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                     av_packet_unref(ctx->pkt);
                     int fb = try_fallback_sw_video(ctx, err, err_len);
                     if (fb > 0) continue;
+                    int rec = try_recover_hw_video(ctx, err, err_len);
+                    if (rec > 0) continue;
                 } else {
                     av_packet_unref(ctx->pkt);
-                    if (sr < 0 && try_fallback_sw_video(ctx, err, err_len) > 0) {
+                    if (sr < 0 && (try_fallback_sw_video(ctx, err, err_len) > 0 || try_recover_hw_video(ctx, err, err_len) > 0)) {
                         continue;
                     }
                 }

@@ -2055,3 +2055,35 @@ fn player_quality_lazy_hoster_fallback_stale_token_eof_replay_and_speed_persist(
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms: 0 })));
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResumePlayer)));
 }
+
+#[test]
+fn status_bar_pull_and_mid_playback_local_decode_error_do_not_switch_video() {
+    let (db, mut st, mut m) = anime_state();
+    m.is_private = true;
+    st.top_ins = 59.0; // iPhone Dynamic Island / status bar inset
+    open_episode(&mut st, &db, &m, 1);
+    st.on_videos_loaded(SERVERS, "");
+    st.cmds.clear();
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/ep1.m3u8"}"#, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { url, .. } if url == "https://v/ep1.m3u8")));
+    st.on_playback_state(true, false, 30_000, 120_000, 1920, 1080, &db);
+    st.cmds.clear();
+
+    // 1. Touch starting strictly inside the OS status bar (pulling Notification/Control Center)
+    // must be ignored cleanly without toggling OSD, closing player, or switching episodes.
+    st.player.as_mut().unwrap().osd_visible = false;
+    st.on_touch(0, 200.0, 20.0, 10_000, &db);
+    st.on_touch(2, 200.0, 22.0, 10_050, &db);
+    assert!(!st.player.as_ref().unwrap().osd_visible, "status-bar touch must not fire player_tap");
+    assert!(st.cmds.is_empty(), "status-bar touch must emit no player commands");
+
+    // 2. A mid-playback local VideoToolbox/HW decode error after playback already succeeded must
+    // NOT silently jump to another server/video; it surfaces the error on the same episode.
+    st.on_playback_error("video decode: Generic error in an external library");
+    assert!(
+        !st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { .. } | AppCmd::LoadHoster { .. } | AppCmd::FetchVideos { .. })),
+        "mid-playback local decode error must not switch to a different server/video: {:?}",
+        st.cmds
+    );
+    assert!(st.player.as_ref().unwrap().error.is_some());
+}

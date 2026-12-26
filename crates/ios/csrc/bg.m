@@ -11,7 +11,15 @@
 
 typedef void (*hb_cb)(int kind);
 static hb_cb g_cb = NULL;
-static BGTask *g_task[2] = {nil, nil};
+// 0 = BGProcessingTask (.update), 1 = BGProcessingTask (.backup), 2 = BGAppRefreshTask (.refresh).
+static BGTask *g_task[3] = {nil, nil, nil};
+// iOS 26+ user-initiated BGContinuedProcessingTask (.update.continue.<seq>).
+static uint64_t g_cont_seq = 0;
+static uint64_t g_cont_active_seq = 0;
+static NSString *g_cont_pending_id = nil;
+static BGTask *g_continued_task = nil;
+static int64_t g_cont_total = 1;
+static int64_t g_cont_done = 0;
 
 @interface HoloNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -32,17 +40,18 @@ static BGTask *g_task[2] = {nil, nil};
 static HoloNoteDelegate *g_note_delegate = nil;
 
 static NSString *task_id(int kind) {
-    return [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:kind == 0 ? @".update" : @".backup"];
+    NSString *suffix = kind == 0 ? @".update" : (kind == 1 ? @".backup" : @".refresh");
+    return [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:suffix];
 }
 
-// Registers the two task names. Must run before the app finishes launching.
+// Registers the fixed task names (.update, .backup, .refresh). Must run before the app finishes launching.
 void hb_register(hb_cb cb) {
     g_cb = cb;
     if (!g_note_delegate) {
         g_note_delegate = [HoloNoteDelegate new];
         UNUserNotificationCenter.currentNotificationCenter.delegate = g_note_delegate;
     }
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 3; k++) {
         int kind = k;
         BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:task_id(kind) usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *t) {
             g_task[kind] = t;
@@ -53,20 +62,34 @@ void hb_register(hb_cb cb) {
     }
 }
 
-// Asks the system to run task `kind` (0 library update, 1 backup) no earlier than `secs` from now.
-// Returns 0 when it was accepted, or the system's error code (+1000) when it was not.
+// Asks the system to run task `kind` (0 library update processing, 1 backup processing, 2 app refresh)
+// no earlier than `secs` from now. Returns 0 when accepted, or 1000 + error.code when refused.
 int hb_schedule(int kind, double secs, int power) {
+    if (kind < 0 || kind > 2) return -1;
     [BGTaskScheduler.sharedScheduler cancelTaskRequestWithIdentifier:task_id(kind)];
-    BGProcessingTaskRequest *r = [[BGProcessingTaskRequest alloc] initWithIdentifier:task_id(kind)];
-    r.requiresNetworkConnectivity = kind == 0;
-    r.requiresExternalPower = power != 0;
-    r.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:secs];
+    BGTaskRequest *r = nil;
+    if (kind == 2) {
+        BGAppRefreshTaskRequest *req = [[BGAppRefreshTaskRequest alloc] initWithIdentifier:task_id(kind)];
+        req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:secs];
+        r = req;
+    } else {
+        BGProcessingTaskRequest *req = [[BGProcessingTaskRequest alloc] initWithIdentifier:task_id(kind)];
+        req.requiresNetworkConnectivity = kind == 0;
+        req.requiresExternalPower = power != 0;
+        req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:secs];
+        r = req;
+    }
     NSError *e = nil;
-    if ([BGTaskScheduler.sharedScheduler submitTaskRequest:r error:&e]) return 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    BOOL ok = [BGTaskScheduler.sharedScheduler submitTaskRequest:r error:&e];
+#pragma clang diagnostic pop
+    if (ok) return 0;
     return (int)(1000 + e.code);
 }
 
 void hb_cancel(int kind) {
+    if (kind < 0 || kind > 2) return;
     [BGTaskScheduler.sharedScheduler cancelTaskRequestWithIdentifier:task_id(kind)];
 }
 
@@ -81,9 +104,110 @@ int hb_pending(void) {
 
 // Tells the system the task is over.
 void hb_finish(int kind, int ok) {
+    if (kind < 0 || kind > 2) return;
     BGTask *t = g_task[kind];
     g_task[kind] = nil;
     if (t) [t setTaskCompletedWithSuccess:ok != 0];
+}
+
+// Ends any active or pending iOS 26+ BGContinuedProcessingTask cleanly.
+void hb_continue_end(int ok) {
+    g_cont_active_seq++;
+    if (g_continued_task) {
+        BGTask *t = g_continued_task;
+        g_continued_task = nil;
+        g_cont_pending_id = nil;
+        [t setTaskCompletedWithSuccess:ok != 0];
+    } else if (g_cont_pending_id) {
+        NSString *pid = g_cont_pending_id;
+        g_cont_pending_id = nil;
+        [BGTaskScheduler.sharedScheduler cancelTaskRequestWithIdentifier:pid];
+    }
+}
+
+// iOS 26+: starts a user-initiated BGContinuedProcessingTask so a foreground library update keeps
+// running for minutes after the user switches apps, with Live Activity / Dynamic Island progress.
+// Returns 0 on success, -1 on iOS < 26, or 1000 + error.code if iOS declined submission.
+int hb_continue_begin(const char *title, const char *subtitle, int total) {
+#if defined(__IPHONE_26_0)
+    if (@available(iOS 26.0, *)) {
+        hb_continue_end(1);
+        uint64_t seq = ++g_cont_seq;
+        g_cont_active_seq = seq;
+        g_cont_total = total > 0 ? total : 1;
+        g_cont_done = 0;
+
+        NSString *ident = [NSString stringWithFormat:@"%@.update.continue.%llu", NSBundle.mainBundle.bundleIdentifier, (unsigned long long)seq];
+        NSString *nsTitle = (title && title[0]) ? [NSString stringWithUTF8String:title] : @"Updating library";
+        NSString *nsSub = (subtitle && subtitle[0]) ? [NSString stringWithUTF8String:subtitle] : @"Checking...";
+
+        BOOL reg = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *task) {
+            if (seq != g_cont_active_seq) {
+                [task setTaskCompletedWithSuccess:YES];
+                return;
+            }
+            g_cont_pending_id = nil;
+            g_continued_task = task;
+            if ([task isKindOfClass:[BGContinuedProcessingTask class]]) {
+                BGContinuedProcessingTask *ct = (BGContinuedProcessingTask *)task;
+                ct.progress.totalUnitCount = g_cont_total > 0 ? g_cont_total : 1;
+                ct.progress.completedUnitCount = g_cont_done < ct.progress.totalUnitCount ? g_cont_done : ct.progress.totalUnitCount;
+            }
+            task.expirationHandler = ^{
+                if (seq == g_cont_active_seq && g_cb) {
+                    g_cb(13);
+                } else {
+                    [task setTaskCompletedWithSuccess:NO];
+                }
+            };
+            if (g_cb) g_cb(3);
+        }];
+        if (!reg) return -2;
+
+        BGContinuedProcessingTaskRequest *req = [[BGContinuedProcessingTaskRequest alloc] initWithIdentifier:ident title:nsTitle subtitle:nsSub];
+        req.strategy = BGContinuedProcessingTaskRequestSubmissionStrategyQueue;
+        g_cont_pending_id = ident;
+        NSError *e = nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        BOOL ok = [BGTaskScheduler.sharedScheduler submitTaskRequest:req error:&e];
+#pragma clang diagnostic pop
+        if (!ok) {
+            g_cont_pending_id = nil;
+            g_cont_active_seq++;
+            return (int)(1000 + e.code);
+        }
+        return 0;
+    }
+#endif
+    (void)title;
+    (void)subtitle;
+    (void)total;
+    return -1;
+}
+
+void hb_continue_progress(int done, int total, const char *title, const char *subtitle) {
+    g_cont_done = done >= 0 ? done : 0;
+    g_cont_total = total > 0 ? total : 1;
+#if defined(__IPHONE_26_0)
+    if (@available(iOS 26.0, *)) {
+        if (g_continued_task && [g_continued_task isKindOfClass:[BGContinuedProcessingTask class]]) {
+            BGContinuedProcessingTask *ct = (BGContinuedProcessingTask *)g_continued_task;
+            ct.progress.totalUnitCount = g_cont_total;
+            ct.progress.completedUnitCount = g_cont_done <= g_cont_total ? g_cont_done : g_cont_total;
+            NSString *nsTitle = (title && title[0]) ? [NSString stringWithUTF8String:title] : @"Updating library";
+            NSString *nsSub = (subtitle && subtitle[0]) ? [NSString stringWithUTF8String:subtitle] : @"";
+            [ct updateTitle:nsTitle subtitle:nsSub];
+        }
+    }
+#else
+    (void)title;
+    (void)subtitle;
+#endif
+}
+
+int hb_continue_active(void) {
+    return g_continued_task != nil ? 1 : 0;
 }
 
 // 1 when the phone's route is a metered one (mobile data), 0 when not, -1 when it could not be told.

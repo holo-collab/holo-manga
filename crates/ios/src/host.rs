@@ -227,7 +227,11 @@ impl Host {
             wake_core();
         });
         let core = HostCore::new(engine, jar, pnet, video, cfg, host_send);
-        core.shared.set_lan_cache_context(paths.data.clone(), crate::probe::device_name());
+        #[cfg(target_os = "ios")]
+        let device_name = crate::probe::device_name();
+        #[cfg(not(target_os = "ios"))]
+        let device_name = String::from("iOS");
+        core.shared.set_lan_cache_context(paths.data.clone(), device_name);
         let extra = Arc::new(IosExtra {
             core: core.shared.clone(),
             relay_net,
@@ -591,39 +595,47 @@ impl IosExtra {
         end_ms: i64,
         suggested_name: String,
     ) {
-        let dir = self.documents.join("Saved Clips");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.say(Msg::ClipSaved { place: None, err: Some(e.to_string()) });
-            return;
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = (url, audio_url, headers, start_ms, end_ms, suggested_name);
+            self.say(Msg::ClipSaved { place: None, err: Some("clip export is only available on iOS".to_string()) });
         }
-        let unique = |ext: &str| -> PathBuf {
-            let base = if suggested_name.is_empty() { "holo_clip" } else { &suggested_name };
-            let first = dir.join(format!("{base}.{ext}"));
-            if !first.exists() {
-                return first;
+        #[cfg(target_os = "ios")]
+        {
+            let dir = self.documents.join("Saved Clips");
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                self.say(Msg::ClipSaved { place: None, err: Some(e.to_string()) });
+                return;
             }
-            for n in 2..=9999u32 {
-                let p = dir.join(format!("{base}_{n}.{ext}"));
-                if !p.exists() {
-                    return p;
+            let unique = |ext: &str| -> PathBuf {
+                let base = if suggested_name.is_empty() { "holo_clip" } else { &suggested_name };
+                let first = dir.join(format!("{base}.{ext}"));
+                if !first.exists() {
+                    return first;
                 }
-            }
-            first
-        };
-        let audio_slice: Vec<String> = audio_url.into_iter().collect();
-        let (clip_url, clip_headers, clip_audio_vec) = self.wrap_video(&url, &headers, &audio_slice);
-        let clip_audio = clip_audio_vec.first().map(|s| s.as_str());
-        let mp4 = unique("mp4");
-        match holo_rtx_player::ff::export_clip(None, &clip_url, clip_audio, &clip_headers, start_ms, end_ms, &mp4) {
-            Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
-            Err(mp4_err) => {
-                let _ = std::fs::remove_file(&mp4);
-                let mkv = unique("mkv");
-                match holo_rtx_player::ff::export_clip(None, &clip_url, clip_audio, &clip_headers, start_ms, end_ms, &mkv) {
-                    Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
-                    Err(_) => {
-                        let _ = std::fs::remove_file(&mkv);
-                        self.say(Msg::ClipSaved { place: None, err: Some(mp4_err) });
+                for n in 2..=9999u32 {
+                    let p = dir.join(format!("{base}_{n}.{ext}"));
+                    if !p.exists() {
+                        return p;
+                    }
+                }
+                first
+            };
+            let audio_slice: Vec<String> = audio_url.into_iter().collect();
+            let (clip_url, clip_headers, clip_audio_vec) = self.wrap_video(&url, &headers, &audio_slice);
+            let clip_audio = clip_audio_vec.first().map(|s| s.as_str());
+            let mp4 = unique("mp4");
+            match holo_rtx_player::ff::export_clip(None, &clip_url, clip_audio, &clip_headers, start_ms, end_ms, &mp4) {
+                Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
+                Err(mp4_err) => {
+                    let _ = std::fs::remove_file(&mp4);
+                    let mkv = unique("mkv");
+                    match holo_rtx_player::ff::export_clip(None, &clip_url, clip_audio, &clip_headers, start_ms, end_ms, &mkv) {
+                        Ok(()) => self.say(Msg::ClipSaved { place: Some("Files / Saved Clips".to_string()), err: None }),
+                        Err(_) => {
+                            let _ = std::fs::remove_file(&mkv);
+                            self.say(Msg::ClipSaved { place: None, err: Some(mp4_err) });
+                        }
                     }
                 }
             }

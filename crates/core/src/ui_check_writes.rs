@@ -75,6 +75,10 @@ pub fn save_check_answer(db: &MangaDb, a: CheckAnswer) -> CheckSaved {
         Some(e) => Err(e),
         None => match found.as_ref() {
             // A save that failed is a failed title (listed and tried again), not "nothing new".
+            Some((id, _)) if a.chapters.is_empty() => {
+                let _ = db.touch_last_updated(*id, a.now_ms);
+                Ok(0)
+            }
             Some((id, _)) => db.refresh_chapters(*id, &a.chapters, a.now_ms).map_err(|e| {
                 log::warn!("a title's chapters could not be saved during a check: {e}");
                 format!("Could not save the chapters: {e}")
@@ -131,6 +135,9 @@ impl AppState {
     /// read the library again at most every 1.5 s (on the host's thread too).
     pub fn on_check_saved(&mut self, s: CheckSaved, db: &MangaDb) {
         if !s.found {
+            // Title was removed/migrated mid-check: still release its pending slot so `lib_sync`
+            // never hangs waiting forever for an answer.
+            self.note_library_sync(s.source_id, &s.manga_url, 0, String::new(), Ok(0), db);
             return;
         }
         let ok = s.result.is_ok();

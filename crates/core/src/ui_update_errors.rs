@@ -152,10 +152,11 @@ pub const UE_EM_RAW: f32 = 12.0;
 pub const UE_EM_ITEM: f32 = 15.0;
 
 impl AppState {
-    /// Failures of the last update, one group per cause and site, most titles first.
+    /// Failures of the last update on the currently shown side (Manga or Anime), one group per cause and site.
     pub fn update_error_groups(&self) -> Vec<ErrorGroup> {
+        let cur_anime = self.kind() == 1;
         let mut groups: Vec<ErrorGroup> = Vec::new();
-        for e in &self.update_errors {
+        for e in self.update_errors.iter().filter(|e| e.anime == cur_anime) {
             let cause = ErrorCause::classify(&e.reason);
             // "Something else" keeps different messages apart: they are different problems.
             let key = if cause == ErrorCause::Other {
@@ -321,32 +322,49 @@ impl AppState {
         }
     }
 
-    /// The titles the connection was lost for (not checked, to be continued).
-    pub fn unreached_count(&self) -> usize {
-        self.update_errors.iter().filter(|e| ErrorCause::classify(&e.reason) == ErrorCause::NoConnection).count()
+    /// The titles the connection was lost for on `anime` side (`false` = Manga, `true` = Anime).
+    pub fn unreached_count_for(&self, anime: bool) -> usize {
+        self.update_errors
+            .iter()
+            .filter(|e| e.anime == anime && ErrorCause::classify(&e.reason) == ErrorCause::NoConnection)
+            .count()
     }
 
-    /// There are failures to look at (the strip's "See why" opens them).
+    /// The titles the connection was lost for on the currently shown side (not checked, to be continued).
+    pub fn unreached_count(&self) -> usize {
+        self.unreached_count_for(self.kind() == 1)
+    }
+
+    /// The stopped state `(checked, total)` for the currently shown side (Manga or Anime).
+    pub fn active_update_stopped(&self) -> Option<(usize, usize)> {
+        if self.kind() == 1 { self.update_stopped_anime } else { self.update_stopped }
+    }
+
+    /// There are failures to look at on the currently shown side (the strip's "See why" opens them).
     pub fn update_errors_has_reasons(&self) -> bool {
-        !self.update_errors.is_empty()
+        let cur_anime = self.kind() == 1;
+        self.update_errors.iter().any(|e| e.anime == cur_anime)
     }
 
     /// The strip's words: "3 failed to update", or how far a run got when the connection was lost.
     pub fn update_errors_line(&self) -> String {
-        if let Some((checked, total)) = self.update_stopped {
+        let cur_anime = self.kind() == 1;
+        if let Some((checked, total)) = self.active_update_stopped() {
             return format!("Stopped \u{b7} checked {checked} of {total}");
         }
-        let lost = self.unreached_count();
+        let lost = self.unreached_count_for(cur_anime);
         if lost > 0 {
-            let total = self.update_run_total.max(lost);
+            let run_total = if cur_anime { self.update_run_total_anime } else { self.update_run_total };
+            let total = run_total.max(lost);
             return format!("Checked {} of {total} · connection lost", total - lost);
         }
-        format!("{} failed to update", self.update_errors.len())
+        let count = self.update_errors.iter().filter(|e| e.anime == cur_anime).count();
+        format!("{count} failed to update")
     }
 
-    /// The strip on Updates that leads here: shown when the last update had failures.
+    /// The strip on Updates that leads here: shown when the last update on this side had failures.
     pub fn shows_update_errors_strip(&self) -> bool {
-        self.lib_sync.is_none() && (!self.update_errors.is_empty() || self.update_stopped.is_some())
+        self.lib_sync.is_none() && (self.update_errors_has_reasons() || self.active_update_stopped().is_some())
     }
 
     /// Opens a card (closing the one that was open), or closes it again.
@@ -368,8 +386,19 @@ impl AppState {
         }
         let Some(group) = self.update_error_groups().into_iter().find(|g| g.key == key) else { return 0 };
         let ids: std::collections::HashSet<i64> = group.items.iter().map(|e| e.manga_id).collect();
-        let kept: Vec<UpdateError> = self.update_errors.iter().filter(|e| !ids.contains(&e.manga_id)).cloned().collect();
         let anime = group.items.iter().any(|e| e.anime);
+        let kept_same: Vec<UpdateError> = self
+            .update_errors
+            .iter()
+            .filter(|e| e.anime == anime && !ids.contains(&e.manga_id))
+            .cloned()
+            .collect();
+        let kept_all: Vec<UpdateError> = self
+            .update_errors
+            .iter()
+            .filter(|e| e.anime != anime || !ids.contains(&e.manga_id))
+            .cloned()
+            .collect();
         let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let mut by_source: HashMap<i64, Vec<(String, String)>> = HashMap::new();
         for e in &group.items {
@@ -382,9 +411,9 @@ impl AppState {
         }
         let n = self.start_sync(by_source, anime);
         if n > 0 {
-            self.update_errors = kept.clone();
+            self.update_errors = kept_all;
             if let Some(s) = self.lib_sync.as_mut() {
-                s.kept_errors = kept;
+                s.kept_errors = kept_same;
                 s.retry = true;
             }
             self.ue_open = None;

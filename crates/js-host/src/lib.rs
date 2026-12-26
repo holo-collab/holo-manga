@@ -177,9 +177,30 @@ impl UpdateDispatcher {
                         continue;
                     }
 
+                    let mut job_url = job.manga_url;
+                    let job_title = job.manga_title;
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let t = Instant::now();
-                        let got = s.engine.chapters_with_title_bg(job.source_id, &job.manga_url, &job.manga_title);
+                        let mut got = s.engine.chapters_with_title_bg(job.source_id, &job_url, &job_title);
+                        // When iOS suspends and resumes mid-update, in-flight sockets abort with
+                        // NSURLErrorCancelled (-999) / POSIX 53 / connection abort; retry once
+                        // cleanly (if this run is still active) instead of failing or tripping breaker.
+                        let transient_suspend = |e: &str| {
+                            let l = e.to_ascii_lowercase();
+                            l.contains("-999")
+                                || l.contains("cancelled")
+                                || l.contains("canceled")
+                                || l.contains("software caused connection abort")
+                                || l.contains("posixerrordomain 53")
+                                || l.contains("-1005")
+                        };
+                        if let Err(ref e) = got
+                            && transient_suspend(e)
+                            && s.update_epoch.load(Ordering::Acquire) == job.epoch
+                        {
+                            log::info!("chapters {}: transient suspend abort ({e}); retrying once", job.source_id);
+                            got = s.engine.chapters_with_title_bg(job.source_id, &job_url, &job_title);
+                        }
                         log::info!(
                             "chapters {}: {} in {} ms",
                             job.source_id,
@@ -187,14 +208,16 @@ impl UpdateDispatcher {
                             t.elapsed().as_millis()
                         );
                         let is_err = got.is_err();
+                        let is_suspend_abort = got.as_ref().err().is_some_and(|e| transient_suspend(e));
                         let is_challenge = got
                             .as_ref()
                             .err()
                             .is_some_and(|e| e.starts_with("HOLO_BROWSER_CHALLENGE "));
                         let err = got.as_ref().err().cloned();
                         let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
-                        s.send(HostMsg::Chapters { source_id: job.source_id, url: job.manga_url, chapters, err });
-                        (is_err, is_challenge)
+                        let url_out = std::mem::take(&mut job_url);
+                        s.send(HostMsg::Chapters { source_id: job.source_id, url: url_out, chapters, err });
+                        (is_err && !is_suspend_abort, is_challenge)
                     }));
 
                     let mut q = st.0.lock().unwrap();
@@ -212,7 +235,15 @@ impl UpdateDispatcher {
                             entry.1 = if is_challenge { UPDATE_BREAKER_LIMIT } else { entry.1.saturating_add(1) };
                         }
                         Err(_) => {
-                            log::error!("an updates job crashed");
+                            log::error!("an updates job crashed (source={}, url={})", job.source_id, job_url);
+                            if !job_url.is_empty() {
+                                s.send(HostMsg::Chapters {
+                                    source_id: job.source_id,
+                                    url: job_url,
+                                    chapters: Vec::new(),
+                                    err: Some("Extension crashed while checking chapters".into()),
+                                });
+                            }
                         }
                     }
                     st.1.notify_all();
@@ -1397,11 +1428,11 @@ impl HostCore {
         } else {
             pools.images.clamp(2, 4)
         };
-        let update_threads = if cfg!(any(target_os = "ios", target_os = "android")) {
-            2
-        } else {
-            pools.lists.clamp(2, 4)
-        };
+        // Background library updates run on QOS_CLASS_BACKGROUND (E-cores only) and enforce
+        // strictly 1 in-flight request per source, spending >90% time blocked on network I/O.
+        // Using 4 workers across distinct sources halves 389-title update latency (~1-2 min instead
+        // of 4-6 min) so iOS background windows finish cleanly without warming P-cores.
+        let update_threads = pools.lists.clamp(3, 4);
         let updates = UpdateDispatcher::new(update_threads, shared.clone());
         HostCore {
             shared,

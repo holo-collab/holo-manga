@@ -20,6 +20,11 @@ mod ffi {
     unsafe extern "C" {
         fn hn_send(method: *const c_char, url: *const c_char, hdrs: *const c_char, body: *const u8, blen: usize, timeout_s: c_int, max_body: usize, proxy_port: c_int, out: *mut Result_);
         fn hn_free(r: *mut Result_);
+        fn hn_reset_sessions();
+    }
+
+    pub fn reset_sessions() {
+        unsafe { hn_reset_sessions() };
     }
 
     unsafe extern "C" {
@@ -127,8 +132,15 @@ pub fn split_set_cookie(joined: &str) -> Vec<String> {
     out
 }
 
+/// Resets pooled iOS `NSURLSession` instances after returning from background suspension so
+/// zombie kernel-reclaimed TCP connections unblock immediately instead of hanging.
+pub fn reset_sessions() {
+    #[cfg(target_os = "ios")]
+    ffi::reset_sessions();
+}
+
 /// What the extension is allowed to ask for from the phone's own client, as from the default one.
-const TIMEOUT_S: i32 = 30;
+const TIMEOUT_S: i32 = 20;
 const MAX_BODY: usize = 48 << 20;
 
 /// Whether `url` should ever be routed through our HTTPS CONNECT lookup proxy.
@@ -193,6 +205,11 @@ where
         match attempt(0) {
             Ok(v) => return Ok(v),
             Err(first_err) => {
+                // Intentional session cancellation after OS suspension: don't cascade into proxy retries.
+                let low = first_err.to_ascii_lowercase();
+                if low.contains("-999") || low.contains("cancelled") || low.contains("canceled") {
+                    return Err(first_err);
+                }
                 if let Some(host) = holo_ext_js::jar::host_of(url) {
                     distrust(&host);
                 }

@@ -31,6 +31,10 @@ pub struct LibrarySync {
     pub retry: bool,
     /// New chapters were saved during this check and haven't been read into `self.updates` yet.
     pub updates_dirty: bool,
+    /// Wall-clock time (ms since 1970) when this update cycle started (used to resume only unchecked titles).
+    pub started_ms: i64,
+    /// Monotonic UI `clock_ms` of the last answered title (or start) for stall detection.
+    pub last_progress_ms: u64,
 }
 
 /// A line in the Updates list: a day heading or an update (index into `updates`).
@@ -151,8 +155,11 @@ impl AppState {
             by_source.entry(m.source_id).or_default().push((m.url, m.title));
         }
         self.lib_sync_skipped = skipped;
-        self.update_errors.clear();
-        self.ue_open = None;
+        // Clear only this side's previous errors so an Anime check never wipes Manga errors (and vice versa).
+        self.update_errors.retain(|e| e.anime != anime);
+        if self.kind() == i32::from(anime) {
+            self.ue_open = None;
+        }
         self.start_sync(by_source, anime)
     }
 
@@ -183,9 +190,10 @@ impl AppState {
             while i < active.len() {
                 let (sid, q) = &mut active[i];
                 if let Some((url, title)) = q.pop_front() {
-                    pending.insert((*sid, url.clone()));
-                    self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url, manga_title: title, background: true });
-                    count += 1;
+                    if pending.insert((*sid, url.clone())) {
+                        self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url, manga_title: title, background: true });
+                        count += 1;
+                    }
                 }
                 if active[i].1.is_empty() {
                     if let Some(repl) = waiting.pop_front() {
@@ -202,9 +210,24 @@ impl AppState {
         if count > 0 {
             // Titles an earlier, stopped check never heard from are not waited for any more.
             self.stopped_pending.clear();
-            self.update_stopped = None;
+            if anime {
+                self.update_stopped_anime = None;
+            } else {
+                self.update_stopped = None;
+            }
             self.lib_reload_ms = 0;
-            self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
+            let started_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            self.lib_sync = Some(LibrarySync {
+                total: count,
+                pending,
+                anime,
+                started_ms,
+                last_progress_ms: self.clock_ms,
+                ..Default::default()
+            });
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
         count
@@ -235,15 +258,32 @@ impl AppState {
 
     /// The check is over; `stopped` when the person ended it, which the card and the notification say.
     pub(crate) fn finish_library_sync_as(&mut self, done: LibrarySync, db: &MangaDb, stopped: bool) {
-        self.update_stopped = stopped.then_some((done.done, done.total));
+        if done.anime {
+            self.update_stopped_anime = stopped.then_some((done.done, done.total));
+        } else {
+            self.update_stopped = stopped.then_some((done.done, done.total));
+        }
         let no_connection = done.ok == 0 && done.failed == 0 && done.no_conn > 0;
         // Part-way connection loss: those titles were NOT checked, and the run says so and can continue them.
         let partial = done.no_conn > 0 && done.ok + done.failed > 0;
-        self.update_errors = done.kept_errors.iter().chain(done.errors.iter()).chain(done.lost.iter().filter(|_| partial)).cloned().collect();
+        // Preserve the other side's (Manga vs Anime) errors so sequential auto-updates or
+        // switching sides never overwrite Manga failures with Anime results (or vice versa).
+        let other_side: Vec<UpdateError> = self.update_errors.iter().filter(|e| e.anime != done.anime).cloned().collect();
+        self.update_errors = other_side
+            .into_iter()
+            .chain(done.kept_errors.iter().filter(|e| e.anime == done.anime).cloned())
+            .chain(done.errors.iter().cloned())
+            .chain(done.lost.iter().filter(|_| partial).cloned())
+            .collect();
         if !done.retry {
-            self.update_run_total = done.total;
+            if done.anime {
+                self.update_run_total_anime = done.total;
+            } else {
+                self.update_run_total = done.total;
+            }
         }
-        let unreached = self.unreached_count();
+        let unreached = self.unreached_count_for(done.anime);
+        let run_total = if done.anime { self.update_run_total_anime } else { self.update_run_total };
         self.auto_update_retry |= done.no_conn > 0;
         if !self.check_writes_elsewhere {
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
@@ -257,6 +297,9 @@ impl AppState {
                 self.settings.last_checked_anime = now;
             } else {
                 self.settings.last_checked_manga = now;
+            }
+            if self.settings.manual_sync_resume_ms > 0 && self.settings.manual_sync_resume_anime == done.anime {
+                self.settings.manual_sync_resume_ms = 0;
             }
             let _ = db.save_settings(&self.settings);
         }
@@ -278,7 +321,7 @@ impl AppState {
             anime: done.anime,
             no_connection,
             unreached,
-            total: if unreached > 0 { self.update_run_total.max(unreached) } else { done.total },
+            total: if unreached > 0 { run_total.max(unreached) } else { done.total },
             stopped,
             checked: done.done,
         });
@@ -300,6 +343,7 @@ impl AppState {
             return;
         }
         sync.done += 1;
+        sync.last_progress_ms = self.clock_ms;
         match result {
             Ok(n) => {
                 sync.ok += 1;
@@ -544,10 +588,15 @@ impl AppState {
         }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
             let saved_id = saved.id;
-            let added = db.refresh_chapters(saved_id, &chapters, now_ms).map_err(|e| {
-                log::warn!("a title's chapters could not be saved: {e}");
-                format!("Could not save the chapters: {e}")
-            });
+            let added = if chapters.is_empty() {
+                let _ = db.touch_last_updated(saved_id, now_ms);
+                Ok(0)
+            } else {
+                db.refresh_chapters(saved_id, &chapters, now_ms).map_err(|e| {
+                    log::warn!("a title's chapters could not be saved: {e}");
+                    format!("Could not save the chapters: {e}")
+                })
+            };
             if let Err(reason) = &added {
                 if is_detail {
                     self.detail_error = Some(reason.clone());
@@ -646,6 +695,12 @@ impl AppState {
                 self.refresh_secure_screen();
                 self.maybe_show_select_tip(db);
             }
+            // If this title was also tracked in `lib_sync`, never leave its pending key wedged.
+            self.note_library_sync(source_id, manga_url, 0, String::new(), Ok(0), db);
+        } else {
+            // Title removed from DB or lookup failed mid-sync: always release its pending slot so
+            // the library check cannot hang forever waiting for an answer that can never save.
+            self.note_library_sync(source_id, manga_url, 0, String::new(), Ok(0), db);
         }
     }
 

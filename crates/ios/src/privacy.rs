@@ -21,6 +21,7 @@ mod sys {
     unsafe extern "C" {
         fn hbio_can(why: *mut c_char, cap: usize) -> c_int;
         fn hbio_has() -> c_int;
+        fn hbio_has_status() -> c_int;
         fn hbio_clear();
         fn hbio_enroll(key: *const u8, len: c_int, reason: *const c_char, cb: extern "C" fn(c_int, *const u8, c_int, *const c_char));
         fn hbio_unlock(reason: *const c_char, cb: extern "C" fn(c_int, *const u8, c_int, *const c_char));
@@ -40,6 +41,10 @@ mod sys {
     }
     pub fn has() -> bool {
         unsafe { hbio_has() != 0 }
+    }
+    pub fn has_status() -> (bool, i32) {
+        let s = unsafe { hbio_has_status() };
+        (s == 0 || s == -25308, s)
     }
     pub fn clear() {
         unsafe { hbio_clear() }
@@ -68,6 +73,9 @@ mod sys {
     pub fn has() -> bool {
         false
     }
+    pub fn has_status() -> (bool, i32) {
+        (false, -25300)
+    }
     pub fn clear() {}
     pub fn enroll(_: &[u8], _: &str) {}
     pub fn unlock(_: &str) {}
@@ -77,4 +85,4 @@ mod sys {
     }
 }
 
-pub use sys::{can, clear, enroll, has, secure, test_cover, unlock};
+pub use sys::{can, clear, enroll, has, has_status, secure, test_cover, unlock};

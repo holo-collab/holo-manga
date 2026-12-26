@@ -478,6 +478,8 @@ class MainActivity : Activity() {
         pipClosedByUser = false
         // "Remove animations" (or the animation scale set to off) can change while the app is away.
         sendReduceMotion()
+        // Biometric hardware enrollment or keystore state can change while the app is away.
+        nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
         // A package removed or updated in Android's settings while the app was away.
         onCheckExtensions()
         askForTopRefreshRate()
@@ -2816,7 +2818,7 @@ class MainActivity : Activity() {
                 val all = f.readBytes()
                 if (all.size < 1 + 12 + 32 + 16) {
                     onClearPrivateBiometric()
-                    nativePrivateBioResult(3, null, "")
+                    nativePrivateBioResult(4, null, uiText("Biometric unlock is no longer set up. Unlock with password"))
                     return@post
                 }
                 val ivLen = all[0].toInt() and 0xFF
@@ -2828,7 +2830,7 @@ class MainActivity : Activity() {
                 val sk = ks.getKey(VAULT_BIO_ALIAS, null) as? SecretKey
                 if (sk == null) {
                     onClearPrivateBiometric()
-                    nativePrivateBioResult(3, null, "")
+                    nativePrivateBioResult(4, null, uiText("Biometric unlock is no longer set up. Unlock with password"))
                     return@post
                 }
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -2856,7 +2858,7 @@ class MainActivity : Activity() {
                                 nativePrivateBioResult(2, raw, "")
                             } catch (_: Exception) {
                                 onClearPrivateBiometric()
-                                nativePrivateBioResult(3, null, uiText("Unlock with password"))
+                                nativePrivateBioResult(4, null, uiText("Unlock with password"))
                             } finally {
                                 if (raw != null) Arrays.fill(raw, 0.toByte())
                             }
@@ -2877,7 +2879,7 @@ class MainActivity : Activity() {
             } catch (_: KeyPermanentlyInvalidatedException) {
                 biometricPromptActive = false
                 onClearPrivateBiometric()
-                nativePrivateBioResult(3, null, uiText("Biometrics changed — enter password"))
+                nativePrivateBioResult(4, null, uiText("Biometrics changed — enter password"))
             } catch (_: Exception) {
                 biometricPromptActive = false
                 nativePrivateBioResult(3, null, "")

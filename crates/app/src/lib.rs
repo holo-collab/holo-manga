@@ -115,6 +115,9 @@ enum Msg {
     },
     /// Check the whole library now (Android's schedule came due).
     AutoUpdateNow,
+    /// Android JobScheduler stopped the background update early (time limit / Wi-Fi lost):
+    /// checkpoint progress without clearing the resumable cycle and stop in-flight fetches.
+    PauseBackgroundUpdate,
     /// Test aid: fill the update errors page with sample causes (nothing saved).
     DebugSampleErrors,
     DebugPlayUrl(String),
@@ -366,6 +369,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PlayerLevels { .. } => "PlayerLevels",
         Msg::Init { .. } => "Init",
         Msg::AutoUpdateNow { .. } => "AutoUpdateNow",
+        Msg::PauseBackgroundUpdate { .. } => "PauseBackgroundUpdate",
         Msg::DebugSampleErrors { .. } => "DebugSampleErrors",
         Msg::DebugPlayUrl(_) => "DebugPlayUrl",
         Msg::HoloFocus { .. } => "HoloFocus",
@@ -769,6 +773,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         if state.tick_indicator(state.clock_ms) {
             dirty = true;
         }
+        if let Some(d) = db.as_ref()
+            && state.check_sync_stall(state.clock_ms, d)
+        {
+            dirty = true;
+        }
         if state.pending_center_tap.is_some() || state.long_press_pending() {
             state.tick_taps(state.clock_ms);
         }
@@ -941,7 +950,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
+                Msg::PauseBackgroundUpdate => {
+                    if let Some(d) = db.as_ref() {
+                        state.pause_library_sync_for_background(now_ms(), d);
+                        dirty = true;
+                    }
+                }
                 Msg::SurfaceReady(win_ptr) => {
+                    state.touch_sync_progress(now_ms().max(0) as u64);
                     let ptr = win_ptr as *mut ANativeWindow;
                     asked_hz = -1.0;
                     last_activity = std::time::Instant::now();
@@ -3804,6 +3820,12 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeChaptersLoa
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativeAutoUpdateNow(_env: EnvUnowned<'_>, _this: JObject<'_>) {
     send(Msg::AutoUpdateNow);
+}
+
+/// Android's JobScheduler ended the background job early: checkpoint unfinished cycle & stop fetches.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativePauseAutoUpdate(_env: EnvUnowned<'_>, _this: JObject<'_>) {
+    send(Msg::PauseBackgroundUpdate);
 }
 
 /// A list site sent the browser back to `holomanga://...`: the address goes to the engine (which

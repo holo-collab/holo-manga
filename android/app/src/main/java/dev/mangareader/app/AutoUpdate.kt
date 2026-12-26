@@ -87,12 +87,14 @@ object AutoUpdate {
         return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    /** Android ended the job early (time up, Wi-Fi gone); it tries again later. */
+    /** Android ended the job early (time up, Wi-Fi gone); checkpoint progress and try remaining titles later. */
     fun stopped() {
         running = null
+        runCatching { nativePauseAutoUpdate() }
     }
 
     external fun nativeAutoUpdateNow()
+    external fun nativePauseAutoUpdate()
 }
 
 class AutoUpdateJob : JobService() {

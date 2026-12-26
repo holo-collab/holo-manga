@@ -101,6 +101,9 @@ impl MangaDb {
                         "secure_dns_mode" => s.secure_dns_mode = v.parse::<u8>().map_or(1, |x| x.min(2)),
                         "secure_dns_provider" => s.secure_dns_provider = v.parse::<u8>().map_or(0, |x| x.min(2)),
                         "last_auto_update" => s.last_auto_update = v.parse().unwrap_or(0),
+                        "auto_update_cycle_ms" => s.auto_update_cycle_ms = v.parse().unwrap_or(0),
+                        "manual_sync_resume_ms" => s.manual_sync_resume_ms = v.parse().unwrap_or(0),
+                        "manual_sync_resume_anime" => s.manual_sync_resume_anime = v == "1",
                         "last_checked_manga" => s.last_checked_manga = v.parse().unwrap_or(0),
                         "last_checked_anime" => s.last_checked_anime = v.parse().unwrap_or(0),
                         "auto_backup_hours" => s.auto_backup_hours = v.parse().unwrap_or(0),
@@ -258,6 +261,9 @@ impl MangaDb {
             put("secure_dns_mode", &s.secure_dns_mode.to_string())?;
             put("secure_dns_provider", &s.secure_dns_provider.to_string())?;
             put("last_auto_update", &s.last_auto_update.to_string())?;
+            put("auto_update_cycle_ms", &s.auto_update_cycle_ms.to_string())?;
+            put("manual_sync_resume_ms", &s.manual_sync_resume_ms.to_string())?;
+            put("manual_sync_resume_anime", bool_str(s.manual_sync_resume_anime))?;
             put("last_checked_manga", &s.last_checked_manga.to_string())?;
             put("last_checked_anime", &s.last_checked_anime.to_string())?;
             put("auto_backup_hours", &s.auto_backup_hours.to_string())?;

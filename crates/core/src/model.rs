@@ -853,6 +853,14 @@ pub struct AppSettings {
     pub secure_dns_provider: u8,
     /// When the last automatic check started, in seconds since 1970.
     pub last_auto_update: i64,
+    /// Non-zero (ms since 1970) while an automatic update cycle is still incomplete across
+    /// background wakes or app restarts; resumed runs only check titles older than this timestamp.
+    pub auto_update_cycle_ms: i64,
+    /// Non-zero (ms since 1970) when a foreground manual library update was interrupted by OS
+    /// background suspension/kill before reaching 100%; cleared on completion or explicit Stop.
+    pub manual_sync_resume_ms: i64,
+    /// Which side (`true` = Anime, `false` = Manga) `manual_sync_resume_ms` belongs to.
+    pub manual_sync_resume_anime: bool,
     /// When a check of the whole library last finished, in milliseconds since 1970, for each
     /// side. Updates says it in words ("Checked 2 hours ago"). 0 = not remembered yet.
     pub last_checked_manga: i64,
@@ -1054,6 +1062,9 @@ impl Default for AppSettings {
             secure_dns_mode: 1,
             secure_dns_provider: 0,
             last_auto_update: 0,
+            auto_update_cycle_ms: 0,
+            manual_sync_resume_ms: 0,
+            manual_sync_resume_anime: false,
             last_checked_manga: 0,
             last_checked_anime: 0,
             auto_backup_hours: 0,

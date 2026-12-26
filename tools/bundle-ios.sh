@@ -136,8 +136,8 @@ cat > "$app/Info.plist" <<PLIST
 <key>UIApplicationSupportsIndirectInputEvents</key><true/>
 <key>CADisableMinimumFrameDurationOnPhone</key><true/>
 <key>UIFileSharingEnabled</key><true/>
-<key>UIBackgroundModes</key><array><string>processing</string></array>
-<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string></array>
+<key>UIBackgroundModes</key><array><string>processing</string><string>fetch</string></array>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string><string>$id.refresh</string><string>$id.update.continue.*</string></array>
 <key>NSFaceIDUsageDescription</key><string>Unlock your private library with Face ID.</string>
 <key>NSCameraUsageDescription</key><string>Scan a QR code to transfer your library to another device on your local network.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Transfer your library with another device on your local Wi-Fi network.</string>
@@ -305,7 +305,11 @@ with open(base_path, "rb") as f:
 cms = subprocess.check_output(["security", "cms", "-D", "-i", prof_path], stderr=subprocess.DEVNULL)
 prof = plistlib.loads(cms)
 pent = prof.get("Entitlements", {})
-for k in ("application-identifier", "com.apple.developer.team-identifier", "beta-reports-active", "get-task-allow", "keychain-access-groups"):
+# Copy concrete signing entitlements from the provisioning profile. Never copy the
+# profile's wildcard `keychain-access-groups` (e.g. `TEAMID.*`, `com.apple.token`):
+# Xcode omits it when Keychain Sharing is unused so securityd binds items stably to
+# `application-identifier` across TestFlight and App Store updates.
+for k in ("application-identifier", "com.apple.developer.team-identifier", "beta-reports-active", "get-task-allow"):
     if k in pent:
         ent[k] = pent[k]
 with open(out_path, "wb") as f:

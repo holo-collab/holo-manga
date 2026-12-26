@@ -27,14 +27,20 @@ int hbio_can(char *why, size_t cap) {
     return ok ? 1 : 0;
 }
 
-// 1 when a key is kept (the system is asked not to show anything).
-int hbio_has(void) {
+// Returns the raw OSStatus from a non-interactive attributes lookup (0 = found,
+// errSecInteractionNotAllowed = exists behind access control, errSecItemNotFound = absent).
+int hbio_has_status(void) {
     LAContext *c = [LAContext new];
     c.interactionNotAllowed = YES;
     NSMutableDictionary *q = [base_query() mutableCopy];
     q[(__bridge id)kSecUseAuthenticationContext] = c;
     q[(__bridge id)kSecReturnAttributes] = @YES;
-    OSStatus s = SecItemCopyMatching((__bridge CFDictionaryRef)q, NULL);
+    return (int)SecItemCopyMatching((__bridge CFDictionaryRef)q, NULL);
+}
+
+// 1 when a key is kept (the system is asked not to show anything).
+int hbio_has(void) {
+    OSStatus s = (OSStatus)hbio_has_status();
     return (s == errSecSuccess || s == errSecInteractionNotAllowed) ? 1 : 0;
 }
 
@@ -59,7 +65,10 @@ void hbio_enroll(const uint8_t *key, int len, const char *reason, hp_bio_cb cb) 
             return;
         }
         CFErrorRef err = NULL;
-        SecAccessControlRef ac = SecAccessControlCreateWithFlags(NULL, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, kSecAccessControlBiometryCurrentSet, &err);
+        // Require real Face ID / Touch ID (`BiometryAny` — never falls back to passcode or
+        // unlocks silently) without wiping the vault key across TestFlight updates or
+        // Face ID model/appearance updates (unlike `BiometryCurrentSet`).
+        SecAccessControlRef ac = SecAccessControlCreateWithFlags(NULL, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, kSecAccessControlBiometryAny, &err);
         if (!ac) {
             atomic_store(&g_bio_busy, false);
             cb(0, NULL, 0, "This phone can't keep the key behind a face or finger");
@@ -104,7 +113,7 @@ void hbio_unlock(const char *reason, hp_bio_cb cb) {
         if (s == errSecSuccess && out) {
             NSData *d = (__bridge_transfer NSData *)out;
             cb(2, d.bytes, (int)d.length, "");
-        } else if (s == errSecUserCanceled || s == errSecAuthFailed) {
+        } else if (s == errSecUserCanceled || s == errSecAuthFailed || s == errSecInteractionNotAllowed) {
             cb(3, NULL, 0, "Unlock with password");
         } else if (s == errSecItemNotFound) {
             cb(4, NULL, 0, "Biometric unlock is no longer set up. Unlock with password");

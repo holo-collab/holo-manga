@@ -717,6 +717,12 @@ impl AppState {
         if self.check_writes_elsewhere {
             self.stopped_pending = done.pending.clone();
         }
+        // User explicitly cancelled: clear any pending background resume checkpoint.
+        if self.settings.manual_sync_resume_ms != 0 || self.settings.auto_update_cycle_ms != 0 {
+            self.settings.manual_sync_resume_ms = 0;
+            self.settings.auto_update_cycle_ms = 0;
+            let _ = db.save_settings(&self.settings);
+        }
         let (n, total) = (done.done, done.total);
         self.finish_library_sync_as(done, db, true);
         if self.auto_update.take().is_some() {

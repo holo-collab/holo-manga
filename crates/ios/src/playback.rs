@@ -36,7 +36,9 @@ pub struct Housekeeping {
     video_playing: bool,
     reader_awake: bool,
     in_background: bool,
+    in_inactive: bool,
     was_playing_before_bg: bool,
+    was_playing_before_inactive: bool,
     interrupted_playing: bool,
     saved_pos_ms: i64,
 }
@@ -50,9 +52,15 @@ impl Housekeeping {
         self.in_background
     }
 
+    pub fn in_inactive(&self) -> bool {
+        self.in_inactive
+    }
+
     pub fn on_opened(&mut self, screen: &dyn Screen) {
         self.video_playing = true;
+        self.in_inactive = false;
         self.was_playing_before_bg = false;
+        self.was_playing_before_inactive = false;
         self.interrupted_playing = false;
         self.saved_pos_ms = 0;
         if !self.in_background {
@@ -62,7 +70,9 @@ impl Housekeeping {
 
     pub fn on_exited(&mut self, screen: &dyn Screen) {
         self.video_playing = false;
+        self.in_inactive = false;
         self.was_playing_before_bg = false;
+        self.was_playing_before_inactive = false;
         self.interrupted_playing = false;
         self.saved_pos_ms = 0;
         screen.restore_brightness();
@@ -77,16 +87,72 @@ impl Housekeeping {
         self.video_playing = play;
         if !play {
             self.was_playing_before_bg = false;
+            self.was_playing_before_inactive = false;
             self.interrupted_playing = false;
         }
         ops.play(play);
     }
 
     pub fn want_awake(&self, always_awake: bool, long_work: bool) -> bool {
-        always_awake || long_work || self.reader_awake || (!self.in_background && self.video_playing)
+        always_awake || long_work || self.reader_awake || (!self.in_background && !self.in_inactive && self.video_playing)
+    }
+
+    /// Scene resigned active (status bar / Notification Center / Control Center pull,
+    /// incoming banner, switcher, or Face ID sheet): immediately pause playback and tell
+    /// `holo-player` `Background(true)` so Metal & VideoToolbox never submit GPU/HW decode
+    /// work while obscured (preventing `kVTInvalidSessionErr` and unintended episode advance).
+    pub fn on_inactive(&mut self, state: Option<&State>, ops: Option<&mut dyn PlayerOps>) -> Option<i64> {
+        if self.in_background {
+            return None;
+        }
+        self.in_inactive = true;
+        let saved = if let (Some(st), Some(ops)) = (state, ops) {
+            if st.pos_ms > 0 {
+                self.saved_pos_ms = st.pos_ms;
+            }
+            let active = st.playing && !st.ended && st.failed.is_none();
+            self.was_playing_before_inactive = self.was_playing_before_inactive || active;
+            self.video_playing = false;
+            ops.play(false);
+            ops.set_background(true);
+            Some(self.saved_pos_ms)
+        } else {
+            self.video_playing = false;
+            None
+        };
+        saved
+    }
+
+    /// Scene became active again after status bar / Control Center / Notification Center
+    /// dismissal (or after foregrounding). Resumes playback seamlessly without network seek.
+    pub fn on_active(&mut self, ops: Option<&mut dyn PlayerOps>) -> bool {
+        if self.in_background {
+            self.in_inactive = false;
+            self.was_playing_before_inactive = false;
+            return self.on_foreground(ops);
+        }
+        if !self.in_inactive {
+            return false;
+        }
+        self.in_inactive = false;
+        let was_playing = std::mem::take(&mut self.was_playing_before_inactive);
+        let Some(ops) = ops else { return false };
+        ops.set_background(false);
+        if was_playing && !self.interrupted_playing {
+            let pos = std::mem::take(&mut self.saved_pos_ms);
+            if pos > 0 {
+                ops.seek(pos);
+            }
+            ops.play(true);
+            self.video_playing = true;
+            return true;
+        }
+        false
     }
 
     pub fn on_background(&mut self, state: Option<&State>, ops: Option<&mut dyn PlayerOps>, screen: &dyn Screen) -> Option<i64> {
+        let was_inactive_playing = std::mem::take(&mut self.was_playing_before_inactive);
+        self.in_inactive = false;
         self.in_background = true;
         self.video_playing = false;
         let saved = if let (Some(st), Some(ops)) = (state, ops) {
@@ -94,7 +160,7 @@ impl Housekeeping {
                 self.saved_pos_ms = st.pos_ms;
             }
             let active = st.playing && !st.ended && st.failed.is_none();
-            self.was_playing_before_bg = self.was_playing_before_bg || active;
+            self.was_playing_before_bg = self.was_playing_before_bg || was_inactive_playing || active;
             ops.play(false);
             ops.set_background(true);
             Some(self.saved_pos_ms)
@@ -500,5 +566,47 @@ mod screen_tests {
             assert!(hk.on_foreground(Some(&mut ops)));
             assert_eq!(ops.log, ["bg:0", "seek:33000", "play"]);
         }
+    }
+
+    #[test]
+    fn inactive_status_bar_pull_pauses_gpu_and_resumes_cleanly_without_losing_state() {
+        let screen = FakeScreen::default();
+        let mut hk = Housekeeping::default();
+        let mut ops = FakeOps::default();
+        hk.on_opened(&screen);
+        let playing = State { playing: true, pos_ms: 15_000, dur_ms: 120_000, ..Default::default() };
+        hk.on_state(&playing);
+
+        // Pulling down status bar / Notification Center pauses decoder & GPU submits cleanly.
+        assert_eq!(hk.on_inactive(Some(&playing), Some(&mut ops)), Some(15_000));
+        assert!(hk.in_inactive());
+        assert!(!hk.want_awake(false, false));
+        assert_eq!(ops.log, ["pause", "bg:1"]);
+
+        // Dismissing status bar resumes at the same position.
+        ops.log.clear();
+        assert!(hk.on_active(Some(&mut ops)));
+        assert!(!hk.in_inactive());
+        assert!(hk.want_awake(false, false));
+        assert_eq!(ops.log, ["bg:0", "seek:15000", "play"]);
+
+        // Inactive followed by full background preserves playback intent through foreground.
+        ops.log.clear();
+        assert_eq!(hk.on_inactive(Some(&playing), Some(&mut ops)), Some(15_000));
+        ops.log.clear();
+        let paused_snap = State { playing: false, pos_ms: 15_000, dur_ms: 120_000, ..Default::default() };
+        assert_eq!(hk.on_background(Some(&paused_snap), Some(&mut ops), &screen), Some(15_000));
+        ops.log.clear();
+        assert!(hk.on_active(Some(&mut ops)));
+        assert_eq!(ops.log, ["bg:0", "seek:15000", "play"]);
+
+        // Manually paused video stays paused across status bar pull.
+        ops.log.clear();
+        hk.on_user_play(false, &mut ops);
+        ops.log.clear();
+        assert_eq!(hk.on_inactive(Some(&paused_snap), Some(&mut ops)), Some(15_000));
+        ops.log.clear();
+        assert!(!hk.on_active(Some(&mut ops)));
+        assert_eq!(ops.log, ["bg:0"]);
     }
 }
