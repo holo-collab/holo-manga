@@ -2,7 +2,7 @@
 //! Supports smooth 120Hz paged RTL/LTR, dual-page spreads, and continuous vertical webtoon strips
 //! with pinch-to-zoom and automatic VRAM budgeting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::gpu::{self, Gl};
 use manga_draw::Rect;
@@ -35,6 +35,7 @@ pub struct PagePass {
     tick: u64,
     tile_rows: u32,
     protected_pages: Vec<String>,
+    pending_upload_keys: HashSet<String>,
     max_pages: usize,
     max_bytes: usize,
     #[cfg(feature = "wgpu")]
@@ -76,6 +77,7 @@ impl PagePass {
             tick: 0,
             tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)),
             protected_pages: Vec::new(),
+            pending_upload_keys: HashSet::new(),
             max_pages: max_pages.max(1),
             max_bytes,
             #[cfg(feature = "wgpu")]
@@ -117,8 +119,25 @@ impl PagePass {
         self.protected_pages.iter().any(|k| k == key)
     }
 
+    pub fn set_pending_upload_keys<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
+        self.pending_upload_keys.clear();
+        for k in keys {
+            self.pending_upload_keys.insert(k.to_string());
+        }
+    }
+
+    pub fn clear_pending_upload_keys(&mut self) {
+        self.pending_upload_keys.clear();
+    }
+
     pub fn has(&self, key: &str) -> bool {
         self.pages.contains_key(key) || self.hdr_size(key).is_some() || self.yuv_size(key).is_some()
+    }
+
+    /// True if `key` is already uploaded to the GPU OR queued in the host's `pending_pages`
+    /// upload buffer for the next frame (prevents `reconcile_reader_pictures` from re-fetching it).
+    pub fn has_or_pending(&self, key: &str) -> bool {
+        self.has(key) || self.pending_upload_keys.contains(key)
     }
 
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {

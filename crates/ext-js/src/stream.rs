@@ -297,33 +297,74 @@ pub fn fetch_with_jar(agent: &ureq::Agent, jar: &Jar, req: &Request) -> Result<V
 }
 
 /// Fixed-size worker pool taking boxed jobs in turn with panic isolation.
+/// Hints the OS scheduler to place the current worker thread onto efficiency cores / lower priority
+/// so background work (library updates, disk caching, cover fetches, downloads) never triggers
+/// high-wattage P-core thermal spikes on mobile or laptop CPUs.
+pub fn set_thread_qos(background: bool) {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        // Apple Darwin <sys/qos.h>: QOS_CLASS_BACKGROUND = 0x09, QOS_CLASS_UTILITY = 0x11.
+        const QOS_CLASS_BACKGROUND: u32 = 0x09;
+        const QOS_CLASS_UTILITY: u32 = 0x11;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        let qos = if background { QOS_CLASS_BACKGROUND } else { QOS_CLASS_UTILITY };
+        unsafe {
+            let _ = pthread_set_qos_class_self_np(qos, 0);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let nice = if background { 10 } else { 6 };
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, nice);
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Win32 THREAD_PRIORITY_LOWEST = -2, THREAD_PRIORITY_BELOW_NORMAL = -1.
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+        }
+        let prio = if background { -2 } else { -1 };
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), prio);
+        }
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "android", windows)))]
+    {
+        let _ = background;
+    }
+}
+
 pub struct Pool {
     jobs: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
 }
 
 impl Pool {
     pub fn new(threads: usize, name: &'static str) -> Self {
-        Self::build(threads, name, false)
+        Self::build(threads, name, None)
+    }
+
+    pub fn new_utility(threads: usize, name: &'static str) -> Self {
+        Self::build(threads, name, Some(false))
     }
 
     pub fn new_background(threads: usize, name: &'static str) -> Self {
-        Self::build(threads, name, true)
+        Self::build(threads, name, Some(true))
     }
 
-    fn build(threads: usize, name: &'static str, background: bool) -> Self {
+    fn build(threads: usize, name: &'static str, qos_background: Option<bool>) -> Self {
         let (jobs, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let rx = Arc::new(std::sync::Mutex::new(rx));
         for i in 0..threads {
             let rx = rx.clone();
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                #[cfg(target_os = "android")]
-                if background {
-                    unsafe {
-                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                    }
+                if let Some(bg) = qos_background {
+                    set_thread_qos(bg);
                 }
-                #[cfg(not(target_os = "android"))]
-                let _ = background;
                 loop {
                     let Ok(job) = rx.lock().unwrap().recv() else { break };
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {

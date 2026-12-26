@@ -2002,7 +2002,12 @@ impl App {
             Msg::Feed { source_id, page, items, more, err } => st.on_source_feed_loaded(source_id, page, items, more, err, db),
             Msg::GlobalSearch { source_id, query, items, err } => st.on_global_search_loaded(source_id, &query, items, err),
             Msg::Details { item, err } => st.on_manga_details_loaded(*item, err, db),
-            Msg::Chapters { source_id, url, chapters, err } => st.on_chapters_loaded(source_id, &url, chapters, err, now as i64, db),
+            Msg::Chapters { source_id, url, chapters, err } => {
+                st.on_chapters_loaded(source_id, &url, chapters, err, now as i64, db);
+                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
+                    return;
+                }
+            }
             Msg::PageList { source_id, url, pages, err } => st.on_page_list_loaded(source_id, &url, pages, err, now as i64, db),
             Msg::Page { key, index, w, h, rgba } => {
                 st.on_page_arrived(&key, index);
@@ -2038,7 +2043,11 @@ impl App {
             Msg::PageSaved { place, err } => st.on_page_saved(place.as_deref(), err.as_deref()),
             Msg::ClipSaved { place, err } => st.on_video_clip_saved(place.as_deref(), err.as_deref()),
             Msg::DownloadProgress { chapter_id, done, total } => {
-                st.on_chapter_download_progress(chapter_id, done, total);
+                if !st.on_chapter_download_progress(chapter_id, done, total)
+                    || matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player)
+                {
+                    return;
+                }
             }
             Msg::DownloadDone { chapter_id, dir, err } => st.on_chapter_download_done(chapter_id, dir, err, db),
             Msg::Cover { key, w, h, rgba } => {
@@ -2158,7 +2167,12 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Msg::Db(reply) => st.on_db_reply(reply, db),
+            Msg::Db(reply) => {
+                st.on_db_reply(reply, db);
+                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
+                    return;
+                }
+            }
             Msg::BackupPicked { path, create, private } => {
                 if create {
                     st.on_backup_picked(&mut self.db, Path::new(&path), true, private);
@@ -2196,6 +2210,9 @@ impl App {
             Msg::OpenPage { url, .. } => open_in_browser(&url),
             Msg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
                 st.on_cache_status(used_bytes, files, lan_key_set, lan);
+                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
+                    return;
+                }
             }
             Msg::WebClosed { url, err } => match err {
                 None => {
@@ -2308,6 +2325,13 @@ impl App {
                     uploaded += 1;
                 }
             }
+            if self.pending_pages.is_empty() {
+                g.pages.clear_pending_upload_keys();
+            } else {
+                g.pages.set_pending_upload_keys(self.pending_pages.iter().map(|(k, _, _, _, _)| k.as_str()));
+            }
+        } else {
+            g.pages.clear_pending_upload_keys();
         }
         if !self.pending_covers.is_empty() && !self.state.is_actively_scrolling() {
             manga_core::budget::drain_within(&mut self.pending_covers, Duration::from_micros(4000), |(key, cw, ch, rgba)| {

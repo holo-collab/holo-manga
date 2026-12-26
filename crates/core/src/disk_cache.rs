@@ -229,6 +229,29 @@ pub fn optimize_page_bytes_with_rgba<'a>(bytes: &'a [u8], w: u32, h: u32, rgba: 
     Cow::Borrowed(bytes)
 }
 
+/// Returns `true` when `bytes` is an oversized PNG (> 1.5 MiB) worth transcoding to q90 JPEG on
+/// a background cache-writer thread.
+pub fn should_reencode_page_png(bytes: &[u8]) -> bool {
+    const REENCODE_THRESHOLD: usize = 1_572_864;
+    bytes.len() > REENCODE_THRESHOLD && matches!(image::guess_format(bytes), Ok(image::ImageFormat::Png))
+}
+
+/// Encodes an already-decoded RGB8 buffer as q90 JPEG when smaller than `orig_len` (zero second PNG decode).
+pub fn optimize_page_rgb_to_jpeg(orig: Vec<u8>, rgb: &[u8], w: u32, h: u32) -> Vec<u8> {
+    if w > 0 && h > 0 && rgb.len() == (w as usize * h as usize * 3) {
+        let mut out = Vec::new();
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode(rgb, w, h, image::ExtendedColorType::Rgb8)
+            .is_ok()
+            && !out.is_empty()
+            && out.len() < orig.len()
+        {
+            return out;
+        }
+    }
+    orig
+}
+
 /// Keeps compact WebP/JPEG/AVIF payloads as-is (zero generation loss); only transcodes oversized
 /// uncompressed/giant PNGs (> 1.5 MiB) into q90 JPEG when smaller.
 pub fn optimize_page_bytes(bytes: &[u8]) -> Vec<u8> {

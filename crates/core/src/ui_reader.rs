@@ -584,7 +584,7 @@ impl AppState {
         let len = r.pages.len();
         // Reading-direction priority: current page first, immediate forward spread/strip next,
         // then previous page, then deeper forward lookahead, then remaining backward cache.
-        const OFFSETS: [isize; 9] = [0, 1, 2, -1, 3, 4, 5, -2, -3];
+        const OFFSETS: [isize; 7] = [0, 1, 2, -1, 3, 4, -2];
         let source_id = r.manga.source_id;
         let mut to_fetch = Vec::new();
         for off in OFFSETS {
@@ -643,6 +643,7 @@ impl AppState {
             };
             for idx in indices {
                 if !r.page_pending.contains_key(&idx)
+                    && !r.page_errors.contains_key(&idx)
                     && r.page_reload_after.get(&idx).is_none_or(|at| self.clock_ms >= *at)
                 {
                     let key = r.page_key(idx);

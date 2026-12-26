@@ -39,6 +39,7 @@ impl LifoPool {
         for i in 0..threads.max(1) {
             let st = state.clone();
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                holo_ext_js::stream::set_thread_qos(false);
                 loop {
                     let job = {
                         let mut g = st.0.lock().unwrap();
@@ -112,6 +113,7 @@ impl UpdateDispatcher {
             let st = state.clone();
             let s = shared.clone();
             let _ = std::thread::Builder::new().name(format!("updates-{i}")).spawn(move || {
+                holo_ext_js::stream::set_thread_qos(true);
                 loop {
                     let (job, tripped) = {
                         let mut q = st.0.lock().unwrap();
@@ -498,6 +500,9 @@ pub struct SharedCore {
     pub lan_cache: Arc<holo_sync_client::LanCacheService>,
     /// Data directory (for `manga.db` & `secrets/`) and human-readable device name for LAN beacons.
     lan_ctx: Mutex<(PathBuf, String)>,
+    /// Whether `LanCacheService` may serve Private Vault titles (always `false` in client apps;
+    /// optional opt-in for self-hosted `holo-server`).
+    lan_allow_private: std::sync::atomic::AtomicBool,
 }
 
 impl SharedCore {
@@ -507,6 +512,10 @@ impl SharedCore {
 
     pub fn set_lan_cache_context(&self, data_dir: PathBuf, device_name: String) {
         *self.lan_ctx.lock().unwrap() = (data_dir, device_name);
+    }
+
+    pub fn set_lan_allow_private(&self, allow: bool) {
+        self.lan_allow_private.store(allow, Ordering::Relaxed);
     }
 
     /// Returns the directories governed by the bounded persistent cache pool (reader pages +
@@ -557,6 +566,7 @@ impl SharedCore {
                 persistent_covers: self.cfg.paths.persistent_covers.clone(),
                 downloads: self.cfg.paths.downloads.clone(),
                 db_path: db_path.is_file().then_some(db_path),
+                allow_private: self.lan_allow_private.load(Ordering::Relaxed),
             },
         });
         if reuse && !incognito {
@@ -770,6 +780,15 @@ impl SharedCore {
             && let Some(lan_bytes) = self.lan_cache.fetch_page(source, cache_addr, None, Some(index))
             && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&lan_bytes)
         {
+            let rgb_for_cache = if cache_file.is_some() && manga_core::disk_cache::should_reencode_page_png(&lan_bytes) {
+                let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+                for px in rgba.chunks_exact(4) {
+                    rgb.extend_from_slice(&px[..3]);
+                }
+                Some(rgb)
+            } else {
+                None
+            };
             if self.page_epoch.load(Ordering::Acquire) == epoch {
                 self.send(HostMsg::Page { key, index, w, h, rgba });
             }
@@ -777,7 +796,10 @@ impl SharedCore {
             if let Some(cf) = cache_file {
                 let managed = self.managed_cache_dirs();
                 self.cache_writer.run(move || {
-                    let stored = manga_core::disk_cache::optimize_page_bytes(&lan_bytes);
+                    let stored = match rgb_for_cache {
+                        Some(rgb) => manga_core::disk_cache::optimize_page_rgb_to_jpeg(lan_bytes, &rgb, w, h),
+                        None => lan_bytes,
+                    };
                     if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
                         let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
                         manga_core::disk_cache::trim_pool_throttled(&refs, stored.len() as u64);
@@ -817,12 +839,27 @@ impl SharedCore {
         }
         match got {
             Ok((w, h, rgba, raw_bytes)) => {
+                // Only extract RGB8 for oversized PNGs (> 1.5 MiB) so `cache_writer` can JPEG-encode
+                // on a background E-core without decoding the PNG a second time. All JPEG/WebP/AVIF
+                // and normal PNG payloads are written straight to disk with zero copy/re-decode.
+                let rgb_for_cache = if cache_file.is_some() && manga_core::disk_cache::should_reencode_page_png(&raw_bytes) {
+                    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+                    for px in rgba.chunks_exact(4) {
+                        rgb.extend_from_slice(&px[..3]);
+                    }
+                    Some(rgb)
+                } else {
+                    None
+                };
                 // Deliver decoded RGBA to the UI immediately BEFORE optimizing/writing/trimming disk cache.
                 self.send(HostMsg::Page { key, index, w, h, rgba });
                 if let Some(cf) = cache_file {
                     let managed = self.managed_cache_dirs();
                     self.cache_writer.run(move || {
-                        let stored = manga_core::disk_cache::optimize_page_bytes(&raw_bytes);
+                        let stored = match rgb_for_cache {
+                            Some(rgb) => manga_core::disk_cache::optimize_page_rgb_to_jpeg(raw_bytes, &rgb, w, h),
+                            None => raw_bytes,
+                        };
                         if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
                             let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
                             manga_core::disk_cache::trim_pool_throttled(&refs, stored.len() as u64);
@@ -1325,6 +1362,7 @@ impl HostCore {
             cache_writer: Pool::new_background(1, "page-cache"),
             lan_cache: holo_sync_client::LanCacheService::new(),
             lan_ctx: Mutex::new((default_data_dir, "Holo Manga".into())),
+            lan_allow_private: std::sync::atomic::AtomicBool::new(false),
         });
         let sig = shared.engine.idle_signal();
         let weak_lan = Arc::downgrade(&shared);
@@ -1352,14 +1390,26 @@ impl HostCore {
                 s.engine.stop_idle();
             }
         });
-        let updates = UpdateDispatcher::new(pools.lists.clamp(2, 4), shared.clone());
+        // On mobile (iOS/Android), 2 concurrent reader-page workers already saturate HTTP/2 and
+        // DualPage spreads (~80+ pages/s at -O3) while cutting peak P-core thermal burst in half.
+        let page_threads = if cfg!(any(target_os = "ios", target_os = "android")) {
+            2
+        } else {
+            pools.images.clamp(2, 4)
+        };
+        let update_threads = if cfg!(any(target_os = "ios", target_os = "android")) {
+            2
+        } else {
+            pools.lists.clamp(2, 4)
+        };
+        let updates = UpdateDispatcher::new(update_threads, shared.clone());
         HostCore {
             shared,
             lists: Pool::new(pools.lists, "lists"),
             updates,
             search: Pool::new(pools.search, "search"),
             playback: Pool::new(4, "playback"),
-            pages: Pool::new(pools.images.clamp(2, 4), "pages"),
+            pages: Pool::new(page_threads, "pages"),
             images: LifoPool::new(pools.images, "images"),
             downloads: Pool::new_background(pools.downloads, "downloads"),
         }

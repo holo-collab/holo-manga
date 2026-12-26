@@ -316,6 +316,10 @@ impl Host {
         self.core.reset_extensions_for_url(url);
     }
 
+    pub fn set_lan_background(&self, background: bool) {
+        self.core.shared.lan_cache.set_background(background);
+    }
+
     /// The cookies from the app's web view.
     pub fn site_cookies(&self) -> Arc<holo_ext_js::jar::Jar> {
         self.core.site_cookies()

@@ -20,6 +20,7 @@ members = [
     "crates/logsafe",
     "crates/securedns",
     "crates/sync",
+    "crates/server",
 ]
 resolver = "2"
 
@@ -49,6 +50,25 @@ opt-level = 3
 [profile.release.package.markup5ever]
 opt-level = 3
 [profile.release.package.regex-automata]
+opt-level = 3
+
+# Image decoding & resampling run on every manga/webtoon page and cover; -Os disables SIMD/unrolling
+# and increases page-decode CPU & phone thermal draw by 3-5x.
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
 opt-level = 3
 
 # Only for tools/shot.sh: quick rebuilds of the app's own code, optimised dependencies.

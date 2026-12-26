@@ -362,7 +362,7 @@ pub(super) fn draw_reader_screen(
 
     let dual_active = st.is_dual_page_active();
     page_pass.set_reader_pages(st.reader.as_ref().map(|r| r.protected_page_keys(dual_active)).unwrap_or_default());
-    st.reconcile_reader_pictures(|key| page_pass.has(key));
+    st.reconcile_reader_pictures(|key| page_pass.has_or_pending(key));
     st.refresh_reader_texts();
     let retry_rect = st.reader_retry_rect();
     let bar = st.reader_bar();

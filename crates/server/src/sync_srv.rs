@@ -1,0 +1,824 @@
+//! Embedded zero-knowledge E2EE `holo-sync` v1 server.
+//!
+//! 100% wire-compatible with `holo-sync` (Cloudflare Worker & standalone Rust server) and every
+//! Holo Manga client (`holo-sync-client`):
+//! - `GET  /v1/health`
+//! - `GET  /v1/sync?since=<seq>&device=<id>`
+//! - `POST /v1/sync`
+//!
+//! Also implements [`holo_sync_client::Transport`] directly in-process so `holo-server`'s own
+//! sync worker can sync against the embedded vault with zero HTTP overhead.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use holo_sync_client::{
+    HealthResponseWire, PushSyncRequest, RemoteDeltaWire, RemoteSnapshotWire, SyncResponseWire,
+    Transport, VaultKeys, read_secret,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::config::embedded_sync_access_key_path;
+
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS vaults (
+    vault_id TEXT PRIMARY KEY,
+    auth_hash TEXT NOT NULL,
+    head_seq INTEGER NOT NULL DEFAULT 0,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    vault_id TEXT PRIMARY KEY REFERENCES vaults(vault_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL,
+    cipher_b64 TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deltas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vault_id TEXT NOT NULL REFERENCES vaults(vault_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    cipher_b64 TEXT NOT NULL,
+    UNIQUE(vault_id, seq),
+    UNIQUE(vault_id, device_id, client_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_deltas_vault_seq ON deltas(vault_id, seq);
+"#;
+
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SNAPSHOT_CHARS: usize = 4_000_000;
+const MAX_DELTA_CHARS: usize = 512_000;
+const MAX_DELTAS_PER_BATCH: usize = 200;
+const AUTH_FAIL_WINDOW_MS: i64 = 60_000;
+const AUTH_FAIL_LIMIT: u32 = 10;
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct EmbeddedSyncStats {
+    pub enabled: bool,
+    pub access_key_set: bool,
+    pub vaults: usize,
+    pub snapshots: usize,
+    pub deltas: usize,
+    pub db_bytes: u64,
+}
+
+#[derive(Clone)]
+pub struct EmbeddedSyncPolicy {
+    pub enabled: bool,
+    pub allow_new_vaults: bool,
+    pub max_vaults: usize,
+}
+
+impl Default for EmbeddedSyncPolicy {
+    fn default() -> Self {
+        Self { enabled: true, allow_new_vaults: true, max_vaults: 0 }
+    }
+}
+
+#[derive(Clone)]
+pub struct EmbeddedSyncServer {
+    data_dir: PathBuf,
+    db_path: PathBuf,
+    db: Arc<Mutex<Connection>>,
+    policy: Arc<Mutex<EmbeddedSyncPolicy>>,
+    auth_failures: Arc<Mutex<HashMap<String, (u32, i64)>>>,
+}
+
+pub struct SyncHttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    error: &'a str,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct SnapshotWire {
+    seq: i64,
+    created_ms: i64,
+    cipher_b64: String,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct DeltaOutWire {
+    seq: i64,
+    device_id: String,
+    created_ms: i64,
+    cipher_b64: String,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct SyncGetWire {
+    head_seq: i64,
+    snapshot: Option<SnapshotWire>,
+    deltas: Vec<DeltaOutWire>,
+}
+
+#[derive(Deserialize)]
+struct DeltaInWire {
+    client_id: String,
+    #[serde(default)]
+    created_ms: i64,
+    cipher_b64: String,
+}
+
+#[derive(Deserialize)]
+struct SnapshotInWire {
+    #[serde(default)]
+    created_ms: i64,
+    cipher_b64: String,
+}
+
+#[derive(Deserialize)]
+struct SyncPostInWire {
+    device_id: String,
+    #[serde(default)]
+    since: i64,
+    #[serde(default)]
+    deltas: Vec<DeltaInWire>,
+    snapshot: Option<SnapshotInWire>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct SyncPostOutWire {
+    head_seq: i64,
+    acked: usize,
+    snapshot: Option<SnapshotWire>,
+    deltas: Vec<DeltaOutWire>,
+}
+
+impl EmbeddedSyncServer {
+    pub fn open(data_dir: &Path, policy: EmbeddedSyncPolicy) -> Result<Self, String> {
+        std::fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        let db_path = data_dir.join("sync_vaults.db");
+        let conn = Connection::open(&db_path).map_err(|e| format!("open sync_vaults.db: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|e| format!("pragma sync_vaults.db: {e}"))?;
+        conn.execute_batch(SCHEMA_SQL)
+            .map_err(|e| format!("schema sync_vaults.db: {e}"))?;
+        Ok(Self {
+            data_dir: data_dir.to_path_buf(),
+            db_path,
+            db: Arc::new(Mutex::new(conn)),
+            policy: Arc::new(Mutex::new(policy)),
+            auth_failures: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    pub fn set_policy(&self, policy: EmbeddedSyncPolicy) {
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.policy.lock().unwrap_or_else(|e| e.into_inner()).enabled
+    }
+
+    pub fn max_body_bytes() -> usize {
+        MAX_BODY_BYTES
+    }
+
+    pub fn stats(&self) -> EmbeddedSyncStats {
+        let enabled = self.is_enabled();
+        let access_key_set = read_secret(&embedded_sync_access_key_path(&self.data_dir)).is_some();
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let vaults: i64 = conn.query_row("SELECT COUNT(*) FROM vaults", [], |r| r.get(0)).unwrap_or(0);
+        let snapshots: i64 = conn.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0)).unwrap_or(0);
+        let deltas: i64 = conn.query_row("SELECT COUNT(*) FROM deltas", [], |r| r.get(0)).unwrap_or(0);
+        drop(conn);
+        let db_bytes = std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        EmbeddedSyncStats {
+            enabled,
+            access_key_set,
+            vaults: vaults.max(0) as usize,
+            snapshots: snapshots.max(0) as usize,
+            deltas: deltas.max(0) as usize,
+            db_bytes,
+        }
+    }
+
+    /// Handles a raw `holo-sync` v1 HTTP request (`/v1/health` or `/v1/sync`).
+    pub fn handle_http(
+        &self,
+        method: &str,
+        raw_url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        remote_ip: Option<&str>,
+    ) -> SyncHttpResponse {
+        let policy = self.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !policy.enabled {
+            return err_json(503, "Embedded holo-sync server is disabled");
+        }
+
+        let path = raw_url.split('?').next().unwrap_or("/").trim_end_matches('/');
+        let path = if path.is_empty() { "/" } else { path };
+
+        if method == "GET" && path == "/v1/health" {
+            return ok_json(&serde_json::json!({
+                "ok": true,
+                "server": "holo-sync",
+                "backend": "holo-server-sqlite",
+                "version": 1
+            }));
+        }
+        if path != "/v1/sync" {
+            return err_json(404, "Not found");
+        }
+
+        let now = now_ms();
+        let ip = client_ip(headers, remote_ip);
+        let (vault_id, auth_hash) = match self.authorize(headers, &ip, now) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+        if method == "GET" {
+            let since = query_param(raw_url, "since")
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0)
+                .max(0);
+            let device = query_param(raw_url, "device").filter(|s| !s.is_empty());
+            return self.handle_get(&vault_id, &auth_hash, &ip, now, since, device.as_deref());
+        }
+        if method != "POST" {
+            return err_json(405, "Method not allowed");
+        }
+        if body.len() > MAX_BODY_BYTES {
+            return err_json(413, "Request body exceeds limit");
+        }
+        let parsed: SyncPostInWire = match serde_json::from_slice(body) {
+            Ok(b) => b,
+            Err(_) => return err_json(400, "Invalid JSON body"),
+        };
+        self.handle_post(&policy, &vault_id, &auth_hash, &ip, now, parsed)
+    }
+
+    fn handle_get(
+        &self,
+        vault_id: &str,
+        auth_hash: &str,
+        ip: &str,
+        now: i64,
+        since: i64,
+        device: Option<&str>,
+    ) -> SyncHttpResponse {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let vault: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1",
+                params![vault_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap_or(None);
+        let Some((stored_hash, head_seq)) = vault else {
+            return ok_json(&SyncGetWire { head_seq: 0, snapshot: None, deltas: Vec::new() });
+        };
+        if !ct_eq_str(&stored_hash, auth_hash) {
+            self.record_auth_failure(ip, now);
+            return err_json(401, "Wrong sync passphrase for this vault");
+        }
+        self.clear_auth_failures(ip);
+        match load_snapshot_and_deltas(&conn, vault_id, since, device) {
+            Ok((snapshot, deltas)) => ok_json(&SyncGetWire { head_seq, snapshot, deltas }),
+            Err(_) => err_json(500, "Database read error"),
+        }
+    }
+
+    fn handle_post(
+        &self,
+        policy: &EmbeddedSyncPolicy,
+        vault_id: &str,
+        auth_hash: &str,
+        ip: &str,
+        now: i64,
+        body: SyncPostInWire,
+    ) -> SyncHttpResponse {
+        let device_id = body.device_id.trim().to_string();
+        if device_id.is_empty() || device_id.len() > 64 {
+            return err_json(400, "Invalid device_id");
+        }
+        if body.deltas.len() > MAX_DELTAS_PER_BATCH {
+            return err_json(413, "Too many deltas in one request");
+        }
+        for d in &body.deltas {
+            if d.client_id.is_empty() || d.client_id.len() > 80 || d.cipher_b64.len() > MAX_DELTA_CHARS {
+                return err_json(400, "Invalid delta payload");
+            }
+        }
+        if let Some(s) = body.snapshot.as_ref()
+            && s.cipher_b64.len() > MAX_SNAPSHOT_CHARS
+        {
+            return err_json(413, "Snapshot exceeds limit");
+        }
+
+        let since = body.since.max(0);
+        let mut conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = match conn.transaction() {
+            Ok(t) => t,
+            Err(_) => return err_json(500, "Database transaction error"),
+        };
+
+        let existing: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1",
+                params![vault_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap_or(None);
+
+        let (stored_hash, mut head_seq) = match existing {
+            Some(v) => v,
+            None => {
+                if !policy.allow_new_vaults {
+                    return err_json(403, "New vault creation is disabled on this server");
+                }
+                if policy.max_vaults > 0 {
+                    let n: i64 = tx.query_row("SELECT COUNT(*) FROM vaults", [], |r| r.get(0)).unwrap_or(0);
+                    if n as usize >= policy.max_vaults {
+                        return err_json(403, "Maximum vault limit reached on this server");
+                    }
+                }
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO vaults (vault_id, auth_hash, head_seq, created_ms, updated_ms) VALUES (?1, ?2, 0, ?3, ?3)",
+                    params![vault_id, auth_hash, now],
+                );
+                match tx.query_row(
+                    "SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1",
+                    params![vault_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ) {
+                    Ok(v) => v,
+                    Err(_) => return err_json(500, "Vault lookup error"),
+                }
+            }
+        };
+
+        if !ct_eq_str(&stored_hash, auth_hash) {
+            self.record_auth_failure(ip, now);
+            return err_json(401, "Wrong sync passphrase for this vault");
+        }
+        self.clear_auth_failures(ip);
+
+        let mut acked = 0usize;
+        let mut wrote = false;
+        for d in &body.deltas {
+            let seen: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM deltas WHERE vault_id = ?1 AND device_id = ?2 AND client_id = ?3",
+                    params![vault_id, device_id, d.client_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            if seen.is_some() {
+                acked += 1;
+                continue;
+            }
+            head_seq += 1;
+            acked += 1;
+            wrote = true;
+            let created = if d.created_ms > 0 { d.created_ms } else { now };
+            if tx
+                .execute(
+                    "INSERT INTO deltas (vault_id, seq, device_id, client_id, created_ms, cipher_b64) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![vault_id, head_seq, device_id, d.client_id, created, d.cipher_b64],
+                )
+                .is_err()
+            {
+                return err_json(500, "Database write error");
+            }
+        }
+
+        if let Some(snap) = body.snapshot {
+            head_seq += 1;
+            wrote = true;
+            let created = if snap.created_ms > 0 { snap.created_ms } else { now };
+            if tx
+                .execute(
+                    "INSERT OR REPLACE INTO snapshots (vault_id, seq, created_ms, cipher_b64) VALUES (?1, ?2, ?3, ?4)",
+                    params![vault_id, head_seq, created, snap.cipher_b64],
+                )
+                .is_err()
+                || tx
+                    .execute(
+                        "DELETE FROM deltas WHERE vault_id = ?1 AND seq < ?2",
+                        params![vault_id, head_seq],
+                    )
+                    .is_err()
+            {
+                return err_json(500, "Snapshot write error");
+            }
+        }
+
+        if wrote {
+            let _ = tx.execute(
+                "UPDATE vaults SET head_seq = ?1, updated_ms = ?2 WHERE vault_id = ?3",
+                params![head_seq, now, vault_id],
+            );
+        }
+
+        if tx.commit().is_err() {
+            return err_json(500, "Commit failed");
+        }
+
+        match load_snapshot_and_deltas(&conn, vault_id, since, Some(&device_id)) {
+            Ok((snapshot, deltas)) => ok_json(&SyncPostOutWire { head_seq, acked, snapshot, deltas }),
+            Err(_) => err_json(500, "Database read error"),
+        }
+    }
+
+    fn authorize(
+        &self,
+        headers: &[(String, String)],
+        ip: &str,
+        now: i64,
+    ) -> Result<(String, String), SyncHttpResponse> {
+        if self.is_rate_limited(ip, now) {
+            return Err(err_json(429, "Too many failed auth attempts; try again later"));
+        }
+        if let Some(required) = read_secret(&embedded_sync_access_key_path(&self.data_dir)) {
+            let provided = hdr(headers, "x-holo-access").unwrap_or_default();
+            if !ct_eq_str(provided, &required) {
+                self.record_auth_failure(ip, now);
+                return Err(err_json(403, "Invalid server access key"));
+            }
+        }
+        let vault_id = hdr(headers, "x-holo-vault")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !valid_vault_id(&vault_id) {
+            return Err(err_json(400, "Missing or invalid X-Holo-Vault header"));
+        }
+        let auth = hdr(headers, "authorization").unwrap_or_default();
+        let token = auth.strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+        if token.len() < 16 {
+            self.record_auth_failure(ip, now);
+            return Err(err_json(401, "Missing Bearer token"));
+        }
+        Ok((vault_id, sha256_hex(token)))
+    }
+
+    fn is_rate_limited(&self, ip: &str, now: i64) -> bool {
+        let mut map = self.auth_failures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(count, start)) = map.get(ip) {
+            if now - start > AUTH_FAIL_WINDOW_MS {
+                map.remove(ip);
+                return false;
+            }
+            return count >= AUTH_FAIL_LIMIT;
+        }
+        false
+    }
+
+    fn record_auth_failure(&self, ip: &str, now: i64) {
+        let mut map = self.auth_failures.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > 2048 {
+            map.retain(|_, (_, start)| now - *start <= AUTH_FAIL_WINDOW_MS);
+        }
+        let entry = map.entry(ip.to_string()).or_insert((0, now));
+        if now - entry.1 > AUTH_FAIL_WINDOW_MS {
+            *entry = (1, now);
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
+    }
+
+    fn clear_auth_failures(&self, ip: &str) {
+        self.auth_failures.lock().unwrap_or_else(|e| e.into_inner()).remove(ip);
+    }
+
+    /// Returns an in-process [`Transport`] targeting this embedded sync server directly.
+    pub fn local_transport(&self) -> LocalSyncTransport {
+        LocalSyncTransport { server: self.clone() }
+    }
+}
+
+/// In-process `holo_sync_client::Transport` implementation backed directly by [`EmbeddedSyncServer`].
+#[derive(Clone)]
+pub struct LocalSyncTransport {
+    server: EmbeddedSyncServer,
+}
+
+impl Transport for LocalSyncTransport {
+    fn health(&self, _base_url: &str) -> Result<HealthResponseWire, String> {
+        let resp = self.server.handle_http("GET", "/v1/health", &[], &[], Some("127.0.0.1"));
+        if resp.status != 200 {
+            return Err(format!("embedded sync health HTTP {}", resp.status));
+        }
+        serde_json::from_slice(&resp.body).map_err(|e| format!("parse health: {e}"))
+    }
+
+    fn pull(
+        &self,
+        _base_url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        since: i64,
+        device_id: &str,
+    ) -> Result<SyncResponseWire, String> {
+        let mut headers = vec![
+            ("X-Holo-Vault".to_string(), keys.vault_id.clone()),
+            ("Authorization".to_string(), format!("Bearer {}", keys.auth_token)),
+        ];
+        if let Some(ak) = access_key.filter(|s| !s.trim().is_empty()) {
+            headers.push(("X-Holo-Access".to_string(), ak.trim().to_string()));
+        } else if let Some(ak) = read_secret(&embedded_sync_access_key_path(&self.server.data_dir)) {
+            headers.push(("X-Holo-Access".to_string(), ak));
+        }
+        let url = format!("/v1/sync?since={since}&device={device_id}");
+        let resp = self.server.handle_http("GET", &url, &headers, &[], Some("127.0.0.1"));
+        parse_sync_wire(resp)
+    }
+
+    fn push(
+        &self,
+        _base_url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        req: &PushSyncRequest,
+    ) -> Result<SyncResponseWire, String> {
+        let mut headers = vec![
+            ("X-Holo-Vault".to_string(), keys.vault_id.clone()),
+            ("Authorization".to_string(), format!("Bearer {}", keys.auth_token)),
+        ];
+        if let Some(ak) = access_key.filter(|s| !s.trim().is_empty()) {
+            headers.push(("X-Holo-Access".to_string(), ak.trim().to_string()));
+        } else if let Some(ak) = read_secret(&embedded_sync_access_key_path(&self.server.data_dir)) {
+            headers.push(("X-Holo-Access".to_string(), ak));
+        }
+        let body = serde_json::to_vec(req).map_err(|e| format!("encode push: {e}"))?;
+        let resp = self.server.handle_http("POST", "/v1/sync", &headers, &body, Some("127.0.0.1"));
+        parse_sync_wire(resp)
+    }
+}
+
+fn parse_sync_wire(resp: SyncHttpResponse) -> Result<SyncResponseWire, String> {
+    if resp.status != 200 {
+        let msg = serde_json::from_slice::<serde_json::Value>(&resp.body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+            .unwrap_or_else(|| format!("HTTP {}", resp.status));
+        return Err(msg);
+    }
+    let v: serde_json::Value = serde_json::from_slice(&resp.body).map_err(|e| e.to_string())?;
+    let head_seq = v.get("head_seq").and_then(|x| x.as_i64()).unwrap_or(0);
+    let acked = v.get("acked").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+    let snapshot = v.get("snapshot").and_then(|s| {
+        if s.is_null() {
+            return None;
+        }
+        Some(RemoteSnapshotWire {
+            seq: s.get("seq")?.as_i64()?,
+            created_ms: s.get("created_ms").and_then(|x| x.as_i64()).unwrap_or(0),
+            cipher_b64: s.get("cipher_b64")?.as_str()?.to_string(),
+        })
+    });
+    let deltas = v
+        .get("deltas")
+        .and_then(|arr| arr.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|d| {
+                    Some(RemoteDeltaWire {
+                        seq: d.get("seq")?.as_i64()?,
+                        device_id: d.get("device_id")?.as_str()?.to_string(),
+                        created_ms: d.get("created_ms").and_then(|x| x.as_i64()).unwrap_or(0),
+                        cipher_b64: d.get("cipher_b64")?.as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(SyncResponseWire { head_seq, acked, snapshot, deltas })
+}
+
+fn load_snapshot_and_deltas(
+    conn: &Connection,
+    vault_id: &str,
+    since: i64,
+    device_filter: Option<&str>,
+) -> rusqlite::Result<(Option<SnapshotWire>, Vec<DeltaOutWire>)> {
+    let snap: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT seq, created_ms, cipher_b64 FROM snapshots WHERE vault_id = ?1",
+            params![vault_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let mut delta_after = since;
+    let mut send_snap = None;
+    if let Some((seq, created_ms, cipher_b64)) = snap
+        && (since == 0 || seq > since)
+    {
+        delta_after = delta_after.max(seq);
+        send_snap = Some(SnapshotWire { seq, created_ms, cipher_b64 });
+    }
+
+    let mut out = Vec::new();
+    if let Some(dev) = device_filter {
+        let mut stmt = conn.prepare(
+            "SELECT seq, device_id, created_ms, cipher_b64 FROM deltas WHERE vault_id = ?1 AND seq > ?2 AND device_id != ?3 ORDER BY seq ASC LIMIT 1000",
+        )?;
+        let rows = stmt.query_map(params![vault_id, delta_after, dev], |r| {
+            Ok(DeltaOutWire { seq: r.get(0)?, device_id: r.get(1)?, created_ms: r.get(2)?, cipher_b64: r.get(3)? })
+        })?;
+        for r in rows {
+            out.push(r?);
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT seq, device_id, created_ms, cipher_b64 FROM deltas WHERE vault_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT 1000",
+        )?;
+        let rows = stmt.query_map(params![vault_id, delta_after], |r| {
+            Ok(DeltaOutWire { seq: r.get(0)?, device_id: r.get(1)?, created_ms: r.get(2)?, cipher_b64: r.get(3)? })
+        })?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok((send_snap, out))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn sha256_hex(text: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+fn valid_vault_id(id: &str) -> bool {
+    (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn hdr<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn client_ip(headers: &[(String, String)], remote_ip: Option<&str>) -> String {
+    hdr(headers, "cf-connecting-ip")
+        .map(str::to_string)
+        .or_else(|| {
+            hdr(headers, "x-forwarded-for")
+                .and_then(|s| s.split(',').next().map(str::trim).map(str::to_string))
+        })
+        .or_else(|| remote_ip.map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn query_param(url: &str, key: &str) -> Option<String> {
+    let (_, query) = url.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn ok_json<T: Serialize>(val: &T) -> SyncHttpResponse {
+    SyncHttpResponse {
+        status: 200,
+        body: serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec()),
+    }
+}
+
+fn err_json(status: u16, msg: &str) -> SyncHttpResponse {
+    SyncHttpResponse {
+        status,
+        body: serde_json::to_vec(&ErrorBody { error: msg }).unwrap_or_else(|_| b"{}".to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use holo_sync_client::{
+        Event, Job, WorkerStateRef, derive_vault_keys, handle_job, passphrase_path, save_secret,
+    };
+    use manga_core::db::MangaDb;
+    use manga_core::model::MangaItem;
+
+    #[test]
+    fn embedded_sync_v1_roundtrips_with_holo_sync_client_and_enforces_access_key() {
+        let base = std::env::temp_dir().join(format!("holo-srv-sync-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let srv_dir = base.join("srv");
+        let dev_a_dir = base.join("dev_a");
+        let dev_b_dir = base.join("dev_b");
+        std::fs::create_dir_all(&dev_a_dir).unwrap();
+        std::fs::create_dir_all(&dev_b_dir).unwrap();
+
+        let pass = "holo-server-e2ee-test-passphrase";
+        save_secret(&embedded_sync_access_key_path(&srv_dir), "srv-secret-42").unwrap();
+        save_secret(&passphrase_path(&dev_a_dir), pass).unwrap();
+        save_secret(&passphrase_path(&dev_b_dir), pass).unwrap();
+
+        let srv = EmbeddedSyncServer::open(&srv_dir, EmbeddedSyncPolicy::default()).unwrap();
+        let transport = srv.local_transport();
+        let health = transport.health("http://local").unwrap();
+        assert!(health.ok);
+        assert_eq!(health.server, "holo-sync");
+
+        // Wrong access key must be rejected with 403.
+        let keys = derive_vault_keys(pass).unwrap();
+        let wrong_hdrs = vec![
+            ("X-Holo-Vault".into(), keys.vault_id.clone()),
+            ("Authorization".into(), format!("Bearer {}", keys.auth_token)),
+            ("X-Holo-Access".into(), "wrong-key".into()),
+        ];
+        let bad = srv.handle_http("GET", "/v1/sync?since=0", &wrong_hdrs, &[], Some("192.168.1.9"));
+        assert_eq!(bad.status, 403);
+
+        // Device A pushes a snapshot containing a library manga.
+        let db_a = MangaDb::open(&dev_a_dir.join("manga.db")).unwrap();
+        let m = MangaItem {
+            source_id: 777,
+            url: "/m/synced".into(),
+            title: "Embedded Sync Manga".into(),
+            thumbnail_url: "https://cdn.example/cover.jpg".into(),
+            in_library: true,
+            ..Default::default()
+        };
+        db_a.upsert_manga(&m).unwrap();
+        let (mut cfg_a, since_a, outbox_a, snap_a) = db_a.prepare_sync_push(false, vec![], true);
+        cfg_a.url = "http://local".into();
+
+        let mut ws_a = WorkerStateRef::default();
+        let ev_a = std::cell::RefCell::new(None);
+        handle_job(
+            &dev_a_dir,
+            &mut ws_a,
+            Job::Sync { config: cfg_a, since: since_a, outbox: outbox_a, snapshot: snap_a, manual: true },
+            &transport,
+            &|e| *ev_a.borrow_mut() = Some(e),
+        );
+        match ev_a.into_inner().unwrap() {
+            Event::Synced { ok, head_seq, uploaded_snapshot, .. } => {
+                assert!(ok);
+                assert!(uploaded_snapshot);
+                assert!(head_seq >= 1);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(srv.stats().vaults, 1);
+        assert_eq!(srv.stats().snapshots, 1);
+
+        // Device B restores from the exact same embedded sync server!
+        let db_b = MangaDb::open(&dev_b_dir.join("manga.db")).unwrap();
+        let mut cfg_b = db_b.prepare_sync_push(false, vec![], false).0;
+        cfg_b.url = "http://local".into();
+        let mut ws_b = WorkerStateRef::default();
+        let ev_b = std::cell::RefCell::new(None);
+        handle_job(&dev_b_dir, &mut ws_b, Job::Restore { config: cfg_b }, &transport, &|e| *ev_b.borrow_mut() = Some(e));
+        match ev_b.into_inner().unwrap() {
+            Event::Synced { ok, snapshot, head_seq, .. } => {
+                assert!(ok);
+                let (_, snap) = snapshot.expect("snapshot restored");
+                db_b.apply_sync_result(Some(&snap), &[], false, &[], head_seq, false).unwrap();
+            }
+            other => panic!("unexpected restore event: {other:?}"),
+        }
+        let lib_b = db_b.list_library(None, "", 0).unwrap();
+        assert_eq!(lib_b.len(), 1);
+        assert_eq!(lib_b[0].title, "Embedded Sync Manga");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

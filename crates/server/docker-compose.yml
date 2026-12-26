@@ -1,0 +1,22 @@
+services:
+  holo-server:
+    build:
+      context: ../..
+      dockerfile: crates/server/Dockerfile
+    container_name: holo-server
+    restart: unless-stopped
+    # Host networking lets UDP 48220 auto-discovery beacons reach phones/desktops on your Wi-Fi LAN.
+    # On macOS/Windows Docker Desktop (where host networking isn't native), replace `network_mode: host`
+    # with `ports: ["48222:48222", "48221:48221", "48220:48220/udp"]` and enter the host IP as Manual peer.
+    network_mode: host
+    environment:
+      HOLO_SERVER_DATA: /data
+      HOLO_SERVER_BIND: 0.0.0.0:48222
+      # Optional: also listen on the classic holo-sync port
+      # HOLO_SERVER_SYNC_BIND: 0.0.0.0:8787
+      # Optional: protect Web Dashboard /api/* (recommended if exposing port 48222 via tunnel/proxy)
+      # HOLO_SERVER_ADMIN_KEY: change-me-admin-key
+      # Optional: protect embedded holo-sync with X-Holo-Access
+      # HOLO_SERVER_SYNC_ACCESS_KEY: change-me-sync-key
+    volumes:
+      - ./holo-server-data:/data

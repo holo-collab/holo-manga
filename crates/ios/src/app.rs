@@ -404,6 +404,7 @@ pub fn background() {
         if app.state.close_lan_qr_if_listening(&app.db) {
             app.state.cmds.retain(|c| !crate::sync::handle(c));
         }
+        app.host.set_lan_background(true);
         // Downloads and a library check go on for the ~30s grace window iOS allows: pump
         // `headless_step()` so completed chapters save immediately and hand unfinished updates
         // off to `BGProcessingTask` when iOS expires the grace window.
@@ -422,6 +423,7 @@ pub fn foreground() {
         log::info!("FOREGROUND frames={}", app.frames);
         app.bg_grace = false;
         app.sync_bg_pump();
+        app.host.set_lan_background(false);
         crate::probe::background_time(false);
         holo_securedns::shared().clear();
         crate::web::ensure_lookup_proxy_alive();
@@ -1325,9 +1327,17 @@ impl App {
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
                 Msg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
                     self.state.on_cache_status(used_bytes, files, lan_key_set, lan);
+                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                        continue;
+                    }
                 }
                 Msg::Details { item, err } => self.state.on_manga_details_loaded(*item, err, &self.db),
-                Msg::Chapters { source_id, url, chapters, err } => self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db),
+                Msg::Chapters { source_id, url, chapters, err } => {
+                    self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db);
+                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                        continue;
+                    }
+                }
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
                 Msg::Page { key, index, w, h, rgba } => {
                     self.state.on_page_arrived(&key, index);
@@ -1412,7 +1422,11 @@ impl App {
                     self.dirty = true;
                 }
                 Msg::DownloadProgress { chapter_id, done, total } => {
-                    let _ = self.state.on_chapter_download_progress(chapter_id, done, total);
+                    if !self.state.on_chapter_download_progress(chapter_id, done, total)
+                        || matches!(self.state.screen, Screen::Reader | Screen::Player)
+                    {
+                        continue;
+                    }
                 }
                 Msg::DownloadDone { chapter_id, dir, err } => {
                     if err.is_none() {
@@ -1427,7 +1441,12 @@ impl App {
                 Msg::AppUpdateChecked { quiet, result } => {
                     self.state.on_app_update_checked(quiet, manga_core::ui::AppState::repo_now(), result, &self.db);
                 }
-                Msg::Db(reply) => self.state.on_db_reply(reply, &self.db),
+                Msg::Db(reply) => {
+                    self.state.on_db_reply(reply, &self.db);
+                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                        continue;
+                    }
+                }
             }
             self.dirty = true;
         }
@@ -1468,8 +1487,13 @@ impl App {
                 }
             }
             if !self.pending_pages.is_empty() {
+                g.pages.set_pending_upload_keys(self.pending_pages.iter().map(|(k, _, _, _, _)| k.as_str()));
                 self.dirty = true;
+            } else {
+                g.pages.clear_pending_upload_keys();
             }
+        } else {
+            g.pages.clear_pending_upload_keys();
         }
         g.resize((w, h));
         self.state.top_ins = top;
@@ -1884,6 +1908,12 @@ impl App {
             && !self.state.motion.moving()
             && !animating;
         ui.set_video_pacing(video_passive);
+        let need_fast_idle = !moving
+            && (self.state.indicator_drawn
+                || self.state.ble_nearby.is_some()
+                || self.state.indicator_wake_ms().is_some_and(|at| at.saturating_sub(now) <= 5_000)
+                || self.state.player_tick_wake_ms().is_some_and(|at| at.saturating_sub(now) <= 5_000));
+        ui.set_idle_timer(need_fast_idle);
         ui.set_running(moving);
         if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
             log::info!("FRAME_TICK_OVER_BUDGET screen={:?} total_ms={:.3} budget_ms=8.333", self.state.screen, tick_started.elapsed().as_secs_f64() * 1000.0);

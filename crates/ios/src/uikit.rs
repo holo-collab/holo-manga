@@ -431,8 +431,8 @@ pub struct Ui {
     link_video_mode: std::cell::Cell<bool>,
     #[allow(dead_code)]
     window: Retained<UIWindow>,
-    #[allow(dead_code)]
-    timer: Retained<NSTimer>,
+    timer: RefCell<Retained<NSTimer>>,
+    timer_fast: std::cell::Cell<bool>,
     #[allow(dead_code)]
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -543,11 +543,17 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     link.setPreferredFrameRateRange(CAFrameRateRange::new(30.0, 120.0, 120.0));
     unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
     link.setPaused(true);
-    let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
-        // The display link owns active frames. This fallback only wakes idle work.
-        with_ui(|ui| { if ui.link.isPaused() { crate::app::tick(); } });
-    });
-    let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, true, &block) };
+    let make_idle_timer = |fast: bool| -> Retained<NSTimer> {
+        let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
+            // The display link owns active frames. This fallback only wakes idle work.
+            with_ui(|ui| { if ui.link.isPaused() { crate::app::tick(); } });
+        });
+        let (interval, tol) = if fast { (0.15f64, 0.05f64) } else { (5.0f64, 2.0f64) };
+        let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(interval, true, &block) };
+        let _: () = unsafe { msg_send![&*t, setTolerance: tol] };
+        t
+    };
+    let timer = make_idle_timer(false);
 
     // The keyboard rises and falls: tell the app how far.
     let center = NSNotificationCenter::defaultCenter();
@@ -572,7 +578,7 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
 
     // Light on dark until the app says otherwise (the first pages are dark).
-    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, link_hz: std::cell::Cell::new(0), link_video_mode: std::cell::Cell::new(false), window, timer, observers });
+    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, link_hz: std::cell::Cell::new(0), link_video_mode: std::cell::Cell::new(false), window, timer: RefCell::new(timer), timer_fast: std::cell::Cell::new(false), observers });
     UI.with(|u| *u.borrow_mut() = Some(ui));
     crate::app::start();
     log::info!("DISPLAY_LINK requested min_hz=30 max_hz=120 preferred_hz=120 idle=paused");
@@ -689,6 +695,23 @@ impl Ui {
 
     pub fn set_running(&self, on: bool) {
         self.link.setPaused(!on || !is_active());
+    }
+
+    /// Adapts the idle fallback `NSTimer` so static reading/idle screens coalesce to 0.2 Hz
+    /// (`5.0s` + `2.0s` tolerance) instead of waking the CPU 4x/sec forever, while active
+    /// spinners/toasts/deadlines step smoothly at `0.15s`.
+    pub fn set_idle_timer(&self, fast: bool) {
+        if self.timer_fast.replace(fast) == fast {
+            return;
+        }
+        let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
+            with_ui(|ui| { if ui.link.isPaused() { crate::app::tick(); } });
+        });
+        let (interval, tol) = if fast { (0.15f64, 0.05f64) } else { (5.0f64, 2.0f64) };
+        let next = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(interval, true, &block) };
+        let _: () = unsafe { msg_send![&*next, setTolerance: tol] };
+        let old = self.timer.replace(next);
+        old.invalidate();
     }
 
     /// Switches ProMotion pacing between passive video playback (allowing LTPO down to 24 Hz while

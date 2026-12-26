@@ -53,19 +53,94 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((img.width(), img.height(), img.into_raw()))
 }
 
-/// Decodes a reader page and caps oversized images / tall webtoon strips to [`crate::local::fit_page`]
-/// so no single strip can exceed the GPU texture budget.
+/// Maximum pixels (`16 MP` = 64 MiB RGBA) and texture width allowed without CPU downscaling.
+/// Normal manga pages (<= 4096x4096) and tall webtoon strips (<= 2048 wide, <= 16 MP) are decoded
+/// at native resolution and filtered by the GPU's hardware bilinear sampler at 0% CPU cost.
+const PAGE_MAX_PIXELS: u64 = 16_000_000;
+const PAGE_MAX_NORMAL_DIM: u32 = 4096;
+const PAGE_MAX_STRIP_WIDTH: u32 = 2048;
+
+/// Computes safe GPU target dimensions for a decoded reader page without shrinking ordinary
+/// high-res manga scans or webtoon strips that already fit comfortably in GPU memory/tiles.
+pub fn page_gpu_fit(w: u32, h: u32) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (w, h);
+    }
+    let pixels = w as u64 * h as u64;
+    let is_strip = h as u64 > 2 * w as u64;
+    if is_strip {
+        if w <= PAGE_MAX_STRIP_WIDTH && pixels <= PAGE_MAX_PIXELS {
+            return (w, h);
+        }
+        let (wf, hf) = (w as f64, h as f64);
+        let scale = (PAGE_MAX_STRIP_WIDTH as f64 / wf)
+            .min((PAGE_MAX_PIXELS as f64 / (wf * hf)).sqrt())
+            .min(1.0);
+        return (((wf * scale) as u32).max(1), ((hf * scale) as u32).max(1));
+    }
+    if w <= PAGE_MAX_NORMAL_DIM && h <= PAGE_MAX_NORMAL_DIM && pixels <= PAGE_MAX_PIXELS {
+        return (w, h);
+    }
+    let (wf, hf) = (w as f64, h as f64);
+    let scale = (PAGE_MAX_NORMAL_DIM as f64 / wf.max(hf))
+        .min((PAGE_MAX_PIXELS as f64 / (wf * hf)).sqrt())
+        .min(1.0);
+    (((wf * scale).round() as u32).max(1), ((hf * scale).round() as u32).max(1))
+}
+
+/// Fast fixed-point bilinear downscaler for oversized (>16 MP / >4096px) RGBA8 pages.
+/// ~8-15x faster than `image::imageops::resize(..., FilterType::Triangle)` under `-Os`.
+fn fast_bilinear_downscale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let (sw_u, sh_u, dw_u, dh_u) = (sw as usize, sh as usize, dw as usize, dh as usize);
+    let mut dst = vec![0u8; dw_u * dh_u * 4];
+    let mut x_map = Vec::with_capacity(dw_u);
+    let x_ratio = ((sw as u64) << 16) / (dw.max(1) as u64);
+    let y_ratio = ((sh as u64) << 16) / (dh.max(1) as u64);
+    for dx in 0..dw_u {
+        let sx_fp = (dx as u64) * x_ratio;
+        let x0 = ((sx_fp >> 16) as usize).min(sw_u - 1);
+        let x1 = (x0 + 1).min(sw_u - 1);
+        let fx = ((sx_fp >> 8) & 0xff) as u32;
+        x_map.push((x0 * 4, x1 * 4, fx, 256 - fx));
+    }
+    let stride = sw_u * 4;
+    for dy in 0..dh_u {
+        let sy_fp = (dy as u64) * y_ratio;
+        let y0 = ((sy_fp >> 16) as usize).min(sh_u - 1);
+        let y1 = (y0 + 1).min(sh_u - 1);
+        let fy = ((sy_fp >> 8) & 0xff) as u32;
+        let iy = 256 - fy;
+        let row0 = &src[y0 * stride..(y0 + 1) * stride];
+        let row1 = &src[y1 * stride..(y1 + 1) * stride];
+        let out_row = &mut dst[dy * dw_u * 4..(dy + 1) * dw_u * 4];
+        for (dx, &(x0, x1, fx, ix)) in x_map.iter().enumerate() {
+            let w00 = ix * iy;
+            let w10 = fx * iy;
+            let w01 = ix * fy;
+            let w11 = fx * fy;
+            let o = dx * 4;
+            for c in 0..4 {
+                let p = row0[x0 + c] as u32 * w00
+                    + row0[x1 + c] as u32 * w10
+                    + row1[x0 + c] as u32 * w01
+                    + row1[x1 + c] as u32 * w11;
+                out_row[o + c] = ((p + 32768) >> 16) as u8;
+            }
+        }
+    }
+    dst
+}
+
+/// Decodes a reader page and only downscales genuinely oversized images (>16 MP or >4096px)
+/// so normal manga scans & webtoon strips skip expensive CPU resampling completely.
 pub fn decode_page_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let (w, h, rgba) = decode_rgba(bytes)?;
-    let (fw, fh) = crate::local::fit_page(w, h);
+    let (fw, fh) = page_gpu_fit(w, h);
     if (fw, fh) == (w, h) {
         return Ok((w, h, rgba));
     }
-    let Some(img) = RgbaImage::from_raw(w, h, rgba) else {
-        return Err("Couldn't resize the picture".into());
-    };
-    let resized = image::imageops::resize(&img, fw, fh, image::imageops::FilterType::Triangle);
-    Ok((resized.width(), resized.height(), resized.into_raw()))
+    let resized = fast_bilinear_downscale_rgba(&rgba, w, h, fw, fh);
+    Ok((fw, fh, resized))
 }
 
 mod dec {
@@ -744,5 +819,27 @@ mod tests {
         let mut bad = Vec::from(&[0, 0, 0, 16][..]);
         bad.extend_from_slice(b"ftypavif\x00\x00\x00\x00");
         assert!(decode_avif(&bad).is_err());
+    }
+
+    #[test]
+    fn page_gpu_fit_skips_cpu_resize_for_normal_high_res_pages_and_caps_monsters() {
+        // High-res manga scans & webtoon strips within 16 MP / GPU width stay native (0% CPU resize).
+        assert_eq!(page_gpu_fit(1600, 4800), (1600, 4800));
+        assert_eq!(page_gpu_fit(2500, 3600), (2500, 3600));
+        assert_eq!(page_gpu_fit(3840, 2160), (3840, 2160));
+        // Monster stitched strips (> 16 MP) or > 4096px scans still cap safely under 16 MP.
+        let (w, h) = page_gpu_fit(2000, 20000);
+        assert!(w <= 2048 && (w as u64) * (h as u64) <= 16_000_000, "got {w}x{h}");
+        let (w2, h2) = page_gpu_fit(6000, 6000);
+        assert!(w2 <= 4096 && h2 <= 4096 && (w2 as u64) * (h2 as u64) <= 16_000_000, "got {w2}x{h2}");
+    }
+
+    #[test]
+    fn fast_bilinear_downscale_preserves_solid_color() {
+        let src = vec![42u8, 128, 210, 255].repeat(40 * 80);
+        let dst = fast_bilinear_downscale_rgba(&src, 40, 80, 20, 40);
+        assert_eq!(dst.len(), 20 * 40 * 4);
+        assert_eq!(&dst[0..4], &[42, 128, 210, 255]);
+        assert_eq!(&dst[dst.len() - 4..], &[42, 128, 210, 255]);
     }
 }

@@ -983,6 +983,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 hv.set_size(w.max(1) as u32, h.max(1) as u32);
                                 hv.set_background(false);
                             }
+                            if let Some(lc) = LAN_CACHE.get() {
+                                lc.set_background(false);
+                            }
                             if let Some((url, resume_ms, audio_urls, audio_names)) = pending_holo_play.take() {
                                 let anime4k = state.settings.player_upscaler == "anime4k";
                                 let smooth = state.settings.player_smooth > 0;
@@ -1154,7 +1157,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         HostMsg::Chapters { source_id, url, chapters, err } => {
                             if let Some(d) = db.as_ref() {
                                 state.on_chapters_loaded(source_id, &url, chapters, err, now_ms(), d);
-                                dirty = true;
+                                if !matches!(state.screen, Screen::Reader | Screen::Player) {
+                                    dirty = true;
+                                }
                             }
                         }
                         HostMsg::PageList { source_id, url, pages, err } => {
@@ -1194,7 +1199,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             pending_covers.push_back((key, w, h, rgba));
                         }
                         HostMsg::DownloadProgress { chapter_id, done, total } => {
-                            if state.on_chapter_download_progress(chapter_id, done, total) {
+                            if state.on_chapter_download_progress(chapter_id, done, total)
+                                && !matches!(state.screen, Screen::Reader | Screen::Player)
+                            {
                                 dirty = true;
                             }
                         }
@@ -1399,6 +1406,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(hv) = holo_video.as_ref() {
                         hv.pause(true);
                         hv.set_background(true);
+                    }
+                    if let Some(lc) = LAN_CACHE.get() {
+                        lc.set_background(true);
                     }
                     if let Some(g) = gfx.as_mut() {
                         g.suspend();
@@ -1902,7 +1912,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Db(reply) => {
                     if let Some(d) = db.as_ref() {
                         state.on_db_reply(reply, d);
-                        dirty = true;
+                        if !matches!(state.screen, Screen::Reader | Screen::Player) {
+                            dirty = true;
+                        }
                     }
                 }
             }
@@ -1977,9 +1989,19 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         uploaded += 1;
                     }
                 }
+                if pending_pages.is_empty() {
+                    pp.clear_pending_upload_keys();
+                } else {
+                    pp.set_pending_upload_keys(pending_pages.iter().map(|(k, _, _, _, _)| k.as_str()));
+                }
             } else {
                 pending_pages.clear();
+                if let Some(pp) = page_pass.as_mut() {
+                    pp.clear_pending_upload_keys();
+                }
             }
+        } else if let Some(pp) = page_pass.as_mut() {
+            pp.clear_pending_upload_keys();
         }
         // Covers go into the graphics store within a small budget per frame, deferred while
         // actively flinging so `glTexSubImage2D` never stalls a 120 Hz frame or thrashes `RetainedUi`.

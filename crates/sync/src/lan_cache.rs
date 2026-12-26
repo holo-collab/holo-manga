@@ -13,7 +13,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,6 +30,7 @@ pub const LAN_CACHE_UDP_PORT: u16 = 48220;
 pub const LAN_CACHE_TCP_PORT: u16 = 48221;
 
 const PROBE_PREFIX: &[u8] = b"HOLO_CACHE_WHO1 ";
+const WAKE_TOKEN: &[u8] = b"WAKE";
 const MAX_CONCURRENT_CONNS: usize = 16;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,6 +108,9 @@ pub struct LanCachePaths {
     /// Optional path to `manga.db` (opened strictly read-only to resolve non-private downloads
     /// and block private vault titles from ever being served over LAN).
     pub db_path: Option<PathBuf>,
+    /// Strictly `false` by default (Private Vault excluded). Only `holo-server` may opt in when
+    /// the owner explicitly enables `include_private`.
+    pub allow_private: bool,
 }
 
 /// Live configuration applied to [`LanCacheService::reconfigure`].
@@ -166,6 +170,13 @@ struct DiscoveredPeer {
     backoff_until: Option<Instant>,
 }
 
+#[derive(Clone, Debug)]
+struct AdvertisedServer {
+    port: u16,
+    device_name: String,
+    tag: String,
+}
+
 struct ClientState {
     reuse_enabled: bool,
     incognito: bool,
@@ -174,10 +185,12 @@ struct ClientState {
     manual_backoff: Option<Instant>,
     self_id: String,
     peers: HashMap<String, DiscoveredPeer>,
+    advertised: Option<AdvertisedServer>,
 }
 
 struct ServerHandle {
     cancel: Arc<AtomicBool>,
+    tcp_join: Option<std::thread::JoinHandle<()>>,
     port: u16,
 }
 
@@ -194,6 +207,9 @@ impl ServerHandle {
 impl Drop for ServerHandle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        if let Some(j) = self.tcp_join.take() {
+            let _ = j.join();
+        }
     }
 }
 
@@ -207,6 +223,9 @@ pub struct LanCacheService {
     discovery_cancel: Arc<AtomicBool>,
     discovery_started: AtomicBool,
     probe_requested: Arc<AtomicBool>,
+    beacon_requested: Arc<AtomicBool>,
+    backgrounded: Arc<AtomicBool>,
+    wake_port: Arc<AtomicU16>,
     on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     hits_served: Arc<AtomicU64>,
     bytes_served: Arc<AtomicU64>,
@@ -236,11 +255,15 @@ impl LanCacheService {
                 manual_backoff: None,
                 self_id,
                 peers: HashMap::new(),
+                advertised: None,
             })),
             server: Mutex::new(None),
             discovery_cancel: Arc::new(AtomicBool::new(false)),
             discovery_started: AtomicBool::new(false),
             probe_requested: Arc::new(AtomicBool::new(false)),
+            beacon_requested: Arc::new(AtomicBool::new(false)),
+            backgrounded: Arc::new(AtomicBool::new(false)),
+            wake_port: Arc::new(AtomicU16::new(0)),
             on_change: Mutex::new(None),
             hits_served: Arc::new(AtomicU64::new(0)),
             bytes_served: Arc::new(AtomicU64::new(0)),
@@ -275,40 +298,81 @@ impl LanCacheService {
 
         // Start or stop the LAN cache HTTP server.
         let want_server = cfg.share_enabled && !cfg.incognito && cfg.keys.is_some();
-        {
+        let advertised_now = {
             let mut srv = self.server.lock().unwrap_or_else(|e| e.into_inner());
-            // Always restart cleanly on reconfigure so updated keys/paths/device name take effect.
+            // Always stop cleanly (joining the accept loop so TCP port is released immediately)
+            // before rebinding with updated keys/paths/device name.
             *srv = None;
             if want_server
                 && let Some(keys) = cfg.keys.clone()
             {
                 match start_server(
                     self.preferred_tcp_port,
-                    self.udp_port,
-                    self_id,
-                    cfg.device_name,
-                    keys,
+                    cfg.device_name.clone(),
+                    keys.clone(),
                     cfg.paths,
                     self.hits_served.clone(),
                     self.bytes_served.clone(),
                 ) {
                     Ok(h) => {
+                        let port = h.port;
                         log::info!("lan-cache: sharing on {}", h.current_listen_addr());
                         *srv = Some(h);
+                        Some(AdvertisedServer {
+                            port,
+                            device_name: cfg.device_name,
+                            tag: keys.tag.clone(),
+                        })
                     }
                     Err(e) => {
                         log::warn!("lan-cache: failed to start server: {e}");
+                        None
                     }
                 }
+            } else {
+                None
             }
-        }
+        };
 
-        // Start the lightweight UDP discovery loop once when reuse is enabled.
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.advertised = advertised_now.clone();
+        }
+        let _ = self_id;
+
+        // Start the unified UDP discovery + beacon responder loop once whenever sharing or reuse is enabled.
+        let need_udp = (cfg.reuse_enabled || advertised_now.is_some()) && !cfg.incognito && cfg.keys.is_some();
+        if advertised_now.is_some() {
+            self.beacon_requested.store(true, Ordering::Release);
+        }
         if cfg.reuse_enabled && !cfg.incognito && cfg.keys.is_some() {
             self.probe_requested.store(true, Ordering::Release);
-            if !self.discovery_started.swap(true, Ordering::AcqRel) {
-                self.spawn_discovery_loop();
+        }
+        if need_udp && !self.discovery_started.swap(true, Ordering::AcqRel) {
+            self.spawn_discovery_loop();
+        } else {
+            self.wake_udp_loop();
+        }
+    }
+
+    /// Pauses or resumes periodic UDP discovery/beacons when a mobile app moves to/from background
+    /// so backgrounded devices do zero CPU or Wi-Fi wakeups.
+    pub fn set_background(&self, background: bool) {
+        let prev = self.backgrounded.swap(background, Ordering::AcqRel);
+        if prev != background {
+            if !background {
+                self.probe_requested.store(true, Ordering::Release);
             }
+            self.wake_udp_loop();
+        }
+    }
+
+    fn wake_udp_loop(&self) {
+        let port = self.wake_port.load(Ordering::Acquire);
+        if port > 0
+            && let Ok(s) = UdpSocket::bind("127.0.0.1:0")
+        {
+            let _ = s.send_to(WAKE_TOKEN, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
         }
     }
 
@@ -328,6 +392,7 @@ impl LanCacheService {
     /// Triggers an immediate UDP discovery probe from the active listener socket.
     pub fn probe_now(&self) {
         self.probe_requested.store(true, Ordering::Release);
+        self.wake_udp_loop();
     }
 
     /// Returns a snapshot of current LAN cache sharing, discovered peers, and reuse counters.
@@ -604,92 +669,160 @@ impl LanCacheService {
             p.backoff_until = Some(until);
         }
         // Immediately trigger a UDP discovery probe so a peer whose local DHCP IP just changed
-        // is re-discovered in ~50 ms instead of waiting for the next periodic 10-12 s beacon.
+        // is re-discovered in ~50 ms instead of waiting for the next periodic beacon.
         self.probe_requested.store(true, Ordering::Release);
+        self.wake_udp_loop();
     }
 
     fn spawn_discovery_loop(self: &Arc<Self>) {
         let cancel = self.discovery_cancel.clone();
         let state = self.state.clone();
         let probe_flag = self.probe_requested.clone();
+        let beacon_flag = self.beacon_requested.clone();
+        let bg_flag = self.backgrounded.clone();
+        let wake_port = self.wake_port.clone();
         let weak_self = Arc::downgrade(self);
         let udp_port = self.udp_port;
         let _ = std::thread::Builder::new()
-            .name("holo-lan-cache-disc".into())
+            .name("holo-lan-cache-udp".into())
             .spawn(move || {
                 let sock = UdpSocket::bind(("0.0.0.0", udp_port))
                     .or_else(|_| UdpSocket::bind("0.0.0.0:0"));
                 let Ok(sock) = sock else { return };
+                if let Ok(local) = sock.local_addr() {
+                    wake_port.store(local.port(), Ordering::Release);
+                }
                 let _ = sock.set_broadcast(true);
-                let _ = sock.set_read_timeout(Some(Duration::from_millis(120)));
 
-                let mut last_probe = Instant::now() - Duration::from_secs(60);
+                let mut last_probe = Instant::now() - Duration::from_secs(120);
+                let mut last_bcast = Instant::now() - Duration::from_secs(120);
+                let mut cur_timeout_secs = 0u64;
                 let mut buf = [0u8; 512];
                 while !cancel.load(Ordering::Relaxed) {
-                    let (want, tag_opt, self_id) = {
+                    let is_bg = bg_flag.load(Ordering::Acquire);
+                    let (want_reuse, tag_opt, self_id, advertised, has_live_peer) = {
                         let st = state.lock().unwrap_or_else(|e| e.into_inner());
+                        let now = Instant::now();
+                        let live = st
+                            .peers
+                            .values()
+                            .any(|p| now.duration_since(p.last_seen) <= PEER_STALE_AFTER && p.backoff_until.is_none_or(|t| t <= now));
                         (
                             st.reuse_enabled && !st.incognito,
                             st.keys.as_ref().map(|k| k.tag.clone()),
                             st.self_id.clone(),
+                            if st.incognito { None } else { st.advertised.clone() },
+                            live,
                         )
                     };
-                    if !want || tag_opt.is_none() {
-                        std::thread::sleep(Duration::from_millis(250));
+                    if is_bg || ((!want_reuse || tag_opt.is_none()) && advertised.is_none()) {
+                        if cur_timeout_secs != 60 {
+                            let _ = sock.set_read_timeout(Some(Duration::from_secs(60)));
+                            cur_timeout_secs = 60;
+                        }
+                        let _ = sock.recv_from(&mut buf);
                         continue;
                     }
-                    let tag = tag_opt.unwrap();
-                    let forced = probe_flag.swap(false, Ordering::AcqRel);
-                    if forced || last_probe.elapsed() >= Duration::from_secs(12) {
-                        last_probe = Instant::now();
-                        send_probe(&sock, udp_port, &tag);
+                    if let Some(ref adv) = advertised {
+                        let forced_bcast = beacon_flag.swap(false, Ordering::AcqRel);
+                        if forced_bcast || last_bcast.elapsed() >= Duration::from_secs(15) {
+                            last_bcast = Instant::now();
+                            let beacon_bytes = build_beacon_bytes(&self_id, adv);
+                            for target in broadcast_targets(udp_port) {
+                                let _ = sock.send_to(&beacon_bytes, target);
+                            }
+                        }
                     }
-                    if let Ok((n, src)) = sock.recv_from(&mut buf)
-                        && let Ok(beacon) = serde_json::from_slice::<CacheBeacon>(&buf[..n])
-                        && beacon.v == 1
-                        && beacon.tag == tag
-                        && beacon.id != self_id
-                        && beacon.port > 0
-                    {
-                        let peer_ip = if is_private_lan_ip(src.ip()) {
-                            Some(src.ip())
-                        } else {
-                            beacon
-                                .ips
-                                .iter()
-                                .filter_map(|s| s.parse::<IpAddr>().ok())
-                                .find(|ip| is_private_lan_ip(*ip))
-                        };
-                        if let Some(ip) = peer_ip {
-                            let addr = SocketAddr::new(ip, beacon.port);
-                            let is_new = {
-                                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                                let name = if beacon.name.trim().is_empty() {
-                                    ip.to_string()
-                                } else {
-                                    beacon.name.trim().to_string()
-                                };
-                                // Replace any previous stale instance entry on the exact same IP:port
-                                // (e.g. if the sharing peer was restarted with a fresh ephemeral ID).
-                                st.peers.retain(|id, p| id == &beacon.id || p.addr != addr);
-                                let prev = st.peers.insert(
-                                    beacon.id.clone(),
-                                    DiscoveredPeer {
-                                        id: beacon.id,
-                                        name: name.clone(),
-                                        addr,
-                                        last_seen: Instant::now(),
-                                        backoff_until: None,
-                                    },
-                                );
-                                prev.is_none_or(|p| p.addr != addr || p.backoff_until.is_some())
+                    if want_reuse && let Some(ref tag) = tag_opt {
+                        let forced = probe_flag.swap(false, Ordering::AcqRel);
+                        // Avoid waking Wi-Fi every 12s when idle: only send periodic probes every
+                        // 60s when no live peer is known yet (active peers beacon every 15s, and
+                        // `mark_peer_failed` / `foreground` triggers an instant forced probe).
+                        if forced || (!has_live_peer && last_probe.elapsed() >= Duration::from_secs(60)) {
+                            last_probe = Instant::now();
+                            send_probe(&sock, udp_port, tag);
+                        }
+                    }
+                    // Long read timeout eliminates 8.3 Hz idle CPU polling; `wake_udp_loop()` pokes
+                    // loopback in <0.1 ms whenever `probe_now()` / `reconfigure()` / `Drop` runs.
+                    let want_timeout_secs = if advertised.is_some() { 15 } else { 60 };
+                    if cur_timeout_secs != want_timeout_secs {
+                        let _ = sock.set_read_timeout(Some(Duration::from_secs(want_timeout_secs)));
+                        cur_timeout_secs = want_timeout_secs;
+                    }
+                    if let Ok((n, src)) = sock.recv_from(&mut buf) {
+                        if n == WAKE_TOKEN.len() && &buf[..n] == WAKE_TOKEN && src.ip().is_loopback() {
+                            continue;
+                        }
+                        // 1. Answer instant discovery probes from LAN or same-host peers (read fresh
+                        //    `advertised` from state so a recent `reconfigure` is never missed).
+                        if n > PROBE_PREFIX.len()
+                            && &buf[..PROBE_PREFIX.len()] == PROBE_PREFIX
+                            && is_private_lan_ip(src.ip())
+                        {
+                            let fresh_adv = {
+                                let st = state.lock().unwrap_or_else(|e| e.into_inner());
+                                if st.incognito { None } else { st.advertised.clone() }
                             };
-                            if is_new {
-                                log::info!("lan-cache: discovered peer {} at {}", beacon.name, addr);
-                                if let Some(svc) = weak_self.upgrade() {
-                                    let cb = svc.on_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                    if let Some(cb) = cb {
-                                        cb();
+                            if let Some(ref adv) = fresh_adv {
+                                let req_tag =
+                                    std::str::from_utf8(&buf[PROBE_PREFIX.len()..n]).unwrap_or("").trim();
+                                if req_tag == adv.tag {
+                                    let beacon_bytes = build_beacon_bytes(&self_id, adv);
+                                    let _ = sock.send_to(&beacon_bytes, src);
+                                }
+                            }
+                            continue;
+                        }
+                        // 2. Record beacons from other sharing peers on LAN.
+                        if want_reuse
+                            && let Some(ref tag) = tag_opt
+                            && let Ok(beacon) = serde_json::from_slice::<CacheBeacon>(&buf[..n])
+                            && beacon.v == 1
+                            && beacon.tag == *tag
+                            && beacon.id != self_id
+                            && beacon.port > 0
+                        {
+                            let peer_ip = if is_private_lan_ip(src.ip()) {
+                                Some(src.ip())
+                            } else {
+                                beacon
+                                    .ips
+                                    .iter()
+                                    .filter_map(|s| s.parse::<IpAddr>().ok())
+                                    .find(|ip| is_private_lan_ip(*ip))
+                            };
+                            if let Some(ip) = peer_ip {
+                                let addr = SocketAddr::new(ip, beacon.port);
+                                let is_new = {
+                                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                                    let name = if beacon.name.trim().is_empty() {
+                                        ip.to_string()
+                                    } else {
+                                        beacon.name.trim().to_string()
+                                    };
+                                    // Replace any previous stale instance entry on the exact same IP:port
+                                    // (e.g. if the sharing peer was restarted with a fresh ephemeral ID).
+                                    st.peers.retain(|id, p| id == &beacon.id || p.addr != addr);
+                                    let prev = st.peers.insert(
+                                        beacon.id.clone(),
+                                        DiscoveredPeer {
+                                            id: beacon.id,
+                                            name: name.clone(),
+                                            addr,
+                                            last_seen: Instant::now(),
+                                            backoff_until: None,
+                                        },
+                                    );
+                                    prev.is_none_or(|p| p.addr != addr || p.backoff_until.is_some())
+                                };
+                                if is_new {
+                                    log::info!("lan-cache: discovered peer {} at {}", beacon.name, addr);
+                                    if let Some(svc) = weak_self.upgrade() {
+                                        let cb = svc.on_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                        if let Some(cb) = cb {
+                                            cb();
+                                        }
                                     }
                                 }
                             }
@@ -700,16 +833,27 @@ impl LanCacheService {
     }
 }
 
+fn build_beacon_bytes(self_id: &str, adv: &AdvertisedServer) -> Vec<u8> {
+    let beacon = CacheBeacon {
+        v: 1,
+        id: self_id.to_string(),
+        name: adv.device_name.clone(),
+        tag: adv.tag.clone(),
+        port: adv.port,
+        ips: local_lan_ipv4s(),
+    };
+    serde_json::to_vec(&beacon).unwrap_or_default()
+}
+
 impl Drop for LanCacheService {
     fn drop(&mut self) {
         self.discovery_cancel.store(true, Ordering::Relaxed);
+        self.wake_udp_loop();
     }
 }
 
 fn start_server(
     preferred_tcp_port: u16,
-    udp_port: u16,
-    self_id: String,
     device_name: String,
     keys: LanCacheKeys,
     paths: LanCachePaths,
@@ -723,67 +867,14 @@ fn start_server(
     let _ = tcp.set_nonblocking(true);
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let build_beacon = {
-        let self_id = self_id.clone();
-        let device_name = device_name.clone();
-        let tag = keys.tag.clone();
-        move || -> Vec<u8> {
-            let beacon = CacheBeacon {
-                v: 1,
-                id: self_id.clone(),
-                name: device_name.clone(),
-                tag: tag.clone(),
-                port,
-                ips: local_lan_ipv4s(),
-            };
-            serde_json::to_vec(&beacon).unwrap_or_default()
-        }
-    };
 
-    // Thread 1: UDP beacon responder + periodic local broadcast (re-checks local IPs on DHCP changes).
-    let cancel_udp = cancel.clone();
-    let tag_udp = keys.tag.clone();
-    let _ = std::thread::Builder::new()
-        .name("holo-lan-cache-adv".into())
-        .spawn(move || {
-            let sock = UdpSocket::bind(("0.0.0.0", udp_port))
-                .or_else(|_| UdpSocket::bind("0.0.0.0:0"));
-            let Ok(sock) = sock else { return };
-            let _ = sock.set_broadcast(true);
-            let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
-
-            let mut beacon_bytes = build_beacon();
-            let mut last_bcast = Instant::now() - Duration::from_secs(30);
-            let mut buf = [0u8; 256];
-            while !cancel_udp.load(Ordering::Relaxed) {
-                if last_bcast.elapsed() >= Duration::from_secs(10) {
-                    last_bcast = Instant::now();
-                    beacon_bytes = build_beacon();
-                    for target in broadcast_targets(udp_port) {
-                        let _ = sock.send_to(&beacon_bytes, target);
-                    }
-                }
-                if let Ok((n, src)) = sock.recv_from(&mut buf)
-                    && n > PROBE_PREFIX.len()
-                    && &buf[..PROBE_PREFIX.len()] == PROBE_PREFIX
-                    && is_private_lan_ip(src.ip())
-                {
-                    let req_tag = std::str::from_utf8(&buf[PROBE_PREFIX.len()..n]).unwrap_or("").trim();
-                    if req_tag == tag_udp {
-                        beacon_bytes = build_beacon();
-                        let _ = sock.send_to(&beacon_bytes, src);
-                    }
-                }
-            }
-        });
-
-    // Thread 2: Bounded multi-threaded HTTP/1.1 accept loop.
+    // Bounded multi-threaded HTTP/1.1 accept loop.
     let cancel_tcp = cancel.clone();
     let active_conns = Arc::new(AtomicUsize::new(0));
     let shared_paths = Arc::new(paths);
     let shared_token = Arc::new(keys.token.clone());
     let shared_name = Arc::new(device_name);
-    let _ = std::thread::Builder::new()
+    let tcp_join = std::thread::Builder::new()
         .name("holo-lan-cache-srv".into())
         .spawn(move || {
             while !cancel_tcp.load(Ordering::Relaxed) {
@@ -817,9 +908,10 @@ fn start_server(
                     }
                 }
             }
-        });
+        })
+        .ok();
 
-    Ok(ServerHandle { cancel, port })
+    Ok(ServerHandle { cancel, tcp_join, port })
 }
 
 fn handle_http_conn(
@@ -891,7 +983,9 @@ fn handle_http_conn(
         "/v1/lan-cache/cover" => {
             let url = params.get("url").map(String::as_str).unwrap_or("");
             let key = params.get("key").map(String::as_str).unwrap_or("");
-            if (url.is_empty() && key.is_empty()) || is_cover_private(paths.db_path.as_deref(), url, key) {
+            if (url.is_empty() && key.is_empty())
+                || (!paths.allow_private && is_cover_private(paths.db_path.as_deref(), url, key))
+            {
                 let _ = write_simple(&mut write_stream, "404 Not Found", "text/plain", b"");
                 return;
             }
@@ -917,7 +1011,10 @@ fn handle_http_conn(
             let url = params.get("url").map(String::as_str).unwrap_or("");
             let chapter = params.get("chapter").map(String::as_str).unwrap_or("");
             let index: Option<usize> = params.get("index").and_then(|s| s.parse().ok());
-            if !chapter.is_empty() && is_chapter_private(paths.db_path.as_deref(), source_id, chapter) {
+            if !paths.allow_private
+                && !chapter.is_empty()
+                && is_chapter_private(paths.db_path.as_deref(), source_id, chapter)
+            {
                 let _ = write_simple(&mut write_stream, "404 Not Found", "text/plain", b"");
                 return;
             }
@@ -1273,15 +1370,21 @@ fn resolve_non_private_download_dir(paths: &LanCachePaths, source_id: i64, chapt
         return None;
     }
     let conn = open_db_ro(paths.db_path.as_deref())?;
+    let sql = if paths.allow_private {
+        "SELECT c.manga_id, c.id, COALESCE(c.downloaded_path, '')
+         FROM chapters c JOIN manga m ON m.id = c.manga_id
+         WHERE m.source_id = ?1 AND c.url = ?2
+         LIMIT 1"
+    } else {
+        "SELECT c.manga_id, c.id, COALESCE(c.downloaded_path, '')
+         FROM chapters c JOIN manga m ON m.id = c.manga_id
+         WHERE m.source_id = ?1 AND c.url = ?2 AND COALESCE(m.is_private, 0) = 0
+         LIMIT 1"
+    };
     let (manga_id, chapter_id, dl_path): (i64, i64, String) = conn
-        .query_row(
-            "SELECT c.manga_id, c.id, COALESCE(c.downloaded_path, '')
-             FROM chapters c JOIN manga m ON m.id = c.manga_id
-             WHERE m.source_id = ?1 AND c.url = ?2 AND COALESCE(m.is_private, 0) = 0
-             LIMIT 1",
-            rusqlite::params![source_id, chapter_url],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .query_row(sql, rusqlite::params![source_id, chapter_url], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .ok()?;
     if !dl_path.is_empty() {
         let p = PathBuf::from(&dl_path);
@@ -1635,6 +1738,7 @@ mod tests {
                 persistent_covers: Some(persistent.clone()),
                 downloads: downloads.clone(),
                 db_path: Some(db_path.clone()),
+                allow_private: false,
             },
         });
         let port: u16 = srv.status().listen_addr.rsplit(':').next().unwrap().parse().unwrap();
@@ -1655,6 +1759,7 @@ mod tests {
                 persistent_covers: None,
                 downloads: base.join("c_dl"),
                 db_path: None,
+                allow_private: false,
             },
         });
 
@@ -1710,12 +1815,94 @@ mod tests {
                 persistent_covers: None,
                 downloads: base.join("b_dl"),
                 db_path: None,
+                allow_private: false,
             },
         });
         assert!(bad.fetch_cover("https://cdn.test/pub.jpg", "cov:42:/m/public").is_none());
 
         assert!(srv.status().hits_served >= 4);
         assert!(cli.status().hits_reused >= 4);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unified_udp_answers_instant_probes_even_after_reconfigure_and_on_same_host() {
+        let base = std::env::temp_dir().join(format!("holo_lan_udp_probe_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let keys = derive_lan_cache_keys("instant-probe-passphrase").unwrap();
+        let empty_paths = || LanCachePaths {
+            pages: base.join("p"),
+            covers: base.join("c"),
+            persistent_covers: None,
+            downloads: base.join("d"),
+            db_path: None,
+            allow_private: false,
+        };
+
+        // Pick a free UDP port for this test.
+        let probe_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = probe_sock.local_addr().unwrap().port();
+        drop(probe_sock);
+
+        // Server starts with reuse enabled first, then enables sharing AND reconfigures twice.
+        let srv = LanCacheService::with_ports(udp_port, 0);
+        srv.reconfigure(LanCacheConfig {
+            device_name: "Holo Server".into(),
+            share_enabled: false,
+            reuse_enabled: true,
+            incognito: false,
+            manual_peer: String::new(),
+            keys: Some(keys.clone()),
+            paths: empty_paths(),
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        srv.reconfigure(LanCacheConfig {
+            device_name: "Holo Server".into(),
+            share_enabled: true,
+            reuse_enabled: true,
+            incognito: false,
+            manual_peer: String::new(),
+            keys: Some(keys.clone()),
+            paths: empty_paths(),
+        });
+        srv.reconfigure(LanCacheConfig {
+            device_name: "Holo Server v2".into(),
+            share_enabled: true,
+            reuse_enabled: true,
+            incognito: false,
+            manual_peer: String::new(),
+            keys: Some(keys.clone()),
+            paths: empty_paths(),
+        });
+
+        // Client on the SAME host starts AFTER server (so client binds an ephemeral UDP port)
+        // and must discover server in < 1s via instant PROBE_PREFIX reply.
+        let cli = LanCacheService::with_ports(udp_port, 0);
+        cli.reconfigure(LanCacheConfig {
+            device_name: "Same-Host Client".into(),
+            share_enabled: false,
+            reuse_enabled: true,
+            incognito: false,
+            manual_peer: String::new(),
+            keys: Some(keys),
+            paths: empty_paths(),
+        });
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            if cli.status().peer_count >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let st = cli.status();
+        assert_eq!(st.peer_count, 1, "same-host client must discover server via instant UDP probe reply");
+        assert!(
+            st.peer_names.first().is_some_and(|n| n.starts_with("Holo Server v2")),
+            "unexpected peer_names: {:?}",
+            st.peer_names
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -2208,6 +2208,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "holo-server"
+version = "0.3.4"
+dependencies = [
+ "holo-ext-js",
+ "holo-js-host",
+ "holo-securedns",
+ "holo-sync-client",
+ "log",
+ "manga-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+]
+
+[[package]]
 name = "holo-sharpen"
 version = "0.3.4"
 dependencies = [

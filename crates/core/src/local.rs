@@ -414,20 +414,22 @@ pub fn crop_image_bytes(bytes: &[u8], crop: [f32; 4]) -> Result<Vec<u8>, String>
     Ok(out.into_inner())
 }
 
-/// Decodes image bytes; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
+/// Decodes image bytes; `max_dim >= 2400` uses [`crate::avif::decode_page_rgba`] (skipping CPU
+/// downscaling unless the page exceeds GPU memory/dimension limits), smaller non-zero values fit
+/// inside a cover square, and `0` keeps native resolution.
 pub fn decode_local_bytes(bytes: &[u8], max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    if max_dim >= 2400 {
+        return crate::avif::decode_page_rgba(bytes);
+    }
+    if max_dim == 0 {
+        return crate::avif::decode_rgba(bytes);
+    }
     let img = crate::avif::decode_dynamic(bytes)?;
-    let (tw, th) = if max_dim == 0 {
-        (img.width(), img.height())
-    } else if max_dim < 2400 {
-        // small sizes (covers): plain fit in a square
-        let s = (max_dim as f64 / img.width().max(img.height()) as f64).min(1.0);
-        ((img.width() as f64 * s).round() as u32, (img.height() as f64 * s).round() as u32)
-    } else {
-        fit_page(img.width(), img.height())
-    };
+    let s = (max_dim as f64 / img.width().max(img.height()) as f64).min(1.0);
+    let tw = ((img.width() as f64 * s).round() as u32).max(1);
+    let th = ((img.height() as f64 * s).round() as u32).max(1);
     let img = if (tw, th) != (img.width(), img.height()) {
-        img.resize_exact(tw.max(1), th.max(1), image::imageops::FilterType::Triangle)
+        img.resize_exact(tw, th, image::imageops::FilterType::Triangle)
     } else {
         img
     };
