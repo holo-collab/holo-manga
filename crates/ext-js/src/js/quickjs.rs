@@ -104,6 +104,42 @@ fn raw_typed_or_buffer<'js>(val: Value<'js>) -> Option<NonNull<[u8]>> {
     ArrayBuffer::from_value(val).and_then(|b| b.as_raw())
 }
 
+fn arg_str<'js>(ctx: &Ctx<'js>, args: &[Value<'js>], idx: usize) -> String {
+    let Some(v) = args.get(idx) else {
+        return String::new();
+    };
+    if v.is_null() || v.is_undefined() {
+        return String::new();
+    }
+    Coerced::<String>::from_js(ctx, v.clone()).map(|c| c.0).unwrap_or_default()
+}
+
+fn with_bytes_ref<'js, R>(
+    ctx: &Ctx<'js>,
+    val: Value<'js>,
+    off: usize,
+    max_len: Option<usize>,
+    f: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
+    if val.is_null() || val.is_undefined() {
+        return None;
+    }
+    if let Some(raw) = raw_typed_or_buffer(val.clone()) {
+        // Safety: QuickJS is paused inside this synchronous callback; slice does not escape.
+        let slice = unsafe { raw.as_ref() };
+        let start = off.min(slice.len());
+        let avail = slice.len() - start;
+        let take = max_len.map_or(avail, |m| m.min(avail));
+        return Some(f(&slice[start..start + take]));
+    }
+    let Coerced(s) = Coerced::<String>::from_js(ctx, val).ok()?;
+    let bytes = s.as_bytes();
+    let start = off.min(bytes.len());
+    let avail = bytes.len() - start;
+    let take = max_len.map_or(avail, |m| m.min(avail));
+    Some(f(&bytes[start..start + take]))
+}
+
 fn read_bytes<'js>(ctx: &Ctx<'js>, val: Value<'js>, max_len: Option<usize>) -> Option<Vec<u8>> {
     if val.is_null() || val.is_undefined() {
         return None;
@@ -268,6 +304,89 @@ fn bind_host<'js>(
             .cloned()
             .and_then(|v| with_typed_slice_mut(v, arg_len(&args, 1), |dst| with_imports(&st, -1, |imp| imp.random(dst))))
             .unwrap_or(-1)
+    });
+
+    reg!("htmlParse", |ctx, args, st| -> i32 {
+        let Some(input) = args.first().cloned() else {
+            return -1;
+        };
+        let off = arg_len(&args, 1).unwrap_or(0);
+        let len = arg_i32(&args, 2).and_then(|n| (n >= 0).then_some(n as usize));
+        let base_uri = arg_str(&ctx, &args, 3);
+        let flags = arg_i32(&args, 4).unwrap_or(0);
+        with_bytes_ref(&ctx, input, off, len, |bytes| {
+            with_imports(&st, -1, |imp| imp.html_parse(bytes, &base_uri, flags))
+        })
+        .unwrap_or(-1)
+    });
+
+    reg!("htmlInt", |ctx, args, st| -> i32 {
+        let (Some(doc), Some(node), Some(op)) = (arg_i32(&args, 0), arg_i32(&args, 1), arg_i32(&args, 2)) else {
+            return -2;
+        };
+        let arg = arg_str(&ctx, &args, 3);
+        with_imports(&st, -2, |imp| imp.html_int(doc, node, op, &arg))
+    });
+
+    reg!("htmlIds", |ctx, args, st| -> Value<'_> {
+        let (Some(doc), Some(op)) = (arg_i32(&args, 0), arg_i32(&args, 2)) else {
+            return Value::new_null(ctx);
+        };
+        let arg = arg_str(&ctx, &args, 3);
+        let res = if let Some(single) = arg_i32(&args, 1) {
+            with_imports(&st, None, |imp| imp.html_ids(doc, &[single], op, &arg))
+        } else if let Some(v) = args.get(1).cloned() {
+            if let Ok(ta) = TypedArray::<i32>::from_value(v)
+                && let Some(raw) = ta.as_raw()
+            {
+                let bytes = unsafe { raw.as_ref() };
+                let count = bytes.len() / 4;
+                let mut ids = Vec::with_capacity(count);
+                for chunk in bytes.chunks_exact(4) {
+                    ids.push(i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                }
+                with_imports(&st, None, |imp| imp.html_ids(doc, &ids, op, &arg))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        match res {
+            Some(ids) => TypedArray::<i32>::new(ctx.clone(), ids)
+                .map(|t| t.into_value())
+                .unwrap_or_else(|_| Value::new_null(ctx)),
+            None => Value::new_null(ctx),
+        }
+    });
+
+    reg!("htmlStr", |ctx, args, st| -> Value<'_> {
+        let (Some(doc), Some(node), Some(op)) = (arg_i32(&args, 0), arg_i32(&args, 1), arg_i32(&args, 2)) else {
+            return Value::new_null(ctx);
+        };
+        let arg1 = arg_str(&ctx, &args, 3);
+        let arg2 = arg_str(&ctx, &args, 4);
+        match with_imports(&st, None, |imp| imp.html_str(doc, node, op, &arg1, &arg2)) {
+            Some(s) => rquickjs::String::from_str(ctx.clone(), &s)
+                .map(|js| js.into_value())
+                .unwrap_or_else(|_| Value::new_null(ctx)),
+            None => Value::new_null(ctx),
+        }
+    });
+
+    reg!("utf8Decode", |ctx, args, _st| -> Value<'_> {
+        let Some(input) = args.first().cloned() else {
+            return Value::new_null(ctx);
+        };
+        let off = arg_len(&args, 1).unwrap_or(0);
+        let len = arg_i32(&args, 2).and_then(|n| (n >= 0).then_some(n as usize));
+        let decoded = with_bytes_ref(&ctx, input, off, len, |bytes| String::from_utf8_lossy(bytes).into_owned());
+        match decoded {
+            Some(s) => rquickjs::String::from_str(ctx.clone(), &s)
+                .map(|js| js.into_value())
+                .unwrap_or_else(|_| Value::new_null(ctx)),
+            None => Value::new_null(ctx),
+        }
     });
 
     ctx.globals().set("holoHost", host)
@@ -854,5 +973,63 @@ mod tests {
         assert_eq!(run_ver(&js_path), "v2");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn js_module_native_html_and_utf8_host_bindings() {
+        use crate::instance::{Code, Instance, Prefs, Setup};
+        use crate::net::{Net, Request, Response};
+        use std::sync::Arc;
+
+        struct NoNet;
+        impl Net for NoNet {
+            fn send(&self, _: &Request) -> Result<Response, String> {
+                Err("offline".into())
+            }
+        }
+
+        let script = r#"
+        function holoMain() {
+            while (true) {
+                var n = holoHost.nextCmd();
+                if (n < 0) break;
+                var cmd = holoHost.takeText(n);
+                if (cmd === "test") {
+                    var html = '<div class="row"><a href="/ch/1">Ch 1</a></div><div class="row"><a href="/ch/2">Ch 2</a></div>';
+                    var bytes = new Int8Array(html.length);
+                    for (var i = 0; i < html.length; i++) bytes[i] = html.charCodeAt(i);
+                    var decoded = holoHost.utf8Decode(bytes, 0, bytes.length);
+                    var doc = holoHost.htmlParse(bytes, 0, bytes.length, 'https://ex.test/m/', 0);
+                    var rows = holoHost.htmlIds(doc, 0, 0, 'div.row');
+                    var links = holoHost.htmlIds(doc, rows, 0, '> a');
+                    var out = [decoded === html ? 'utf8ok' : 'bad', rows.length, links.length];
+                    for (var j = 0; j < links.length; j++) {
+                        out.push(holoHost.htmlStr(doc, links[j], 1, 'href', ''));
+                        out.push(holoHost.htmlStr(doc, links[j], 2, '', ''));
+                    }
+                    holoHost.result('OK\n' + out.join('|') + '\n');
+                } else {
+                    holoHost.result('OK\n4\n');
+                }
+            }
+        }
+        "#;
+        let inst = Instance::start(Setup {
+            name: "html".into(),
+            code: Arc::new(Code::Owned(script.as_bytes().to_vec())),
+            limits: Default::default(),
+            net: Arc::new(NoNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+        assert_eq!(
+            inst.ask("test", Duration::from_secs(10)).unwrap().trim(),
+            "utf8ok|2|2|https://ex.test/ch/1|Ch 1|https://ex.test/ch/2|Ch 2"
+        );
     }
 }

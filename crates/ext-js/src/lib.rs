@@ -14,6 +14,7 @@ pub mod anime;
 pub mod challenge;
 pub mod engine;
 pub mod episodes;
+pub mod html;
 pub mod img;
 pub mod index;
 pub mod jar;

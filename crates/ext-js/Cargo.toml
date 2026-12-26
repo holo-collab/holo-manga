@@ -27,6 +27,11 @@ memmap2 = "0.9"
 log = "0.4"
 # The system's secure random bytes (SecRandomCopyBytes on iOS, getentropy on a Mac, the kernel's on Linux).
 getrandom = "0.2"
+# Native HTML5 DOM + Jsoup-compatible CSS selector engine for converted JS extensions.
+html5ever = "0.40"
+markup5ever = "0.40"
+regex = "1"
+url = "2"
 
 # A script engine for Linux, Windows, Android, and tests (iPhone and Mac use system JavaScriptCore).
 rquickjs = { version = "0.15.0", features = ["disable-assertions"], optional = true }

@@ -43,6 +43,14 @@ opt-level = 3
 [profile.release.package.rquickjs-sys]
 opt-level = 3
 
+# Native HTML5 DOM + CSS selector engine for extensions; keep hot parser/regex loops at -O3.
+[profile.release.package.html5ever]
+opt-level = 3
+[profile.release.package.markup5ever]
+opt-level = 3
+[profile.release.package.regex-automata]
+opt-level = 3
+
 # Only for tools/shot.sh: quick rebuilds of the app's own code, optimised dependencies.
 [profile.shot]
 inherits = "dev"

@@ -3276,9 +3276,8 @@ struct Logger {
 
 /// The level a log source may speak at, given the level asked for.
 fn level_for(asked: log::LevelFilter, target: &str) -> log::LevelFilter {
-    // The HTTP library prints the bytes of every request at Trace, and with them the sign-in
-    // token in its header: it never speaks above Info, whatever level was asked for.
-    if target.starts_with("ureq") {
+    // The HTTP library prints request headers at Trace, and html5ever logs every HTML token at Debug.
+    if target.starts_with("ureq") || target.starts_with("html5ever") || target.starts_with("markup5ever") {
         asked.min(log::LevelFilter::Info)
     } else {
         asked

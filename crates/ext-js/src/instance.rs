@@ -253,6 +253,8 @@ struct Ctx<'a> {
     loading: Option<Instant>,
     /// Populated during `image_bytes` commands to detect no-op pass-through OkHttp interceptors.
     audit: Option<InterceptAudit>,
+    /// Native HTML5 DOM + compiled CSS selector cache for the extension thread.
+    html: crate::html::HtmlStore,
 }
 
 impl Ctx<'_> {
@@ -458,6 +460,22 @@ impl Imports for Ctx<'_> {
         });
         self.answer(r);
     }
+
+    fn html_parse(&mut self, input: &[u8], base_uri: &str, flags: i32) -> i32 {
+        self.html.parse(input, base_uri, flags)
+    }
+
+    fn html_int(&mut self, doc: i32, node: i32, op: i32, arg: &str) -> i32 {
+        self.html.int_op(doc, node, op, arg)
+    }
+
+    fn html_ids(&mut self, doc: i32, nodes: &[i32], op: i32, arg: &str) -> Option<Vec<i32>> {
+        self.html.ids_op(doc, nodes, op, arg)
+    }
+
+    fn html_str(&mut self, doc: i32, node: i32, op: i32, arg1: &str, arg2: &str) -> Option<String> {
+        self.html.str_op(doc, node, op, arg1, arg2)
+    }
 }
 
 impl Instance {
@@ -472,7 +490,7 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
-                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: jobs_bg, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()), audit: None };
+                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: jobs_bg, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()), audit: None, html: crate::html::HtmlStore::default() };
                 let t0 = Instant::now();
                 let bytes = setup.code.bytes();
                 let run_res = if bytes.starts_with(b"\0asm") {
@@ -594,7 +612,7 @@ mod tests {
         let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default(), js_module: None };
         let jobs = Arc::new(PriorityQueue::default());
         let (reply, got) = channel();
-        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: None };
+        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: None, html: crate::html::HtmlStore::default() };
         let req = b"GET\nhttps://site.example/list\n0\n0\n";
         assert_eq!(ctx.http(req), -1);
         assert_eq!(ctx.http(req), -1);
@@ -623,7 +641,7 @@ mod tests {
 
         // Case 1: pass-through interceptor returns exact HTTP 200 body with 0 holo.img calls.
         let (reply1, got1) = channel();
-        let mut ctx1 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs: jobs.clone(), current: Some(reply1), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()) };
+        let mut ctx1 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs: jobs.clone(), current: Some(reply1), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()), html: crate::html::HtmlStore::default() };
         assert!(ctx1.http(b"GET\nhttps://cdn.example/p1.jpg\n1\nReferer\nhttps://site.example/\n0\n") > 0);
         ctx1.result(b"OK\nRAW_JPEG_BYTES_1234");
         let (bytes1, audit1) = got1.recv().unwrap().unwrap();
@@ -632,7 +650,7 @@ mod tests {
 
         // Case 2: XOR/decrypting interceptor returns transformed bytes -> NOT passthrough!
         let (reply2, got2) = channel();
-        let mut ctx2 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs: jobs.clone(), current: Some(reply2), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()) };
+        let mut ctx2 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs: jobs.clone(), current: Some(reply2), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()), html: crate::html::HtmlStore::default() };
         assert!(ctx2.http(b"GET\nhttps://cdn.example/p2.jpg\n0\n0\n") > 0);
         ctx2.result(b"OK\nDESCRAMBLED_BYTES_X");
         let (_, audit2) = got2.recv().unwrap().unwrap();
@@ -640,7 +658,7 @@ mod tests {
 
         // Case 3: tile-unscrambling interceptor calls holo.img -> NOT passthrough!
         let (reply3, got3) = channel();
-        let mut ctx3 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply3), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()) };
+        let mut ctx3 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply3), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()), html: crate::html::HtmlStore::default() };
         assert!(ctx3.http(b"GET\nhttps://cdn.example/p3.jpg\n0\n0\n") > 0);
         let _ = ctx3.img(&[0u8]);
         ctx3.result(b"OK\nRAW_JPEG_BYTES_1234");

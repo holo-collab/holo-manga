@@ -31,6 +31,23 @@ pub trait Imports {
     fn next_cmd(&mut self) -> i32;
     /// The answer to the command last given.
     fn result(&mut self, data: &[u8]);
+
+    /// Parses HTML bytes into a host-managed native DOM arena; returns `doc_id >= 0`, or `-1`.
+    fn html_parse(&mut self, _input: &[u8], _base_uri: &str, _flags: i32) -> i32 {
+        -1
+    }
+    /// Runs an integer-returning DOM/CSS op (`-1` = null/not found, `-2` = unsupported/fallback).
+    fn html_int(&mut self, _doc: i32, _node: i32, _op: i32, _arg: &str) -> i32 {
+        -2
+    }
+    /// Runs a node-list DOM/CSS op (`None` = unsupported/fallback).
+    fn html_ids(&mut self, _doc: i32, _nodes: &[i32], _op: i32, _arg: &str) -> Option<Vec<i32>> {
+        None
+    }
+    /// Runs a string-returning DOM op (`None` = null or unsupported/fallback).
+    fn html_str(&mut self, _doc: i32, _node: i32, _op: i32, _arg1: &str, _arg2: &str) -> Option<String> {
+        None
+    }
 }
 
 /// How much the module may use.

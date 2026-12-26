@@ -42,6 +42,9 @@ static LOG_FILE: std::sync::Mutex<Option<(std::fs::File, Instant)>> = std::sync:
 
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
+        if m.level() > log::Level::Info && (m.target().starts_with("html5ever") || m.target().starts_with("markup5ever")) {
+            return false;
+        }
         m.level() <= log::max_level().min(log::LevelFilter::Debug)
     }
     fn log(&self, r: &log::Record) {

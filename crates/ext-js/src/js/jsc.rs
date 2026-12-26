@@ -42,6 +42,7 @@ mod apple {
     type JsClass = *const c_void;
     type JsCallback = unsafe extern "C" fn(Context, Object, Object, usize, *const Value, *mut Value) -> Value;
 
+    const TYPED_ARRAY_INT32: c_int = 2;
     const TYPED_ARRAY_NONE: c_int = 10;
     const TYPED_ARRAY_BUFFER: c_int = 9;
 
@@ -87,6 +88,7 @@ mod apple {
         fn JSValueIsSymbol(ctx: Context, value: Value) -> bool;
         fn JSValueToNumber(ctx: Context, value: Value, exception: *mut Value) -> c_double;
         fn JSValueToObject(ctx: Context, value: Value, exception: *mut Value) -> Object;
+        fn JSValueMakeNull(ctx: Context) -> Value;
         fn JSValueMakeUndefined(ctx: Context) -> Value;
         fn JSValueMakeBoolean(ctx: Context, boolean: bool) -> Value;
         fn JSValueMakeNumber(ctx: Context, number: c_double) -> Value;
@@ -99,6 +101,7 @@ mod apple {
         fn JSObjectSetProperty(ctx: Context, object: Object, property_name: JsString, value: Value, attributes: c_uint, exception: *mut Value);
         fn JSObjectGetProperty(ctx: Context, object: Object, property_name: JsString, exception: *mut Value) -> Value;
         fn JSObjectIsFunction(ctx: Context, object: *const c_void) -> bool;
+        fn JSObjectMakeTypedArray(ctx: Context, array_type: c_int, length: usize, exception: *mut Value) -> Object;
         fn JSObjectGetTypedArrayBytesPtr(ctx: Context, object: Object, exception: *mut Value) -> *mut u8;
         fn JSObjectGetTypedArrayByteLength(ctx: Context, object: Object, exception: *mut Value) -> usize;
         fn JSObjectGetTypedArrayByteOffset(ctx: Context, object: Object, exception: *mut Value) -> usize;
@@ -475,6 +478,79 @@ mod apple {
         unsafe { JSValueMakeUndefined(ctx) }
     }
 
+    unsafe fn arg_i32(ctx: Context, argc: usize, argv: *const Value, idx: usize) -> Option<i32> {
+        let v = unsafe { arg(argc, argv, idx)? };
+        if !unsafe { JSValueIsNumber(ctx, v) } {
+            return None;
+        }
+        let mut exc: Value = std::ptr::null();
+        let n = unsafe { JSValueToNumber(ctx, v, &mut exc) };
+        (exc.is_null() && n.is_finite()).then_some(n as i32)
+    }
+
+    unsafe fn arg_str(ctx: Context, argc: usize, argv: *const Value, idx: usize) -> String {
+        let Some(v) = (unsafe { arg(argc, argv, idx) }) else {
+            return String::new();
+        };
+        if unsafe { JSValueIsUndefined(ctx, v) || JSValueIsNull(ctx, v) } {
+            return String::new();
+        }
+        let mut exc: Value = std::ptr::null();
+        match S::own(unsafe { JSValueToStringCopy(ctx, v, &mut exc) }) {
+            Some(s) if exc.is_null() => s.text(),
+            _ => String::new(),
+        }
+    }
+
+    unsafe fn with_bytes_slice<R>(
+        ctx: Context,
+        val: Value,
+        off: usize,
+        max_len: Option<usize>,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        if unsafe { JSValueIsUndefined(ctx, val) || JSValueIsNull(ctx, val) } {
+            return None;
+        }
+        let mut exc: Value = std::ptr::null();
+        let ty = unsafe { JSValueGetTypedArrayType(ctx, val, &mut exc) };
+        if exc.is_null() && ty != TYPED_ARRAY_NONE {
+            let obj = unsafe { JSValueToObject(ctx, val, &mut exc) };
+            if obj.is_null() || !exc.is_null() {
+                return None;
+            }
+            let (ptr, len) = if ty == TYPED_ARRAY_BUFFER {
+                (
+                    unsafe { JSObjectGetArrayBufferBytesPtr(ctx, obj, &mut exc) } as *const u8,
+                    unsafe { JSObjectGetArrayBufferByteLength(ctx, obj, &mut exc) },
+                )
+            } else {
+                let base = unsafe { JSObjectGetTypedArrayBytesPtr(ctx, obj, &mut exc) } as *const u8;
+                let boff = unsafe { JSObjectGetTypedArrayByteOffset(ctx, obj, &mut exc) };
+                let len = unsafe { JSObjectGetTypedArrayByteLength(ctx, obj, &mut exc) };
+                ((!base.is_null()).then(|| unsafe { base.add(boff) }).unwrap_or(std::ptr::null()), len)
+            };
+            if !exc.is_null() || (len > 0 && ptr.is_null()) {
+                return None;
+            }
+            let start = off.min(len);
+            let avail = len - start;
+            let take = max_len.map_or(avail, |m| m.min(avail));
+            let slice = if take == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr.add(start), take) } };
+            return Some(f(slice));
+        }
+        let s = S::own(unsafe { JSValueToStringCopy(ctx, val, &mut exc) })?;
+        if !exc.is_null() {
+            return None;
+        }
+        let text = s.text();
+        let bytes = text.as_bytes();
+        let start = off.min(bytes.len());
+        let avail = bytes.len() - start;
+        let take = max_len.map_or(avail, |m| m.min(avail));
+        Some(f(&bytes[start..start + take]))
+    }
+
     unsafe extern "C" fn host_random(ctx: Context, _: Object, this: Object, argc: usize, argv: *const Value, _: *mut Value) -> Value {
         let n = match unsafe {
             (
@@ -486,6 +562,115 @@ mod apple {
             _ => -1,
         };
         unsafe { JSValueMakeNumber(ctx, n as f64) }
+    }
+
+    unsafe extern "C" fn host_html_parse(ctx: Context, _: Object, this: Object, argc: usize, argv: *const Value, _: *mut Value) -> Value {
+        let Some(input) = (unsafe { arg(argc, argv, 0) }) else {
+            return unsafe { JSValueMakeNumber(ctx, -1.0) };
+        };
+        let off = unsafe { arg_len(ctx, argc, argv, 1) }.unwrap_or(0);
+        let len = unsafe { arg_i32(ctx, argc, argv, 2) }.and_then(|n| (n >= 0).then_some(n as usize));
+        let base_uri = unsafe { arg_str(ctx, argc, argv, 3) };
+        let flags = unsafe { arg_i32(ctx, argc, argv, 4) }.unwrap_or(0);
+        let id = unsafe {
+            host_imports(ctx, this)
+                .and_then(|imp| with_bytes_slice(ctx, input, off, len, |bytes| imp.html_parse(bytes, &base_uri, flags)))
+                .unwrap_or(-1)
+        };
+        unsafe { JSValueMakeNumber(ctx, id as f64) }
+    }
+
+    unsafe extern "C" fn host_html_int(ctx: Context, _: Object, this: Object, argc: usize, argv: *const Value, _: *mut Value) -> Value {
+        let (Some(doc), Some(node), Some(op), Some(imp)) = (
+            unsafe { arg_i32(ctx, argc, argv, 0) },
+            unsafe { arg_i32(ctx, argc, argv, 1) },
+            unsafe { arg_i32(ctx, argc, argv, 2) },
+            unsafe { host_imports(ctx, this) },
+        ) else {
+            return unsafe { JSValueMakeNumber(ctx, -2.0) };
+        };
+        let arg_s = unsafe { arg_str(ctx, argc, argv, 3) };
+        let res = imp.html_int(doc, node, op, &arg_s);
+        unsafe { JSValueMakeNumber(ctx, res as f64) }
+    }
+
+    unsafe extern "C" fn host_html_ids(ctx: Context, _: Object, this: Object, argc: usize, argv: *const Value, _: *mut Value) -> Value {
+        let (Some(doc), Some(op), Some(imp)) = (
+            unsafe { arg_i32(ctx, argc, argv, 0) },
+            unsafe { arg_i32(ctx, argc, argv, 2) },
+            unsafe { host_imports(ctx, this) },
+        ) else {
+            return unsafe { JSValueMakeNull(ctx) };
+        };
+        let arg_s = unsafe { arg_str(ctx, argc, argv, 3) };
+        let ids_opt = if let Some(single) = unsafe { arg_i32(ctx, argc, argv, 1) } {
+            imp.html_ids(doc, &[single], op, &arg_s)
+        } else if let Some(v) = unsafe { arg(argc, argv, 1) } {
+            unsafe {
+                with_bytes_slice(ctx, v, 0, None, |bytes| {
+                    let mut in_ids = Vec::with_capacity(bytes.len() / 4);
+                    for chunk in bytes.chunks_exact(4) {
+                        in_ids.push(i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                    }
+                    imp.html_ids(doc, &in_ids, op, &arg_s)
+                })
+                .flatten()
+            }
+        } else {
+            None
+        };
+        let Some(out_ids) = ids_opt else {
+            return unsafe { JSValueMakeNull(ctx) };
+        };
+        let mut exc: Value = std::ptr::null();
+        let arr = unsafe { JSObjectMakeTypedArray(ctx, TYPED_ARRAY_INT32, out_ids.len(), &mut exc) };
+        if arr.is_null() || !exc.is_null() {
+            return unsafe { JSValueMakeNull(ctx) };
+        }
+        if !out_ids.is_empty() {
+            let ptr = unsafe { JSObjectGetTypedArrayBytesPtr(ctx, arr, &mut exc) } as *mut i32;
+            if ptr.is_null() || !exc.is_null() {
+                return unsafe { JSValueMakeNull(ctx) };
+            }
+            unsafe { std::ptr::copy_nonoverlapping(out_ids.as_ptr(), ptr, out_ids.len()) };
+        }
+        arr as Value
+    }
+
+    unsafe extern "C" fn host_html_str(ctx: Context, _: Object, this: Object, argc: usize, argv: *const Value, _: *mut Value) -> Value {
+        let (Some(doc), Some(node), Some(op), Some(imp)) = (
+            unsafe { arg_i32(ctx, argc, argv, 0) },
+            unsafe { arg_i32(ctx, argc, argv, 1) },
+            unsafe { arg_i32(ctx, argc, argv, 2) },
+            unsafe { host_imports(ctx, this) },
+        ) else {
+            return unsafe { JSValueMakeNull(ctx) };
+        };
+        let arg1 = unsafe { arg_str(ctx, argc, argv, 3) };
+        let arg2 = unsafe { arg_str(ctx, argc, argv, 4) };
+        match imp.html_str(doc, node, op, &arg1, &arg2).and_then(|s| S::new(&s)) {
+            Some(s) => unsafe { JSValueMakeString(ctx, s.0) },
+            None => unsafe { JSValueMakeNull(ctx) },
+        }
+    }
+
+    unsafe extern "C" fn host_utf8_decode(ctx: Context, _: Object, _: Object, argc: usize, argv: *const Value, _: *mut Value) -> Value {
+        let Some(input) = (unsafe { arg(argc, argv, 0) }) else {
+            return unsafe { JSValueMakeNull(ctx) };
+        };
+        let off = unsafe { arg_len(ctx, argc, argv, 1) }.unwrap_or(0);
+        let len = unsafe { arg_i32(ctx, argc, argv, 2) }.and_then(|n| (n >= 0).then_some(n as usize));
+        let str_opt = unsafe {
+            with_bytes_slice(ctx, input, off, len, |bytes| {
+                let text = String::from_utf8_lossy(bytes);
+                S::new(&text)
+            })
+            .flatten()
+        };
+        match str_opt {
+            Some(s) => unsafe { JSValueMakeString(ctx, s.0) },
+            None => unsafe { JSValueMakeNull(ctx) },
+        }
     }
 
     fn eval_js(ctx: Context, script: &str, file_name: &str) -> Result<(), String> {
@@ -509,7 +694,7 @@ mod apple {
     fn bind_host(ctx: Context, user_ptr: *mut c_void) -> Option<()> {
         let global = unsafe { JSContextGetGlobalObject(ctx) };
         let host = unsafe { JSObjectMake(ctx, host_class(), user_ptr) };
-        let methods: [(&str, JsCallback); 13] = [
+        let methods: [(&str, JsCallback); 18] = [
             ("nextCmd", host_next_cmd),
             ("take", host_take),
             ("takeText", host_take_text),
@@ -523,6 +708,11 @@ mod apple {
             ("nowMs", host_now_ms),
             ("sleepMs", host_sleep_ms),
             ("random", host_random),
+            ("htmlParse", host_html_parse),
+            ("htmlInt", host_html_int),
+            ("htmlIds", host_html_ids),
+            ("htmlStr", host_html_str),
+            ("utf8Decode", host_utf8_decode),
         ];
         for (name, cb) in methods {
             let k = S::new(name)?;
