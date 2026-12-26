@@ -459,17 +459,21 @@ pub fn default_file_sub(tracks: &[FileTrack], wanted: &str, audio: Option<&str>)
     pick_first(subs.len(), in_lang, signs, audio_in).map(|i| subs[i].id)
 }
 
-/// The video to start with: the one the extension marks preferred, else the first
-/// whose title contains the quality setting (e.g. "720p"), else the first video.
+/// The video to start with: if the user set a quality (e.g. "720p"), pick a preferred match
+/// first, then any video matching that quality; otherwise the extension's preferred video, else
+/// the first video.
 pub fn pick_video(servers: &[Server], quality: &str) -> Option<(usize, usize)> {
     let all = || servers.iter().enumerate().flat_map(|(si, s)| s.videos.iter().enumerate().map(move |(vi, v)| (si, vi, v)));
-    if let Some((s, v, _)) = all().find(|(_, _, v)| v.preferred) {
-        return Some((s, v));
-    }
     let q = quality.trim().to_ascii_lowercase();
-    if !q.is_empty()
-        && let Some((s, v, _)) = all().find(|(_, _, v)| v.title.to_ascii_lowercase().contains(&q))
-    {
+    if !q.is_empty() {
+        if let Some((s, v, _)) = all().find(|(_, _, v)| v.preferred && v.title.to_ascii_lowercase().contains(&q)) {
+            return Some((s, v));
+        }
+        if let Some((s, v, _)) = all().find(|(_, _, v)| v.title.to_ascii_lowercase().contains(&q)) {
+            return Some((s, v));
+        }
+    }
+    if let Some((s, v, _)) = all().find(|(_, _, v)| v.preferred) {
         return Some((s, v));
     }
     all().next().map(|(s, v, _)| (s, v))

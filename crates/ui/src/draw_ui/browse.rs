@@ -282,7 +282,7 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.page_bottom() - hb).max(1.0);
-    let groups = st.shown_search_groups(is_migrate);
+    let group_idxs = st.shown_search_group_indices(is_migrate);
     let query = if is_migrate { st.migrate_query.clone() } else { st.global_query.clone() };
     let top = hb - st.scroll_y;
 
@@ -317,7 +317,7 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
                     crate::parts::draw_row_chip(gl, r, batch, pal, d, src_chip, &src_lbl, custom, st.settings.frosted_glass);
                     sx = src_chip.x + src_chip.w + 12.0 * d;
                 }
-                if !groups.is_empty() {
+                if !group_idxs.is_empty() {
                     let sum = st.search_summary(is_migrate);
                     let avail_w = (st.width - 16.0 * d - sx).max(0.0);
                     if avail_w > 48.0 * d {
@@ -326,25 +326,32 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 }
             }
             SearchRow::Header(i) => {
-                let Some(g) = groups.get(i) else { continue };
-                r.text(gl, batch, &g.name, 16.0 * d, y + 26.0 * d, pal.px(Role::RowTitle, d), st.width - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                let Some(name) = group_idxs.get(i).and_then(|&gi| st.search_group_at(is_migrate, gi)).map(|g| g.name.clone()) else { continue };
+                r.text(gl, batch, &name, 16.0 * d, y + 26.0 * d, pal.px(Role::RowTitle, d), st.width - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 if !is_migrate {
                     crate::parts::draw_chevron_right(batch, st.width - 24.0 * d, y + 20.0 * d, d, Rgba::hex(pal.sub));
                 }
             }
             SearchRow::Carousel(i) => {
-                let Some(g) = groups.get(i) else { continue };
-                let off = st.search_row_offset(g.source_id);
-                for (k, item) in g.items.iter().enumerate() {
+                let Some(&gi) = group_idxs.get(i) else { continue };
+                let Some((sid, count)) = st.search_group_at(is_migrate, gi).map(|g| (g.source_id, g.items.len())) else { continue };
+                let off = st.search_row_offset(sid);
+                let w = st.search_card_w();
+                let cover_h = st.search_cover_h();
+                for k in 0..count {
                     let x = st.search_card_x(k) - off;
-                    let w = st.search_card_w();
                     if x + w < 0.0 || x > st.width {
                         continue;
                     }
-                    let cov = Rect::new(x, y + 4.0 * d, w, st.search_cover_h());
-                    let key = item.cover_key();
-                    draw_cover_or_request(r, batch, st, pal, cov, thumb_r(pal, d, cov.w), false, item.source_id, &key, &item.thumbnail_url);
-                    if item.in_library {
+                    let Some((item_sid, key, thumb, title, in_library)) = st.search_group_at(is_migrate, gi)
+                        .and_then(|g| g.items.get(k))
+                        .map(|it| (it.source_id, it.cover_key(), it.thumbnail_url.clone(), it.title.clone(), it.in_library))
+                    else {
+                        continue;
+                    };
+                    let cov = Rect::new(x, y + 4.0 * d, w, cover_h);
+                    draw_cover_or_request(r, batch, st, pal, cov, thumb_r(pal, d, cov.w), false, item_sid, &key, &thumb);
+                    if in_library {
                         let bem = pal.px(Role::Badge, d);
                         let bw = pal.weight(Role::Badge);
                         let tw = r.measure(st.tr("In library"), bem, 140.0 * d, bw);
@@ -358,15 +365,15 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         0x5352_4348u64.hash(&mut h);
-                        item.source_id.hash(&mut h);
-                        item.title.hash(&mut h);
+                        item_sid.hash(&mut h);
+                        title.hash(&mut h);
                         w.to_bits().hash(&mut h);
                         title_em.to_bits().hash(&mut h);
                         h.finish()
                     };
                     let lines = match st.wrap_get(wrap_key) {
                         Some(cached) => cached,
-                        None => st.wrap_put(wrap_key, wrap_lines(r, &item.title, title_em, w, 2, title_w)),
+                        None => st.wrap_put(wrap_key, wrap_lines(r, &title, title_em, w, 2, title_w)),
                     };
                     let ty = y + 4.0 * d + cov.h + 16.0 * d;
                     for (li, ln) in lines.iter().enumerate() {
@@ -375,10 +382,10 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 }
             }
             SearchRow::Line(i) => {
-                let Some(g) = groups.get(i) else { continue };
-                let (status, col) = if g.loading {
+                let Some((gname, loading, gerr)) = group_idxs.get(i).and_then(|&gi| st.search_group_at(is_migrate, gi)).map(|g| (g.name.clone(), g.loading, g.error.clone())) else { continue };
+                let (status, col) = if loading {
                     (st.tr("Searching...").to_string(), Rgba::hex(pal.sub))
-                } else if let Some(e) = &g.error {
+                } else if let Some(e) = &gerr {
                     let is_challenge = manga_core::ui::SiteFailure::parse(e).is_some();
                     let col = if is_challenge { Rgba::hex(pal.accent) } else { Rgba::hex(pal.error_text) };
                     (manga_core::ui::search_failure_words(e), col)
@@ -386,9 +393,9 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
                     (st.tr("No results").to_string(), Rgba::hex(pal.sub))
                 };
                 let name_w = (st.width * 0.45).min(220.0 * d);
-                r.text(gl, batch, &g.name, 16.0 * d, y + 25.0 * d, pal.px(Role::SectionLabel, d), name_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+                r.text(gl, batch, &gname, 16.0 * d, y + 25.0 * d, pal.px(Role::SectionLabel, d), name_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
                 let mut sx = 28.0 * d + name_w;
-                if g.loading {
+                if loading {
                     let ph = st.spin_phase();
                     sx += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, sx, y + 20.0 * d);
                 }
@@ -397,7 +404,7 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
         }
     }
 
-    if groups.is_empty() {
+    if group_idxs.is_empty() {
         let msg = if let Some(button) = st.migrate_add_source_button() {
             if !st.active_migrate_target_ids().is_empty() {
                 crate::parts::draw_button(gl, r, batch, pal, d, button, st.tr("Choose sources"), ButtonKind::Primary, false);

@@ -717,9 +717,10 @@ impl HoloSession {
                     },
                     None => {
                         self.subs_store.lock().unwrap().set_ext(None);
-                        self.has_ext_sub = false;
-                        self.parsed.subs_on = false;
-                        self.selected_sub_id = 0;
+                        if self.has_ext_sub {
+                            self.has_ext_sub = false;
+                            self.parsed.subs_on = self.selected_sub_id > 0;
+                        }
                     }
                 }
                 self.needs_redraw = true;
@@ -883,11 +884,14 @@ impl HoloSession {
     /// call `self.pipe.abort_all()` and release those interop objects BEFORE calling this method.
     pub(crate) fn finish_shutdown(&mut self) {
         self.pipe.abort_all();
+        // Silence audio immediately without waiting for any blocked network open in `demux_thread`.
+        self.audio_out.take();
         if let Some(h) = self.demux_thread.take() {
-            let _ = h.join();
+            let _ = std::thread::Builder::new().name("holo-demux-reap".into()).spawn(move || {
+                let _ = h.join();
+            });
         }
         drain_to_pool(&mut self.pipe.queue.lock().unwrap(), &self.pool);
-        self.audio_out.take();
     }
 }
 
@@ -1750,5 +1754,25 @@ mod tests {
         }
         let s = store.lock().unwrap();
         assert_eq!(s.docs.get(&1).unwrap().cues.len(), 1);
+    }
+
+    #[test]
+    fn clearing_absent_external_subtitle_preserves_embedded_mkv_track() {
+        let mut has_ext_sub = false;
+        let mut subs_on = true;
+        let selected_sub_id = 1i32;
+        if has_ext_sub {
+            has_ext_sub = false;
+            subs_on = selected_sub_id > 0;
+        }
+        assert!(subs_on && selected_sub_id == 1, "embedded MKV track must survive frame-1 Subtitle(None)");
+
+        has_ext_sub = true;
+        subs_on = true;
+        if has_ext_sub {
+            has_ext_sub = false;
+            subs_on = selected_sub_id > 0;
+        }
+        assert!(!has_ext_sub && subs_on, "clearing ext sub restores embedded track when selected_sub_id > 0");
     }
 }

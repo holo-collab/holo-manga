@@ -34,7 +34,7 @@ pub struct PagePass {
     pages: HashMap<String, PageTex>,
     tick: u64,
     tile_rows: u32,
-    reader_page: Option<String>,
+    protected_pages: Vec<String>,
     max_pages: usize,
     max_bytes: usize,
     #[cfg(feature = "wgpu")]
@@ -75,7 +75,7 @@ impl PagePass {
             pages: HashMap::new(),
             tick: 0,
             tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)),
-            reader_page: None,
+            protected_pages: Vec::new(),
             max_pages: max_pages.max(1),
             max_bytes,
             #[cfg(feature = "wgpu")]
@@ -99,9 +99,22 @@ impl PagePass {
         self.video.made = None;
     }
 
-    /// Protect the reading position before handling uploads, including between frames.
+    /// Protect a single reading position before handling uploads, including between frames.
     pub fn set_reader_page(&mut self, key: Option<String>) {
-        self.reader_page = key;
+        self.protected_pages.clear();
+        if let Some(k) = key {
+            self.protected_pages.push(k);
+        }
+    }
+
+    /// Protect all currently visible reader pages (e.g. both pages of a DualPage spread or the
+    /// visible Webtoon strip window) from LRU eviction.
+    pub fn set_reader_pages(&mut self, keys: Vec<String>) {
+        self.protected_pages = keys;
+    }
+
+    fn is_protected(&self, key: &str) -> bool {
+        self.protected_pages.iter().any(|k| k == key)
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -160,11 +173,19 @@ impl PagePass {
             return;
         }
         let need = w as usize * h as usize * 4;
-        if self.reader_page.as_ref().is_some_and(|current| current != &key
-            && self.pages.get(current).is_some_and(|page|
-                self.max_pages < 2 || page.bytes().saturating_add(need) > self.max_bytes))
-        {
-            return;
+        if !self.is_protected(&key) {
+            let protected_bytes: usize = self
+                .protected_pages
+                .iter()
+                .filter_map(|k| self.pages.get(k))
+                .map(PageTex::bytes)
+                .sum();
+            let protected_count = self.protected_pages.iter().filter(|k| self.pages.contains_key(*k)).count();
+            if protected_count > 0
+                && (protected_count >= self.max_pages || protected_bytes.saturating_add(need) > self.max_bytes)
+            {
+                return;
+            }
         }
         #[cfg(feature = "gl-fallback")]
         if self.yuv.as_ref().is_some_and(|(k, _)| k == &key)
@@ -176,12 +197,18 @@ impl PagePass {
         if let Some(old) = self.pages.remove(&key) {
             Self::delete(gl, old);
         }
-        // Evict only unprotected pages. An oversized current page may stand alone.
+        // Evict only unprotected pages. Protected visible pages may temporarily exceed budget together.
         while !self.pages.is_empty()
             && (self.pages.len() >= self.max_pages
                 || self.pages.values().map(PageTex::bytes).sum::<usize>().saturating_add(need) > self.max_bytes)
         {
-            let Some(oldest) = self.pages.iter().filter(|(k, _)| self.reader_page.as_ref() != Some(*k)).min_by_key(|(_, p)| p.last_used).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = self
+                .pages
+                .iter()
+                .filter(|(k, _)| !self.is_protected(k))
+                .min_by_key(|(_, p)| p.last_used)
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             if let Some(evicted) = self.pages.remove(&oldest) {

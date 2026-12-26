@@ -17,11 +17,23 @@ object ExtensionCalls {
     const val BACKGROUND_UPDATE_TIMEOUT_MS = 60_000L
     private const val PAIRED_UPDATE_TTL_MS = 15_000L
 
-    fun pageExecutor(workers: Int = 4, capacity: Int = 32) = java.util.concurrent.ThreadPoolExecutor(
+    /** Priority-ordered runnable for `pageExecutor` (lower priority number runs first; FIFO within ties). */
+    class PrioritizedTask(
+        val priority: Int,
+        val seq: Long,
+        val epoch: Long,
+        private val action: Runnable,
+    ) : Runnable, Comparable<PrioritizedTask> {
+        override fun run() = action.run()
+        override fun compareTo(other: PrioritizedTask): Int {
+            val c = priority.compareTo(other.priority)
+            return if (c != 0) c else seq.compareTo(other.seq)
+        }
+    }
+
+    fun pageExecutor(workers: Int = 4, capacity: Int = 64) = java.util.concurrent.ThreadPoolExecutor(
         workers, workers, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
-        object : java.util.concurrent.LinkedBlockingDeque<Runnable>(capacity) {
-            override fun offer(task: Runnable): Boolean = offerFirst(task)
-        },
+        java.util.concurrent.PriorityBlockingQueue<Runnable>(capacity),
     )
 
     fun <T> pageOperation(limitMs: Long = 90_000L, block: suspend () -> T): T =

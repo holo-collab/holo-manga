@@ -24,9 +24,9 @@ pub(crate) fn continue_item_for(m: MangaItem, chapter_id: i64, db: &MangaDb, pct
     let i = chs.iter().position(|c| c.id == chapter_id)?;
     let c = &chs[i];
     let anime = m.kind == 1;
-    // The list is newest first, so the chapter after this one is at i - 1.
+    // The list is newest first, so newer chapters sit at indices < i; advance to the next unread one.
     let (target, label, progress) = if c.read {
-        let next = i.checked_sub(1).map(|j| &chs[j])?;
+        let next = chs[..i].iter().rev().find(|ch| !ch.read)?;
         (next.id, format!("Next: {}", next.name), 0.0)
     } else if pct_label && !anime && c.last_page_read > 0 && c.total_pages > 0 {
         let p = (c.last_page_read as f32 / c.total_pages as f32).clamp(0.0, 1.0);

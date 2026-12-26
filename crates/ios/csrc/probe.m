@@ -115,9 +115,16 @@ int hp_screenshot(const char *path) {
 // (the system gives some seconds; the graphics chip is NOT usable meanwhile).
 static UIBackgroundTaskIdentifier bg_task = 0;
 
-void hp_bg_begin(void) {
+void hp_bg_begin(void (*on_expire)(void)) {
     if (bg_task != 0) return;
     bg_task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"holo-work" expirationHandler:^{
+        if (on_expire) {
+            if ([NSThread isMainThread]) {
+                on_expire();
+            } else {
+                dispatch_sync(dispatch_get_main_queue(), ^{ on_expire(); });
+            }
+        }
         UIBackgroundTaskIdentifier t = bg_task;
         bg_task = 0;
         [UIApplication.sharedApplication endBackgroundTask:t];

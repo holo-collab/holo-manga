@@ -75,7 +75,7 @@ mod tests {
     }
 
     fn get() -> HttpRequest {
-        HttpRequest { method: "GET", url: "http://server.invalid/api".into(), headers: vec![("X-Api-Key".into(), "k".into())], body: None, via_source: Some(5) }
+        HttpRequest { method: "GET", url: "http://server.invalid/api".into(), headers: vec![("X-Api-Key".into(), "k".into())], body: None, via_source: Some(5), timeout_s: None }
     }
 
     #[test]

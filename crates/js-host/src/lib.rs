@@ -20,12 +20,242 @@ use manga_core::app_update::{MAX_RELEASE_JSON_BYTES, ReleaseInfo, UpdateTarget, 
 use manga_core::model::{ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo, TRACKER_COVERS_SOURCE_ID};
 use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::repo;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+/// LIFO worker pool so newly visible covers/scroll items always execute ahead of scrolled-past ones.
+pub struct LifoPool {
+    state: Arc<(Mutex<(VecDeque<Box<dyn FnOnce() + Send>>, bool)>, Condvar)>,
+}
+
+impl LifoPool {
+    pub fn new(threads: usize, name: &'static str) -> Self {
+        let state: Arc<(Mutex<(VecDeque<Box<dyn FnOnce() + Send>>, bool)>, Condvar)> =
+            Arc::new((Mutex::new((VecDeque::new(), false)), Condvar::new()));
+        for i in 0..threads.max(1) {
+            let st = state.clone();
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                loop {
+                    let job = {
+                        let mut g = st.0.lock().unwrap();
+                        while g.0.is_empty() && !g.1 {
+                            g = st.1.wait(g).unwrap();
+                        }
+                        if g.1 && g.0.is_empty() {
+                            break;
+                        }
+                        g.0.pop_back()
+                    };
+                    if let Some(job) = job
+                        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err()
+                    {
+                        log::error!("a {name} job crashed");
+                    }
+                }
+            });
+        }
+        Self { state }
+    }
+
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let mut g = self.state.0.lock().unwrap();
+        if !g.1 {
+            g.0.push_back(Box::new(job));
+            self.state.1.notify_one();
+        }
+    }
+}
+
+impl Drop for LifoPool {
+    fn drop(&mut self) {
+        let mut g = self.state.0.lock().unwrap();
+        g.1 = true;
+        self.state.1.notify_all();
+    }
+}
+
+struct UpdateJob {
+    source_id: i64,
+    epoch: u64,
+    manga_url: String,
+    manga_title: String,
+}
+
+#[derive(Default)]
+struct UpdateQueue {
+    /// Sources in round-robin order with pending jobs.
+    order: VecDeque<i64>,
+    per_source: HashMap<i64, VecDeque<UpdateJob>>,
+    in_flight: HashSet<i64>,
+    /// Consecutive failures per source within the current `epoch` (trips circuit breaker at 3).
+    failures: HashMap<i64, (u64, u8)>,
+    closed: bool,
+}
+
+const UPDATE_BREAKER_LIMIT: u8 = 3;
+
+/// Per-source non-blocking background update dispatcher: guarantees at most 1 in-flight request
+/// per source while letting remaining workers pull from OTHER sources immediately (zero head-of-line
+/// blocking across workers) and fast-failing dead sources after 3 consecutive errors.
+pub struct UpdateDispatcher {
+    state: Arc<(Mutex<UpdateQueue>, Condvar)>,
+}
+
+impl UpdateDispatcher {
+    fn new(threads: usize, shared: Arc<SharedCore>) -> Self {
+        let state = Arc::new((Mutex::new(UpdateQueue::default()), Condvar::new()));
+        for i in 0..threads.max(1) {
+            let st = state.clone();
+            let s = shared.clone();
+            let _ = std::thread::Builder::new().name(format!("updates-{i}")).spawn(move || {
+                loop {
+                    let (job, tripped) = {
+                        let mut q = st.0.lock().unwrap();
+                        loop {
+                            let mut picked = None;
+                            let n = q.order.len();
+                            for _ in 0..n {
+                                let Some(sid) = q.order.pop_front() else { break };
+                                let empty = q.per_source.get(&sid).is_none_or(VecDeque::is_empty);
+                                if empty {
+                                    q.per_source.remove(&sid);
+                                    continue;
+                                }
+                                if q.in_flight.contains(&sid) {
+                                    q.order.push_back(sid);
+                                    continue;
+                                }
+                                let job = q.per_source.get_mut(&sid).and_then(VecDeque::pop_front);
+                                if q.per_source.get(&sid).is_some_and(|v| !v.is_empty()) {
+                                    q.order.push_back(sid);
+                                } else {
+                                    q.per_source.remove(&sid);
+                                }
+                                if let Some(j) = job {
+                                    let tripped = q
+                                        .failures
+                                        .get(&sid)
+                                        .is_some_and(|&(ep, cnt)| ep == j.epoch && cnt >= UPDATE_BREAKER_LIMIT);
+                                    if !tripped {
+                                        q.in_flight.insert(sid);
+                                    }
+                                    picked = Some((j, tripped));
+                                    break;
+                                }
+                            }
+                            if let Some(p) = picked {
+                                break p;
+                            }
+                            if q.closed {
+                                return;
+                            }
+                            q = st.1.wait(q).unwrap();
+                        }
+                    };
+
+                    if s.update_epoch.load(Ordering::Acquire) != job.epoch {
+                        if !tripped {
+                            let mut q = st.0.lock().unwrap();
+                            q.in_flight.remove(&job.source_id);
+                            st.1.notify_all();
+                        }
+                        continue;
+                    }
+                    if tripped {
+                        s.send(HostMsg::Chapters {
+                            source_id: job.source_id,
+                            url: job.manga_url,
+                            chapters: Vec::new(),
+                            err: Some("Source failed repeatedly; skipped remaining titles".into()),
+                        });
+                        continue;
+                    }
+
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let t = Instant::now();
+                        let got = s.engine.chapters_with_title_bg(job.source_id, &job.manga_url, &job.manga_title);
+                        log::info!(
+                            "chapters {}: {} in {} ms",
+                            job.source_id,
+                            got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
+                            t.elapsed().as_millis()
+                        );
+                        let is_err = got.is_err();
+                        let is_challenge = got
+                            .as_ref()
+                            .err()
+                            .is_some_and(|e| e.starts_with("HOLO_BROWSER_CHALLENGE "));
+                        let err = got.as_ref().err().cloned();
+                        let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
+                        s.send(HostMsg::Chapters { source_id: job.source_id, url: job.manga_url, chapters, err });
+                        (is_err, is_challenge)
+                    }));
+
+                    let mut q = st.0.lock().unwrap();
+                    q.in_flight.remove(&job.source_id);
+                    match res {
+                        Ok((false, _)) => {
+                            q.failures.remove(&job.source_id);
+                        }
+                        Ok((true, is_challenge)) => {
+                            let entry = q.failures.entry(job.source_id).or_insert((job.epoch, 0));
+                            if entry.0 != job.epoch {
+                                *entry = (job.epoch, 0);
+                            }
+                            // Browser challenge trips breaker immediately so remaining titles don't spam CF.
+                            entry.1 = if is_challenge { UPDATE_BREAKER_LIMIT } else { entry.1.saturating_add(1) };
+                        }
+                        Err(_) => {
+                            log::error!("an updates job crashed");
+                        }
+                    }
+                    st.1.notify_all();
+                }
+            });
+        }
+        Self { state }
+    }
+
+    fn enqueue(&self, source_id: i64, epoch: u64, manga_url: String, manga_title: String) {
+        let mut q = self.state.0.lock().unwrap();
+        if q.closed {
+            return;
+        }
+        let had_source = q.per_source.contains_key(&source_id);
+        q.per_source.entry(source_id).or_default().push_back(UpdateJob {
+            source_id,
+            epoch,
+            manga_url,
+            manga_title,
+        });
+        if !had_source {
+            q.order.push_back(source_id);
+        }
+        self.state.1.notify_one();
+    }
+
+    fn clear_stale(&self, active_epoch: u64) {
+        let mut q = self.state.0.lock().unwrap();
+        q.per_source.retain(|_, v| {
+            v.retain(|j| j.epoch == active_epoch);
+            !v.is_empty()
+        });
+        q.failures.retain(|_, (ep, _)| *ep == active_epoch);
+        self.state.1.notify_all();
+    }
+}
+
+impl Drop for UpdateDispatcher {
+    fn drop(&mut self) {
+        let mut q = self.state.0.lock().unwrap();
+        q.closed = true;
+        self.state.1.notify_all();
+    }
+}
 
 /// How long a source's cover request headers are reused before asking the extension again.
 const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
@@ -247,8 +477,8 @@ pub struct SharedCore {
     pub pictures: ureq::Agent,
     pub video: Arc<dyn Client>,
     cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
+    cover_header_locks: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     cover_intercept_lock: Mutex<()>,
-    update_source_locks: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     pub cancelled: Mutex<HashSet<i64>>,
     pub search_epoch: AtomicU64,
     pub page_epoch: AtomicU64,
@@ -256,6 +486,8 @@ pub struct SharedCore {
     pub update_epoch: AtomicU64,
     pub cfg: HostConfig,
     send: HostSender,
+    /// Single-thread background writer for page disk cache optimize/write/trim so page display never blocks on disk I/O.
+    cache_writer: Pool,
 }
 
 impl SharedCore {
@@ -405,7 +637,15 @@ impl SharedCore {
         if intercept {
             self.engine.image_bytes(source, &p)
         } else {
-            self.fetch(&req)
+            let bypassed = self.engine.is_intercept_bypassed(source, &req.url);
+            match self.fetch(&req) {
+                Ok(b) => Ok(b),
+                Err(_) if bypassed => {
+                    self.engine.mark_intercept_required(source, &req.url);
+                    self.engine.image_bytes(source, &p)
+                }
+                Err(e) => Err(e),
+            }
         }
     }
 
@@ -419,7 +659,7 @@ impl SharedCore {
         if p.image_url.starts_with("http") {
             let direct_cf = self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, &p.image_url));
             if let Some(cached) = manga_core::disk_cache::read_hit(&direct_cf)
-                && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&cached)
+                && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&cached)
             {
                 if self.page_epoch.load(Ordering::Acquire) == epoch {
                     self.send(HostMsg::Page { key, index, w, h, rgba });
@@ -437,46 +677,61 @@ impl SharedCore {
             .then(|| self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr)));
         if let Some(cf) = cache_file.as_ref()
             && let Some(cached) = manga_core::disk_cache::read_hit(cf)
-            && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&cached)
+            && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&cached)
         {
             if self.page_epoch.load(Ordering::Acquire) == epoch {
                 self.send(HostMsg::Page { key, index, w, h, rgba });
             }
             return;
         }
-        let fetched = req_info.and_then(|(req, intercept)| {
+        let got = req_info.and_then(|(req, intercept)| {
             if self.page_epoch.load(Ordering::Acquire) != epoch {
                 return Err(String::new());
             }
             if intercept {
-                self.engine.image_bytes(source, &p)
+                let b = self.engine.image_bytes(source, &p)?;
+                let (w, h, rgba) = manga_core::avif::decode_page_rgba(&b)?;
+                Ok((w, h, rgba, b))
             } else {
-                self.fetch(&req)
-            }
-        });
-        if self.page_epoch.load(Ordering::Acquire) != epoch {
-            return;
-        }
-        let got = fetched.and_then(|b| {
-            let (w, h, rgba) = manga_core::avif::decode_rgba(&b)?;
-            if let Some(cf) = cache_file.as_ref() {
-                let stored = manga_core::disk_cache::optimize_page_bytes_with_rgba(&b, w, h, &rgba);
-                if manga_core::disk_cache::write_atomic(cf, stored.as_ref()).is_ok() {
-                    manga_core::disk_cache::trim_lru_throttled(
-                        &self.cfg.paths.pages,
-                        manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
-                        manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
-                        stored.len() as u64,
-                    );
+                let bypassed = self.engine.is_intercept_bypassed(source, &req.url);
+                let direct = self.fetch(&req).and_then(|b| {
+                    let (w, h, rgba) = manga_core::avif::decode_page_rgba(&b)?;
+                    Ok((w, h, rgba, b))
+                });
+                match direct {
+                    Ok(ok) => Ok(ok),
+                    Err(_) if bypassed && self.page_epoch.load(Ordering::Acquire) == epoch => {
+                        self.engine.mark_intercept_required(source, &req.url);
+                        let b = self.engine.image_bytes(source, &p)?;
+                        let (w, h, rgba) = manga_core::avif::decode_page_rgba(&b)?;
+                        Ok((w, h, rgba, b))
+                    }
+                    Err(e) => Err(e),
                 }
             }
-            Ok((w, h, rgba))
         });
         if self.page_epoch.load(Ordering::Acquire) != epoch {
             return;
         }
         match got {
-            Ok((w, h, rgba)) => self.send(HostMsg::Page { key, index, w, h, rgba }),
+            Ok((w, h, rgba, raw_bytes)) => {
+                // Deliver decoded RGBA to the UI immediately BEFORE optimizing/writing/trimming disk cache.
+                self.send(HostMsg::Page { key, index, w, h, rgba });
+                if let Some(cf) = cache_file {
+                    let pages_dir = self.cfg.paths.pages.clone();
+                    self.cache_writer.run(move || {
+                        let stored = manga_core::disk_cache::optimize_page_bytes(&raw_bytes);
+                        if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
+                            manga_core::disk_cache::trim_lru_throttled(
+                                &pages_dir,
+                                manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
+                                manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
+                                stored.len() as u64,
+                            );
+                        }
+                    });
+                }
+            }
             Err(err) => self.send(HostMsg::PageFailed { key, index, err }),
         }
     }
@@ -493,6 +748,17 @@ impl SharedCore {
         if Engine::is_loopback_cover_url(url) {
             return (plain, true);
         }
+        if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
+            if at.elapsed() < COVER_HEADERS_FOR {
+                return (Request { headers: headers.clone(), ..plain }, *intercept);
+            }
+        }
+        // Single-flight per source so 10 concurrent visible covers don't stampede `cover_request_info`.
+        let lock = {
+            let mut locks = self.cover_header_locks.lock().unwrap();
+            locks.entry(source).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+        };
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
             if at.elapsed() < COVER_HEADERS_FOR {
                 return (Request { headers: headers.clone(), ..plain }, *intercept);
@@ -523,6 +789,11 @@ impl SharedCore {
                     let _guard = self.cover_intercept_lock.lock().unwrap();
                     let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
                     if let Ok(b) = self.engine.cover_image_bytes(source, &p) {
+                        if self.engine.is_intercept_bypassed(source, &req.url)
+                            && let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source)
+                        {
+                            entry.2 = false;
+                        }
                         return Ok(b);
                     }
                     if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
@@ -540,7 +811,14 @@ impl SharedCore {
             let _guard = self.cover_intercept_lock.lock().unwrap();
             let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
             match self.engine.cover_image_bytes(source, &p) {
-                Ok(b) => return Ok(b),
+                Ok(b) => {
+                    if self.engine.is_intercept_bypassed(source, &req.url)
+                        && let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source)
+                    {
+                        entry.2 = false;
+                    }
+                    return Ok(b);
+                }
                 Err(err) => {
                     log::debug!("cover intercept fallback for {source} {url}: {err}");
                     if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
@@ -549,7 +827,19 @@ impl SharedCore {
                 }
             }
         }
-        self.fetch(&req)
+        let bypassed = self.engine.is_intercept_bypassed(source, &req.url);
+        match self.fetch(&req) {
+            Ok(b) => Ok(b),
+            Err(_) if bypassed => {
+                self.engine.mark_intercept_required(source, &req.url);
+                if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
+                    entry.2 = true;
+                }
+                let p = PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+                self.engine.cover_image_bytes(source, &p)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Loads or fetches a cover, fits it to a `cover_px` square, and updates the disk cache.
@@ -802,12 +1092,15 @@ impl SharedCore {
 pub struct HostCore {
     pub shared: Arc<SharedCore>,
     pub lists: Pool,
-    /// Dedicated pool for background library update checks so they never starve foreground taps.
-    pub updates: Pool,
+    /// Per-source non-blocking dispatcher for background library update checks.
+    pub updates: UpdateDispatcher,
     pub search: Pool,
+    /// Dedicated pool for anime video/hoster/resolve/subtitle requests so playback never queues behind browse/details.
+    pub playback: Pool,
     /// Dedicated pool for active reader pages so cover prefetches never delay Page 1.
     pub pages: Pool,
-    pub images: Pool,
+    /// LIFO cover pool so newly visible covers on screen load ahead of scrolled-past ones.
+    pub images: LifoPool,
     pub downloads: Pool,
 }
 
@@ -829,8 +1122,8 @@ impl HostCore {
             pictures: pictures_agent(),
             video,
             cover_headers: Mutex::default(),
+            cover_header_locks: Mutex::default(),
             cover_intercept_lock: Mutex::default(),
-            update_source_locks: Mutex::default(),
             cancelled: Mutex::default(),
             search_epoch: AtomicU64::new(0),
             page_epoch: AtomicU64::new(0),
@@ -838,6 +1131,7 @@ impl HostCore {
             update_epoch: AtomicU64::new(0),
             cfg,
             send,
+            cache_writer: Pool::new_background(1, "page-cache"),
         });
         let sig = shared.engine.idle_signal();
         let weak = Arc::downgrade(&shared);
@@ -859,14 +1153,16 @@ impl HostCore {
                 s.engine.stop_idle();
             }
         });
+        let updates = UpdateDispatcher::new(pools.lists.clamp(2, 4), shared.clone());
         HostCore {
             shared,
             lists: Pool::new(pools.lists, "lists"),
-            updates: Pool::new(pools.lists.clamp(2, 4), "updates"),
+            updates,
             search: Pool::new(pools.search, "search"),
+            playback: Pool::new(4, "playback"),
             pages: Pool::new(pools.images.clamp(2, 4), "pages"),
-            images: Pool::new(pools.images, "images"),
-            downloads: Pool::new(pools.downloads, "downloads"),
+            images: LifoPool::new(pools.images, "images"),
+            downloads: Pool::new_background(pools.downloads, "downloads"),
         }
     }
 
@@ -876,6 +1172,12 @@ impl HostCore {
 
     pub fn reset_extensions(&self) {
         self.shared.engine.stop_all();
+    }
+
+    pub fn reset_extensions_for_url(&self, url: &str) {
+        if let Some(host) = holo_ext_js::jar::host_of(url) {
+            self.shared.engine.stop_for_host(&host);
+        }
     }
 
     /// Changes one extension setting (JSON value), then refreshes its settings screen.
@@ -1024,48 +1326,34 @@ impl HostCore {
                 let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
                 log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
                 let err = got.as_ref().err().cloned();
-                s.send(HostMsg::Details { item: Box::new(got.map(|t| convert::manga_item(source_id, anime, &t)).unwrap_or_default()), err });
+                let item = match got {
+                    Ok(t) => convert::manga_item(source_id, anime, &t),
+                    Err(_) => MangaItem { source_id, url: manga_url, ..Default::default() },
+                };
+                s.send(HostMsg::Details { item: Box::new(item), err });
             }),
             AppCmd::StopLibraryFetch => {
-                s.update_epoch.fetch_add(1, Ordering::SeqCst);
+                let next = s.update_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                self.updates.clear_stale(next);
             }
             AppCmd::FetchChapters { source_id, manga_url, manga_title, background } => {
-                let pool = if background { &self.updates } else { &self.lists };
-                let update_epoch = s.update_epoch.load(Ordering::Acquire);
-                pool.run(move || {
-                    if background && s.update_epoch.load(Ordering::Acquire) != update_epoch {
-                        return;
-                    }
-                    // Serialize background library updates per source (1 in-flight per extension)
-                    // and submit them in the VM's low-priority lane so foreground reader pages
-                    // immediately preempt updates on the same source.
-                    let _src_lock = background.then(|| {
-                        s.update_source_locks
-                            .lock()
-                            .unwrap()
-                            .entry(source_id)
-                            .or_insert_with(|| Arc::new(Mutex::new(())))
-                            .clone()
+                if background {
+                    let epoch = s.update_epoch.load(Ordering::Acquire);
+                    self.updates.enqueue(source_id, epoch, manga_url, manga_title);
+                } else {
+                    self.lists.run(move || {
+                        let t = Instant::now();
+                        let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
+                        log::info!(
+                            "chapters {source_id}: {} in {} ms",
+                            got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
+                            t.elapsed().as_millis()
+                        );
+                        let err = got.as_ref().err().cloned();
+                        let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
+                        s.send(HostMsg::Chapters { source_id, url: manga_url, chapters, err });
                     });
-                    let _src_guard = _src_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
-                    if background && s.update_epoch.load(Ordering::Acquire) != update_epoch {
-                        return;
-                    }
-                    let t = Instant::now();
-                    let got = if background {
-                        s.engine.chapters_with_title_bg(source_id, &manga_url, &manga_title)
-                    } else {
-                        s.engine.chapters_with_title(source_id, &manga_url, &manga_title)
-                    };
-                    log::info!(
-                        "chapters {source_id}: {} in {} ms",
-                        got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
-                        t.elapsed().as_millis()
-                    );
-                    let err = got.as_ref().err().cloned();
-                    let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
-                    s.send(HostMsg::Chapters { source_id, url: manga_url, chapters, err });
-                });
+                }
             }
             AppCmd::FetchPageList { source_id, chapter_url } => self.lists.run(move || {
                 let t = Instant::now();
@@ -1133,7 +1421,7 @@ impl HostCore {
                     let _ = std::fs::remove_dir_all(dl);
                 })
             }
-            AppCmd::FetchVideos { source_id, episode_url } => self.lists.run(move || {
+            AppCmd::FetchVideos { source_id, episode_url } => self.playback.run(move || {
                 let t = Instant::now();
                 let got = s.engine.videos(source_id, &episode_url);
                 log::info!("videos {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |_| "ok".into()), t.elapsed().as_millis());
@@ -1142,7 +1430,7 @@ impl HostCore {
                     Err(err) => HostMsg::Videos { json: "[]".into(), err },
                 });
             }),
-            AppCmd::LoadHoster { token } => self.lists.run(move || {
+            AppCmd::LoadHoster { token } => self.playback.run(move || {
                 let got = anime::unwrap(&token)
                     .ok_or_else(|| "the server isn't known".to_string())
                     .and_then(|(src, t)| s.engine.hoster(src, t).map(|j| anime::wrap_videos(src, &j)));
@@ -1151,7 +1439,7 @@ impl HostCore {
                     Err(err) => HostMsg::Hoster { token, json: "[]".into(), err },
                 });
             }),
-            AppCmd::ResolveVideo { token } => self.lists.run(move || {
+            AppCmd::ResolveVideo { token } => self.playback.run(move || {
                 let got = anime::unwrap(&token)
                     .ok_or_else(|| "the video isn't known".to_string())
                     .and_then(|(src, t)| s.engine.resolve(src, t).map(|j| anime::wrap_one(src, &j)));
@@ -1160,7 +1448,7 @@ impl HostCore {
                     Err(err) => HostMsg::Resolved { token, json: String::new(), err },
                 });
             }),
-            AppCmd::FetchSubtitle { url, headers } if !url.starts_with("file://") => self.images.run(move || {
+            AppCmd::FetchSubtitle { url, headers } if !url.starts_with("file://") => self.playback.run(move || {
                 let req = Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() };
                 s.send(match s.fetch(&req) {
                     Ok(b) => HostMsg::Subtitle { url, text: String::from_utf8_lossy(&b).into_owned(), err: String::new() },

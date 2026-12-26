@@ -1,6 +1,7 @@
 package dev.mangareader.app
 
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Deterministic disk cache helpers for persistent covers and LRU-bounded reader pages.
@@ -10,8 +11,10 @@ object DiskImageCache {
     const val COVER_PX = 192
     const val PAGE_CACHE_MAX_BYTES = 256L * 1024L * 1024L
     const val PAGE_CACHE_TRIM_BYTES = 200L * 1024L * 1024L
+    private const val TRIM_THRESHOLD_BYTES = 16L * 1024L * 1024L
     private const val TOUCH_INTERVAL_MS = 60_000L
     private const val MIN_VALID_IMAGE_BYTES = 64L
+    private val bytesWrittenSinceTrim = AtomicLong(0L)
 
     fun fnv1a64Hex(input: String): String {
         var h = 0xcbf29ce484222325uL
@@ -59,6 +62,19 @@ object DiskImageCache {
             true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun trimLruThrottled(
+        dir: File,
+        writtenBytes: Long,
+        maxBytes: Long = PAGE_CACHE_MAX_BYTES,
+        targetBytes: Long = PAGE_CACHE_TRIM_BYTES,
+    ) {
+        val acc = bytesWrittenSinceTrim.addAndGet(writtenBytes.coerceAtLeast(1L))
+        if (acc < TRIM_THRESHOLD_BYTES) return
+        if (bytesWrittenSinceTrim.compareAndSet(acc, 0L)) {
+            trimLru(dir, maxBytes, targetBytes)
         }
     }
 

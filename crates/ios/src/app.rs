@@ -192,6 +192,7 @@ struct VideoSaid {
     /// The subtitle document the cues below were read from, and the ASS compositor state.
     sub_doc: Option<String>,
     sub_gen: u64,
+    ext_sub_path: Option<std::path::PathBuf>,
     ass_doc: Option<holo_media::ass::SubtitleDoc>,
     ass_comp: Option<holo_media::ass_render::AssCompositor>,
     ass_has_font: bool,
@@ -283,6 +284,8 @@ struct App {
     housekeeping: crate::playback::Housekeeping,
     /// The system's background task being run now (`bg::UPDATE` or `bg::BACKUP`).
     bg_running: Option<i32>,
+    /// True while pumping long work (library update / download) during iOS's ~30s `beginBackgroundTask` grace window.
+    bg_grace: bool,
     /// When the system's notification question may come (see `bg::AskGate`).
     ask_gate: crate::bg::AskGate,
     /// Throttle for in-place progress notifications so iOS Notification Center updates smoothly.
@@ -398,9 +401,15 @@ pub fn background() {
         if app.state.close_lan_qr_if_listening(&app.db) {
             app.state.cmds.retain(|c| !crate::sync::handle(c));
         }
-        // Downloads and a library check go on for the few seconds the system allows.
+        // Downloads and a library check go on for the ~30s grace window iOS allows: pump
+        // `headless_step()` so completed chapters save immediately and hand unfinished updates
+        // off to `BGProcessingTask` when iOS expires the grace window.
         if app.state.long_work_running() {
-            crate::probe::background_time(true);
+            app.bg_grace = true;
+            app.sync_bg_pump();
+            crate::probe::background_time_with_expire(true, Some(on_bg_grace_expired));
+            start_headless_loop();
+            log::info!("background: pumping long work during iOS background grace window");
         }
     });
 }
@@ -408,6 +417,8 @@ pub fn background() {
 pub fn foreground() {
     with_app(|app| {
         log::info!("FOREGROUND frames={}", app.frames);
+        app.bg_grace = false;
+        app.sync_bg_pump();
         crate::probe::background_time(false);
         holo_securedns::shared().clear();
         crate::web::ensure_lookup_proxy_alive();
@@ -553,9 +564,10 @@ impl App {
             Ev::WebClosed(json) => {
                 // The person pressed Done: what the view holds for that site goes to the extension's requests.
                 if let Some(c) = crate::web::read_closed(&json) {
+                    let closed_url = c.url.clone();
                     match crate::web::handover(c, &self.host.site_cookies(), &mut self.state) {
                         Ok(true) => {
-                            self.host.reset_extensions();
+                            self.host.reset_extensions_for_url(&closed_url);
                             self.dirty = true;
                             return;
                         }
@@ -635,6 +647,9 @@ impl App {
             if let Some(gfx) = self.gfx.as_mut() {
                 gfx.resize(px);
             }
+            if let Some(v) = self.video.as_ref() {
+                v.set_size(px.0, px.1);
+            }
             if scale_changed {
                 self.set_density();
             }
@@ -713,10 +728,21 @@ impl App {
                 continue;
             }
             match &cmd {
-                AppCmd::PlayVideo { url, audio, .. } if !audio.is_empty() && url.starts_with("http") => {
-                    self.play_pending = Some(url.clone());
+                AppCmd::PlayVideo { url, headers, resume_ms, audio, .. } if !audio.is_empty() && url.starts_with("http") => {
                     self.play_audio = audio.iter().map(|t| t.url.clone()).collect();
                     self.play_audio_names = audio.iter().map(|t| t.lang.clone()).collect();
+                    // holo-player opens separate audio streams directly in parallel; skip the
+                    // AVPlayer master-playlist HTTP round-trip on the images pool.
+                    if !self.no_fallback && crate::video::Video::holo_built() && self.gfx.is_some() {
+                        self.play_pending = None;
+                        let url = url.clone();
+                        let headers = headers.clone();
+                        let resume_ms = *resume_ms;
+                        self.start_video(ui, &url, None, &headers, resume_ms);
+                        self.dirty = true;
+                        continue;
+                    }
+                    self.play_pending = Some(url.clone());
                 }
                 AppCmd::PlayVideo { .. } => {
                     self.play_pending = None;
@@ -885,6 +911,9 @@ impl App {
     /// Opens the video the shared player asked for (the one before it is let go).
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
+        if let Some(old) = self.video_said.ext_sub_path.take() {
+            let _ = std::fs::remove_file(old);
+        }
         self.video_said = VideoSaid::default();
         let wgpu_host = self.gfx.as_ref().map(|g| {
             (
@@ -937,6 +966,11 @@ impl App {
         match opened {
             Some(v) => {
                 log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
+                if let Some(p) = self.state.player.as_ref()
+                    && (p.speed - 1.0).abs() > 0.01
+                {
+                    v.speed(p.speed);
+                }
                 self.video = Some(v);
                 self.video_said.opened_ms = now_ms();
                 self.housekeeping.on_opened(ui);
@@ -951,6 +985,9 @@ impl App {
 
     fn stop_video(&mut self, ui: &Ui) {
         self.housekeeping.on_exited(ui);
+        if let Some(old) = self.video_said.ext_sub_path.take() {
+            let _ = std::fs::remove_file(old);
+        }
         if self.video.take().is_some() {
             log::info!("video: closed");
             crate::video::caption("", 0.0, 0.0);
@@ -1066,8 +1103,12 @@ impl App {
         }
         if v.is_fallback() {
             if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+                let had_ext = self.video_said.sub_doc.is_some();
                 self.video_said.sub_doc = sub_doc.clone();
                 self.video_said.sub_gen = sub_gen;
+                if let Some(old) = self.video_said.ext_sub_path.take() {
+                    let _ = std::fs::remove_file(old);
+                }
                 if let Some(text) = sub_doc.as_deref() {
                     let ext = if crate::fallback::is_ass_subtitle(text) {
                         "ass"
@@ -1081,10 +1122,11 @@ impl App {
                         Ok(()) => {
                             log::info!("video: external subtitle handed to {} ({} bytes, .{ext})", v.engine_name(), text.len());
                             v.set_ext_sub(path.to_str());
+                            self.video_said.ext_sub_path = Some(path);
                         }
                         Err(e) => log::warn!("video: failed to write external subtitle: {e}"),
                     }
-                } else {
+                } else if had_ext {
                     v.set_ext_sub(None);
                 }
                 if !self.video_said.caption.is_empty() {
@@ -1278,7 +1320,7 @@ impl App {
                 Msg::Feed { source_id, page, items, more, err } => self.state.on_source_feed_loaded(source_id, page, items, more, err, &self.db),
                 Msg::GlobalSearch { source_id, query, items, err } => self.state.on_global_search_loaded(source_id, &query, items, err),
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
-                Msg::Details { item, err } => self.state.on_manga_details_loaded(if err.is_some() { Default::default() } else { *item }, err, &self.db),
+                Msg::Details { item, err } => self.state.on_manga_details_loaded(*item, err, &self.db),
                 Msg::Chapters { source_id, url, chapters, err } => self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db),
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
                 Msg::Page { key, index, w, h, rgba } => {
@@ -1299,7 +1341,8 @@ impl App {
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
                         if let Some(g) = self.gfx.as_mut() {
-                            g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                            let dual = self.state.is_dual_page_active();
+                            g.pages.set_reader_pages(self.state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
                             g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                         }
                         if let Some(r) = self.state.reader.as_mut() {
@@ -1401,10 +1444,21 @@ impl App {
         if !self.pending_pages.is_empty() {
             self.pending_pages.retain(|(k, _, _, _, _)| self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
             let cur_pg = self.state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-            if let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) {
+            let dual = self.state.is_dual_page_active();
+            let scrolling = self.state.is_actively_scrolling();
+            let budget_start = Instant::now();
+            let mut uploaded = 0usize;
+            while !self.pending_pages.is_empty() {
+                if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
+                    break;
+                }
+                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                    break;
+                };
                 if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
-                    g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                    g.pages.set_reader_pages(self.state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
                     g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
+                    uploaded += 1;
                 }
             }
             if !self.pending_pages.is_empty() {
@@ -1472,7 +1526,10 @@ impl App {
             log::info!("DRAWN after return, frames={}", self.frames);
         }
         // The first pictures after start-up are drawn again: layout and fonts settle in them.
-        self.dirty = g.renderer.wants_redraw() || self.frames < 4;
+        self.dirty = g.renderer.wants_redraw()
+            || self.frames < 4
+            || !self.pending_pages.is_empty()
+            || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
         self.stats.record(started, work);
         if self.runner.is_some() {
             self.collect_shown();
@@ -1831,12 +1888,19 @@ impl App {
 /// Where automatic backups go: the app's backups folder, seen in the Files app (the app's own, nothing to pick).
 const AUTO_BACKUP_FOLDER: &str = "Documents/backups";
 
-/// The headless run's clock: while a background task works with no screen, nothing draws, so this asks the
-/// app to take in what the workers say a few times a second.
+/// The headless run's clock: while a background task or the ~30s background grace window runs with
+/// no screen, `tick()` is paused, so this thread asks the main thread to drain workers every 400ms.
 static HEADLESS_LOOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Process-wide atomic mirror of `app.bg_running.is_some() || app.bg_grace` (readable from `"bg-loop"`
+/// unlike `thread_local! APP`, which is only populated on the main thread).
+static BG_PUMP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 extern "C" fn headless_step() {
     with_app(|app| app.headless_step());
+}
+
+extern "C" fn on_bg_grace_expired() {
+    with_app(|app| app.bg_grace_expired());
 }
 
 fn start_headless_loop() {
@@ -1845,11 +1909,16 @@ fn start_headless_loop() {
         return;
     }
     let _ = std::thread::Builder::new().name("bg-loop".into()).spawn(|| {
-        while bg_active() {
-            crate::bg::main_async(headless_step);
-            std::thread::sleep(Duration::from_millis(400));
+        loop {
+            while bg_active() {
+                crate::bg::main_async(headless_step);
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            HEADLESS_LOOP.store(false, Ordering::SeqCst);
+            if !bg_active() || HEADLESS_LOOP.swap(true, Ordering::SeqCst) {
+                break;
+            }
         }
-        HEADLESS_LOOP.store(false, Ordering::SeqCst);
     });
 }
 
@@ -1892,16 +1961,19 @@ pub fn hls_relaunch(done: *mut std::ffi::c_void) {
     log::info!("background session: the system woke the app for a download");
     ensure_app(2);
     crate::hls::handle_events(done);
-    with_app(|a| a.bg_running = Some(HLS_EVENTS));
+    with_app(|a| {
+        a.bg_running = Some(HLS_EVENTS);
+        a.sync_bg_pump();
+    });
     start_headless_loop();
 }
 
 /// The "task" number of serving the system's relaunch for the stream downloads (not a scheduled task).
 const HLS_EVENTS: i32 = 2;
 
-/// A background task is running.
+/// A background task or foreground-to-background grace window is active (safe to call from any thread).
 fn bg_active() -> bool {
-    APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|app| app.bg_running.is_some())).unwrap_or(false))
+    BG_PUMP_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
 }
 
 impl App {
@@ -1946,6 +2018,14 @@ impl App {
                 crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
                 if let Some((head, body)) = crate::bg::update_text(&self.state, new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
                     crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
+                }
+                // If BGProcessingTask resumed a foreground-initiated manual update (where `auto_update`
+                // is None), finish the background task cleanly as soon as that sync completes.
+                if self.bg_running == Some(crate::bg::UPDATE)
+                    && self.state.auto_update.is_none()
+                    && self.state.lib_sync.is_none()
+                {
+                    self.bg_end(true);
                 }
             }
             AppCmd::AutoUpdateFinished { retry } => {
@@ -1995,14 +2075,55 @@ impl App {
         );
     }
 
+    /// Updates the cross-thread atomic flag polled by `"bg-loop"`.
+    fn sync_bg_pump(&self) {
+        BG_PUMP_ACTIVE.store(
+            self.bg_running.is_some() || self.bg_grace,
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Called on the main thread right before iOS ends the ~30s `beginBackgroundTask` grace window.
+    /// Flushes already-fetched chapter writes to SQLite and schedules a `BGProcessingTask` handoff
+    /// if a library update is still in progress so iOS can finish it in the background.
+    fn bg_grace_expired(&mut self) {
+        self.headless_step();
+        self.bg_grace = false;
+        self.sync_bg_pump();
+        if let Some(sync) = self.state.lib_sync.as_ref() {
+            let remaining = sync.pending.len();
+            let charging = self.state.settings.auto_update_charging;
+            let r = crate::bg::schedule_in_secs(crate::bg::UPDATE, 60.0, charging);
+            log::info!(
+                "background grace expired with library update still running ({remaining} remaining); scheduled BGProcessingTask handoff in 60s: {}",
+                if r == 0 { "taken".to_string() } else { format!("refused ({r})") }
+            );
+        }
+    }
+
     /// A background task starts (the system's, or a test's).
     fn bg_begin(&mut self, kind: i32) {
         log::info!("background task {kind}: begins");
         self.bg_running = Some(kind);
+        self.sync_bg_pump();
         if kind == crate::bg::UPDATE {
             let s = &self.state.settings;
-            if s.auto_update_hours == 0 || (s.auto_update_wifi_only && crate::bg::metered() == 1) {
-                log::info!("background update: skipped ({})", if s.auto_update_hours == 0 { "off" } else { "mobile data" });
+            if s.auto_update_wifi_only && crate::bg::metered() == 1 {
+                log::info!("background update: skipped (mobile data)");
+                self.bg_end(true);
+                return;
+            }
+            // If a manual or earlier library update is already in progress in memory (paused when
+            // the user locked the phone), keep pumping it to completion instead of calling
+            // `start_auto_update()` (which would immediately emit `AutoUpdateFinished` and quit).
+            if let Some(sync) = self.state.lib_sync.as_ref() {
+                log::info!("background update: resuming in-progress library update ({} remaining)", sync.pending.len());
+                start_headless_loop();
+                self.headless_step();
+                return;
+            }
+            if s.auto_update_hours == 0 {
+                log::info!("background update: skipped (off)");
                 self.bg_end(true);
                 return;
             }
@@ -2028,6 +2149,7 @@ impl App {
     /// The task is over: ask for the next one, then tell the system.
     fn bg_end(&mut self, ok: bool) {
         if let Some(kind) = self.bg_running.take() {
+            self.sync_bg_pump();
             if kind == HLS_EVENTS {
                 return;
             }
@@ -2045,6 +2167,7 @@ impl App {
             log::info!("background session: everything taken in");
             crate::hls::events_finish();
             self.bg_running = None;
+            self.sync_bg_pump();
         }
         for cmd in self.state.take_cmds() {
             self.note_cmd(&cmd);
@@ -2054,6 +2177,14 @@ impl App {
             if let Some(cmd) = self.host.handle(cmd) {
                 self.bg_cmd(cmd);
             }
+        }
+        // If foreground-initiated work finished within iOS's ~30s grace window, release the
+        // background assertion immediately instead of holding it until expiration.
+        if self.bg_grace && !self.state.long_work_running() {
+            self.bg_grace = false;
+            self.sync_bg_pump();
+            crate::probe::background_time(false);
+            log::info!("background grace: long work finished cleanly in background");
         }
     }
 
@@ -2211,6 +2342,7 @@ impl App {
             video_said: VideoSaid::default(),
             housekeeping: crate::playback::Housekeeping::default(),
             bg_running: None,
+            bg_grace: false,
             ask_gate: Default::default(),
             last_progress_note: None,
             secure_test: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--secure-test"),

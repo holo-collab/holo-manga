@@ -21,7 +21,7 @@ const CHUNK: u64 = 8 << 20;
 const FIRST_CHUNK: u64 = 1 << 20;
 const MIN_CHUNK: u64 = 128 << 10;
 const TARGET_CHUNK_MS: u64 = 2_500;
-const MAX_SESSIONS: usize = 6;
+const MAX_SESSIONS: usize = 32;
 const MAX_REDIRECTS: usize = 6;
 const MAX_PLAYLIST: usize = 4 << 20;
 #[cfg(target_os = "ios")]
@@ -469,42 +469,72 @@ fn build_request_headers(session: &[(String, String)], range: Option<(u64, Optio
 }
 
 /// One request to the real server, following redirects, with the session's headers and generic
-/// 403 `Origin`/`Referer` recovery for strict video CDNs.
-fn fetch(inner: &Inner, url: &str, session: &[(String, String)], range: Option<(u64, Option<u64>)>) -> Result<Answer, String> {
+/// 403 `Origin`/`Referer` recovery for strict video CDNs (persisted onto the session on success
+/// so subsequent HLS segments / chunks never pay double 403 round-trips).
+fn fetch(
+    inner: &Inner,
+    session_id: &str,
+    method: &str,
+    url: &str,
+    session: &mut Vec<(String, String)>,
+    range: Option<(u64, Option<u64>)>,
+) -> Result<Answer, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let headers = build_request_headers(session, range);
-        let mut r = inner.net.send(&Request { method: "GET".into(), url: url.clone(), headers: headers.clone(), body: Vec::new() })?;
+        let mut r = inner.net.send(&Request { method: method.into(), url: url.clone(), headers: headers.clone(), body: Vec::new() })?;
         if r.status == 403 && holo_ext_js::challenge::detect(&url, &r).is_none() {
             let has_ref = header(&headers, "referer").map(|s| s.to_string());
             let has_ori = header(&headers, "origin").is_some();
-            let retry_headers = match (has_ref, has_ori) {
+            enum Patch {
+                AddOrigin(String),
+                AddSameOrigin(String),
+                DropOrigin,
+            }
+            let patch = match (has_ref, has_ori) {
                 // Extension gave Referer without Origin (many CDNs require matching Origin).
-                (Some(ref_url), false) => origin_of(&ref_url).map(|ori| {
-                    let mut h = headers.clone();
-                    h.push(("Origin".into(), ori));
-                    h
-                }),
+                (Some(ref_url), false) => origin_of(&ref_url).map(Patch::AddOrigin),
                 // Extension gave neither Referer nor Origin (try same-origin).
-                (None, false) => origin_of(&url).map(|ori| {
-                    let mut h = headers.clone();
-                    h.push(("Referer".into(), format!("{ori}/")));
-                    h.push(("Origin".into(), ori));
-                    h
-                }),
+                (None, false) => origin_of(&url).map(Patch::AddSameOrigin),
                 // Both were sent and refused: some CDNs reject Origin on GET video streams.
-                (Some(_), true) => {
-                    let mut h = headers.clone();
-                    h.retain(|(k, _)| !k.eq_ignore_ascii_case("origin"));
-                    Some(h)
-                }
+                (Some(_), true) => Some(Patch::DropOrigin),
                 _ => None,
             };
-            if let Some(rh) = retry_headers
-                && let Ok(r2) = inner.net.send(&Request { method: "GET".into(), url: url.clone(), headers: rh, body: Vec::new() })
-                && r2.status != 403
-            {
-                r = r2;
+            if let Some(patch) = patch {
+                let mut rh = headers.clone();
+                match &patch {
+                    Patch::AddOrigin(ori) => rh.push(("Origin".into(), ori.clone())),
+                    Patch::AddSameOrigin(ori) => {
+                        rh.push(("Referer".into(), format!("{ori}/")));
+                        rh.push(("Origin".into(), ori.clone()));
+                    }
+                    Patch::DropOrigin => rh.retain(|(k, _)| !k.eq_ignore_ascii_case("origin")),
+                }
+                if let Ok(r2) = inner.net.send(&Request { method: method.into(), url: url.clone(), headers: rh, body: Vec::new() })
+                    && r2.status != 403
+                {
+                    let apply = |h: &mut Vec<(String, String)>| match &patch {
+                        Patch::AddOrigin(ori) => {
+                            if header(h, "origin").is_none() {
+                                h.push(("Origin".into(), ori.clone()));
+                            }
+                        }
+                        Patch::AddSameOrigin(ori) => {
+                            if header(h, "referer").is_none() {
+                                h.push(("Referer".into(), format!("{ori}/")));
+                            }
+                            if header(h, "origin").is_none() {
+                                h.push(("Origin".into(), ori.clone()));
+                            }
+                        }
+                        Patch::DropOrigin => h.retain(|(k, _)| !k.eq_ignore_ascii_case("origin")),
+                    };
+                    apply(session);
+                    if let Some(stored) = inner.sessions.lock().unwrap().headers.get_mut(session_id) {
+                        apply(stored);
+                    }
+                    r = r2;
+                }
             }
         }
         if matches!(r.status, 301 | 302 | 303 | 307 | 308)
@@ -593,12 +623,34 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         (id, u)
     };
     let session = inner.sessions.lock().unwrap().headers.get(id).cloned();
-    let Some(session) = session else {
+    let Some(mut session) = session else {
         return text(&mut s, 404, "unknown video");
     };
     let send_body = method == "GET";
     let to_local = |u: &str| local_url(inner.port, id, u);
     let to_base = |u: &str| local_base_url(inner.port, id, u);
+
+    if method == "HEAD" {
+        let ans = match fetch(inner, id, "HEAD", &url, &mut session, range) {
+            Ok(a) if a.status == 405 => match fetch(inner, id, "GET", &url, &mut session, Some((0, Some(0)))) {
+                Ok(b) => b,
+                Err(e) => return text(&mut s, 502, &e),
+            },
+            Ok(a) => a,
+            Err(e) => return text(&mut s, 502, &e),
+        };
+        let ctype = header(&ans.headers, "content-type").unwrap_or("application/octet-stream").to_string();
+        let mut h = vec![("Content-Type".to_string(), ctype), ("Accept-Ranges".to_string(), "bytes".to_string())];
+        if let Some(cl) = header(&ans.headers, "content-length") {
+            h.push(("Content-Length".into(), cl.to_string()));
+        } else if let Some(total) = header(&ans.headers, "content-range")
+            .and_then(|v| v.rsplit('/').next())
+            .filter(|t| t.trim().chars().all(|c| c.is_ascii_digit()))
+        {
+            h.push(("Content-Length".into(), total.trim().to_string()));
+        }
+        return respond(&mut s, if ans.status == 206 && range.is_none() { 200 } else { ans.status }, &h, &[], false);
+    }
 
     let (start, wanted_end) = range.unwrap_or((0, None));
     let first_cap = inner.chunk.min(FIRST_CHUNK).max(1);
@@ -608,8 +660,8 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
     let looks_manifest = path_low.ends_with(".m3u8") || path_low.ends_with(".m3u") || path_low.ends_with(".mpd");
     let initial_range = if range.is_none() && looks_manifest { None } else { Some((start, Some(first_end))) };
     let t0 = Instant::now();
-    let mut first = match fetch(inner, &url, &session, initial_range) {
-        Ok(a) if a.status == 416 && range.is_none() && initial_range.is_some() => match fetch(inner, &url, &session, None) {
+    let mut first = match fetch(inner, id, "GET", &url, &mut session, initial_range) {
+        Ok(a) if a.status == 416 && range.is_none() && initial_range.is_some() => match fetch(inner, id, "GET", &url, &mut session, None) {
             Ok(b) => b,
             Err(e) => return text(&mut s, 502, &e),
         },
@@ -636,7 +688,7 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
             while (first.body.len() as u64) < total_manifest.unwrap_or(MAX_PLAYLIST as u64).min(MAX_PLAYLIST as u64) {
                 let pos = first.body.len() as u64;
                 let end = (pos + first_cap - 1).min(MAX_PLAYLIST as u64 - 1);
-                match fetch(inner, &first.url, &session, Some((pos, Some(end)))) {
+                match fetch(inner, id, "GET", &first.url, &mut session, Some((pos, Some(end)))) {
                     Ok(a) if a.status == 206 && !a.body.is_empty() => {
                         let got = a.body.len() as u64;
                         first.body.extend_from_slice(&a.body);
@@ -727,7 +779,7 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         let end = last.map_or(pos + cur_chunk - 1, |l| l.min(pos + cur_chunk - 1));
         asked = end + 1 - pos;
         let ct0 = Instant::now();
-        match fetch(inner, &first.url, &session, Some((pos, Some(end)))) {
+        match fetch(inner, id, "GET", &first.url, &mut session, Some((pos, Some(end)))) {
             Ok(a) if a.status == 206 && !a.body.is_empty() => {
                 let got = a.body.len() as u64;
                 let dt_ms = ct0.elapsed().as_millis().max(1) as u64;
@@ -1088,10 +1140,65 @@ mod tests {
         }
         let r = Relay::start(Arc::new(StrictOriginCdn)).unwrap();
         assert!(r.is_alive());
-        // Extension provided Referer only (no Origin): relay auto-adds Origin from Referer on 403.
+        // Extension provided Referer only (no Origin): relay auto-adds Origin from Referer on 403,
+        // and persists Origin onto the session so the next request succeeds on the very first attempt!
         let local = r.wrap("https://cdn.example/seg0.ts", &[("Referer".into(), "https://site.example/watch/1".into())]);
         let (st, _, body) = get(&local, "");
         assert_eq!((st, body), (200, b"TSDATA".to_vec()));
+        let (st2, _, body2) = get(&local, "");
+        assert_eq!((st2, body2), (200, b"TSDATA".to_vec()));
+    }
+
+    #[test]
+    fn relay_persists_403_recovery_and_serves_head_without_body() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+        struct CountingCdn {
+            fours: AtomicUsize,
+            heads: AtomicUsize,
+        }
+        impl Net for CountingCdn {
+            fn send(&self, req: &Request) -> Result<holo_ext_js::net::Response, String> {
+                if req.method == "HEAD" {
+                    self.heads.fetch_add(1, AOrd::SeqCst);
+                    return Ok(holo_ext_js::net::Response {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "video/mp4".into()), ("Content-Length".into(), "123456".into())],
+                        body: Vec::new(),
+                        ..Default::default()
+                    });
+                }
+                let ori_ok = header(&req.headers, "origin") == Some("https://site.example");
+                if !ori_ok {
+                    self.fours.fetch_add(1, AOrd::SeqCst);
+                    return Ok(holo_ext_js::net::Response { status: 403, body: b"no".to_vec(), ..Default::default() });
+                }
+                Ok(holo_ext_js::net::Response {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "video/mp2t".into())],
+                    body: b"OK".to_vec(),
+                    ..Default::default()
+                })
+            }
+        }
+        let cdn = Arc::new(CountingCdn { fours: AtomicUsize::new(0), heads: AtomicUsize::new(0) });
+        let r = Relay::start(cdn.clone()).unwrap();
+        let local = r.wrap("https://cdn.example/s.ts", &[("Referer".into(), "https://site.example/e/1".into())]);
+        assert_eq!(get(&local, "").0, 200);
+        assert_eq!(get(&local, "").0, 200);
+        assert_eq!(get(&local, "").0, 200);
+        assert_eq!(cdn.fours.load(AOrd::SeqCst), 1, "403 recovery must persist onto the session after first hit");
+
+        // Send a HEAD request directly to the relay and confirm upstream saw HEAD with zero body transfer.
+        let url_rest = local.strip_prefix("http://").unwrap();
+        let (addr, path) = url_rest.split_once('/').unwrap();
+        let mut s = TcpStream::connect(addr).unwrap();
+        write!(s, "HEAD /{path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).unwrap();
+        let txt = String::from_utf8_lossy(&raw);
+        assert!(txt.starts_with("HTTP/1.1 200 OK\r\n"), "{txt}");
+        assert!(txt.contains("Content-Length: 123456\r\n"), "{txt}");
+        assert_eq!(cdn.heads.load(AOrd::SeqCst), 1);
     }
 
     #[test]

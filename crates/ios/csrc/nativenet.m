@@ -197,78 +197,156 @@ void hn_free(hn_result *r) {
     free(r->error);
 }
 
-// A pull stream: the delegate hands over one bounded piece and waits until Rust consumes it.
-// Closing wakes both sides; the session retains the delegate until completion, so no callback
-// can refer to Rust-owned memory after the caller drops the stream.
-@interface HoloStream : NSObject <NSURLSessionDataDelegate>
+// A pull stream multiplexed onto a shared pooled NSURLSession per proxy port:
+// delegate callbacks never block (preserving strict serial ordering on the delegate queue)
+// and apply 256 KiB / 512 KiB high/low-water backpressure via [task suspend]/[task resume].
+@class HoloStreamMux;
+
+@interface HoloStream : NSObject
 @property(strong) NSCondition *condition;
-@property(strong) NSData *piece;
+@property(strong) NSMutableArray<NSData *> *chunks;
 @property(assign) NSUInteger offset;
+@property(assign) NSUInteger bufferedBytes;
+@property(assign) BOOL suspended;
 @property(assign) uint64_t received;
 @property(assign) uint64_t limit;
 @property(assign) BOOL closed;
 @property(assign) BOOL complete;
 @property(strong) NSString *failure;
 @property(strong) NSHTTPURLResponse *response;
-@property(strong) NSURLSession *session;
+@property(weak) HoloStreamMux *mux;
 @property(strong) NSURLSessionDataTask *task;
+@property(assign) NSUInteger taskId;
 @property(assign) int timeout;
 @end
 
 @implementation HoloStream
+@end
+
+@interface HoloStreamMux : NSObject <NSURLSessionDataDelegate>
+@property(strong) NSMutableDictionary<NSNumber *, HoloStream *> *streams;
+@end
+
+@implementation HoloStreamMux
+- (instancetype)init {
+    self = [super init];
+    if (self) _streams = [NSMutableDictionary new];
+    return self;
+}
+- (void)registerStream:(HoloStream *)st forIdentifier:(NSUInteger)tid {
+    @synchronized(self.streams) { self.streams[@(tid)] = st; }
+}
+- (HoloStream *)streamFor:(NSURLSessionTask *)t {
+    @synchronized(self.streams) { return self.streams[@(t.taskIdentifier)]; }
+}
+- (HoloStream *)takeStreamForIdentifier:(NSUInteger)tid {
+    NSNumber *k = @(tid);
+    @synchronized(self.streams) {
+        HoloStream *s = self.streams[k];
+        if (s) [self.streams removeObjectForKey:k];
+        return s;
+    }
+}
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)n completionHandler:(void (^)(NSURLRequest *))h {
     h(nil);
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveResponse:(NSURLResponse *)r completionHandler:(void (^)(NSURLSessionResponseDisposition))h {
-    [self.condition lock];
-    self.response = [r isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)r : nil;
-    if (!self.response) self.failure = @"no answer";
-    [self.condition broadcast];
-    BOOL stop = self.closed || !self.response;
-    [self.condition unlock];
+    HoloStream *st = [self streamFor:t];
+    if (!st) { h(NSURLSessionResponseCancel); return; }
+    [st.condition lock];
+    st.response = [r isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)r : nil;
+    if (!st.response) st.failure = @"no answer";
+    [st.condition broadcast];
+    BOOL stop = st.closed || !st.response;
+    [st.condition unlock];
     h(stop ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
-    [t suspend];
-    [self.condition lock];
-    if ((uint64_t)d.length > self.limit - self.received) {
-        self.failure = @"the answer is too large";
-        [self.condition broadcast];
-        [self.condition unlock];
-        [t cancel];
-        return;
-    }
-    self.received += d.length;
-    NSUInteger at = 0;
-    while (at < d.length && !self.closed) {
-        NSUInteger count = MIN((NSUInteger)(64 * 1024), d.length - at);
-        self.piece = [d subdataWithRange:NSMakeRange(at, count)];
-        self.offset = 0;
-        [self.condition broadcast];
-        while (self.piece && !self.closed) {
-            if (![self.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:self.timeout]]) {
-                self.failure = @"timed out";
-                self.closed = YES;
-            }
+    HoloStream *st = [self streamFor:t];
+    if (!st) { [t cancel]; return; }
+    BOOL shouldCancel = NO;
+    BOOL shouldSuspend = NO;
+    [st.condition lock];
+    if (st.closed) {
+        shouldCancel = YES;
+    } else if ((uint64_t)d.length > st.limit - st.received) {
+        st.failure = @"the answer is too large";
+        shouldCancel = YES;
+        [st.condition broadcast];
+    } else if (d.length > 0) {
+        st.received += d.length;
+        [st.chunks addObject:d];
+        st.bufferedBytes += d.length;
+        if (!st.suspended && st.bufferedBytes >= (512 * 1024)) {
+            st.suspended = YES;
+            shouldSuspend = YES;
         }
-        at += count;
+        [st.condition broadcast];
     }
-    BOOL stop = self.closed;
-    [self.condition unlock];
-    if (stop) [t cancel];
-    else [t resume];
+    [st.condition unlock];
+    if (shouldCancel) [t cancel];
+    else if (shouldSuspend) [t suspend];
 }
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
-    [self.condition lock];
-    if (e && !self.failure && !self.closed) self.failure = [NSString stringWithFormat:@"%@ %ld: %@", e.domain, (long)e.code, e.localizedDescription];
-    self.complete = YES;
-    [self.condition broadcast];
-    [self.condition unlock];
-    [s finishTasksAndInvalidate];
-    self.task = nil;
-    self.session = nil;
+    HoloStream *st = [self takeStreamForIdentifier:t.taskIdentifier];
+    if (!st) return;
+    [st.condition lock];
+    if (e && !st.failure && !st.closed) {
+        st.failure = [NSString stringWithFormat:@"%@ %ld: %@", e.domain, (long)e.code, e.localizedDescription];
+    }
+    st.complete = YES;
+    st.task = nil;
+    [st.condition broadcast];
+    [st.condition unlock];
 }
 @end
+
+static NSURLSession *shared_stream_session(int proxy_port, HoloStreamMux **mux_out) {
+    static NSLock *lock = nil;
+    static NSMutableDictionary<NSNumber *, NSURLSession *> *sessions = nil;
+    static NSMutableDictionary<NSNumber *, HoloStreamMux *> *muxes = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = [NSLock new];
+        sessions = [NSMutableDictionary new];
+        muxes = [NSMutableDictionary new];
+    });
+    NSNumber *key = @(proxy_port > 0 ? proxy_port : 0);
+    [lock lock];
+    NSURLSession *s = sessions[key];
+    HoloStreamMux *m = muxes[key];
+    if (!s || !m) {
+        if (sessions.count >= 4) {
+            for (NSNumber *oldKey in sessions.allKeys) {
+                if (![oldKey isEqual:@0]) {
+                    [sessions[oldKey] finishTasksAndInvalidate];
+                    [sessions removeObjectForKey:oldKey];
+                    [muxes removeObjectForKey:oldKey];
+                    break;
+                }
+            }
+        }
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.HTTPShouldSetCookies = NO;
+        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        cfg.HTTPMaximumConnectionsPerHost = 12;
+        cfg.timeoutIntervalForRequest = 60;
+        cfg.timeoutIntervalForResource = DBL_MAX;
+        cfg.URLCache = nil;
+        if (proxy_port > 0) {
+            cfg.connectionProxyDictionary = @{@"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
+        }
+        m = [HoloStreamMux new];
+        NSOperationQueue *q = [NSOperationQueue new];
+        q.maxConcurrentOperationCount = 1;
+        s = [NSURLSession sessionWithConfiguration:cfg delegate:m delegateQueue:q];
+        sessions[key] = s;
+        muxes[key] = m;
+    }
+    [lock unlock];
+    *mux_out = m;
+    return s;
+}
 
 void *hn_stream_open(const char *url, const char *hdrs, int timeout_s, uint64_t limit, int proxy_port, hn_result *out) {
     memset(out, 0, sizeof(*out));
@@ -277,27 +355,25 @@ void *hn_stream_open(const char *url, const char *hdrs, int timeout_s, uint64_t 
         if (!u) { out->error = dupstr(@"bad address"); return NULL; }
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
         req.HTTPShouldHandleCookies = NO;
+        req.timeoutInterval = timeout_s;
         NSArray<NSString *> *parts = [[NSString stringWithUTF8String:hdrs] componentsSeparatedByString:@"\n"];
         for (NSUInteger i = 0; i + 1 < parts.count; i += 2) {
             if (parts[i].length) [req setValue:parts[i + 1] forHTTPHeaderField:parts[i]];
         }
-        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        cfg.HTTPShouldSetCookies = NO;
-        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
-        cfg.timeoutIntervalForRequest = timeout_s;
-        cfg.timeoutIntervalForResource = DBL_MAX;
-        cfg.URLCache = nil;
-        if (proxy_port > 0) cfg.connectionProxyDictionary = @{@"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
+        HoloStreamMux *mux = nil;
+        NSURLSession *sess = shared_stream_session(proxy_port, &mux);
         HoloStream *h = [HoloStream new];
         h.condition = [NSCondition new];
+        h.chunks = [NSMutableArray new];
         h.limit = limit;
         h.timeout = timeout_s;
-        NSOperationQueue *q = [NSOperationQueue new];
-        q.maxConcurrentOperationCount = 1;
-        h.session = [NSURLSession sessionWithConfiguration:cfg delegate:h delegateQueue:q];
-        h.task = [h.session dataTaskWithRequest:req];
+        h.mux = mux;
+        NSURLSessionDataTask *task = [sess dataTaskWithRequest:req];
+        h.task = task;
+        h.taskId = task.taskIdentifier;
+        [mux registerStream:h forIdentifier:task.taskIdentifier];
         [h.condition lock];
-        [h.task resume];
+        [task resume];
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout_s];
         while (!h.response && !h.failure && !h.complete) {
             if (![h.condition waitUntilDate:deadline]) { h.failure = @"timed out"; break; }
@@ -307,7 +383,8 @@ void *hn_stream_open(const char *url, const char *hdrs, int timeout_s, uint64_t 
             h.closed = YES;
             [h.condition broadcast];
             [h.condition unlock];
-            [h.session invalidateAndCancel];
+            [mux takeStreamForIdentifier:h.taskId];
+            [task cancel];
             return NULL;
         }
         out->status = (int)h.response.statusCode;
@@ -328,23 +405,33 @@ intptr_t hn_stream_read(void *handle, uint8_t *dst, size_t cap, char **error) {
         HoloStream *h = (__bridge HoloStream *)handle;
         *error = NULL;
         if (!cap) return 0;
+        NSURLSessionDataTask *toResume = nil;
         [h.condition lock];
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:h.timeout];
-        while (!h.piece && !h.failure && !h.complete && !h.closed) {
+        while (h.chunks.count == 0 && !h.failure && !h.complete && !h.closed) {
             if (![h.condition waitUntilDate:deadline]) { h.failure = @"timed out"; break; }
         }
         intptr_t n = 0;
-        if (h.failure) {
+        if (h.chunks.count > 0) {
+            NSData *head = h.chunks[0];
+            n = (intptr_t)MIN(cap, head.length - h.offset);
+            memcpy(dst, (const uint8_t *)head.bytes + h.offset, (size_t)n);
+            h.offset += (NSUInteger)n;
+            h.bufferedBytes = (h.bufferedBytes >= (NSUInteger)n) ? (h.bufferedBytes - (NSUInteger)n) : 0;
+            if (h.offset >= head.length) {
+                [h.chunks removeObjectAtIndex:0];
+                h.offset = 0;
+            }
+            if (h.suspended && h.bufferedBytes < (256 * 1024) && !h.closed && !h.complete && h.task) {
+                h.suspended = NO;
+                toResume = h.task;
+            }
+        } else if (h.failure) {
             *error = dupstr(h.failure);
             n = -1;
-        } else if (h.piece) {
-            n = (intptr_t)MIN(cap, h.piece.length - h.offset);
-            memcpy(dst, (const uint8_t *)h.piece.bytes + h.offset, (size_t)n);
-            h.offset += (NSUInteger)n;
-            if (h.offset == h.piece.length) h.piece = nil;
-            [h.condition broadcast];
         }
         [h.condition unlock];
+        if (toResume) [toResume resume];
         return n;
     }
 }
@@ -352,12 +439,21 @@ intptr_t hn_stream_read(void *handle, uint8_t *dst, size_t cap, char **error) {
 void hn_stream_close(void *handle) {
     @autoreleasepool {
         HoloStream *h = (__bridge HoloStream *)handle;
+        NSURLSessionDataTask *task = nil;
+        HoloStreamMux *mux = nil;
+        NSUInteger tid = 0;
         [h.condition lock];
         h.closed = YES;
-        h.piece = nil;
+        [h.chunks removeAllObjects];
+        h.bufferedBytes = 0;
+        task = h.task;
+        h.task = nil;
+        mux = h.mux;
+        tid = h.taskId;
         [h.condition broadcast];
         [h.condition unlock];
-        [h.session invalidateAndCancel];
+        if (mux) [mux takeStreamForIdentifier:tid];
+        if (task) [task cancel];
         CFRelease(handle);
     }
 }

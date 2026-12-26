@@ -132,9 +132,18 @@ class ExtensionHost(private val context: Context) {
     // JitCodeCache never dereferences a collected DexFile/DexCache after reloadExtensions().
     private val retainedLoaders = ArrayList<ClassLoader>()
     private val network: NetworkHelper get() = Injekt.get()
+    private val pageCacheWriter = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "holo-page-cache").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY + 1
+        }
+    }
 
     /** The shared client (cookies, Cloudflare solving, default User-Agent). */
     fun httpClient(): okhttp3.OkHttpClient = network.client
+
+    /** Clean HTTP/2 client for in-process JS extensions (no WebView CookieJar IPC or blocking interceptors). */
+    fun jsHttpClient(): okhttp3.OkHttpClient = network.jsClient
 
     private fun resolveSource(sourceId: Long): LoadedSource? =
         sources[sourceId] ?: sourceAliases[sourceId]
@@ -815,10 +824,14 @@ class ExtensionHost(private val context: Context) {
                         decodePageToRgba(bytes)
                     } ?: throw IllegalStateException("The image couldn't be decoded")
                     if (cacheFile != null) {
-                        kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
-                            val toStore = optimizePageBytes(bytes)
-                            if (DiskImageCache.writeAtomic(cacheFile, toStore)) {
-                                DiskImageCache.trimLru(pageCacheDir())
+                        // Return decoded RGBA immediately; optimize, write, and throttled-trim off the display path.
+                        val cacheDir = pageCacheDir()
+                        pageCacheWriter.execute {
+                            runCatching {
+                                val toStore = optimizePageBytes(bytes)
+                                if (DiskImageCache.writeAtomic(cacheFile, toStore)) {
+                                    DiskImageCache.trimLruThrottled(cacheDir, toStore.size.toLong())
+                                }
                             }
                         }
                     }

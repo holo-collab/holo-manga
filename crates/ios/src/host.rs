@@ -301,6 +301,10 @@ impl Host {
         self.core.reset_extensions();
     }
 
+    pub fn reset_extensions_for_url(&self, url: &str) {
+        self.core.reset_extensions_for_url(url);
+    }
+
     /// The cookies from the app's web view.
     pub fn site_cookies(&self) -> Arc<holo_ext_js::jar::Jar> {
         self.core.site_cookies()

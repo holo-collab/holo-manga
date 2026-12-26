@@ -429,6 +429,10 @@ impl Host {
         self.core.reset_extensions();
     }
 
+    pub fn reset_extensions_for_url(&self, url: &str) {
+        self.core.reset_extensions_for_url(url);
+    }
+
     #[cfg(not(feature = "appstore"))]
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
     /// the pinned size and sum. Only the Add-ons page asks for it.

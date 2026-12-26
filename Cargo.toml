@@ -39,6 +39,10 @@ panic = "abort"
 [profile.release.package.rav1d]
 opt-level = 3
 
+# QuickJS executes TeaVM-compiled JS extensions; -Os hurts bytecode dispatch throughput.
+[profile.release.package.rquickjs-sys]
+opt-level = 3
+
 # Only for tools/shot.sh: quick rebuilds of the app's own code, optimised dependencies.
 [profile.shot]
 inherits = "dev"

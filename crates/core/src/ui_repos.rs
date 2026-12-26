@@ -34,6 +34,9 @@ pub(super) fn sort_sources(out: &mut [SourceInfo]) {
 
 impl AppState {
     pub fn refresh_detail_manga(&mut self) {
+        if self.detail_loading {
+            return;
+        }
         let Some(m) = self.detail_manga.as_ref() else { return };
         let sid = m.source_id;
         let url = m.url.clone();

@@ -7,9 +7,11 @@ use super::{HOLO_COMPAT_SHIM, JsEngine, JsLimits};
 use crate::vm::{Ended, Imports, JsModuleRunner, Limits};
 use rquickjs::context::EvalOptions;
 use rquickjs::function::Rest;
-use rquickjs::{ArrayBuffer, Coerced, Context, Ctx, FromJs, Function, Object, Runtime, TypedArray, U8Clamped, Value};
+use rquickjs::{ArrayBuffer, Coerced, Context, Ctx, FromJs, Function, Object, Runtime, TypedArray, U8Clamped, Value, qjs};
+use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{CString, c_void};
+use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Instant;
@@ -271,6 +273,18 @@ fn bind_host<'js>(
     ctx.globals().set("holoHost", host)
 }
 
+const QJSB_MAGIC: [u8; 8] = [
+    b'H',
+    b'Q',
+    b'J',
+    b'S',
+    b'0',
+    b'1',
+    std::mem::size_of::<usize>() as u8,
+    cfg!(target_endian = "big") as u8,
+];
+const QJSB_HEADER_LEN: usize = 8 + 32 + 4;
+
 fn eval_module_js<'js>(ctx: &Ctx<'js>, script: &str, file_name: &str) -> Result<(), String> {
     let mut options = EvalOptions::default();
     options.global = true;
@@ -290,12 +304,130 @@ fn eval_module_js<'js>(ctx: &Ctx<'js>, script: &str, file_name: &str) -> Result<
     }
 }
 
+fn eval_compiled_function<'js>(ctx: &Ctx<'js>, func: qjs::JSValue) -> Result<(), String> {
+    let raw = ctx.as_raw().as_ptr();
+    // Safety: `JS_EvalFunction` always consumes `func` and returns the evaluated JSValue (or JS_EXCEPTION).
+    let res = unsafe { qjs::JS_EvalFunction(raw, func) };
+    if unsafe { qjs::JS_VALUE_GET_TAG(res) } == qjs::JS_TAG_EXCEPTION {
+        return Err(format_exception(ctx));
+    }
+    unsafe { qjs::JS_FreeValue(raw, res) };
+    Ok(())
+}
+
+fn eval_cached_module_js<'js>(
+    ctx: &Ctx<'js>,
+    script: &str,
+    file_name: &str,
+    cache_path: Option<&Path>,
+) -> Result<(), String> {
+    let Some(path) = cache_path else {
+        return eval_module_js(ctx, script, file_name);
+    };
+    let raw_ctx = ctx.as_raw().as_ptr();
+    let digest: [u8; 32] = Sha256::digest(script.as_bytes()).into();
+
+    // Fast path: load precompiled QuickJS bytecode from `<pkg>.qjsb` if magic, arch, hash, and length match.
+    if let Ok(raw) = std::fs::read(path)
+        && raw.len() > QJSB_HEADER_LEN
+        && raw[..8] == QJSB_MAGIC
+        && raw[8..40] == digest
+    {
+        let payload_len = u32::from_le_bytes([raw[40], raw[41], raw[42], raw[43]]) as usize;
+        let payload = &raw[QJSB_HEADER_LEN..];
+        if payload.len() == payload_len {
+            let obj = unsafe {
+                qjs::JS_ReadObject(
+                    raw_ctx,
+                    payload.as_ptr(),
+                    payload.len() as _,
+                    qjs::JS_READ_OBJ_BYTECODE as i32,
+                )
+            };
+            if unsafe { qjs::JS_VALUE_GET_TAG(obj) } != qjs::JS_TAG_EXCEPTION {
+                log::debug!("{file_name}: loaded QuickJS bytecode cache ({} KB)", payload.len() >> 10);
+                return eval_compiled_function(ctx, obj);
+            }
+            // Corrupt or incompatible bytecode cache: clear exception, drop file, fall back to source.
+            let _ = ctx.catch();
+            let _ = std::fs::remove_file(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    // Slow path: compile global script once, persist `.qjsb` atomically, then evaluate the compiled function.
+    let (Ok(c_script), Ok(c_name)) = (CString::new(script), CString::new(file_name)) else {
+        return eval_module_js(ctx, script, file_name);
+    };
+    let func = unsafe {
+        qjs::JS_Eval(
+            raw_ctx,
+            c_script.as_ptr(),
+            script.len() as _,
+            c_name.as_ptr(),
+            (qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY) as i32,
+        )
+    };
+    if unsafe { qjs::JS_VALUE_GET_TAG(func) } == qjs::JS_TAG_EXCEPTION {
+        return Err(format_exception(ctx));
+    }
+
+    let mut out_len: qjs::size_t = 0;
+    let flags = (qjs::JS_WRITE_OBJ_BYTECODE | qjs::JS_WRITE_OBJ_STRIP_SOURCE) as i32;
+    let buf_ptr = unsafe { qjs::JS_WriteObject(raw_ctx, &mut out_len, func, flags) };
+    if !buf_ptr.is_null() {
+        let len_usize = out_len as usize;
+        if len_usize > 0 && len_usize <= u32::MAX as usize {
+            let bc = unsafe { std::slice::from_raw_parts(buf_ptr, len_usize) };
+            let mut blob = Vec::with_capacity(QJSB_HEADER_LEN + bc.len());
+            blob.extend_from_slice(&QJSB_MAGIC);
+            blob.extend_from_slice(&digest);
+            blob.extend_from_slice(&(bc.len() as u32).to_le_bytes());
+            blob.extend_from_slice(bc);
+            let tmp = path.with_extension(format!("qjsb.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, &blob).is_ok() {
+                if std::fs::rename(&tmp, path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                } else {
+                    log::debug!("{file_name}: wrote QuickJS bytecode cache ({} KB)", bc.len() >> 10);
+                }
+            }
+        }
+        unsafe { qjs::js_free(raw_ctx, buf_ptr.cast()) };
+    } else {
+        // Ignore write error (e.g. tight memory limit during compilation) and still execute compiled script.
+        let _ = ctx.catch();
+    }
+
+    eval_compiled_function(ctx, func)
+}
+
 impl JsModuleRunner for QuickJsEngine {
     fn run(&self, script: &str, name: &str, limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String> {
+        self.run_cached(script, name, None, limits, imports)
+    }
+
+    fn run_cached(
+        &self,
+        script: &str,
+        name: &str,
+        cache_path: Option<&Path>,
+        limits: Limits,
+        imports: &mut dyn Imports,
+    ) -> Result<Ended, String> {
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         if limits.memory > 0 {
             runtime.set_memory_limit(limits.memory as usize);
         }
+        // QuickJS defaults to a 256 KiB GC threshold, which causes constant stop-the-world GC sweeps
+        // on 20-30 MiB TeaVM heaps. Raising it proportionally to the memory ceiling cuts JS CPU time.
+        let gc_threshold = if limits.memory > 0 {
+            (limits.memory as usize / 4).clamp(2 << 20, 24 << 20)
+        } else {
+            24 << 20
+        };
+        runtime.set_gc_threshold(gc_threshold);
         runtime.set_max_stack_size((limits.stack as usize).max(4 << 20));
         let budget = Rc::new(Cell::new(0u64));
         let peak = Rc::new(Cell::new(0u64));
@@ -323,7 +455,7 @@ impl JsModuleRunner for QuickJsEngine {
         let mut err = context.with(|ctx| -> Result<Option<String>, String> {
             bind_host(&ctx, &state, &budget, &peak).map_err(|e| format!("couldn't bind the JS extension host: {e}"))?;
             eval_module_js(&ctx, HOLO_COMPAT_SHIM, "holo-compat.js")?;
-            if let Err(err) = eval_module_js(&ctx, script, name) {
+            if let Err(err) = eval_cached_module_js(&ctx, script, name, cache_path) {
                 return Ok(Some(err));
             }
             Ok(eval_module_js(&ctx, "if (typeof holoMain === 'function') { holoMain([], function(){}); }", name).err())
@@ -649,5 +781,78 @@ mod tests {
         .unwrap();
         let oom_err = oom.ask("version", Duration::from_secs(10)).unwrap_err();
         assert!(oom_err.contains("memory"), "{oom_err}");
+    }
+
+    #[test]
+    fn js_module_bytecode_cache_roundtrip_invalidation_and_corrupt_fallback() {
+        use crate::instance::{Code, Instance, Prefs, Setup};
+        use crate::net::{Net, Request, Response};
+        use std::sync::Arc;
+
+        struct NoNet;
+        impl Net for NoNet {
+            fn send(&self, _: &Request) -> Result<Response, String> {
+                Err("offline".into())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("holo-qjsb-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let js_path = dir.join("ext.js");
+        let qjsb_path = dir.join("ext.qjsb");
+
+        let make_script = |ver: &str| {
+            format!(
+                r#"function holoMain() {{
+                    while (true) {{
+                        var n = holoHost.nextCmd();
+                        if (n < 0) break;
+                        var cmd = holoHost.takeText(n);
+                        if (cmd === "version") holoHost.result("OK\n{ver}\n");
+                        else holoHost.result("ERROR unknown\n");
+                    }}
+                }}"#
+            )
+        };
+        let run_ver = |path: &Path| {
+            let inst = Instance::start(Setup {
+                name: "qjsb".into(),
+                code: Arc::new(Code::map(path).unwrap()),
+                limits: Default::default(),
+                net: Arc::new(NoNet),
+                prefs: Prefs::default(),
+                thread_stack: 16 << 20,
+                max_sleep: Duration::from_secs(1),
+                js: None,
+                js_limits: JsLimits::default(),
+                js_module: Some(Arc::new(QuickJsEngine)),
+            })
+            .unwrap();
+            inst.ask("version", Duration::from_secs(10)).unwrap().trim().to_string()
+        };
+
+        std::fs::write(&js_path, make_script("v1")).unwrap();
+        assert_eq!(run_ver(&js_path), "v1");
+        assert!(qjsb_path.is_file(), "first boot should write .qjsb cache");
+
+        // Second boot hits .qjsb cache cleanly.
+        assert_eq!(run_ver(&js_path), "v1");
+
+        // Corrupt bytecode payload falls back to source and rewrites valid cache.
+        let mut corrupt = std::fs::read(&qjsb_path).unwrap();
+        for b in &mut corrupt[QJSB_HEADER_LEN..] {
+            *b ^= 0xFF;
+        }
+        std::fs::write(&qjsb_path, &corrupt).unwrap();
+        assert_eq!(run_ver(&js_path), "v1");
+        assert!(qjsb_path.is_file(), "corrupt cache should be regenerated");
+
+        // Updated JS source invalidates old hash and caches new version.
+        std::fs::write(&js_path, make_script("v2")).unwrap();
+        assert_eq!(run_ver(&js_path), "v2");
+        assert_eq!(run_ver(&js_path), "v2");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

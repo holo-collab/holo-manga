@@ -57,6 +57,87 @@ typedef struct {
 
 static hdn_soup_api g_api;
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_tls_key;
+static int g_tls_key_ready = 0;
+
+typedef struct {
+    void *direct_sess;
+    int direct_timeout;
+    void *proxy_sess;
+    int proxy_port;
+    int proxy_timeout;
+} hdn_tls_sessions;
+
+static void destroy_tls_sessions(void *ptr) {
+    hdn_tls_sessions *s = (hdn_tls_sessions *)ptr;
+    if (!s) return;
+    if (s->direct_sess) {
+        g_api.soup_session_abort(s->direct_sess);
+        g_api.g_object_unref(s->direct_sess);
+    }
+    if (s->proxy_sess) {
+        g_api.soup_session_abort(s->proxy_sess);
+        g_api.g_object_unref(s->proxy_sess);
+    }
+    free(s);
+}
+
+static void *create_soup_session(int timeout_s, int proxy_port) {
+    void *sess = g_api.soup_session_new();
+    if (!sess) return NULL;
+    g_api.soup_session_set_timeout(sess, timeout_s > 0 ? (unsigned int)timeout_s : 30u);
+    if (proxy_port > 0) {
+        char proxy_uri[64];
+        snprintf(proxy_uri, sizeof(proxy_uri), "http://127.0.0.1:%d", proxy_port);
+        void *resolver = g_api.g_simple_proxy_resolver_new(proxy_uri, NULL);
+        if (resolver) {
+            g_api.soup_session_set_proxy_resolver(sess, resolver);
+            g_api.g_object_unref(resolver);
+        }
+    }
+    return sess;
+}
+
+static void *get_thread_soup_session(int timeout_s, int proxy_port, int *owned_out) {
+    int eff_timeout = timeout_s > 0 ? timeout_s : 30;
+    *owned_out = 0;
+    if (!g_tls_key_ready) {
+        *owned_out = 1;
+        return create_soup_session(eff_timeout, proxy_port);
+    }
+    hdn_tls_sessions *s = (hdn_tls_sessions *)pthread_getspecific(g_tls_key);
+    if (!s) {
+        s = (hdn_tls_sessions *)calloc(1, sizeof(*s));
+        if (!s) {
+            *owned_out = 1;
+            return create_soup_session(eff_timeout, proxy_port);
+        }
+        pthread_setspecific(g_tls_key, s);
+    }
+    if (proxy_port <= 0) {
+        if (!s->direct_sess) {
+            s->direct_sess = create_soup_session(eff_timeout, 0);
+            s->direct_timeout = eff_timeout;
+        } else if (s->direct_timeout != eff_timeout) {
+            g_api.soup_session_set_timeout(s->direct_sess, (unsigned int)eff_timeout);
+            s->direct_timeout = eff_timeout;
+        }
+        return s->direct_sess;
+    }
+    if (!s->proxy_sess || s->proxy_port != proxy_port) {
+        if (s->proxy_sess) {
+            g_api.soup_session_abort(s->proxy_sess);
+            g_api.g_object_unref(s->proxy_sess);
+        }
+        s->proxy_sess = create_soup_session(eff_timeout, proxy_port);
+        s->proxy_port = proxy_port;
+        s->proxy_timeout = eff_timeout;
+    } else if (s->proxy_timeout != eff_timeout) {
+        g_api.soup_session_set_timeout(s->proxy_sess, (unsigned int)eff_timeout);
+        s->proxy_timeout = eff_timeout;
+    }
+    return s->proxy_sess;
+}
 
 static void load_soup(void) {
     void *soup = dlopen("libsoup-3.0.so.0", RTLD_NOW | RTLD_LOCAL);
@@ -91,6 +172,9 @@ static void load_soup(void) {
     SYM(gio, g_input_stream_close);
     SYM(gio, g_simple_proxy_resolver_new);
 #undef SYM
+    if (pthread_key_create(&g_tls_key, destroy_tls_sessions) == 0) {
+        g_tls_key_ready = 1;
+    }
     g_api.loaded = 1;
 }
 
@@ -199,17 +283,12 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
     }
     free(content_type);
 
-    void *sess = g_api.soup_session_new();
-    g_api.soup_session_set_timeout(sess, timeout_s > 0 ? (unsigned int)timeout_s : 30u);
-    g_api.soup_session_remove_feature_by_type(sess, g_api.soup_content_decoder_get_type());
-    if (proxy_port > 0) {
-        char proxy_uri[64];
-        snprintf(proxy_uri, sizeof(proxy_uri), "http://127.0.0.1:%d", proxy_port);
-        void *resolver = g_api.g_simple_proxy_resolver_new(proxy_uri, NULL);
-        if (resolver) {
-            g_api.soup_session_set_proxy_resolver(sess, resolver);
-            g_api.g_object_unref(resolver);
-        }
+    int owned_sess = 0;
+    void *sess = get_thread_soup_session(timeout_s, proxy_port, &owned_sess);
+    if (!sess) {
+        out->error = dup_cstr("failed to create HTTP session");
+        g_api.g_object_unref(msg);
+        return;
     }
 
     hdn_gerror *err = NULL;
@@ -217,8 +296,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
     if (!stream) {
         out->error = dup_cstr(err && err->message ? err->message : "request failed");
         if (err) g_api.g_error_free(err);
-        g_api.soup_session_abort(sess);
-        g_api.g_object_unref(sess);
+        if (owned_sess) {
+            g_api.soup_session_abort(sess);
+            g_api.g_object_unref(sess);
+        }
         g_api.g_object_unref(msg);
         return;
     }
@@ -232,8 +313,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
         out->error = dup_cstr("out of memory");
         g_api.g_input_stream_close(stream, NULL, NULL);
         g_api.g_object_unref(stream);
-        g_api.soup_session_abort(sess);
-        g_api.g_object_unref(sess);
+        if (owned_sess) {
+            g_api.soup_session_abort(sess);
+            g_api.g_object_unref(sess);
+        }
         g_api.g_object_unref(msg);
         return;
     }
@@ -253,8 +336,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
                 if (rerr) g_api.g_error_free(rerr);
                 g_api.g_input_stream_close(stream, NULL, NULL);
                 g_api.g_object_unref(stream);
-                g_api.soup_session_abort(sess);
-                g_api.g_object_unref(sess);
+                if (owned_sess) {
+                    g_api.soup_session_abort(sess);
+                    g_api.g_object_unref(sess);
+                }
                 g_api.g_object_unref(msg);
                 return;
             }
@@ -264,8 +349,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
                 out->error = dup_cstr("the answer is too large");
                 g_api.g_input_stream_close(stream, NULL, NULL);
                 g_api.g_object_unref(stream);
-                g_api.soup_session_abort(sess);
-                g_api.g_object_unref(sess);
+                if (owned_sess) {
+                    g_api.soup_session_abort(sess);
+                    g_api.g_object_unref(sess);
+                }
                 g_api.g_object_unref(msg);
                 return;
             }
@@ -278,8 +365,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
                     out->error = dup_cstr("out of memory");
                     g_api.g_input_stream_close(stream, NULL, NULL);
                     g_api.g_object_unref(stream);
-                    g_api.soup_session_abort(sess);
-                    g_api.g_object_unref(sess);
+                    if (owned_sess) {
+                        g_api.soup_session_abort(sess);
+                        g_api.g_object_unref(sess);
+                    }
                     g_api.g_object_unref(msg);
                     return;
                 }
@@ -296,8 +385,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
 
     g_api.g_input_stream_close(stream, NULL, NULL);
     g_api.g_object_unref(stream);
-    g_api.soup_session_abort(sess);
-    g_api.g_object_unref(sess);
+    if (owned_sess) {
+        g_api.soup_session_abort(sess);
+        g_api.g_object_unref(sess);
+    }
     g_api.g_object_unref(msg);
 }
 

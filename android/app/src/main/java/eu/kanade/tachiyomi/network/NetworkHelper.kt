@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
 import okhttp3.ConnectionPool
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.brotli.BrotliInterceptor
 import java.io.File
@@ -23,7 +24,7 @@ class NetworkHelper(private val context: Context) {
     }
 
     val cookieJar = AndroidCookieJar()
-    private val connectionPool = ConnectionPool()
+    private val connectionPool = ConnectionPool(20, 5, TimeUnit.MINUTES)
 
     private val systemUserAgent: String by lazy {
         val ua = runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }
@@ -48,22 +49,45 @@ class NetworkHelper(private val context: Context) {
             .cache(Cache(File(context.cacheDir, "network_cache"), 16L * 1024 * 1024))
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(dev.mangareader.app.DnsDistrustInterceptor(dev.mangareader.app.SecureDns.dns))
+            .addInterceptor(BrotliInterceptor)
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
             .addInterceptor(
                 TimeoutRetryInterceptor(
-                    evictConnections = { connectionPool.evictAll() },
+                    evictConnections = {},
                     demoteHost = { host -> dev.mangareader.app.SecureDns.dns.demoteFirst(host) },
                     onRetry = { host, attempt, nextTimeoutMs, rotated ->
-                        val step = if (rotated) "rotated DNS & evicted pool" else "evicted pool"
+                        val step = if (rotated) "rotated DNS" else "retrying"
                         Log.i(
                             "HoloMangaExt",
-                            "$host timed out; $step, retrying (attempt $attempt, ${nextTimeoutMs / 1000}s budget)",
+                            "$host timed out; $step (attempt $attempt, ${nextTimeoutMs / 1000}s budget)",
                         )
                     },
                 ),
             )
             .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider))
             .addInterceptor(TooManyRequestsInterceptor())
+            .build()
+    }
+
+    /**
+     * Clean HTTP/2 client for in-process JS extensions (`holo-ext-js`): shares the same
+     * ConnectionPool, Secure DNS, and Brotli support without AndroidCookieJar WebView IPC
+     * or blocking Cloudflare/retry interceptors that would stall the single-threaded JS VM.
+     */
+    val jsClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectionPool(connectionPool)
+            .dns(dev.mangareader.app.SecureDns.dns)
+            .fastFallback(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
+            .addInterceptor(UncaughtExceptionInterceptor())
+            .addInterceptor(dev.mangareader.app.DnsDistrustInterceptor(dev.mangareader.app.SecureDns.dns))
+            .addInterceptor(BrotliInterceptor)
             .build()
     }
 

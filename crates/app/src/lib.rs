@@ -618,6 +618,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut js_host: Option<js_host::AndroidJsHost> = None;
     let mut apk_sources: Vec<SourceInfo> = Vec::new();
     let mut js_sources: Vec<SourceInfo> = Vec::new();
+    let mut apk_sources_loaded = false;
+    let mut js_sources_loaded = false;
     let mut js_source_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut apk_versions: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     let mut js_versions: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
@@ -728,8 +730,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             q = cvar.wait(q).unwrap();
                         }
                     }
+                    let has_pending_uploads = !pending_pages.is_empty() || (!pending_covers.is_empty() && !moving);
                     if q.is_empty() && !dirty && !moving {
-                        if animating || spin_wake.is_some() || !pending_covers.is_empty() || !pending_pages.is_empty() {
+                        if has_pending_uploads {
+                            let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(4)).unwrap();
+                            q = q2;
+                            dirty = true;
+                        } else if animating || spin_wake.is_some() {
                             let mut wait = if animating {
                                 33
                             } else if let Some(at) = spin_wake {
@@ -821,6 +828,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     sync::init(&data_dir);
                     holo_securedns::set(state.settings.secure_dns_mode, state.settings.secure_dns_provider);
                     if js_host.is_none() {
+                        apk_sources_loaded = false;
+                        js_sources_loaded = false;
                         let native_net: Option<Arc<dyn holo_ext_js::net::Net>> = clone_activity(activity.as_ref())
                             .map(|act| Arc::new(AndroidOkHttpNet { act }) as Arc<dyn holo_ext_js::net::Net>);
                         let host = js_host::AndroidJsHost::start(&data_dir, native_net, Arc::new(|m| send(Msg::JsHost(m))));
@@ -1052,9 +1061,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     use holo_js_host::HostMsg;
                     match hm {
                         HostMsg::Sources(list) => {
+                            js_sources_loaded = true;
                             js_source_ids = list.iter().map(|s| s.id).collect();
                             js_sources = list;
                             state.on_sources_loaded(merge_hybrid_sources(&apk_sources, &js_sources));
+                            state.sources_loaded = js_sources_loaded && (cfg!(feature = "appstore") || apk_sources_loaded);
                             if let Some(d) = db.as_ref() {
                                 state.flush_pending_auto_update(now_ms() / 1000, d);
                                 state.save_settings_if_changed(d);
@@ -1321,7 +1332,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         let anime4k = state.settings.player_upscaler == "anime4k";
                         let smooth = state.settings.player_smooth > 0;
                         log::info!("holo-player Android starting (wgpu={}): {}", g.wgpu_host().is_some(), url.chars().take(120).collect::<String>());
-                        holo_video = Some(HoloAndroidVideo::start(
+                        let hv = HoloAndroidVideo::start(
                             g.wgpu_host(),
                             url,
                             resume_ms,
@@ -1333,7 +1344,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             smooth,
                             ui_hz,
                             forward_holo_note,
-                        ));
+                        );
+                        if let Some(p) = state.player.as_ref()
+                            && (p.speed - 1.0).abs() > 0.01
+                        {
+                            hv.speed(p.speed);
+                        }
+                        holo_video = Some(hv);
                     } else {
                         pending_holo_play = Some((url, resume_ms, audio_urls, audio_names));
                     }
@@ -1362,7 +1379,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                     }
                     if let Some(d) = db.as_ref() {
-                        state.on_usage_pause_now(d);
+                        state.on_closing(d);
                     }
                     if let Some(hv) = holo_video.as_ref() {
                         hv.pause(true);
@@ -1441,8 +1458,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::SourcesLoaded(json) => {
+                    apk_sources_loaded = true;
                     apk_sources = serde_json::from_str(&json).unwrap_or_default();
                     state.on_sources_loaded(merge_hybrid_sources(&apk_sources, &js_sources));
+                    state.sources_loaded = js_sources_loaded && (cfg!(feature = "appstore") || apk_sources_loaded);
                     if let Some(d) = db.as_ref() {
                         state.flush_pending_auto_update(now_ms() / 1000, d);
                         state.save_settings_if_changed(d);
@@ -1919,19 +1938,28 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         );
         perf.phase(perf::Phase::Cmds);
 
-        // Upload at most 1 reader page per frame (closest to current_page first) so a burst of
-        // decoded webtoon strips never stalls a 120 Hz scroll frame.
+        // Upload 1 reader page per frame while scrolling, or burst up to 5 ms while idle so DualPage
+        // spreads and newly loaded Webtoon strips appear immediately without stalling 120 Hz scroll.
         if !pending_pages.is_empty() {
             if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                 pending_pages.retain(|(k, _, _, _, _)| state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
-                if !pending_pages.is_empty() {
-                    let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-                    if let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) {
-                        if let Some((key, _, w, h, rgba)) = pending_pages.swap_remove_front(best_i) {
-                            pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                            pp.upload_rgba(g.gl(), key, w, h, &rgba);
-                            dirty = true;
-                        }
+                let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
+                let dual = state.is_dual_page_active();
+                let scrolling = state.is_actively_scrolling();
+                let budget_start = std::time::Instant::now();
+                let mut uploaded = 0usize;
+                while !pending_pages.is_empty() {
+                    if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
+                        break;
+                    }
+                    let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                        break;
+                    };
+                    if let Some((key, _, w, h, rgba)) = pending_pages.swap_remove_front(best_i) {
+                        pp.set_reader_pages(state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
+                        pp.upload_rgba(g.gl(), key, w, h, &rgba);
+                        dirty = true;
+                        uploaded += 1;
                     }
                 }
             } else {
@@ -2142,7 +2170,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             &js_pkgs,
         );
             perf.phase(perf::Phase::Cmds);
-            dirty = want_more;
+            dirty = want_more || !pending_pages.is_empty() || (!pending_covers.is_empty() && !state.is_actively_scrolling());
         }
         if perf.on() {
             let period = if ui_hz > 1.0 { (1e9 / ui_hz as f64) as i64 } else { 16_666_667 };

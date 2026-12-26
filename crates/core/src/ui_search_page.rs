@@ -164,21 +164,45 @@ impl AppState {
                 .any(|s| s.id == source_id && pinned_names.contains(&s.name.to_lowercase()))
     }
 
-    /// Visible search groups for drawing and hit-testing: respects `Pinned` without discarding
-    /// cached `All sources` results when toggling scope chips.
-    pub fn shown_search_groups(&self, migrate: bool) -> Vec<SearchGroup> {
+    /// Zero-clone indices into `migrate_results` / `global_results` for visible search groups.
+    pub fn shown_search_group_indices(&self, migrate: bool) -> Vec<usize> {
         if migrate {
-            return self.migrate_results.clone();
+            return (0..self.migrate_results.len()).collect();
         }
         if !self.search_pinned_only {
-            return self.global_results.clone();
+            return (0..self.global_results.len()).collect();
+        }
+        let pinned = self.pinned_source_names();
+        self.global_results
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, g)| self.source_is_pinned_match(g.source_id, &pinned).then_some(idx))
+            .collect()
+    }
+
+    pub fn search_group_at(&self, migrate: bool, raw_idx: usize) -> Option<&SearchGroup> {
+        if migrate { self.migrate_results.get(raw_idx) } else { self.global_results.get(raw_idx) }
+    }
+
+    /// Zero-clone references to visible search groups for layout, summary, and hit-testing.
+    pub fn shown_search_groups_ref(&self, migrate: bool) -> Vec<&SearchGroup> {
+        if migrate {
+            return self.migrate_results.iter().collect();
+        }
+        if !self.search_pinned_only {
+            return self.global_results.iter().collect();
         }
         let pinned = self.pinned_source_names();
         self.global_results
             .iter()
             .filter(|g| self.source_is_pinned_match(g.source_id, &pinned))
-            .cloned()
             .collect()
+    }
+
+    /// Visible search groups for drawing and hit-testing: respects `Pinned` without discarding
+    /// cached `All sources` results when toggling scope chips.
+    pub fn shown_search_groups(&self, migrate: bool) -> Vec<SearchGroup> {
+        self.shown_search_groups_ref(migrate).into_iter().cloned().collect()
     }
 
     /// A cover card's width in a source's row (pixels). The glass phone shows three across,
@@ -291,7 +315,7 @@ impl AppState {
         let d = self.density;
         let mut out = vec![(0.0, CHIPS_H * d, SearchRow::Chips)];
         let mut y = CHIPS_H * d;
-        for (i, g) in self.shown_search_groups(migrate).iter().enumerate() {
+        for (i, g) in self.shown_search_groups_ref(migrate).iter().enumerate() {
             if g.items.is_empty() {
                 out.push((y, LINE_H * d, SearchRow::Line(i)));
                 y += LINE_H * d;
@@ -374,7 +398,7 @@ impl AppState {
         };
         let rel = y - self.header_bottom() + self.scroll_y;
         self.search_page_layout(migrate).into_iter().find_map(|(ry, rh, row)| match row {
-            SearchRow::Carousel(i) if rel >= ry && rel < ry + rh => self.shown_search_groups(migrate).get(i).map(|g| g.source_id),
+            SearchRow::Carousel(i) if rel >= ry && rel < ry + rh => self.shown_search_groups_ref(migrate).get(i).map(|g| g.source_id),
             _ => None,
         })
     }
@@ -382,7 +406,7 @@ impl AppState {
     /// Maximum horizontal scroll distance for a search source row.
     pub(super) fn search_row_max_for(&self, source_id: i64) -> f32 {
         let migrate = self.screen == Screen::MigrateSearch;
-        let cards = self.shown_search_groups(migrate).iter().find(|g| g.source_id == source_id).map_or(0, |g| g.items.len());
+        let cards = self.shown_search_groups_ref(migrate).iter().find(|g| g.source_id == source_id).map_or(0, |g| g.items.len());
         self.search_row_max(cards)
     }
 
@@ -461,7 +485,7 @@ impl AppState {
         let rel = y - self.header_bottom() + self.scroll_y;
         let (_, _, row) = self.search_page_layout(true).into_iter().find(|(ry, rh, _)| rel >= *ry && rel < ry + rh)?;
         let SearchRow::Carousel(i) = row else { return None };
-        let groups = self.shown_search_groups(true);
+        let groups = self.shown_search_groups_ref(true);
         let g = groups.get(i)?;
         let pos = x + self.search_row_offset(g.source_id) - ROW_PAD * d;
         if pos < 0.0 {
@@ -517,7 +541,7 @@ impl AppState {
         let Some((_, _, row)) = self.search_page_layout(migrate).into_iter().find(|(ry, rh, _)| rel >= *ry && rel < ry + rh) else {
             return;
         };
-        let groups = self.shown_search_groups(migrate);
+        let group_idxs = self.shown_search_group_indices(migrate);
         match row {
             SearchRow::Chips if !migrate && self.glass_page() => {
                 let chips = self.search_scope_chips();
@@ -543,24 +567,26 @@ impl AppState {
                 }
             }
             SearchRow::Header(i) if !migrate => {
-                let Some(g) = groups.get(i) else { return };
-                if let Some(src) = self.resolve_source_info(g.source_id).cloned() {
+                let Some(&gi) = group_idxs.get(i) else { return };
+                let Some(sid) = self.search_group_at(migrate, gi).map(|g| g.source_id) else { return };
+                if let Some(src) = self.resolve_source_info(sid).cloned() {
                     let q = self.global_query.clone();
                     self.open_source_search(src, q);
                 }
             }
             SearchRow::Header(_) => {}
             SearchRow::Carousel(i) => {
-                let Some(g) = groups.get(i) else { return };
-                let pos = x + self.search_row_offset(g.source_id) - ROW_PAD * d;
+                let Some(&gi) = group_idxs.get(i) else { return };
+                let Some((sid, gname)) = self.search_group_at(migrate, gi).map(|g| (g.source_id, g.name.clone())) else { return };
+                let pos = x + self.search_row_offset(sid) - ROW_PAD * d;
                 if pos < 0.0 {
                     return;
                 }
                 let (cw, step) = (self.search_card_w(), self.search_card_w() + CARD_GAP * d);
                 let idx = (pos / step) as usize;
                 let in_card = pos - idx as f32 * step <= cw;
-                let Some(m) = g.items.get(idx).cloned().filter(|_| in_card) else { return };
-                if migrate && self.bulk_take_pick(m.clone(), g.name.clone()) {
+                let Some(m) = self.search_group_at(migrate, gi).and_then(|g| g.items.get(idx)).cloned().filter(|_| in_card) else { return };
+                if migrate && self.bulk_take_pick(m.clone(), gname.clone()) {
                     return;
                 }
                 if migrate {
@@ -571,7 +597,7 @@ impl AppState {
                         self.migrate_confirm = Some(MigrateConfirmState {
                             old_manga: old,
                             new_manga: m,
-                            new_source_name: g.name.clone(),
+                            new_source_name: gname,
                             migrate_chapters: true,
                             migrate_categories: true,
                             delete_old: false,
@@ -584,14 +610,12 @@ impl AppState {
                 }
             }
             SearchRow::Line(i) => {
-                if let Some(g) = groups.get(i) {
-                    if let Some(e) = g.error.clone() {
-                        if let Some(super::ui_browser_check::SiteFailure::BrowserChallenge { url }) = super::ui_browser_check::SiteFailure::parse(&e) {
-                            let q = if migrate { self.migrate_query.clone() } else { self.global_query.clone() };
-                            self.open_search_browser_check(&url, g.source_id, q, migrate);
-                        } else {
-                            self.toast(search_failure_words(&e));
-                        }
+                if let Some((sid, err)) = group_idxs.get(i).and_then(|&gi| self.search_group_at(migrate, gi)).and_then(|g| g.error.clone().map(|e| (g.source_id, e))) {
+                    if let Some(super::ui_browser_check::SiteFailure::BrowserChallenge { url }) = super::ui_browser_check::SiteFailure::parse(&err) {
+                        let q = if migrate { self.migrate_query.clone() } else { self.global_query.clone() };
+                        self.open_search_browser_check(&url, sid, q, migrate);
+                    } else {
+                        self.toast(search_failure_words(&err));
                     }
                 }
             }
@@ -600,7 +624,7 @@ impl AppState {
 
     /// Compact summary beside the filter chips: e.g. `"2/3 found"` or `"2/3 · 1 left"`.
     pub fn search_summary(&self, migrate: bool) -> String {
-        let groups = self.shown_search_groups(migrate);
+        let groups = self.shown_search_groups_ref(migrate);
         let found = groups.iter().filter(|g| !g.items.is_empty()).count();
         let waiting = groups.iter().filter(|g| g.loading).count();
         if waiting > 0 {

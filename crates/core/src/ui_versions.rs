@@ -154,10 +154,10 @@ impl AppState {
         }
     }
 
-    /// The answer to `ResolveVideo` for `token`. One that belongs to a version the person has
-    /// since left for another is dropped, its error too; hosts should use this for add-on tokens.
+    /// The answer to `ResolveVideo` for `token`. One that belongs to a version or episode the
+    /// person has since left for another is dropped, its error too.
     pub fn on_video_resolved_for(&mut self, token: &str, json: &str, err: &str) {
-        if Self::is_addon_token(token) && self.player.as_ref().is_none_or(|p| p.current_video().is_none_or(|c| c.token != token)) {
+        if !token.is_empty() && self.player.as_ref().is_none_or(|p| p.current_video().is_none_or(|c| c.token != token)) {
             return;
         }
         if self.player.as_ref().is_some_and(|p| p.current_video().is_some_and(|v| v.token == token))

@@ -645,16 +645,31 @@ impl AppState {
         p.drag = Drag::None;
     }
 
+    /// Toggles playback; if the last episode is paused right at EOF, rewinds to 0 and replays.
+    pub(crate) fn player_toggle_play(&mut self) {
+        let Some(p) = self.player.as_mut() else { return };
+        if p.playing {
+            p.playing = false;
+            self.cmds.push(AppCmd::PausePlayer);
+        } else {
+            let at_eof = p.duration_ms > 0 && p.position_ms + 500 >= p.duration_ms;
+            if at_eof {
+                p.position_ms = 0;
+                self.cmds.push(AppCmd::SeekPlayer { ms: 0 });
+            }
+            p.playing = true;
+            self.cmds.push(AppCmd::ResumePlayer);
+        }
+    }
+
     /// A button in the picture-in-picture window: -1 skip back, 0 play / pause, 1 skip forward.
     pub fn on_pip_action(&mut self, action: i32) {
         let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
-        let Some(p) = self.player.as_mut() else { return };
         if action == 0 {
-            let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
-            p.playing = !p.playing;
-            self.cmds.push(cmd);
+            self.player_toggle_play();
             return;
         }
+        let Some(p) = self.player.as_mut() else { return };
         let target = (p.position_ms + action.signum() as i64 * skip_ms).clamp(0, p.duration_ms.max(0));
         p.position_ms = target;
         self.cmds.push(AppCmd::SeekPlayer { ms: target });
@@ -1535,9 +1550,7 @@ impl AppState {
                         return;
                     }
                     if oh.play.contains(x, y) {
-                        let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
-                        p.playing = !p.playing;
-                        self.cmds.push(cmd);
+                        self.player_toggle_play();
                         return;
                     }
                     for (r, s) in [(oh.skip_back, -1i64), (oh.skip_fwd, 1)] {
@@ -1610,9 +1623,7 @@ impl AppState {
                 return;
             }
             if play.contains(x, y) {
-                let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
-                p.playing = !p.playing;
-                self.cmds.push(cmd);
+                self.player_toggle_play();
                 return;
             }
             for (r, s) in [(skip_b, -1i64), (skip_f, 1)] {
@@ -1643,12 +1654,10 @@ impl AppState {
             }
             // As in other video players: a click plays or pauses, a double click is full screen.
             let double = p.last_tap.is_some_and(|(_, at, _)| now.saturating_sub(at) <= DOUBLE_TAP_MS);
-            let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
-            p.playing = !p.playing;
             p.osd_visible = true;
             p.osd_until = now + OSD_MS;
             p.last_tap = if double { None } else { Some((x, now, true)) };
-            self.cmds.push(cmd);
+            self.player_toggle_play();
             if double {
                 self.cmds.push(AppCmd::ToggleFullscreen);
             }
@@ -1815,8 +1824,9 @@ impl AppState {
             self.screen.clone()
         };
         let was_pip = self.player.as_ref().is_some_and(|p| p.pip);
-        // The next episode in the same session keeps what the rotate button chose.
+        // The next episode in the same session keeps what the rotate button and speed menu chose.
         let upright_lock = self.player.as_ref().and_then(|p| p.upright_lock);
+        let prev_speed = self.player.as_ref().map_or(1.0, |p| p.speed);
         if self.player.is_some() {
             self.cmds.push(AppCmd::StopPlayer);
         } else {
@@ -1831,6 +1841,7 @@ impl AppState {
         if let Some(p) = self.player.as_mut() {
             p.pip = was_pip;
             p.upright_lock = upright_lock;
+            p.speed = prev_speed;
         }
         self.screen = Screen::Player;
         self.refresh_secure_screen();
@@ -1948,7 +1959,7 @@ impl AppState {
         }
         let quality = self.settings.player_quality.clone();
         let Some(p) = self.player.as_mut() else { return };
-        if let Some((s, v)) = crate::player::pick_video(&p.servers, &quality) {
+        if let Some((s, v)) = crate::player::next_video(&p.servers, &p.tried_videos, &quality) {
             p.error = None;
             p.loading = true;
             p.current = Some((s, v));
@@ -2020,6 +2031,83 @@ impl AppState {
         self.request_episode_videos();
     }
 
+    /// Returns true if switching from `cur_server` to `cand_server` would unexpectedly jump
+    /// between Sub and Dub/English audio tracks.
+    fn crosses_sub_dub(cur_server: &str, cand_server: &str) -> bool {
+        let tag = |s: &str| {
+            let low = s.to_ascii_lowercase();
+            let sub = low.contains("(sub)") || low.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "sub" || w == "jpn");
+            let dub = low.contains("(dub)") || low.contains("(english)") || low.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "dub" || w == "eng" || w == "english");
+            (sub, dub)
+        };
+        let (cs, cd) = tag(cur_server);
+        let (ns, nd) = tag(cand_server);
+        (cs && !cd && nd && !ns) || (cd && !cs && ns && !nd)
+    }
+
+    /// Tries the next untried video across loaded servers, or the next untried compatible lazy
+    /// hoster, before surfacing a failure card to the user.
+    fn try_next_server_or_hoster(&mut self) -> bool {
+        let quality = self.settings.player_quality.clone();
+        let addon = self.player.as_ref().is_some_and(|p| {
+            p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token))
+        });
+        if addon {
+            return false;
+        }
+        let Some(p) = self.player.as_mut() else { return false };
+        let cur_server_name = p
+            .current
+            .and_then(|(si, _)| p.servers.get(si))
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        if let Some(cur) = p.current_video().map(|v| v.token.clone()) {
+            if cur.starts_with(crate::player::LOCAL_TOKEN) {
+                return false;
+            }
+            if !p.tried_videos.contains(&cur) {
+                p.tried_videos.push(cur);
+            }
+        }
+        if let Some((s, v)) = crate::player::next_video(&p.servers, &p.tried_videos, &quality) {
+            if p.position_ms > 0 {
+                p.resume_ms = p.position_ms;
+            }
+            p.error = None;
+            p.playing = false;
+            p.buffering = false;
+            p.loading = true;
+            p.current = Some((s, v));
+            let token = p.servers[s].videos[v].token.clone();
+            self.cmds.push(AppCmd::ResolveVideo { token });
+            return true;
+        }
+        if let Some(token) = p
+            .servers
+            .iter()
+            .find(|s| {
+                s.lazy
+                    && s.videos.is_empty()
+                    && !p.tried_hosters.contains(&s.token)
+                    && !Self::crosses_sub_dub(&cur_server_name, &s.name)
+            })
+            .map(|s| s.token.clone())
+        {
+            if p.position_ms > 0 {
+                p.resume_ms = p.position_ms;
+            }
+            p.tried_hosters.push(token.clone());
+            p.current = None;
+            p.error = None;
+            p.playing = false;
+            p.buffering = false;
+            p.loading = true;
+            self.cmds.push(AppCmd::LoadHoster { token });
+            return true;
+        }
+        false
+    }
+
     /// Kotlin's answer to `ResolveVideo`: start playing it.
     pub fn on_video_resolved(&mut self, json: &str, err: &str) {
         if let Some(token) = self.player.as_ref().and_then(|p| p.current_video()).map(|v| v.token.clone()) {
@@ -2029,14 +2117,19 @@ impl AppState {
             self.replace_saved_links();
             return;
         }
-        let Some(p) = self.player.as_mut() else { return };
-        p.loading = false;
         if !err.is_empty() {
+            if self.try_next_server_or_hoster() {
+                return;
+            }
+            let Some(p) = self.player.as_mut() else { return };
+            p.loading = false;
             p.error = Some(plain_module_error(err));
             p.osd_visible = true;
             p.buffering = false;
             return;
         }
+        let Some(p) = self.player.as_mut() else { return };
+        p.loading = false;
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
         let video = crate::player::parse_video(&v);
         // An external extension resolved to a magnet: URI (`parse_video` rewrote it to a `tio|`
@@ -2054,7 +2147,7 @@ impl AppState {
             return;
         }
         // A version that was picked and then left for another: its answer is not wanted.
-        if Self::is_addon_token(&video.token) && p.current_video().is_some_and(|c| c.token != video.token) {
+        if !video.token.is_empty() && p.current_video().is_some_and(|c| c.token != video.token) {
             p.loading = true;
             return;
         }
@@ -2063,13 +2156,18 @@ impl AppState {
 
     /// Plays a video that has its address: a resolved one, or a downloaded file.
     pub(crate) fn start_video(&mut self, video: crate::player::VideoOption) {
-        let Some(p) = self.player.as_mut() else { return };
-        p.loading = false;
         if video.url.is_empty() {
+            if self.try_next_server_or_hoster() {
+                return;
+            }
+            let Some(p) = self.player.as_mut() else { return };
+            p.loading = false;
             p.error = Some("The server gave no video address".into());
             p.osd_visible = true;
             return;
         }
+        let Some(p) = self.player.as_mut() else { return };
+        p.loading = false;
         let pos = p.servers.iter().enumerate().find_map(|(si, s)| {
             s.videos.iter().position(|x| x.token == video.token).map(|vi| (si, vi))
         });
@@ -2123,7 +2221,11 @@ impl AppState {
             self.video_links.insert(key, crate::player::SavedLinks { servers, current, video: video.clone(), saved_at });
         }
         let Some(p) = self.player.as_ref() else { return };
+        let speed = p.speed;
         self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title, audio: video.audio });
+        if (speed - 1.0).abs() > 0.01 {
+            self.cmds.push(AppCmd::SetPlayerSpeed { speed });
+        }
     }
 
     /// Player engine reporting its clock and picture size. Returns `true` when visible player UI
@@ -2206,30 +2308,9 @@ impl AppState {
             self.replace_saved_links();
             return;
         }
-        // Another version of this episode may play: try it before showing a failure.
-        let quality = self.settings.player_quality.clone();
-        let addon = self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token)));
-        if !addon
-            && let Some(p) = self.player.as_mut()
-            && let Some(cur) = p.current_video().map(|v| v.token.clone())
-            && !cur.starts_with(crate::player::LOCAL_TOKEN)
-        {
-            if !p.tried_videos.contains(&cur) {
-                p.tried_videos.push(cur);
-            }
-            if let Some((s, v)) = crate::player::next_video(&p.servers, &p.tried_videos, &quality) {
-                if p.position_ms > 0 {
-                    p.resume_ms = p.position_ms;
-                }
-                p.error = None;
-                p.playing = false;
-                p.buffering = false;
-                p.loading = true;
-                p.current = Some((s, v));
-                let token = p.servers[s].videos[v].token.clone();
-                self.cmds.push(AppCmd::ResolveVideo { token });
-                return;
-            }
+        // Another version or compatible lazy hoster of this episode may play: try it before showing a failure.
+        if self.try_next_server_or_hoster() {
+            return;
         }
         let Some(p) = self.player.as_mut() else { return };
         p.error = Some(plain_module_error(msg));

@@ -331,7 +331,10 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.tx.send(In::Ctl(Ctl::Stop));
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // Reap off-thread so Back / server switch never blocks the UI thread if FFmpeg is mid-connect.
+            let _ = std::thread::Builder::new().name("video-reap".into()).spawn(move || {
+                let _ = t.join();
+            });
         }
     }
 }

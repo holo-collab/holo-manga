@@ -397,3 +397,94 @@ fn about_library_stats_combines_manga_and_anime_counts() {
     let stats = rows.iter().find(|r| r.0 == "Library stats").expect("Library stats row");
     assert!(stats.1.starts_with("3 titles"), "expected combined count, got: {}", stats.1);
 }
+
+#[test]
+fn finished_chapter_reopens_at_page_one_while_preserving_read_flag_and_backward_swipe() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m = db
+        .upsert_manga(&MangaItem { source_id: 1, url: "/m/fin".into(), title: "Fin".into(), in_library: true, ..Default::default() })
+        .unwrap();
+    db.refresh_chapters(
+        m.id,
+        &[
+            ChapterItem { url: "/c/2".into(), name: "Ch 2".into(), chapter_number: 2.0, ..Default::default() },
+            ChapterItem { url: "/c/1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() },
+        ],
+        100,
+    )
+    .unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    // Mark Ch 1 (index 1) finished at last page 4 of 5.
+    db.update_chapter_progress(chs[1].id, m.id, 4, 5, true, 100, true).unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    assert!(chs[1].read && chs[1].last_page_read == 4);
+
+    let mut st = AppState::new(1.0);
+    st.open_reader(m.clone(), chs.clone(), 1);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 0, "finished chapter must start at Page 1");
+    let pages: Vec<PageInfo> = (0..5).map(|i| PageInfo { index: i, url: format!("p{i}"), image_url: format!("i{i}") }).collect();
+    st.on_page_list_loaded(1, "/c/1", pages.clone(), None, 200, &db);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 0);
+    // Re-opening must NOT unmark the chapter as read in SQLite.
+    let after = db.list_chapters(m.id).unwrap();
+    assert!(after[1].read, "reopening a finished chapter must keep read = true");
+
+    // Legacy case: total_pages == 0 and read == false, but last_page_read was already the last page (4 of 5).
+    db.update_chapter_progress(chs[0].id, m.id, 4, 0, false, 250, true).unwrap();
+    let chs2 = db.list_chapters(m.id).unwrap();
+    st.open_reader(m.clone(), chs2.clone(), 0);
+    st.on_page_list_loaded(1, "/c/2", pages.clone(), None, 300, &db);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 0, "at-last-page chapter must reset to Page 1");
+
+    // Backward swipe from Page 1 of Ch 2 into finished Ch 1 must STILL land at Ch 1's LAST page (`open_at_end`).
+    st.reader_step_page(-1, 350, &db);
+    assert!(st.reader.as_ref().unwrap().open_at_end);
+    st.on_page_list_loaded(1, "/c/1", pages.clone(), None, 400, &db);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 4, "backward swipe must preserve open_at_end");
+
+    // In-progress unread chapter resumes at its saved page.
+    db.update_chapter_progress(chs[0].id, m.id, 2, 5, false, 450, true).unwrap();
+    let chs3 = db.list_chapters(m.id).unwrap();
+    st.open_reader(m.clone(), chs3, 0);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 2);
+    st.on_page_list_loaded(1, "/c/2", pages, None, 500, &db);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 2);
+}
+
+#[test]
+fn reader_preload_queues_current_and_forward_pages_before_backward_and_continue_skips_read() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m = db
+        .upsert_manga(&MangaItem { source_id: 1, url: "/m/ord".into(), title: "Ord".into(), in_library: true, ..Default::default() })
+        .unwrap();
+    db.refresh_chapters(
+        m.id,
+        &[
+            ChapterItem { url: "/c/3".into(), name: "Ch 3".into(), chapter_number: 3.0, ..Default::default() },
+            ChapterItem { url: "/c/2".into(), name: "Ch 2".into(), chapter_number: 2.0, ..Default::default() },
+            ChapterItem { url: "/c/1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() },
+        ],
+        100,
+    )
+    .unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    // Mark Ch 1 and Ch 2 read; Continue from Ch 1 should skip already-read Ch 2 and point to Ch 3!
+    db.update_chapter_progress(chs[2].id, m.id, 9, 10, true, 100, true).unwrap();
+    db.update_chapter_progress(chs[1].id, m.id, 9, 10, true, 150, true).unwrap();
+    let cont = crate::ui::ui_continue::continue_item_for(m.clone(), chs[2].id, &db, false).unwrap();
+    assert_eq!(cont.chapter_id, chs[0].id, "continue_item_for must skip already-read Ch 2 and land on Ch 3");
+
+    // Preload order from page 5 of 12 must put [5, 6, 7, 4, 8, 9, 10, 3, 2].
+    let mut st = AppState::new(1.0);
+    db.update_chapter_progress(chs[0].id, m.id, 5, 12, false, 200, true).unwrap();
+    let chs2 = db.list_chapters(m.id).unwrap();
+    st.open_reader(m, chs2, 0);
+    st.cmds.clear();
+    let pages: Vec<PageInfo> = (0..12).map(|i| PageInfo { index: i, url: format!("p{i}"), image_url: format!("i{i}") }).collect();
+    st.on_page_list_loaded(1, "/c/3", pages, None, 250, &db);
+    let queued: Vec<i32> = st.cmds.iter().filter_map(|c| match c {
+        AppCmd::FetchPageImage { page_index, .. } => Some(*page_index),
+        _ => None,
+    }).collect();
+    assert_eq!(queued, vec![5, 6, 7, 4, 8, 9, 10, 3, 2]);
+}

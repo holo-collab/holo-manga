@@ -15,7 +15,7 @@ typedef struct {
     char *error;
 } hdn_result;
 
-@interface HoloDesktopNet : NSObject <NSURLSessionDataDelegate>
+@interface HoloDesktopNetTask : NSObject
 @property(strong) NSMutableData *data;
 @property(assign) size_t maxBody;
 @property(assign) BOOL tooBig;
@@ -24,27 +24,105 @@ typedef struct {
 @property(strong) dispatch_semaphore_t done;
 @end
 
+@implementation HoloDesktopNetTask
+@end
+
+@interface HoloDesktopNet : NSObject <NSURLSessionDataDelegate>
+@property(strong) NSMutableDictionary<NSNumber *, HoloDesktopNetTask *> *tasks;
+@end
+
 @implementation HoloDesktopNet
+- (instancetype)init {
+    self = [super init];
+    if (self) _tasks = [NSMutableDictionary new];
+    return self;
+}
+- (void)registerTask:(HoloDesktopNetTask *)state forIdentifier:(NSUInteger)tid {
+    @synchronized(self.tasks) { self.tasks[@(tid)] = state; }
+}
+- (HoloDesktopNetTask *)taskFor:(NSURLSessionTask *)t {
+    @synchronized(self.tasks) { return self.tasks[@(t.taskIdentifier)]; }
+}
+- (HoloDesktopNetTask *)takeTaskFor:(NSURLSessionTask *)t {
+    NSNumber *k = @(t.taskIdentifier);
+    @synchronized(self.tasks) {
+        HoloDesktopNetTask *s = self.tasks[k];
+        if (s) [self.tasks removeObjectForKey:k];
+        return s;
+    }
+}
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)n completionHandler:(void (^)(NSURLRequest *))h {
     h(nil); // return 3xx directly; caller or module handles redirects
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveResponse:(NSURLResponse *)r completionHandler:(void (^)(NSURLSessionResponseDisposition))h {
-    self.response = [r isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)r : nil;
+    HoloDesktopNetTask *st = [self taskFor:t];
+    if (!st) { h(NSURLSessionResponseCancel); return; }
+    st.response = [r isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)r : nil;
     h(NSURLSessionResponseAllow);
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
-    if (self.data.length + d.length > self.maxBody) {
-        self.tooBig = YES;
+    HoloDesktopNetTask *st = [self taskFor:t];
+    if (!st) { [t cancel]; return; }
+    if (st.data.length + d.length > st.maxBody) {
+        st.tooBig = YES;
         [t cancel];
         return;
     }
-    [self.data appendData:d];
+    [st.data appendData:d];
 }
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
-    self.error = e;
-    dispatch_semaphore_signal(self.done);
+    HoloDesktopNetTask *st = [self takeTaskFor:t];
+    if (!st) return;
+    st.error = e;
+    dispatch_semaphore_signal(st.done);
 }
 @end
+
+static NSURLSession *shared_desktop_session(int proxy_port, HoloDesktopNet **delegate_out) {
+    static NSLock *lock = nil;
+    static NSMutableDictionary<NSNumber *, NSURLSession *> *sessions = nil;
+    static NSMutableDictionary<NSNumber *, HoloDesktopNet *> *delegates = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = [NSLock new];
+        sessions = [NSMutableDictionary new];
+        delegates = [NSMutableDictionary new];
+    });
+    NSNumber *key = @(proxy_port > 0 ? proxy_port : 0);
+    [lock lock];
+    NSURLSession *s = sessions[key];
+    HoloDesktopNet *d = delegates[key];
+    if (!s || !d) {
+        if (sessions.count >= 4) {
+            for (NSNumber *oldKey in sessions.allKeys) {
+                if (![oldKey isEqual:@0]) {
+                    [sessions[oldKey] finishTasksAndInvalidate];
+                    [sessions removeObjectForKey:oldKey];
+                    [delegates removeObjectForKey:oldKey];
+                    break;
+                }
+            }
+        }
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.HTTPShouldSetCookies = NO;
+        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        cfg.HTTPMaximumConnectionsPerHost = 12;
+        cfg.timeoutIntervalForRequest = 60;
+        cfg.timeoutIntervalForResource = 180;
+        cfg.URLCache = nil;
+        if (proxy_port > 0) {
+            cfg.connectionProxyDictionary = @{@"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
+        }
+        d = [HoloDesktopNet new];
+        NSOperationQueue *q = [NSOperationQueue new];
+        s = [NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:q];
+        sessions[key] = s;
+        delegates[key] = d;
+    }
+    [lock unlock];
+    *delegate_out = d;
+    return s;
+}
 
 static char *dupstr(NSString *s) {
     const char *u = s.UTF8String ?: "";
@@ -68,35 +146,27 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
         req.HTTPMethod = [NSString stringWithUTF8String:method];
         req.HTTPShouldHandleCookies = NO;
+        req.timeoutInterval = timeout_s;
         NSArray<NSString *> *parts = [[NSString stringWithUTF8String:hdrs] componentsSeparatedByString:@"\n"];
         for (NSUInteger i = 0; i + 1 < parts.count; i += 2) {
             if (parts[i].length) [req setValue:parts[i + 1] forHTTPHeaderField:parts[i]];
         }
         if (blen > 0) req.HTTPBody = [NSData dataWithBytes:body length:blen];
-        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        cfg.HTTPShouldSetCookies = NO;
-        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
-        cfg.timeoutIntervalForRequest = timeout_s;
-        cfg.timeoutIntervalForResource = timeout_s;
-        cfg.URLCache = nil;
-        if (proxy_port > 0) {
-            cfg.connectionProxyDictionary = @{@"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
-        }
-        HoloDesktopNet *h = [HoloDesktopNet new];
+        HoloDesktopNet *delegate = nil;
+        NSURLSession *s = shared_desktop_session(proxy_port, &delegate);
+        HoloDesktopNetTask *h = [HoloDesktopNetTask new];
         h.data = [NSMutableData data];
         h.maxBody = max_body;
         h.done = dispatch_semaphore_create(0);
-        NSOperationQueue *q = [NSOperationQueue new];
-        NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg delegate:h delegateQueue:q];
         NSURLSessionDataTask *t = [s dataTaskWithRequest:req];
+        [delegate registerTask:h forIdentifier:t.taskIdentifier];
         [t resume];
         if (dispatch_semaphore_wait(h.done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_s + 5) * NSEC_PER_SEC)) != 0) {
+            [delegate takeTaskFor:t];
             [t cancel];
-            [s invalidateAndCancel];
             out->error = dupstr(@"timed out");
             return;
         }
-        [s finishTasksAndInvalidate];
         if (h.tooBig) {
             out->error = dupstr(@"the answer is too large");
             return;

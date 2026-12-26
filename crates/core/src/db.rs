@@ -497,6 +497,44 @@ impl MangaDb {
             .optional()
     }
 
+    /// Lightweight `(id, title)` lookup without chapter-count subqueries (for background update saves).
+    pub fn get_manga_id_title(&self, source_id: i64, url: &str) -> rusqlite::Result<Option<(i64, String)>> {
+        self.conn
+            .prepare_cached("SELECT id, title FROM manga WHERE source_id = ?1 AND url = ?2 LIMIT 1")?
+            .query_row(params![source_id, url], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+    }
+
+    /// Batch lookup of all saved titles for `source_id`: `url -> (id, is_private, in_library, unread_count)`
+    /// so `on_source_feed_loaded` never issues 20-100 N+1 SQLite queries on the UI thread.
+    pub fn saved_manga_map_for_source(&self, source_id: i64) -> rusqlite::Result<HashMap<String, (i64, bool, bool, i32)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.url, m.id, m.is_private, m.in_library,
+                    COALESCE(SUM(CASE WHEN c.id IS NOT NULL AND c.read = 0 THEN 1 ELSE 0 END), 0)
+             FROM manga m
+             LEFT JOIN chapters c ON c.manga_id = m.id
+             WHERE m.source_id = ?1
+             GROUP BY m.id",
+        )?;
+        let rows = stmt.query_map(params![source_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i32>(2)? != 0,
+                    r.get::<_, i32>(3)? != 0,
+                    r.get::<_, i32>(4)?,
+                ),
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (url, meta) = row?;
+            out.insert(url, meta);
+        }
+        Ok(out)
+    }
+
     pub fn set_in_library(&self, manga_id: i64, in_library: bool, category_id: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE manga SET in_library = ?1, category_id = ?2,
@@ -908,10 +946,36 @@ impl MangaDb {
         if chapters.is_empty() {
             return Ok(0);
         }
+        // Read-only diff BEFORE acquiring the SQLite WAL `BEGIN IMMEDIATE` write lock.
+        // On the 95%+ of titles whose chapter list is unchanged during a library check, this
+        // avoids holding a write transaction across 3 table scans and N redundant UPDATE statements.
+        let prev_last_updated: i64 = self
+            .conn
+            .prepare_cached("SELECT last_updated FROM manga WHERE id = ?1")?
+            .query_row(params![manga_id], |r| r.get(0))
+            .unwrap_or(0);
+        let before = self.list_chapters(manga_id)?;
+        let unchanged = prev_last_updated > 0
+            && before.len() == chapters.len()
+            && before.iter().zip(chapters.iter()).all(|(old, new)| {
+                old.url == new.url
+                    && old.name == new.name
+                    && old.scanlator == new.scanlator
+                    && (old.chapter_number - new.chapter_number).abs() <= f32::EPSILON
+                    && old.date_upload == new.date_upload
+            });
+        if unchanged {
+            self.conn.execute(
+                "UPDATE manga SET last_updated = ?1 WHERE id = ?2",
+                params![now_ms, manga_id],
+            )?;
+            return Ok(0);
+        }
         self.with_tx(|| {
             let prev_last_updated: i64 = self
                 .conn
-                .query_row("SELECT last_updated FROM manga WHERE id = ?1", params![manga_id], |r| r.get(0))
+                .prepare_cached("SELECT last_updated FROM manga WHERE id = ?1")?
+                .query_row(params![manga_id], |r| r.get(0))
                 .unwrap_or(0);
             let before = self.list_chapters(manga_id)?;
             // First fetch for a title on this device (whether browsed outside the library, added via

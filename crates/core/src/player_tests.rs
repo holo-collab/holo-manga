@@ -119,6 +119,12 @@ fn server_error_shows_message_and_keeps_player_open() {
     st.on_videos_loaded(SERVERS, "");
     st.cmds.clear();
     st.on_video_resolved("{}", "Cloudflare protection (403)");
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { token } if token == "9|0|1")),
+        "first resolve error auto-falls back to the next untried video on the server"
+    );
+    st.cmds.clear();
+    st.on_video_resolved("{}", "Cloudflare protection (403)");
     let p = st.player.as_ref().unwrap();
     assert_eq!(p.error.as_deref(), Some("Cloudflare protection (403)"));
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })));
@@ -1974,4 +1980,78 @@ fn one_hand_upper_mid_vertical_pod_aligns_flush_and_clears_subtitles_on_compact_
     let compact_bot_dp = (st.height - (compact.util_pill.y + compact.util_pill.h)) / st.density;
     assert!(compact_bot_dp >= 50.0, "compact phone keeps >=50dp bottom subtitle clearance: {compact_bot_dp}dp");
     assert!(compact.vol_card.h >= 120.0 * st.density, "compact vertical bars stay tall & grabbable");
+}
+
+#[test]
+fn player_quality_lazy_hoster_fallback_stale_token_eof_replay_and_speed_persist() {
+    // 1. Explicit player_quality wins over an unrelated preferred flag.
+    let v = |t: &str, pref: bool| VideoOption { title: t.into(), preferred: pref, ..Default::default() };
+    let servers = vec![
+        Server { name: "A".into(), videos: vec![v("1080p", false), v("720p", true)], ..Default::default() },
+    ];
+    assert_eq!(pick_video(&servers, "1080p"), Some((0, 0)), "explicit quality setting beats arbitrary preferred");
+    assert_eq!(pick_video(&servers, ""), Some((0, 1)), "empty quality setting honors preferred");
+
+    // 2. Lazy hoster auto-fallback across resolve error, empty URL, and playback error.
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.cmds.clear();
+    let lazy_servers = r#"[
+      {"name":"HD-1","lazy":true,"token":"9|0","videos":[]},
+      {"name":"HD-2","lazy":true,"token":"9|1","videos":[]},
+      {"name":"HD-3","lazy":true,"token":"9|2","videos":[]}
+    ]"#;
+    st.on_videos_loaded(lazy_servers, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::LoadHoster { token } if token == "9|0")));
+    st.cmds.clear();
+    st.on_hoster_loaded("9|0", r#"[{"token":"9|0|0","title":"1080p","url":"","headers":{}}]"#, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { token } if token == "9|0|0")));
+
+    // Stale resolve response for a different token is ignored.
+    st.cmds.clear();
+    st.on_video_resolved_for("9|9|9", r#"{"token":"9|9|9","url":"https://stale/v.m3u8"}"#, "");
+    assert!(st.cmds.is_empty(), "stale token must be dropped for all sources");
+
+    // Empty URL from HD-1 auto-falls back to HD-2.
+    st.on_video_resolved_for("9|0|0", r#"{"token":"9|0|0","url":""}"#, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::LoadHoster { token } if token == "9|1")), "empty URL falls back to next lazy hoster");
+
+    // HD-2 fails to resolve -> auto-falls back to HD-3.
+    st.cmds.clear();
+    st.on_hoster_loaded("9|1", r#"[{"token":"9|1|0","title":"1080p","url":"","headers":{}}]"#, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { token } if token == "9|1|0")));
+    st.cmds.clear();
+    st.on_video_resolved_for("9|1|0", "", "hoster dead");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::LoadHoster { token } if token == "9|2")), "resolve error falls back to HD-3");
+
+    // HD-3 resolves and plays cleanly.
+    st.cmds.clear();
+    st.on_hoster_loaded("9|2", r#"[{"token":"9|2|0","title":"1080p","url":"","headers":{}}]"#, "");
+    st.cmds.clear();
+    st.on_video_resolved_for("9|2|0", r#"{"token":"9|2|0","title":"1080p","url":"https://v/hd3.m3u8"}"#, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { url, .. } if url == "https://v/hd3.m3u8")));
+
+    // 3. Playback speed carries across episode switch.
+    st.player.as_mut().unwrap().speed = 1.5;
+    st.cmds.clear();
+    st.player_next_episode(&db);
+    assert!((st.player.as_ref().unwrap().speed - 1.5).abs() < 0.01, "speed persists on next episode");
+    st.on_videos_loaded(SERVERS, "");
+    st.cmds.clear();
+    st.on_video_resolved_for("9|0|0", r#"{"token":"9|0|0","url":"https://v/ep2.m3u8"}"#, "");
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::SetPlayerSpeed { speed } if (*speed - 1.5).abs() < 0.01)),
+        "persisted speed is re-applied when next episode starts"
+    );
+
+    // 4. Last episode EOF replay: pressing play/Space seeks to 0 and resumes.
+    st.on_playback_state(true, false, 120_000, 120_000, 1920, 1080, &db);
+    st.on_playback_completed(&db);
+    assert!(!st.player.as_ref().unwrap().playing);
+    st.cmds.clear();
+    assert!(st.player_key(crate::ui::ReaderKey::Space, 50_000));
+    assert!(st.player.as_ref().unwrap().playing);
+    assert_eq!(st.player.as_ref().unwrap().position_ms, 0);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms: 0 })));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResumePlayer)));
 }

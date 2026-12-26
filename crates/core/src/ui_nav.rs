@@ -709,12 +709,13 @@ impl AppState {
         if !items.is_empty() {
             self.browse_last_page_start = self.browse_items.len();
         }
+        let saved_map = db.saved_manga_map_for_source(source_id).unwrap_or_default();
         for mut m in items {
-            if let Ok(Some(saved)) = db.get_manga_by_source_url(m.source_id, &m.url) {
-                m.id = saved.id;
-                m.is_private = saved.is_private;
-                m.in_library = saved.in_library && (!saved.is_private || self.private_unlocked);
-                m.unread_count = saved.unread_count;
+            if let Some(&(id, is_private, in_library, unread_count)) = saved_map.get(&m.url) {
+                m.id = id;
+                m.is_private = is_private;
+                m.in_library = in_library && (!is_private || self.private_unlocked);
+                m.unread_count = unread_count;
             }
             self.browse_items.push(m);
         }
@@ -756,7 +757,13 @@ impl AppState {
 
     pub fn open_manga_detail(&mut self, manga: MangaItem, db: &MangaDb) {
         self.remember_title_before_opening();
-        let saved = db.upsert_manga(&manga).unwrap_or(manga);
+        // Existing titles (`id > 0`) open strictly read-only so tapping a library title never
+        // blocks on a SQLite WAL write lock held by background library updates.
+        let saved = if manga.id > 0 {
+            db.get_manga_by_id(manga.id).ok().flatten().unwrap_or(manga)
+        } else {
+            db.upsert_manga(&manga).unwrap_or(manga)
+        };
         let chapters = db.list_chapters(saved.id).unwrap_or_default();
         let is_priv = saved.is_private;
         let source_id = saved.source_id;
@@ -803,11 +810,23 @@ impl AppState {
     pub fn on_manga_details_loaded(&mut self, mut manga: MangaItem, error: Option<String>, db: &MangaDb) {
         manga.decode_site_text();
         if let Some(err) = error {
+            // Drop stale errors belonging to a previously opened title.
+            if !manga.url.is_empty()
+                && !self.detail_manga.as_ref().is_some_and(|d| d.source_id == manga.source_id && d.url == manga.url)
+            {
+                return;
+            }
             if let Some(m) = self.detail_manga.as_ref() {
                 let retry = AppCmd::FetchMangaDetails { source_id: m.source_id, manga_url: m.url.clone(), manga_title: m.title.clone() };
                 if self.capture_browser_check(&err, retry) { return; }
             }
             self.detail_error = Some(plain_module_error(&err));
+            return;
+        }
+        // Migration preview (`id == 0`) updates in-memory details without inserting a throwaway DB row.
+        if self.detail_manga.as_ref().is_some_and(|d| d.source_id == manga.source_id && d.url == manga.url && d.id == 0) {
+            self.detail_manga = Some(manga);
+            self.refresh_secure_screen();
             return;
         }
         if let Ok(saved) = db.upsert_manga(&manga) {
@@ -928,6 +947,9 @@ impl AppState {
     }
 
     fn leave_current_screen(&mut self, db: &MangaDb) {
+        if matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch) {
+            self.cmds.push(AppCmd::CancelGlobalSearch);
+        }
         if self.screen == Screen::TrackingLinkLibrary {
             self.tracking_library_left();
         }

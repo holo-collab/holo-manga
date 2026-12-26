@@ -116,7 +116,7 @@ impl Client for Downloads {
             if let Ok(resp) = answer.as_ref() {
                 self.route.jar.absorb_set_cookies(&hop.url, &resp.headers, now);
             }
-            log::info!(
+            log::debug!(
                 "download client {} status {}",
                 if native { "native" } else { "rust" },
                 answer.as_ref().map_or_else(|_| "failed".into(), |r| r.status.to_string())
@@ -303,15 +303,27 @@ pub struct Pool {
 
 impl Pool {
     pub fn new(threads: usize, name: &'static str) -> Self {
+        Self::build(threads, name, false)
+    }
+
+    pub fn new_background(threads: usize, name: &'static str) -> Self {
+        Self::build(threads, name, true)
+    }
+
+    fn build(threads: usize, name: &'static str, background: bool) -> Self {
         let (jobs, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let rx = Arc::new(std::sync::Mutex::new(rx));
         for i in 0..threads {
             let rx = rx.clone();
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
                 #[cfg(target_os = "android")]
-                unsafe {
-                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                if background {
+                    unsafe {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    }
                 }
+                #[cfg(not(target_os = "android"))]
+                let _ = background;
                 loop {
                     let Ok(job) = rx.lock().unwrap().recv() else { break };
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {

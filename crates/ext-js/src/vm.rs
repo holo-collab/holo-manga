@@ -68,6 +68,20 @@ pub struct Ended {
 /// using [Imports].
 pub trait JsModuleRunner: Send + Sync {
     fn run(&self, script: &str, name: &str, limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String>;
+
+    /// Like [`Self::run`], with an optional on-disk bytecode cache path for engines that support
+    /// precompiled script serialization (QuickJS `.qjsb`).
+    fn run_cached(
+        &self,
+        script: &str,
+        name: &str,
+        cache_path: Option<&std::path::Path>,
+        limits: Limits,
+        imports: &mut dyn Imports,
+    ) -> Result<Ended, String> {
+        let _ = cache_path;
+        self.run(script, name, limits, imports)
+    }
 }
 
 #[cfg(test)]

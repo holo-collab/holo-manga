@@ -69,13 +69,13 @@ pub struct LibraryRead {
 
 /// Saves one answer (any thread, any connection to the same database).
 pub fn save_check_answer(db: &MangaDb, a: CheckAnswer) -> CheckSaved {
-    let found = db.get_manga_by_source_url(a.source_id, &a.manga_url).ok().flatten();
-    let (manga_id, title) = found.as_ref().map(|m| (m.id, m.title.clone())).unwrap_or_default();
+    let found = db.get_manga_id_title(a.source_id, &a.manga_url).ok().flatten();
+    let (manga_id, title) = found.clone().unwrap_or_default();
     let result = match a.error {
         Some(e) => Err(e),
         None => match found.as_ref() {
             // A save that failed is a failed title (listed and tried again), not "nothing new".
-            Some(m) => db.refresh_chapters(m.id, &a.chapters, a.now_ms).map_err(|e| {
+            Some((id, _)) => db.refresh_chapters(*id, &a.chapters, a.now_ms).map_err(|e| {
                 log::warn!("a title's chapters could not be saved during a check: {e}");
                 format!("Could not save the chapters: {e}")
             }),

@@ -73,9 +73,21 @@ class StreamProxy(
      */
     fun prepareGroup(url: String, sound: List<String>, headers: Map<String, String>): Group {
         clear()
+        if (sound.isEmpty()) {
+            val picture = prepareKeeping(url, headers)
+            return Group(picture, emptyList())
+        }
+        // Probe picture and separate audio streams in parallel so multi-audio episodes don't stall serially.
+        val soundFutures = sound.map { u -> pool.submit<Prepared> { prepareKeeping(u, headers) } }
         val picture = prepareKeeping(url, headers)
-        if (picture.problem != null) return Group(picture, emptyList())
-        return Group(picture, sound.map { prepareKeeping(it, headers) }.filter { it.problem == null })
+        if (picture.problem != null) {
+            soundFutures.forEach { it.cancel(true) }
+            return Group(picture, emptyList())
+        }
+        val readySound = soundFutures.mapNotNull { f ->
+            try { f.get().takeIf { it.problem == null } } catch (_: Exception) { null }
+        }
+        return Group(picture, readySound)
     }
 
     /** How many streams are open now (for tests). */

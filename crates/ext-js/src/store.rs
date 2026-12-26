@@ -96,9 +96,12 @@ struct ModuleChecksum {
 
 struct InstalledCache {
     dir_mtime: Option<std::time::SystemTime>,
+    checked_at: std::time::Instant,
     list: std::sync::Arc<Vec<Description>>,
     by_source: std::collections::HashMap<i64, (String, String, bool)>,
 }
+
+const INSTALLED_STAT_TTL: Duration = Duration::from_secs(2);
 
 pub struct Store {
     dir: PathBuf,
@@ -186,6 +189,10 @@ impl Store {
         self.dir.join(format!("{}.json", safe(pkg)))
     }
 
+    pub fn bytecode_cache(&self, pkg: &str) -> PathBuf {
+        self.dir.join(format!("{}.qjsb", safe(pkg)))
+    }
+
     pub fn prefs(&self, pkg: &str) -> PathBuf {
         self.dir.join(format!("{}.prefs.json", safe(pkg)))
     }
@@ -220,16 +227,21 @@ impl Store {
     }
 
     fn installed_snapshot(&self) -> (std::sync::Arc<Vec<Description>>, std::collections::HashMap<i64, (String, String, bool)>) {
-        let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        let now = std::time::Instant::now();
         {
-            let guard = self.installed_cache.lock().unwrap();
-            if let Some(c) = guard.as_ref()
-                && dir_mtime.is_some()
-                && c.dir_mtime == dir_mtime
-            {
-                return (c.list.clone(), c.by_source.clone());
+            let mut guard = self.installed_cache.lock().unwrap();
+            if let Some(c) = guard.as_mut() {
+                if now.saturating_duration_since(c.checked_at) < INSTALLED_STAT_TTL {
+                    return (c.list.clone(), c.by_source.clone());
+                }
+                let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+                if dir_mtime.is_some() && c.dir_mtime == dir_mtime {
+                    c.checked_at = now;
+                    return (c.list.clone(), c.by_source.clone());
+                }
             }
         }
+        let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
         let mut out: Vec<Description> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
@@ -248,20 +260,24 @@ impl Store {
         }
         let list = std::sync::Arc::new(out);
         let mut guard = self.installed_cache.lock().unwrap();
-        *guard = Some(InstalledCache { dir_mtime, list: list.clone(), by_source: by_source.clone() });
+        *guard = Some(InstalledCache { dir_mtime, checked_at: now, list: list.clone(), by_source: by_source.clone() });
         (list, by_source)
     }
 
     /// O(1) cached lookup for a source id -> `(pkg, lang, is_anime)`.
     pub fn find_source(&self, source: i64) -> Option<(String, String, bool)> {
-        let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        let now = std::time::Instant::now();
         {
-            let guard = self.installed_cache.lock().unwrap();
-            if let Some(c) = guard.as_ref()
-                && dir_mtime.is_some()
-                && c.dir_mtime == dir_mtime
-            {
-                return c.by_source.get(&source).cloned();
+            let mut guard = self.installed_cache.lock().unwrap();
+            if let Some(c) = guard.as_mut() {
+                if now.saturating_duration_since(c.checked_at) < INSTALLED_STAT_TTL {
+                    return c.by_source.get(&source).cloned();
+                }
+                let dir_mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+                if dir_mtime.is_some() && c.dir_mtime == dir_mtime {
+                    c.checked_at = now;
+                    return c.by_source.get(&source).cloned();
+                }
             }
         }
         let (_, by_source) = self.installed_snapshot();
@@ -363,6 +379,7 @@ impl Store {
         let other = self.module_path(&d.pkg, if d.build == crate::index::BUILD_JSC { crate::index::BUILD } else { crate::index::BUILD_JSC });
         std::fs::rename(part, &target).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
         let _ = std::fs::remove_file(&other);
+        let _ = std::fs::remove_file(self.bytecode_cache(&d.pkg));
         let res = std::fs::rename(&tmp, self.description(&d.pkg)).map_err(|e| e.to_string());
         *self.installed_cache.lock().unwrap() = None;
         res
@@ -378,6 +395,7 @@ impl Store {
             self.description(pkg),
             self.module_path(pkg, crate::index::BUILD),
             self.module_path(pkg, crate::index::BUILD_JSC),
+            self.bytecode_cache(pkg),
             self.prefs(pkg),
         ] {
             match std::fs::remove_file(&p) {

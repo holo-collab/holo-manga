@@ -18,6 +18,7 @@ pub struct HoloAndroidVideo {
     tracks: Arc<Mutex<Vec<TrackInfo>>>,
     sub_dir: PathBuf,
     sub_gen: u64,
+    had_ext_sub: bool,
     last_look: (bool, bool),
 }
 
@@ -194,6 +195,7 @@ impl HoloAndroidVideo {
             tracks,
             sub_dir,
             sub_gen: u64::MAX,
+            had_ext_sub: false,
             last_look: (anime4k, smooth),
         }
     }
@@ -275,11 +277,15 @@ impl HoloAndroidVideo {
         match text {
             Some(txt) if !txt.trim().is_empty() => {
                 if let Ok(path) = write_sub_file(&self.sub_dir, txt, sub_gen) {
+                    self.had_ext_sub = true;
                     self.engine.send(Ctl::Subtitle(Some(path)));
                 }
             }
             _ => {
-                self.engine.send(Ctl::Subtitle(None));
+                if self.had_ext_sub {
+                    self.had_ext_sub = false;
+                    self.engine.send(Ctl::Subtitle(None));
+                }
             }
         }
     }

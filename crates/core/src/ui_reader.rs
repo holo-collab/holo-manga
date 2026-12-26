@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(crate) const PAGE_REQUEST_TIMEOUT_MS: u64 = 150_000;
+pub(crate) const PAGE_REQUEST_TIMEOUT_MS: u64 = 45_000;
 pub(crate) const PAGE_PICTURE_RELOAD_INTERVAL_MS: u64 = 1_000;
 const PAGE_MAX_ATTEMPTS: u8 = 3;
 
@@ -171,6 +171,36 @@ impl ReaderState {
             || self.next_chapter.as_ref().is_some_and(|n| n.requested_pages.contains(key))
     }
 
+    /// All currently visible (and immediately adjacent webtoon) page keys that `PagePass` must
+    /// keep protected from LRU eviction so DualPage spreads and Webtoon strips never lose a slot.
+    pub fn protected_page_keys(&self, dual_active: bool) -> Vec<String> {
+        let mut out = Vec::with_capacity(6);
+        if self.pages.is_empty() {
+            return out;
+        }
+        let cur = self.current_page.min(self.pages.len() - 1);
+        match self.mode {
+            ReaderMode::Webtoon => {
+                let lo = cur.saturating_sub(1);
+                let hi = (cur + 2).min(self.pages.len() - 1);
+                for idx in lo..=hi {
+                    out.push(self.page_key(idx));
+                }
+                if let Some(next) = self.next_chapter.as_ref().filter(|n| !n.pages.is_empty()) {
+                    let n_idx = next.visible_page.min(next.pages.len() - 1);
+                    out.push(next.page_key(self.manga.source_id, n_idx));
+                }
+            }
+            _ => {
+                out.push(self.page_key(cur));
+                if dual_active && cur + 1 < self.pages.len() {
+                    out.push(self.page_key(cur + 1));
+                }
+            }
+        }
+        out
+    }
+
     pub fn record_page_size(&mut self, key: &str, idx: usize, w: u32, h: u32) {
         if self.pages.get(idx).is_some() && self.page_key(idx) == key {
             self.page_sizes.insert(idx, (w, h));
@@ -231,7 +261,8 @@ impl AppState {
             }
             None => self.settings.default_reader_mode,
         };
-        let start_page = ch.last_page_read.max(0) as usize;
+        let finished = ch.read || (ch.total_pages > 0 && ch.last_page_read >= ch.total_pages - 1);
+        let start_page = if finished { 0 } else { ch.last_page_read.max(0) as usize };
         let source_id = manga.source_id;
         let ch_url = ch.url.clone();
         let dl_path = ch.downloaded_path.clone();
@@ -368,7 +399,10 @@ impl AppState {
                 r.open_at_end = false;
                 let last = r.pages.len() - 1;
                 r.current_page = if dual_when_loaded { last & !1 } else { last };
-            } else if r.current_page >= r.pages.len() {
+            } else if r.current_page >= r.pages.len()
+                || r.chapter().is_some_and(|c| c.read)
+                || (r.pages.len() > 1 && r.current_page >= r.pages.len() - 1)
+            {
                 r.current_page = 0;
             }
         } else {
@@ -546,12 +580,18 @@ impl AppState {
         if r.pages.is_empty() {
             return;
         }
-        let cur = r.current_page;
-        let lo = cur.saturating_sub(3);
-        let hi = (cur + 5).min(r.pages.len() - 1);
+        let cur = r.current_page.min(r.pages.len() - 1);
+        let len = r.pages.len();
+        // Reading-direction priority: current page first, immediate forward spread/strip next,
+        // then previous page, then deeper forward lookahead, then remaining backward cache.
+        const OFFSETS: [isize; 9] = [0, 1, 2, -1, 3, 4, 5, -2, -3];
         let source_id = r.manga.source_id;
         let mut to_fetch = Vec::new();
-        for idx in std::iter::once(cur).chain(lo..=hi).filter(|idx| *idx < r.pages.len()) {
+        for off in OFFSETS {
+            let Some(idx) = cur.checked_add_signed(off) else { continue };
+            if idx >= len {
+                continue;
+            }
             let key = r.page_key(idx);
             if !r.page_errors.contains_key(&idx) && !r.page_retry_at.contains_key(&idx) && r.requested_pages.insert(key.clone()) {
                 r.page_pending.insert(idx, self.clock_ms);
@@ -571,19 +611,46 @@ impl AppState {
         self.queue_next_chapter_preloads();
     }
 
+    /// Cancels in-flight page requests (e.g. after a large scrubber jump) while keeping already
+    /// decoded pages intact so the new reading position loads immediately without waiting behind
+    /// stale pages.
+    pub(crate) fn cancel_pending_reader_pages(&mut self) {
+        let Some(r) = self.reader.as_mut() else { return };
+        if r.page_pending.is_empty() {
+            return;
+        }
+        let pending: Vec<usize> = r.page_pending.keys().copied().collect();
+        for idx in pending {
+            r.page_pending.remove(&idx);
+            r.page_progress.remove(&idx);
+            r.page_retry_at.remove(&idx);
+            let key = r.page_key(idx);
+            r.requested_pages.remove(&key);
+        }
+        self.cmds.push(AppCmd::CancelReaderPages);
+    }
+
     /// Reconcile remembered successes with the renderer's bounded picture cache.
     pub fn reconcile_reader_pictures(&mut self, mut has: impl FnMut(&str) -> bool) {
+        let dual_active = self.is_dual_page_active();
         let Some(r) = self.reader.as_mut() else { return };
-        // Only the current page may recover an evicted success. A rejected neighbour
-        // stays requested until navigation makes it current.
-        let idx = r.current_page;
-        if idx < r.pages.len() && !r.page_pending.contains_key(&idx)
-            && r.page_reload_after.get(&idx).is_none_or(|at| self.clock_ms >= *at)
-        {
-            let key = r.page_key(idx);
-            if r.requested_pages.contains(&key) && !has(&key) {
-                r.requested_pages.remove(&key);
-                r.page_reload_after.insert(idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
+        if !r.pages.is_empty() {
+            let cur = r.current_page.min(r.pages.len() - 1);
+            let indices: Vec<usize> = match r.mode {
+                ReaderMode::Webtoon => (cur.saturating_sub(1)..=(cur + 2).min(r.pages.len() - 1)).collect(),
+                _ if dual_active && cur + 1 < r.pages.len() => vec![cur, cur + 1],
+                _ => vec![cur],
+            };
+            for idx in indices {
+                if !r.page_pending.contains_key(&idx)
+                    && r.page_reload_after.get(&idx).is_none_or(|at| self.clock_ms >= *at)
+                {
+                    let key = r.page_key(idx);
+                    if r.requested_pages.contains(&key) && !has(&key) {
+                        r.requested_pages.remove(&key);
+                        r.page_reload_after.insert(idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
+                    }
+                }
             }
         }
         if r.mode == ReaderMode::Webtoon {
@@ -1040,8 +1107,8 @@ impl AppState {
     }
 
     pub fn reader_switch_chapter_at(&mut self, delta_idx: isize, open_at_end: bool, now_ms: i64, db: &MangaDb) {
-        let (source_id, next_url, next_name, dl_path, next_id) = {
-            let Some(r) = self.reader.as_mut() else { return };
+        let (target_idx, has_outgoing_pages) = {
+            let Some(r) = self.reader.as_ref() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
                 let msg = if delta_idx < 0 {
@@ -1055,7 +1122,16 @@ impl AppState {
                 self.toast(msg);
                 return;
             }
-            r.chapter_idx = target as usize;
+            (target as usize, !r.pages.is_empty())
+        };
+        // Flush the outgoing chapter's progress BEFORE switching `chapter_idx` so we don't drop
+        // its last page or clobber the incoming chapter's saved `last_page_read` with 0.
+        if has_outgoing_pages || self.needs_reader_progress_flush() {
+            self.save_reader_progress(now_ms, db);
+        }
+        let (source_id, next_url, next_name, dl_path, next_id) = {
+            let Some(r) = self.reader.as_mut() else { return };
+            r.chapter_idx = target_idx;
             r.current_page = 0;
             r.end_card = false;
             r.open_at_end = open_at_end;
@@ -1084,7 +1160,6 @@ impl AppState {
             (r.manga.source_id, ch.url.clone(), ch.name.clone(), ch.downloaded_path.clone(), ch.id)
         };
         self.toast(next_name);
-        self.save_reader_progress(now_ms, db);
         self.cmds.push(AppCmd::CancelReaderPages);
         if self.read_from_download(next_id, &dl_path) {
             let cmd = self.downloaded_pages_cmd(source_id, next_url, dl_path);

@@ -148,15 +148,27 @@ impl Drop for InUse<'_> {
     }
 }
 
+#[derive(Clone)]
+enum InterceptState {
+    /// Proved byte-for-byte identical on first `image_bytes` (1 HTTP 200, 0 `holo.img` ops, exact SHA-256).
+    PassThrough(Vec<(String, String)>),
+    /// Proved to modify image bytes, call `holo.img`, rewrite URLs, or fail direct fetch.
+    Required,
+}
+
 pub struct Engine {
     store: Store,
     net: Arc<dyn Net>,
     opts: Options,
     running: Mutex<HashMap<String, Arc<Running>>>,
+    /// Per-package startup lock so concurrent first calls share one cold boot instead of spawning duplicates.
+    starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Signals the idle-reaper thread: `(running_count, dropped)`.
     idle_sig: Arc<(Mutex<(usize, bool)>, std::sync::Condvar)>,
     /// Entries of the lists read, by module address.
     known: Mutex<HashMap<String, Entry>>,
+    /// Per `(source_id, image_host)` runtime audit of `intercept=true` modules.
+    intercept_cache: Mutex<HashMap<(i64, String), InterceptState>>,
 }
 
 impl Drop for Engine {
@@ -316,6 +328,15 @@ fn arg(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
 }
 
+fn registrable_tail(host: &str) -> String {
+    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 2 {
+        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        host.to_string()
+    }
+}
+
 impl Engine {
     pub fn new(dir: impl Into<PathBuf>, net: Arc<dyn Net>, opts: Options) -> Engine {
         let store = Store::new(dir);
@@ -325,8 +346,10 @@ impl Engine {
             net,
             opts,
             running: Mutex::default(),
+            starting: Mutex::default(),
             idle_sig: Arc::new((Mutex::new((0, false)), std::sync::Condvar::new())),
             known: Mutex::new(known),
+            intercept_cache: Mutex::default(),
         }
     }
 
@@ -463,6 +486,7 @@ impl Engine {
             map.len()
         };
         self.sync_idle_sig(len);
+        self.intercept_cache.lock().unwrap().clear();
         self.store.remove(pkg)
     }
 
@@ -497,6 +521,18 @@ impl Engine {
     }
 
     fn running(&self, pkg: &str) -> Result<Arc<Running>, String> {
+        {
+            let map = self.running.lock().unwrap();
+            if let Some(r) = map.get(pkg).filter(|r| r.inst.alive()) {
+                *r.last_used.lock().unwrap() = Instant::now();
+                return Ok(r.clone());
+            }
+        }
+        let start_lock = {
+            let mut starts = self.starting.lock().unwrap();
+            starts.entry(pkg.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+        };
+        let _single_flight = start_lock.lock().unwrap();
         let mut evicted = Vec::new();
         let r = {
             let mut map = self.running.lock().unwrap();
@@ -545,11 +581,22 @@ impl Engine {
     }
 
     fn ask_bytes_with_opts(&self, source: i64, word: &str, rest: &str, limit: Duration, low_priority: bool) -> Result<Vec<u8>, String> {
+        self.ask_bytes_audited_with_opts(source, word, rest, limit, low_priority).map(|(b, _)| b)
+    }
+
+    fn ask_bytes_audited_with_opts(
+        &self,
+        source: i64,
+        word: &str,
+        rest: &str,
+        limit: Duration,
+        low_priority: bool,
+    ) -> Result<(Vec<u8>, Option<crate::instance::BytesAudit>), String> {
         let (pkg, lang) = self.find(source)?;
         let r = self.running(&pkg)?;
         r.in_use.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let guard = InUse(&r);
-        let got = r.inst.ask_bytes_priority(&format!("{word} {lang} {}", arg(rest)), limit, low_priority);
+        let got = r.inst.ask_bytes_audited(&format!("{word} {lang} {}", arg(rest)), limit, low_priority);
         *r.last_used.lock().unwrap() = Instant::now();
         drop(guard);
         let mut evicted = Vec::new();
@@ -583,9 +630,13 @@ impl Engine {
         self.ask_bytes_with_limit(source, word, rest, limit).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
-    fn ask_bg(&self, source: i64, word: &str, rest: &str) -> Result<String, String> {
-        self.ask_bytes_with_opts(source, word, rest, self.opts.ask_limit, true)
+    fn ask_bg_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<String, String> {
+        self.ask_bytes_with_opts(source, word, rest, limit.min(self.opts.ask_limit), true)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn ask_bg(&self, source: i64, word: &str, rest: &str) -> Result<String, String> {
+        self.ask_bg_limit(source, word, rest, self.opts.ask_limit)
     }
 
     pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<(Vec<Title>, bool), String> {
@@ -691,7 +742,7 @@ impl Engine {
         let (w2, w1) = if self.is_anime(source) { ("episodes2", "episodes") } else { ("chapters2", "chapters") };
         let call = |word: &str, rest: &str| {
             if low_priority {
-                self.ask_bg(source, word, rest)
+                self.ask_bg_limit(source, word, rest, Duration::from_secs(45))
             } else {
                 self.ask(source, word, rest)
             }
@@ -716,17 +767,17 @@ impl Engine {
     /// An episode's servers and their videos as the module's JSON array (see the module
     /// contract in the header): `[{name, token, lazy, videos: [video]}]`.
     pub fn videos(&self, source: i64, episode_url: &str) -> Result<String, String> {
-        json_value(&self.ask(source, "videos", episode_url)?, true)
+        json_value(&self.ask_with_limit(source, "videos", episode_url, Duration::from_secs(25))?, true)
     }
 
     /// The videos of a server that was listed as lazy: a JSON array of videos.
     pub fn hoster(&self, source: i64, token: &str) -> Result<String, String> {
-        json_value(&self.ask(source, "hoster", token)?, true)
+        json_value(&self.ask_with_limit(source, "hoster", token, Duration::from_secs(25))?, true)
     }
 
     /// A listed video made playable: one video as a JSON object, its address and headers filled in.
     pub fn resolve(&self, source: i64, token: &str) -> Result<String, String> {
-        json_value(&self.ask(source, "resolve", token)?, false)
+        json_value(&self.ask_with_limit(source, "resolve", token, Duration::from_secs(25))?, false)
     }
 
     pub fn pages(&self, source: i64, url: &str) -> Result<Vec<PageRef>, String> {
@@ -739,22 +790,121 @@ impl Engine {
         parse_request(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
     }
 
+    fn image_host_key(url: &str) -> Option<String> {
+        // Never bypass URLs with a fragment (`#scramble`, `#key=...`) or loopback addresses.
+        if url.contains('#') || Self::is_loopback_cover_url(url) {
+            return None;
+        }
+        let after = url.split_once("://")?.1;
+        let authority = after.split(['/', '?', '#']).next()?;
+        let host = authority.rsplit('@').next()?.split(':').next()?.trim();
+        (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    }
+
+    fn apply_intercept_cache(&self, source: i64, req: &mut Request, intercept: bool) -> bool {
+        if !intercept {
+            return false;
+        }
+        let Some(host) = Self::image_host_key(&req.url) else {
+            return true;
+        };
+        let state = self.intercept_cache.lock().unwrap().get(&(source, host)).cloned();
+        if let Some(InterceptState::PassThrough(extra)) = state {
+            for (k, v) in extra {
+                if !req.headers.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(&k)) {
+                    req.headers.push((k, v));
+                }
+            }
+            return false;
+        }
+        true
+    }
+
+    fn record_intercept_audit(&self, source: i64, expected_url: &str, audit: &crate::instance::BytesAudit) {
+        let Some(host) = Self::image_host_key(&audit.url) else { return };
+        let mut cache = self.intercept_cache.lock().unwrap();
+        if matches!(cache.get(&(source, host.clone())), Some(InterceptState::Required)) {
+            return;
+        }
+        let same_url = expected_url.is_empty() || audit.url == expected_url;
+        if audit.passthrough && same_url {
+            let extra: Vec<(String, String)> = audit
+                .headers
+                .iter()
+                .filter(|(k, _)| {
+                    !matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "cookie" | "accept-encoding" | "host" | "content-length" | "connection" | "cache-control" | "pragma"
+                    )
+                })
+                .cloned()
+                .collect();
+            let first = !matches!(cache.get(&(source, host.clone())), Some(InterceptState::PassThrough(_)));
+            cache.insert((source, host.clone()), InterceptState::PassThrough(extra));
+            if first {
+                log::info!("ext-js source {source} host {host}: image interceptor is pass-through, enabling parallel native downloads");
+            }
+        } else {
+            cache.insert((source, host), InterceptState::Required);
+        }
+    }
+
+    /// True when `(source, host)` was dynamically promoted to parallel native downloads.
+    pub fn is_intercept_bypassed(&self, source: i64, url: &str) -> bool {
+        let Some(host) = Self::image_host_key(url) else { return false };
+        matches!(self.intercept_cache.lock().unwrap().get(&(source, host)), Some(InterceptState::PassThrough(_)))
+    }
+
+    /// Permanently revokes pass-through bypass for `(source, host)` if a direct fetch/decode ever fails.
+    pub fn mark_intercept_required(&self, source: i64, url: &str) {
+        let Some(host) = Self::image_host_key(url) else { return };
+        self.intercept_cache.lock().unwrap().insert((source, host.clone()), InterceptState::Required);
+        log::info!("ext-js source {source} host {host}: reverting to intercepted image_bytes");
+    }
+
     /// The request for a page's picture and whether the source runs OkHttp image interceptors.
     pub fn image_request_info(&self, source: i64, page: &PageRef) -> Result<(Request, bool), String> {
         let limit = Duration::from_secs(30).min(self.opts.ask_limit);
-        parse_request_info(&self.ask_with_limit(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)?)
+        let (mut req, intercept) = parse_request_info(&self.ask_with_limit(
+            source,
+            "image",
+            &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)),
+            limit,
+        )?)?;
+        let intercept = self.apply_intercept_cache(source, &mut req, intercept);
+        Ok((req, intercept))
     }
 
     /// Fetches (and runs interceptors on) a page's picture inside the extension module.
     pub fn image_bytes(&self, source: i64, page: &PageRef) -> Result<Vec<u8>, String> {
         let limit = Duration::from_secs(45).min(self.opts.ask_limit);
-        self.ask_bytes_with_limit(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)
+        let (bytes, audit) = self.ask_bytes_audited_with_opts(
+            source,
+            "image_bytes",
+            &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)),
+            limit,
+            false,
+        )?;
+        if let Some(a) = audit.as_ref() {
+            self.record_intercept_audit(source, &page.image_url, a);
+        }
+        Ok(bytes)
     }
 
     /// Low-priority variant for intercepted cover images so they never preempt reader pages.
     pub fn cover_image_bytes(&self, source: i64, page: &PageRef) -> Result<Vec<u8>, String> {
         let limit = Duration::from_secs(30).min(self.opts.ask_limit);
-        self.ask_bytes_with_opts(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit, true)
+        let (bytes, audit) = self.ask_bytes_audited_with_opts(
+            source,
+            "image_bytes",
+            &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)),
+            limit,
+            true,
+        )?;
+        if let Some(a) = audit.as_ref() {
+            self.record_intercept_audit(source, &page.image_url, a);
+        }
+        Ok(bytes)
     }
 
     pub fn is_loopback_cover_url(url: &str) -> bool {
@@ -771,7 +921,13 @@ impl Engine {
             return (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, true);
         }
         match self.ask_bg(source, "cover", url) {
-            Ok(s) => parse_request_info(&s).unwrap_or_else(|_| (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, false)),
+            Ok(s) => match parse_request_info(&s) {
+                Ok((mut req, intercept)) => {
+                    let intercept = self.apply_intercept_cache(source, &mut req, intercept);
+                    (req, intercept)
+                }
+                Err(_) => (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, false),
+            },
             Err(_) => (Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, false),
         }
     }
@@ -802,6 +958,40 @@ impl Engine {
     pub fn stop_all(&self) {
         self.running.lock().unwrap().clear();
         self.sync_idle_sig(0);
+    }
+
+    /// Stops only running instances whose sources belong to `host` (or a subdomain/parent of it),
+    /// keeping unrelated warm VMs alive when solving a Cloudflare challenge for one site.
+    pub fn stop_for_host(&self, host: &str) {
+        let target = host.trim().trim_start_matches('.').to_ascii_lowercase();
+        if target.is_empty() {
+            return;
+        }
+        let target_base = registrable_tail(&target);
+        let matching: std::collections::HashSet<String> = self
+            .store
+            .installed()
+            .into_iter()
+            .filter(|d| {
+                d.sources.iter().any(|s| {
+                    let Some(sh) = crate::jar::host_of(&s.site) else { return false };
+                    sh == target
+                        || sh.ends_with(&format!(".{target}"))
+                        || target.ends_with(&format!(".{sh}"))
+                        || (!target_base.is_empty() && registrable_tail(&sh) == target_base)
+                })
+            })
+            .map(|d| d.pkg)
+            .collect();
+        if matching.is_empty() {
+            return;
+        }
+        let left = {
+            let mut map = self.running.lock().unwrap();
+            map.retain(|pkg, _| !matching.contains(pkg));
+            map.len()
+        };
+        self.sync_idle_sig(left);
     }
 
     /// Extensions running now.

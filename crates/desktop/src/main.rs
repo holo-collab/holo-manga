@@ -861,6 +861,7 @@ struct App {
     gpu_key: String,
     last_present: Option<Instant>,
     pending_pages: VecDeque<(String, i32, u32, u32, Vec<u8>)>,
+    pending_covers: VecDeque<(String, u32, u32, Vec<u8>)>,
     /// No graphics system could open the window: the program ends with a failure code.
     failed_to_start: bool,
     /// The window's pictures were said again after the first frame (Windows).
@@ -1528,7 +1529,12 @@ impl App {
         if self.video.is_none() || p.sub_gen == self.video_subs {
             return;
         }
+        let prev_gen = self.video_subs;
         self.video_subs = p.sub_gen;
+        if prev_gen == 0 && p.sub_text.is_none() {
+            // No external subtitle has been loaded yet; keep any embedded MKV subtitle track active.
+            return;
+        }
         let c = match p.sub_text.as_deref() {
             Some(text) => match video::subtitle_file(&data_dir().join("subtitles"), text, p.sub_gen) {
                 Ok(f) => Ctl::Subtitle(Some(f)),
@@ -1995,7 +2001,7 @@ impl App {
             }
             Msg::Feed { source_id, page, items, more, err } => st.on_source_feed_loaded(source_id, page, items, more, err, db),
             Msg::GlobalSearch { source_id, query, items, err } => st.on_global_search_loaded(source_id, &query, items, err),
-            Msg::Details { item, err } => st.on_manga_details_loaded(if err.is_some() { MangaItem::default() } else { *item }, err, db),
+            Msg::Details { item, err } => st.on_manga_details_loaded(*item, err, db),
             Msg::Chapters { source_id, url, chapters, err } => st.on_chapters_loaded(source_id, &url, chapters, err, now as i64, db),
             Msg::PageList { source_id, url, pages, err } => st.on_page_list_loaded(source_id, &url, pages, err, now as i64, db),
             Msg::Page { key, index, w, h, rgba } => {
@@ -2014,7 +2020,8 @@ impl App {
                 let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                 if wanted {
                     if let Some(g) = self.gfx.as_mut() {
-                        g.pages.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                        let dual = st.is_dual_page_active();
+                        g.pages.set_reader_pages(st.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
                         g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                     }
                     if let Some(r) = st.reader.as_mut() {
@@ -2043,9 +2050,11 @@ impl App {
                     st.on_cover_result(&key, true);
                     return;
                 }
-                match self.gfx.as_mut() {
-                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, st, &key, w, h, &rgba, true),
-                    None => st.on_cover_result(&key, true),
+                if self.gfx.is_some() {
+                    self.pending_covers.push_back((key, w, h, rgba));
+                    self.dirty = true;
+                } else {
+                    st.on_cover_result(&key, true);
                 }
             }
             Msg::Repo(url, res) => st.on_repo_result(&url, res, db),
@@ -2187,7 +2196,7 @@ impl App {
             Msg::OpenPage { url, .. } => open_in_browser(&url),
             Msg::WebClosed { url, err } => match err {
                 None => {
-                    self.host.reset_extensions();
+                    self.host.reset_extensions_for_url(&url);
                     if !st.on_browser_check_done(&url) {
                         st.on_webview_closed();
                     }
@@ -2279,15 +2288,28 @@ impl App {
         if !self.pending_pages.is_empty() {
             self.pending_pages.retain(|(k, _, _, _, _)| self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
             let cur_pg = self.state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-            if let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) {
+            let dual = self.state.is_dual_page_active();
+            let scrolling = self.state.is_actively_scrolling();
+            let budget_start = Instant::now();
+            let mut uploaded = 0usize;
+            while !self.pending_pages.is_empty() {
+                if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
+                    break;
+                }
+                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                    break;
+                };
                 if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
-                    g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                    g.pages.set_reader_pages(self.state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
                     g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
+                    uploaded += 1;
                 }
             }
-            if !self.pending_pages.is_empty() {
-                self.dirty = true;
-            }
+        }
+        if !self.pending_covers.is_empty() && !self.state.is_actively_scrolling() {
+            manga_core::budget::drain_within(&mut self.pending_covers, Duration::from_micros(4000), |(key, cw, ch, rgba)| {
+                manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, cw, ch, &rgba, true);
+            });
         }
         let (w, h) = g.size();
         let hdr = self.hdr_video && g.hdr_format.is_some();
@@ -2400,7 +2422,10 @@ impl App {
                 g.window.set_cursor(icon);
             }
         }
-        self.dirty = g.renderer.wants_redraw() || hover_moved;
+        self.dirty = g.renderer.wants_redraw()
+            || hover_moved
+            || !self.pending_pages.is_empty()
+            || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
     }
 
     /// Runs the test script's steps that are due.
@@ -3206,7 +3231,9 @@ impl ApplicationHandler<Msg> for App {
         }
         let animating = self.state.spinner_drawn
             || self.state.pending_center_tap.is_some()
-            || self.state.long_press_pending();
+            || self.state.long_press_pending()
+            || !self.pending_pages.is_empty()
+            || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
         if let Some(at) = self.redraw_after {
             // The window was hidden at the last try: wait, then try again.
             if Instant::now() < at {
@@ -3526,6 +3553,7 @@ fn main() {
         gpu_key: String::new(),
         last_present: None,
         pending_pages: VecDeque::new(),
+        pending_covers: VecDeque::new(),
         failed_to_start: false,
         #[cfg(windows)]
         pictures_resent: false,

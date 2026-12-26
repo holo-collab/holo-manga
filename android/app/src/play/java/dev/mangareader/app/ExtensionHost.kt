@@ -37,6 +37,7 @@ class ExtensionHost(private val context: Context) {
     private val guard = UpdateGuard()
 
     fun httpClient(): OkHttpClient = network.client
+    fun jsHttpClient(): OkHttpClient = network.jsClient
     fun sourceObject(sourceId: Long): Any? = null
     fun ensureLoaded() {}
     fun preferencesOf(sourceId: Long, name: String): android.content.SharedPreferences? = null

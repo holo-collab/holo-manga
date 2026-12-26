@@ -53,6 +53,21 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((img.width(), img.height(), img.into_raw()))
 }
 
+/// Decodes a reader page and caps oversized images / tall webtoon strips to [`crate::local::fit_page`]
+/// so no single strip can exceed the GPU texture budget.
+pub fn decode_page_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let (w, h, rgba) = decode_rgba(bytes)?;
+    let (fw, fh) = crate::local::fit_page(w, h);
+    if (fw, fh) == (w, h) {
+        return Ok((w, h, rgba));
+    }
+    let Some(img) = RgbaImage::from_raw(w, h, rgba) else {
+        return Err("Couldn't resize the picture".into());
+    };
+    let resized = image::imageops::resize(&img, fw, fh, image::imageops::FilterType::Triangle);
+    Ok((resized.width(), resized.height(), resized.into_raw()))
+}
+
 mod dec {
     use super::{is_avif, DynamicImage, RgbaImage};
     use rav1d::include::dav1d::data::Dav1dData;

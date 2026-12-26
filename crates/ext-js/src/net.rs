@@ -138,18 +138,19 @@ fn accept_encoding(asked: &str) -> &'static str {
 impl Net for Web {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let host = req.url.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("the site").to_string();
+        let has_range = req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range"));
         let mut b = ureq::http::Request::builder().method(req.method.as_str()).uri(req.url.as_str());
         let mut asked_encoding = false;
         for (k, v) in &req.headers {
             if k.eq_ignore_ascii_case("accept-encoding") {
                 asked_encoding = true;
-                b = b.header(k.as_str(), accept_encoding(v));
+                b = b.header(k.as_str(), if has_range { "identity" } else { accept_encoding(v) });
             } else if !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("host") && !k.eq_ignore_ascii_case("connection") {
                 b = b.header(k.as_str(), v.as_str());
             }
         }
         if !asked_encoding {
-            b = b.header("Accept-Encoding", "identity");
+            b = b.header("Accept-Encoding", if has_range { "identity" } else { "gzip" });
         }
         let sent_ms = now_ms();
         let resp = if req.body.is_empty() && !matches!(req.method.as_str(), "POST" | "PUT" | "PATCH") {
@@ -162,12 +163,23 @@ impl Net for Web {
         let mut resp = resp.map_err(|e| format!("couldn't reach {host}: {e}"))?;
         let received_ms = now_ms();
         let status = resp.status();
-        let headers = resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+        let mut headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .collect();
         let body = if req.method == "HEAD" {
             Vec::new()
         } else {
             resp.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(|e| format!("the answer from {host} broke off: {e}"))?
         };
+        // ureq transparently decompresses gzip responses; strip Content-Encoding/Content-Length so
+        // extension OkHttp interceptors never attempt to decompress already-decoded bytes.
+        if req.method != "HEAD"
+            && headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && !v.trim().eq_ignore_ascii_case("identity"))
+        {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("content-length"));
+        }
         Ok(Response { status: status.as_u16(), reason: status.canonical_reason().unwrap_or("").to_string(), headers, body, sent_ms, received_ms })
     }
 }

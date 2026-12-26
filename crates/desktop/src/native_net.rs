@@ -52,7 +52,7 @@ fn secure_proxy_port(url: &str) -> c_int {
     *PORT.get_or_init(|| holo_securedns::start_proxy().map(|p| p as c_int).unwrap_or(0))
 }
 
-fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, proxy: c_int) -> Result<Response, String> {
+fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, proxy: c_int, strip_decoded_encoding: bool) -> Result<Response, String> {
     let sent_ms = holo_ext_js::net::now_ms();
     let mut out = NativeResult {
         status: 0,
@@ -86,7 +86,13 @@ fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, pro
             .and_then(|s| s.canonical_reason())
             .unwrap_or("")
             .to_string();
-        Ok(Response { status, reason, headers: split_headers(&text), body, sent_ms, received_ms })
+        let mut headers = split_headers(&text);
+        if strip_decoded_encoding
+            && headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && !v.trim().eq_ignore_ascii_case("identity"))
+        {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("content-length"));
+        }
+        Ok(Response { status, reason, headers, body, sent_ms, received_ms })
     };
     unsafe { hdn_free(&mut out) };
     res
@@ -158,10 +164,14 @@ impl Native {
 /// triggers WinHTTP error 183 / HTTP/2 header errors).
 pub fn serialize_headers(headers: &[(String, String)]) -> String {
     let mut deduped: Vec<(String, String)> = Vec::with_capacity(headers.len() + 1);
+    let mut has_range = false;
     for (k, v) in headers {
         let kl = k.to_ascii_lowercase();
         if kl == "content-length" || kl == "host" || kl == "connection" || kl == "accept-encoding" {
             continue;
+        }
+        if kl == "range" {
+            has_range = true;
         }
         let clean_k = k.replace(['\r', '\n', '\0'], " ");
         let clean_v = v.replace(['\r', '\n', '\0'], " ");
@@ -187,13 +197,19 @@ pub fn serialize_headers(headers: &[(String, String)]) -> String {
         hdrs.push_str(&v);
         hdrs.push('\n');
     }
-    hdrs.push_str("Accept-Encoding\nidentity\n");
+    // Only force identity on Range requests (compressed byte ranges break seeking);
+    // otherwise let the OS HTTP stack negotiate gzip/deflate/br and decompress transparently.
+    if has_range {
+        hdrs.push_str("Accept-Encoding\nidentity\n");
+    }
     hdrs
 }
 
 impl Net for Native {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let host = holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
+        let has_range = req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range"));
+        let strip_decoded = !has_range && !req.method.eq_ignore_ascii_case("HEAD");
         let hdrs = serialize_headers(&req.headers);
 
         let (Ok(m), Ok(u), Ok(h)) = (
@@ -206,11 +222,11 @@ impl Net for Native {
 
         let mode = holo_securedns::mode();
         let initial_proxy = if mode == holo_securedns::Mode::Always { secure_proxy_port(&req.url) } else { 0 };
-        let res = send_once(&m, &u, &h, &req.body, &host, initial_proxy);
+        let res = send_once(&m, &u, &h, &req.body, &host, initial_proxy, strip_decoded);
         if res.is_err() && mode == holo_securedns::Mode::Fallback {
             let fallback_proxy = secure_proxy_port(&req.url);
             if fallback_proxy > 0 {
-                return send_once(&m, &u, &h, &req.body, &host, fallback_proxy);
+                return send_once(&m, &u, &h, &req.body, &host, fallback_proxy, strip_decoded);
             }
         }
         res
@@ -234,8 +250,48 @@ mod tests {
         ]);
         assert_eq!(
             raw,
-            "referer\nhttps://anikototv.bz/watch/solo\nCookie\na=1; b=2\nAccept-Encoding\nidentity\n"
+            "referer\nhttps://anikototv.bz/watch/solo\nCookie\na=1; b=2\n"
         );
+        let range_raw = serialize_headers(&[("Range".into(), "bytes=0-100".into())]);
+        assert_eq!(range_raw, "Range\nbytes=0-100\nAccept-Encoding\nidentity\n");
+    }
+
+    #[test]
+    fn native_client_transparently_decompresses_gzip_and_strips_encoding_header() {
+        use flate2::{Compression, write::GzEncoder};
+        let Some(net) = Native::available() else { return };
+        let plain = "Hello gzipped chapter list! ".repeat(200);
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(plain.as_bytes()).unwrap();
+        let gz_bytes = enc.finish().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gz_clone = gz_bytes.clone();
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req_text.contains("accept-encoding:") && req_text.contains("gzip"), "expected gzip negotiation: {req_text}");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                gz_clone.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&gz_clone).unwrap();
+        });
+        let r = net
+            .send(&Request { method: "GET".into(), url: format!("http://{addr}/chapters"), headers: vec![], body: vec![] })
+            .unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, plain.as_bytes());
+        assert!(
+            !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")),
+            "decoded response must strip Content-Encoding to avoid double-decompression: {:?}",
+            r.headers
+        );
+        srv.join().unwrap();
     }
 
     #[test]

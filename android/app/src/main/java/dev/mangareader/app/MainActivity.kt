@@ -164,6 +164,7 @@ class MainActivity : Activity() {
     @Volatile private var latestGlobalSearch = ""
     @Volatile private var globalSearchEpoch = 0L
     @Volatile private var readerPageEpoch = 0L
+    private val pageTaskSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var latestMigrateMatch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
@@ -901,18 +902,21 @@ class MainActivity : Activity() {
 
     fun onFetchPageList(sourceId: Long, chapterUrl: String) {
         val queuedAt = android.os.SystemClock.elapsedRealtime()
+        val epoch = readerPageEpoch
         try {
-            pagePool.execute {
-                try {
-                    if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
-                        throw java.util.concurrent.TimeoutException("The chapter queue took too long")
+            pagePool.execute(
+                ExtensionCalls.PrioritizedTask(0, pageTaskSeq.incrementAndGet(), epoch) {
+                    try {
+                        if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
+                            throw java.util.concurrent.TimeoutException("The chapter queue took too long")
+                        }
+                        val (json, err) = extHost.fetchPageList(sourceId, chapterUrl)
+                        nativePageListLoaded(sourceId, chapterUrl, json, err)
+                    } catch (_: Throwable) {
+                        nativePageListLoaded(sourceId, chapterUrl, "[]", uiText("Couldn't load this chapter"))
                     }
-                    val (json, err) = extHost.fetchPageList(sourceId, chapterUrl)
-                    nativePageListLoaded(sourceId, chapterUrl, json, err)
-                } catch (_: Throwable) {
-                    nativePageListLoaded(sourceId, chapterUrl, "[]", uiText("Couldn't load this chapter"))
-                }
-            }
+                },
+            )
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             nativePageListLoaded(sourceId, chapterUrl, "[]", uiText("Couldn't load this chapter"))
         }
@@ -922,30 +926,33 @@ class MainActivity : Activity() {
         val queuedAt = android.os.SystemClock.elapsedRealtime()
         val epoch = readerPageEpoch
         try {
-            pagePool.execute {
-                if (epoch != readerPageEpoch) return@execute
-                try {
-                    if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
-                        throw java.util.concurrent.TimeoutException("The page queue took too long")
+            // Queue is FIFO within priority 1, matching Rust's [cur, cur+1, cur+2, cur-1, ...] order so Page 1 runs first.
+            pagePool.execute(
+                ExtensionCalls.PrioritizedTask(1, pageTaskSeq.incrementAndGet(), epoch) {
+                    if (epoch != readerPageEpoch) return@PrioritizedTask
+                    try {
+                        if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
+                            throw java.util.concurrent.TimeoutException("The page queue took too long")
+                        }
+                        var error = ""
+                        val img = extHost.fetchPageImageRgba(
+                            sourceId, pageIndex, pageUrl, imageUrl,
+                            onProgress = { pct -> nativePageProgress(pageKey, pageIndex, pct) },
+                            onError = { msg -> error = msg },
+                        )
+                        if (epoch != readerPageEpoch) return@PrioritizedTask
+                        if (img != null) {
+                            nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
+                        } else {
+                            nativePageFailed(pageKey, pageIndex, error.ifEmpty { uiText("Couldn't load this page") })
+                        }
+                    } catch (_: Throwable) {
+                        if (epoch == readerPageEpoch) {
+                            nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
+                        }
                     }
-                    var error = ""
-                    val img = extHost.fetchPageImageRgba(
-                        sourceId, pageIndex, pageUrl, imageUrl,
-                        onProgress = { pct -> nativePageProgress(pageKey, pageIndex, pct) },
-                        onError = { msg -> error = msg },
-                    )
-                    if (epoch != readerPageEpoch) return@execute
-                    if (img != null) {
-                        nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
-                    } else {
-                        nativePageFailed(pageKey, pageIndex, error.ifEmpty { uiText("Couldn't load this page") })
-                    }
-                } catch (_: Throwable) {
-                    if (epoch == readerPageEpoch) {
-                        nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
-                    }
-                }
-            }
+                },
+            )
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
         }
@@ -1506,7 +1513,7 @@ class MainActivity : Activity() {
 
     /** Downloads a subtitle file with the video's headers (and the app's cookies). */
     fun onFetchSubtitle(url: String, headersJson: String) {
-        updatePool.execute {
+        openPool.execute {
             var text = ""
             var err = ""
             try {
@@ -1677,13 +1684,8 @@ class MainActivity : Activity() {
         main.post { extHost.openSourceSettings(this, sourceId) }
     }
 
-    /** OkHttp client shared with Rust QuickJS extensions (HTTP/2, Conscrypt TLS, Secure DNS, WebView cookies). */
-    private val jsHttpClient: okhttp3.OkHttpClient by lazy {
-        extHost.httpClient().newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-    }
+    /** Clean OkHttp client shared with Rust QuickJS extensions (HTTP/2, Conscrypt TLS, Secure DNS, Brotli). */
+    private val jsHttpClient: okhttp3.OkHttpClient by lazy { extHost.jsHttpClient() }
 
     /**
      * Executes one HTTP request on behalf of the in-process JS extension host over Android's OkHttp
@@ -1696,6 +1698,7 @@ class MainActivity : Activity() {
         return try {
             val reqBuilder = okhttp3.Request.Builder().url(url)
             var contentType: okhttp3.MediaType? = null
+            var hasRange = false
             if (headersText.isNotEmpty()) {
                 val lines = headersText.split('\n')
                 var i = 0
@@ -1707,11 +1710,17 @@ class MainActivity : Activity() {
                         if (k.equals("Content-Type", ignoreCase = true)) {
                             contentType = v.toMediaTypeOrNull()
                         }
+                        if (k.equals("Range", ignoreCase = true)) {
+                            hasRange = true
+                        }
                         if (!k.equals("Accept-Encoding", ignoreCase = true) && !k.equals("Content-Length", ignoreCase = true)) {
                             reqBuilder.addHeader(k, v)
                         }
                     }
                 }
+            }
+            if (hasRange) {
+                reqBuilder.header("Accept-Encoding", "identity")
             }
             val upper = method.uppercase(Locale.ROOT)
             val reqBody = if (okhttp3.internal.http.HttpMethod.permitsRequestBody(upper)) {
@@ -1729,24 +1738,8 @@ class MainActivity : Activity() {
                     hdrSb.append(k).append('\n').append(v).append('\n')
                 }
                 val hdrBytes = hdrSb.toString().toByteArray(Charsets.UTF_8)
-                val bodyBytes = resp.body.let { rb ->
-                    val ins = rb.byteStream()
-                    val buf = java.io.ByteArrayOutputStream()
-                    val chunk = ByteArray(16384)
-                    var total = 0
-                    while (true) {
-                        val n = ins.read(chunk)
-                        if (n <= 0) break
-                        val take = minOf(n, maxBody - total)
-                        if (take > 0) {
-                            buf.write(chunk, 0, take)
-                            total += take
-                        }
-                        if (total >= maxBody) break
-                    }
-                    buf.toByteArray()
-                }
-                val out = java.io.ByteArrayOutputStream(1 + 2 + 4 + hdrBytes.size + bodyBytes.size)
+                val estBody = resp.body.contentLength().let { if (it in 1L..maxBody.toLong()) it.toInt() else 16384 }
+                val out = java.io.ByteArrayOutputStream(1 + 2 + 4 + hdrBytes.size + estBody)
                 out.write(1)
                 val code = resp.code.coerceIn(0, 65535)
                 out.write((code ushr 8) and 0xFF)
@@ -1757,7 +1750,21 @@ class MainActivity : Activity() {
                 out.write((hl ushr 8) and 0xFF)
                 out.write(hl and 0xFF)
                 out.write(hdrBytes)
-                out.write(bodyBytes)
+                if (upper != "HEAD") {
+                    val ins = resp.body.byteStream()
+                    val chunk = ByteArray(16384)
+                    var total = 0
+                    while (true) {
+                        val n = ins.read(chunk)
+                        if (n <= 0) break
+                        val take = minOf(n, maxBody - total)
+                        if (take > 0) {
+                            out.write(chunk, 0, take)
+                            total += take
+                        }
+                        if (total >= maxBody) break
+                    }
+                }
                 out.toByteArray()
             }
         } catch (e: Throwable) {
@@ -1938,7 +1945,11 @@ class MainActivity : Activity() {
     }
 
     fun onCancelReaderPages() {
-        readerPageEpoch += 1
+        val next = readerPageEpoch + 1
+        readerPageEpoch = next
+        pagePool.queue.removeIf { task ->
+            task is ExtensionCalls.PrioritizedTask && task.priority > 0 && task.epoch < next
+        }
     }
 
     fun onFetchGlobalSearch(sourceId: Long, query: String) {

@@ -156,26 +156,47 @@ impl AppState {
         self.start_sync(by_source, anime)
     }
 
-    /// Queues these titles (by source, their addresses and titles) for a check, one request per title.
+    /// Queues these titles (by source, their addresses and titles) for a check using a windowed
+    /// round-robin (at most 5 sources active at once). This saturates parallel workers without
+    /// thrashing bounded VM caches (e.g. iOS `max_running = 6`) when libraries span >6 sources.
     pub(crate) fn start_sync(&mut self, by_source: HashMap<i64, Vec<(String, String)>>, anime: bool) -> usize {
-        let mut queues: Vec<(i64, std::collections::VecDeque<(String, String)>)> = by_source
-            .into_iter()
-            .map(|(sid, items)| (sid, items.into()))
-            .collect();
+        const SOURCE_WINDOW: usize = 5;
+        let mut waiting: std::collections::VecDeque<(i64, std::collections::VecDeque<(String, String)>)> = {
+            let mut v: Vec<_> = by_source
+                .into_iter()
+                .filter(|(_, items)| !items.is_empty())
+                .map(|(sid, items)| (sid, std::collections::VecDeque::from(items)))
+                .collect();
+            // Deterministic order: larger source batches first so the tail doesn't bottleneck on 1 huge source.
+            v.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+            v.into()
+        };
+        let mut active: Vec<(i64, std::collections::VecDeque<(String, String)>)> = Vec::with_capacity(SOURCE_WINDOW);
+        while active.len() < SOURCE_WINDOW {
+            let Some(next) = waiting.pop_front() else { break };
+            active.push(next);
+        }
         let mut count = 0usize;
         let mut pending = HashSet::new();
-        loop {
-            let mut progressed = false;
-            for (sid, q) in &mut queues {
+        while !active.is_empty() {
+            let mut i = 0;
+            while i < active.len() {
+                let (sid, q) = &mut active[i];
                 if let Some((url, title)) = q.pop_front() {
                     pending.insert((*sid, url.clone()));
                     self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url, manga_title: title, background: true });
                     count += 1;
-                    progressed = true;
                 }
-            }
-            if !progressed {
-                break;
+                if active[i].1.is_empty() {
+                    if let Some(repl) = waiting.pop_front() {
+                        active[i] = repl;
+                        i += 1;
+                    } else {
+                        active.remove(i);
+                    }
+                } else {
+                    i += 1;
+                }
             }
         }
         if count > 0 {

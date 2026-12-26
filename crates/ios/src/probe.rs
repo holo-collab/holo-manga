@@ -12,7 +12,7 @@ unsafe extern "C" {
     fn hp_device_name(dst: *mut c_char, cap: usize);
     fn hp_sys_font_path(query: *const c_char, dst: *mut c_char, cap: usize) -> c_int;
     fn hp_metalfx_supported() -> c_int;
-    fn hp_bg_begin();
+    fn hp_bg_begin(on_expire: Option<extern "C" fn()>);
     fn hp_bg_end();
     fn hp_screenshot(path: *const c_char) -> c_int;
     fn hp_brightness(f: f32);
@@ -89,7 +89,13 @@ pub fn screenshot(path: &std::path::Path) -> bool {
 
 /// Asks the system for extra time to finish what runs (downloads, a library check) after the app left the front.
 pub fn background_time(on: bool) {
-    unsafe { if on { hp_bg_begin() } else { hp_bg_end() } }
+    background_time_with_expire(on, None);
+}
+
+/// Like [`background_time`], invoking `on_expire` on the main thread right before iOS ends the
+/// background grace window so the app can flush progress and hand unfinished updates off to `BGProcessingTask`.
+pub fn background_time_with_expire(on: bool, on_expire: Option<extern "C" fn()>) {
+    unsafe { if on { hp_bg_begin(on_expire) } else { hp_bg_end() } }
 }
 
 /// Sets the screen's brightness (0..1) for the player; a negative number gives back the person's own.

@@ -97,11 +97,9 @@ impl AppState {
         }
         match key {
             ReaderKey::Space => {
-                let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
-                p.playing = !p.playing;
                 p.osd_visible = true;
                 p.osd_until = now + super::ui_player::OSD_MS;
-                self.cmds.push(cmd);
+                self.player_toggle_play();
             }
             ReaderKey::Left | ReaderKey::Right => {
                 let s = if key == ReaderKey::Left { -1 } else { 1 };

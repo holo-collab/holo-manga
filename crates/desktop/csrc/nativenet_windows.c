@@ -15,6 +15,60 @@
 #ifndef WINHTTP_PROTOCOL_FLAG_HTTP2
 #define WINHTTP_PROTOCOL_FLAG_HTTP2 0x1
 #endif
+#ifndef WINHTTP_OPTION_DECOMPRESSION
+#define WINHTTP_OPTION_DECOMPRESSION 118
+#endif
+#ifndef WINHTTP_DECOMPRESSION_FLAG_ALL
+#define WINHTTP_DECOMPRESSION_FLAG_ALL 0x3
+#endif
+#ifndef WINHTTP_OPTION_MAX_CONNS_PER_SERVER
+#define WINHTTP_OPTION_MAX_CONNS_PER_SERVER 73
+#endif
+
+static SRWLOCK g_win_sess_lock = SRWLOCK_INIT;
+static HINTERNET g_direct_sess = NULL;
+static HINTERNET g_proxy_sess = NULL;
+static int g_proxy_port = 0;
+
+static HINTERNET create_win_session(int proxy_port) {
+    wchar_t wproxy[64];
+    DWORD access_type = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    LPCWSTR proxy_name = WINHTTP_NO_PROXY_NAME;
+    if (proxy_port > 0) {
+        swprintf(wproxy, 64, L"https=127.0.0.1:%d", proxy_port);
+        access_type = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+        proxy_name = wproxy;
+    }
+    HINTERNET s = WinHttpOpen(NULL, access_type, proxy_name, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s) {
+        DWORD http2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
+        WinHttpSetOption(s, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2, sizeof(http2));
+        DWORD max_conns = 12;
+        WinHttpSetOption(s, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &max_conns, sizeof(max_conns));
+    }
+    return s;
+}
+
+static HINTERNET shared_win_session(int proxy_port) {
+    AcquireSRWLockExclusive(&g_win_sess_lock);
+    HINTERNET s = NULL;
+    if (proxy_port <= 0) {
+        if (!g_direct_sess) {
+            g_direct_sess = create_win_session(0);
+        }
+        s = g_direct_sess;
+    } else {
+        if (!g_proxy_sess || g_proxy_port != proxy_port) {
+            // Leave any prior proxy session alive if still referenced by concurrent threads;
+            // proxy port changes only when SecureDNS restarts.
+            g_proxy_sess = create_win_session(proxy_port);
+            g_proxy_port = proxy_port;
+        }
+        s = g_proxy_sess;
+    }
+    ReleaseSRWLockExclusive(&g_win_sess_lock);
+    return s;
+}
 
 typedef struct {
     int status;
@@ -153,26 +207,12 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
     HINTERNET hConnect = NULL;
     HINTERNET hRequest = NULL;
 
-    wchar_t wproxy[64];
-    DWORD access_type = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    LPCWSTR proxy_name = WINHTTP_NO_PROXY_NAME;
-    if (proxy_port > 0 && uc.nScheme == INTERNET_SCHEME_HTTPS) {
-        swprintf(wproxy, 64, L"https=127.0.0.1:%d", proxy_port);
-        access_type = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
-        proxy_name = wproxy;
-    }
-
-    hSession = WinHttpOpen(NULL, access_type, proxy_name, WINHTTP_NO_PROXY_BYPASS, 0);
+    int eff_proxy = (proxy_port > 0 && uc.nScheme == INTERNET_SCHEME_HTTPS) ? proxy_port : 0;
+    hSession = shared_win_session(eff_proxy);
     if (!hSession) {
         out->error = win_err("WinHttpOpen failed", GetLastError());
         goto cleanup;
     }
-
-    int ms = (timeout_s > 0 ? timeout_s : 30) * 1000;
-    WinHttpSetTimeouts(hSession, ms, ms, ms, ms);
-
-    DWORD http2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2, sizeof(http2));
 
     hConnect = WinHttpConnect(hSession, whost, uc.nPort, 0);
     if (!hConnect) {
@@ -187,11 +227,15 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
         goto cleanup;
     }
 
+    int ms = (timeout_s > 0 ? timeout_s : 30) * 1000;
+    WinHttpSetTimeouts(hRequest, ms, ms, ms, ms);
+
     DWORD no_redir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &no_redir, sizeof(no_redir));
     DWORD disable = WINHTTP_DISABLE_COOKIES;
     WinHttpSetOption(hRequest, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable));
 
+    int explicit_encoding = 0;
     if (hdrs && *hdrs) {
         const char *p = hdrs;
         while (*p) {
@@ -203,6 +247,9 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
             size_t klen = (size_t)(nl1 - p);
             size_t vlen = (size_t)(nl2 - val);
             if (klen > 0) {
+                if (klen == 15 && _strnicmp(p, "Accept-Encoding", 15) == 0) {
+                    explicit_encoding = 1;
+                }
                 size_t line_len = klen + 2 + vlen + 2;
                 char *line = (char *)malloc(line_len + 1);
                 if (line) {
@@ -224,6 +271,10 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
             }
             p = nl2 + 1;
         }
+    }
+    if (!explicit_encoding) {
+        DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
     }
 
     if (!WinHttpSendRequest(
@@ -341,7 +392,6 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
 cleanup:
     if (hRequest) WinHttpCloseHandle(hRequest);
     if (hConnect) WinHttpCloseHandle(hConnect);
-    if (hSession) WinHttpCloseHandle(hSession);
     free(whost);
     free(wpath);
     free(wmethod);

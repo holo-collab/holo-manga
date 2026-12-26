@@ -646,6 +646,14 @@ impl crate::playback::PlayerOps for Video {
         Video::play(self, play);
     }
     fn seek(&mut self, ms: i64) {
+        if let Inner::Holo(h) = &self.inner {
+            // holo-player keeps its paused clock and decoded queue across background/interruption;
+            // skip redundant network seeks when already within 1s of the saved position.
+            let g = h.shared.lock().unwrap();
+            if !g.state.ended && (g.state.pos_ms - ms).abs() <= 1_000 {
+                return;
+            }
+        }
         Video::seek(self, ms);
     }
     fn set_background(&mut self, bg: bool) {

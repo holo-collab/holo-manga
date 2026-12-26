@@ -125,10 +125,20 @@ impl AppState {
     /// avoiding 120 Hz busy redraws while a static toast sits on screen.
     pub fn indicator_wake_ms(&self) -> Option<u64> {
         let pages = self.reader.as_ref().and_then(|r| {
+            let next_times = r.next_chapter.as_ref().into_iter().flat_map(|n| {
+                n.page_pending
+                    .values()
+                    .map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))
+                    .chain(n.page_retry_at.values().copied())
+                    .chain(n.page_reload_after.values().copied())
+                    .chain(n.page_list_since.filter(|_| n.loading).map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS)))
+            });
             r.page_pending.values().map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))
                 .chain(r.page_retry_at.values().copied())
                 .chain(r.page_reload_after.values().copied())
-                .chain(r.page_list_since.filter(|_| r.loading_pages).map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))).min()
+                .chain(r.page_list_since.filter(|_| r.loading_pages).map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS)))
+                .chain(next_times)
+                .min()
         });
         let spin = (self.indicator_drawn && !self.needs_scroll_frame())
             .then_some(self.spin_next_ms.unwrap_or(0));
@@ -949,8 +959,16 @@ impl AppState {
                 }
                 self.last_frame = Instant::now();
                 if self.scrubbing {
-                    // Let go on a page: remember it and load the pages around it.
+                    // Let go on a page: remember it, drop stale in-flight fetches on big jumps, and load around it.
                     self.scrubbing = false;
+                    let jumped_far = self
+                        .scrub_from
+                        .take()
+                        .zip(self.reader.as_ref().map(|r| r.current_page))
+                        .is_some_and(|(from, cur)| from.abs_diff(cur) > 4);
+                    if jumped_far {
+                        self.cancel_pending_reader_pages();
+                    }
                     self.save_reader_progress(now_ms as i64, db);
                     self.queue_reader_preloads();
                     return;

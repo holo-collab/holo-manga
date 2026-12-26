@@ -244,26 +244,26 @@ pub struct Native {
 impl Net for Native {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let host = holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
-        // As the default client: identity encoding (the module undoes compression itself), no length/host/connection lines.
+        // Let NSURLSession negotiate gzip/deflate/br and decompress transparently except on Range requests.
         let mut hdrs = String::new();
-        let mut asked = false;
+        let mut has_range = false;
         for (k, v) in &req.headers {
             let kl = k.to_ascii_lowercase();
-            if kl == "content-length" || kl == "host" || kl == "connection" {
+            if kl == "content-length" || kl == "host" || kl == "connection" || kl == "accept-encoding" {
                 continue;
             }
-            if kl == "accept-encoding" {
-                asked = true;
-                continue;
+            if kl == "range" {
+                has_range = true;
             }
             hdrs.push_str(&format!("{}\n{}\n", k.replace(['\r', '\n'], " "), v.replace(['\r', '\n'], " ")));
         }
-        let _ = asked;
-        hdrs.push_str("Accept-Encoding\nidentity\n");
+        if has_range {
+            hdrs.push_str("Accept-Encoding\nidentity\n");
+        }
         let sent_ms = holo_ext_js::net::now_ms();
         #[cfg(target_os = "ios")]
         {
-            let (status, headers, body) = send_with_mode(
+            let (status, mut headers, body) = send_with_mode(
                 &req.url,
                 holo_securedns::mode(),
                 self.proxy_port,
@@ -276,6 +276,12 @@ impl Net for Native {
                         .map_err(|e| format!("couldn't reach {host}: {e}"))
                 },
             )?;
+            if !has_range
+                && !req.method.eq_ignore_ascii_case("HEAD")
+                && headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && !v.trim().eq_ignore_ascii_case("identity"))
+            {
+                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("content-length"));
+            }
             Ok(Response { status, reason: String::new(), headers, body, sent_ms, received_ms: holo_ext_js::net::now_ms() })
         }
         #[cfg(not(target_os = "ios"))]
@@ -426,14 +432,20 @@ mod tests {
 impl crate::download_net::Client for Native {
     fn open(&self, req: &Request, limit: u64) -> Result<crate::download_net::Response, String> {
         let mut headers = String::new();
+        let mut has_range = false;
         for (k, v) in &req.headers {
             if ["content-length", "host", "connection", "accept-encoding"].iter().any(|n| k.eq_ignore_ascii_case(n)) { continue; }
+            if k.eq_ignore_ascii_case("range") {
+                has_range = true;
+            }
             headers.push_str(&format!("{}\n{}\n", k.replace(['\r', '\n', '\0'], " "), v.replace(['\r', '\n', '\0'], " ")));
         }
-        headers.push_str("Accept-Encoding\nidentity\n");
+        if has_range {
+            headers.push_str("Accept-Encoding\nidentity\n");
+        }
         #[cfg(target_os = "ios")]
         {
-            send_with_mode(
+            let mut resp = send_with_mode(
                 &req.url,
                 holo_securedns::mode(),
                 self.proxy_port,
@@ -442,7 +454,13 @@ impl crate::download_net::Client for Native {
                     holo_securedns::shared().distrust(h);
                 },
                 |port| ffi::open(&req.url, &headers, limit, port),
-            )
+            )?;
+            if !has_range
+                && resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && !v.trim().eq_ignore_ascii_case("identity"))
+            {
+                resp.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("content-length"));
+            }
+            Ok(resp)
         }
         #[cfg(not(target_os = "ios"))]
         { let _ = (headers, limit); Err("the phone's own network stack is only on the phone".into()) }

@@ -85,11 +85,50 @@ fn is_powblock_html(body: &str) -> bool {
         || (body.contains("browser verification") && body.contains("not a bot") && has_attr_id(body, "c") && has_attr_id(body, "d"))
 }
 
+fn content_type_is_binary(ct: &str) -> bool {
+    let media = ct.split(';').next().unwrap_or("").trim();
+    media.len() >= 6
+        && (media.get(..6).is_some_and(|p| {
+            p.eq_ignore_ascii_case("image/")
+                || p.eq_ignore_ascii_case("video/")
+                || p.eq_ignore_ascii_case("audio/")
+        }) || media.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("font/"))
+            || media.eq_ignore_ascii_case("application/octet-stream")
+            || media.eq_ignore_ascii_case("application/wasm")
+            || media.eq_ignore_ascii_case("application/pdf")
+            || media.eq_ignore_ascii_case("application/zip"))
+}
+
+fn content_type_skips_200_html_scan(ct: &str) -> bool {
+    if content_type_is_binary(ct) {
+        return true;
+    }
+    let media = ct.split(';').next().unwrap_or("").trim();
+    media.eq_ignore_ascii_case("application/json")
+        || media.eq_ignore_ascii_case("application/javascript")
+        || media.eq_ignore_ascii_case("text/javascript")
+        || media.eq_ignore_ascii_case("text/css")
+        || media.eq_ignore_ascii_case("application/x-mpegurl")
+        || media.eq_ignore_ascii_case("application/vnd.apple.mpegurl")
+}
+
 pub fn detect(url: &str, response: &Response) -> Option<Failure> {
     if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
         return is_powblock_redirect(response).then(|| Failure::BrowserChallenge { url: url.into() });
     }
     if !matches!(response.status, 200 | 403 | 503) {
+        return None;
+    }
+    let ct = header(response, "content-type");
+    if response.status == 200 && ct.is_some_and(content_type_skips_200_html_scan) {
+        return None;
+    }
+    let tagged = matches!(response.status, 403 | 503)
+        && header(response, "cf-mitigated").is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge"));
+    if tagged {
+        return Some(Failure::BrowserChallenge { url: url.into() });
+    }
+    if ct.is_some_and(content_type_is_binary) {
         return None;
     }
     // Inspect a bounded prefix. A provider name or an error status alone is never enough.
@@ -101,7 +140,6 @@ pub fn detect(url: &str, response: &Response) -> Option<Failure> {
     if !matches!(response.status, 403 | 503) {
         return None;
     }
-    let tagged = header(response, "cf-mitigated").is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge"));
     let marker = body.contains("/cdn-cgi/challenge-platform/")
         || body.contains("_cf_chl_opt")
         || body.contains("challenges.cloudflare.com/turnstile");
@@ -114,5 +152,5 @@ pub fn detect(url: &str, response: &Response) -> Option<Failure> {
         && body.contains("<script")
         && (body.contains("check.ddos-guard.net")
             || (body.contains("ddos-guard") && body.contains("checking your browser")));
-    (tagged || (html && marker && page) || ddos_guard).then(|| Failure::BrowserChallenge { url: url.into() })
+    ((html && marker && page) || ddos_guard).then(|| Failure::BrowserChallenge { url: url.into() })
 }

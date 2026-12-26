@@ -14,22 +14,32 @@ use std::time::{Duration, Instant};
 /// The module's bytes: the installed file mapped into memory (its pages are the file's, so they
 /// can be dropped and read again rather than counting as the app's own memory), or a copy.
 pub enum Code {
-    Mapped(memmap2::Mmap),
+    Mapped { map: memmap2::Mmap, cache: Option<PathBuf> },
     Owned(Vec<u8>),
 }
 
 impl Code {
     pub fn map(path: &std::path::Path) -> Result<Code, String> {
         let f = std::fs::File::open(path).map_err(|e| format!("the extension's file is missing: {e}"))?;
+        let cache = path.extension().is_some_and(|e| e == "js").then(|| path.with_extension("qjsb"));
         // Safety: installed modules are only ever replaced by renaming a new file over them, never
         // written in place, so the mapped file does not change under the interpreter.
-        unsafe { memmap2::Mmap::map(&f) }.map(Code::Mapped).map_err(|e| format!("the extension's file couldn't be read: {e}"))
+        unsafe { memmap2::Mmap::map(&f) }
+            .map(|map| Code::Mapped { map, cache })
+            .map_err(|e| format!("the extension's file couldn't be read: {e}"))
     }
 
     pub fn bytes(&self) -> &[u8] {
         match self {
-            Code::Mapped(m) => m,
+            Code::Mapped { map, .. } => map,
             Code::Owned(v) => v,
+        }
+    }
+
+    pub fn cache_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Code::Mapped { cache, .. } => cache.as_deref(),
+            Code::Owned(_) => None,
         }
     }
 }
@@ -104,7 +114,28 @@ pub struct Setup {
     pub js_module: Option<Arc<dyn crate::vm::JsModuleRunner>>,
 }
 
-type Reply = Sender<Result<Vec<u8>, String>>;
+use sha2::{Digest, Sha256};
+
+/// Result of auditing an `image_bytes` command to detect pass-through OkHttp interceptors.
+#[derive(Clone, Debug)]
+pub struct BytesAudit {
+    pub passthrough: bool,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct InterceptAudit {
+    http_calls: u32,
+    img_calls: u32,
+    url: String,
+    headers: Vec<(String, String)>,
+    status: u16,
+    body_len: usize,
+    body_hash: [u8; 32],
+}
+
+type Reply = Sender<Result<(Vec<u8>, Option<BytesAudit>), String>>;
 
 struct Job {
     cmd: String,
@@ -220,10 +251,12 @@ struct Ctx<'a> {
     timing: Option<(String, Instant, Duration)>,
     /// When loading began, until the module first asks for a command.
     loading: Option<Instant>,
+    /// Populated during `image_bytes` commands to detect no-op pass-through OkHttp interceptors.
+    audit: Option<InterceptAudit>,
 }
 
 impl Ctx<'_> {
-    fn answer(&mut self, r: Result<Vec<u8>, String>) {
+    fn answer(&mut self, r: Result<(Vec<u8>, Option<BytesAudit>), String>) {
         if let Some(reply) = self.current.take() {
             let r = self.challenge.take().map_or(r, Err);
             let _ = reply.send(r);
@@ -288,6 +321,17 @@ impl Imports for Ctx<'_> {
                     log::info!("extension: browser challenge; waiting for the person");
                     return -1;
                 }
+                if let Some(a) = self.audit.as_mut() {
+                    a.http_calls = a.http_calls.saturating_add(1);
+                    if a.http_calls == 1 && resp.status == 200 {
+                        a.url = r.url.clone();
+                        a.headers = r.headers.clone();
+                        a.status = resp.status;
+                        a.body_len = resp.body.len();
+                        let digest = Sha256::digest(&resp.body);
+                        a.body_hash.copy_from_slice(&digest);
+                    }
+                }
                 log::debug!("{}: {} {} -> {}", self.setup.name, r.method, r.url, resp.status);
                 self.pending = net::encode_response(&resp);
                 self.pending.len().try_into().unwrap_or(-1)
@@ -310,6 +354,9 @@ impl Imports for Ctx<'_> {
     fn img(&mut self, req: &[u8]) -> i32 {
         if self.status.abandoned.load(Ordering::SeqCst) {
             return -1;
+        }
+        if let Some(a) = self.audit.as_mut() {
+            a.img_calls = a.img_calls.saturating_add(1);
         }
         let n = self.img.handle(req);
         if n >= 0 {
@@ -378,7 +425,9 @@ impl Imports for Ctx<'_> {
         }
         match self.jobs.pop() {
             Some(job) => {
-                self.timing = Some((job.cmd.split(' ').next().unwrap_or("").to_string(), Instant::now(), Duration::ZERO));
+                let word = job.cmd.split(' ').next().unwrap_or("").to_string();
+                self.audit = (word == "image_bytes").then(InterceptAudit::default);
+                self.timing = Some((word, Instant::now(), Duration::ZERO));
                 self.current = Some(job.reply);
                 self.pending = job.cmd.into_bytes();
                 self.pending.len() as i32
@@ -395,7 +444,18 @@ impl Imports for Ctx<'_> {
             let level = if matches!(word.as_str(), "image" | "image_bytes" | "cover") { log::Level::Debug } else { log::Level::Info };
             log::log!(level, "{}: {word} took {} ms, {} ms of it on the network", self.setup.name, all.as_millis(), net.as_millis());
         }
-        let r = read_answer_bytes(data);
+        let audit = self.audit.take();
+        let r = read_answer_bytes(data).map(|bytes| {
+            let info = audit.map(|a| {
+                let passthrough = a.http_calls == 1
+                    && a.img_calls == 0
+                    && a.status == 200
+                    && a.body_len == bytes.len()
+                    && Sha256::digest(&bytes)[..] == a.body_hash[..];
+                BytesAudit { passthrough, url: a.url, headers: a.headers }
+            });
+            (bytes, info)
+        });
         self.answer(r);
     }
 }
@@ -412,18 +472,14 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
-                #[cfg(target_os = "android")]
-                unsafe {
-                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                }
-                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: jobs_bg, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()) };
+                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: jobs_bg, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()), audit: None };
                 let t0 = Instant::now();
                 let bytes = setup.code.bytes();
                 let run_res = if bytes.starts_with(b"\0asm") {
                     Err("this extension uses the retired WebAssembly format; reinstall it from a JavaScript extension repository".to_string())
                 } else if let Some(runner) = setup.js_module.clone() {
                     match std::str::from_utf8(bytes) {
-                        Ok(script) => runner.run(script, &setup.name, setup.limits, &mut ctx),
+                        Ok(script) => runner.run_cached(script, &setup.name, setup.code.cache_path(), setup.limits, &mut ctx),
                         Err(e) => Err(format!("the extension is not valid UTF-8: {e}")),
                     }
                 } else {
@@ -473,6 +529,10 @@ impl Instance {
     }
 
     pub fn ask_bytes_priority(&self, cmd: &str, limit: Duration, low_priority: bool) -> Result<Vec<u8>, String> {
+        self.ask_bytes_audited(cmd, limit, low_priority).map(|(b, _)| b)
+    }
+
+    pub fn ask_bytes_audited(&self, cmd: &str, limit: Duration, low_priority: bool) -> Result<(Vec<u8>, Option<BytesAudit>), String> {
         let (reply, answer) = channel();
         let claimed = Arc::new(AtomicBool::new(false));
         if !self.jobs.push(Job { cmd: cmd.to_string(), reply, claimed: claimed.clone() }, low_priority) {
@@ -534,7 +594,7 @@ mod tests {
         let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default(), js_module: None };
         let jobs = Arc::new(PriorityQueue::default());
         let (reply, got) = channel();
-        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None };
+        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: None };
         let req = b"GET\nhttps://site.example/list\n0\n0\n";
         assert_eq!(ctx.http(req), -1);
         assert_eq!(ctx.http(req), -1);
@@ -543,6 +603,49 @@ mod tests {
         let error = got.recv().unwrap().unwrap_err();
         assert_eq!(error, crate::challenge::Failure::BrowserChallenge { url: "https://site.example/list".into() }.wire());
         assert!(ctx.challenge.is_none(), "the next explicit command starts fresh");
+    }
+
+    #[test]
+    fn image_bytes_audit_distinguishes_passthrough_from_descrambler() {
+        struct ImgNet;
+        impl Net for ImgNet {
+            fn send(&self, _: &net::Request) -> Result<net::Response, String> {
+                Ok(net::Response {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "image/jpeg".into())],
+                    body: b"RAW_JPEG_BYTES_1234".to_vec(),
+                    ..Default::default()
+                })
+            }
+        }
+        let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: Arc::new(ImgNet), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default(), js_module: None };
+        let jobs = Arc::new(PriorityQueue::default());
+
+        // Case 1: pass-through interceptor returns exact HTTP 200 body with 0 holo.img calls.
+        let (reply1, got1) = channel();
+        let mut ctx1 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs: jobs.clone(), current: Some(reply1), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()) };
+        assert!(ctx1.http(b"GET\nhttps://cdn.example/p1.jpg\n1\nReferer\nhttps://site.example/\n0\n") > 0);
+        ctx1.result(b"OK\nRAW_JPEG_BYTES_1234");
+        let (bytes1, audit1) = got1.recv().unwrap().unwrap();
+        assert_eq!(bytes1, b"RAW_JPEG_BYTES_1234");
+        assert!(audit1.unwrap().passthrough, "identical bytes with 1 HTTP 200 and 0 img ops must be passthrough");
+
+        // Case 2: XOR/decrypting interceptor returns transformed bytes -> NOT passthrough!
+        let (reply2, got2) = channel();
+        let mut ctx2 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs: jobs.clone(), current: Some(reply2), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()) };
+        assert!(ctx2.http(b"GET\nhttps://cdn.example/p2.jpg\n0\n0\n") > 0);
+        ctx2.result(b"OK\nDESCRAMBLED_BYTES_X");
+        let (_, audit2) = got2.recv().unwrap().unwrap();
+        assert!(!audit2.unwrap().passthrough, "transformed bytes must NOT be marked passthrough");
+
+        // Case 3: tile-unscrambling interceptor calls holo.img -> NOT passthrough!
+        let (reply3, got3) = channel();
+        let mut ctx3 = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply3), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None, audit: Some(InterceptAudit::default()) };
+        assert!(ctx3.http(b"GET\nhttps://cdn.example/p3.jpg\n0\n0\n") > 0);
+        let _ = ctx3.img(&[0u8]);
+        ctx3.result(b"OK\nRAW_JPEG_BYTES_1234");
+        let (_, audit3) = got3.recv().unwrap().unwrap();
+        assert!(!audit3.unwrap().passthrough, "any holo.img call must NOT be marked passthrough");
     }
 
     #[test]

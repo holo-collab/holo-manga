@@ -335,17 +335,23 @@ impl<N: Net> Net for JarNet<N> {
             self.jar.absorb_set_cookies(&req.url, &resp.headers, now);
         }
         plain_refusal_after_pass(&req.url, &r.headers, &mut out);
-        if added {
-            // Names only, never values.
-            let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
-            let what = out.as_ref().map_or("failed".to_string(), |x| {
-                let h = |n: &str| x.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()).unwrap_or_default();
-                let body = String::from_utf8_lossy(&x.body[..x.body.len().min(65536)]).to_ascii_lowercase();
-                format!("{} (server {:?}, cf-mitigated {:?}, type {:?}, {} bytes, challenge page markers: {})", x.status, h("server"), h("cf-mitigated"), h("content-type"), x.body.len(), body.contains("just a moment") || body.contains("cf-chl") || body.contains("challenge-platform"))
-            });
-            log::info!("site request {}: sent kept cookies {:?} with the web view's identity, answer {}", host_of(&req.url).unwrap_or_default(), names, what);
-        } else if self.jar.sites() > 0 {
-            log::info!("site request {}: nothing kept for this address (kept sites: {})", host_of(&req.url).unwrap_or_default(), self.jar.sites());
+        if log::log_enabled!(log::Level::Debug) {
+            if added {
+                // Names only, never values.
+                let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
+                let what = out.as_ref().map_or("failed".to_string(), |x| {
+                    if x.status == 403 || x.status == 503 {
+                        let h = |n: &str| x.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()).unwrap_or_default();
+                        let body = String::from_utf8_lossy(&x.body[..x.body.len().min(65536)]).to_ascii_lowercase();
+                        format!("{} (server {:?}, cf-mitigated {:?}, type {:?}, {} bytes, challenge page markers: {})", x.status, h("server"), h("cf-mitigated"), h("content-type"), x.body.len(), body.contains("just a moment") || body.contains("cf-chl") || body.contains("challenge-platform"))
+                    } else {
+                        x.status.to_string()
+                    }
+                });
+                log::debug!("site request {}: sent kept cookies {:?} with the web view's identity, answer {}", host_of(&req.url).unwrap_or_default(), names, what);
+            } else if self.jar.sites() > 0 {
+                log::debug!("site request {}: nothing kept for this address (kept sites: {})", host_of(&req.url).unwrap_or_default(), self.jar.sites());
+            }
         }
         out
     }
@@ -385,21 +391,22 @@ impl Net for RoutedNet {
             self.jar.absorb_set_cookies(&req.url, &resp.headers, now);
         }
         plain_refusal_after_pass(&req.url, &r.headers, &mut out);
-        if !native {
-            log::info!("site request {}: through the app's own client, answer {}", host_of(&req.url).unwrap_or_default(), out.as_ref().map_or_else(|e| format!("failed ({e})"), |x| {
-                if x.status == 403 || x.status == 503 {
-                    let h = |n: &str| x.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()).unwrap_or_default();
-                    let body = String::from_utf8_lossy(&x.body[..x.body.len().min(65536)]).to_ascii_lowercase();
-                    format!("{} (server {:?}, cf-mitigated {:?}, type {:?}, {} bytes, challenge page markers: {})", x.status, h("server"), h("cf-mitigated"), h("content-type"), x.body.len(), body.contains("just a moment") || body.contains("cf-chl") || body.contains("challenge-platform"))
-                } else {
-                    x.status.to_string()
-                }
-            }));
-        }
-        if native {
-            // Names only, never values.
-            let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
-            log::info!("site request {}: through the phone's own network stack with kept cookies {:?}, answer {}", host_of(&req.url).unwrap_or_default(), names, out.as_ref().map_or("failed".to_string(), |x| x.status.to_string()));
+        if log::log_enabled!(log::Level::Debug) {
+            if !native {
+                log::debug!("site request {}: through the app's own client, answer {}", host_of(&req.url).unwrap_or_default(), out.as_ref().map_or_else(|e| format!("failed ({e})"), |x| {
+                    if x.status == 403 || x.status == 503 {
+                        let h = |n: &str| x.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()).unwrap_or_default();
+                        let body = String::from_utf8_lossy(&x.body[..x.body.len().min(65536)]).to_ascii_lowercase();
+                        format!("{} (server {:?}, cf-mitigated {:?}, type {:?}, {} bytes, challenge page markers: {})", x.status, h("server"), h("cf-mitigated"), h("content-type"), x.body.len(), body.contains("just a moment") || body.contains("cf-chl") || body.contains("challenge-platform"))
+                    } else {
+                        x.status.to_string()
+                    }
+                }));
+            } else {
+                // Names only, never values.
+                let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
+                log::debug!("site request {}: through the phone's own network stack with kept cookies {:?}, answer {}", host_of(&req.url).unwrap_or_default(), names, out.as_ref().map_or("failed".to_string(), |x| x.status.to_string()));
+            }
         }
         out
     }
