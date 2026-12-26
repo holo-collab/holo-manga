@@ -66,8 +66,8 @@ android {
     defaultConfig {
         applicationId = "dev.mangareader.app"
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.3.5"
+        versionCode = 21
+        versionName = "0.3.6"
     }
 
     flavorDimensions += "tier"
