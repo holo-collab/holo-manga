@@ -1660,8 +1660,8 @@ impl App {
                 Msg::Feed { source_id, page, items, more, err } => self.state.on_source_feed_loaded(source_id, page, items, more, err, &self.db),
                 Msg::GlobalSearch { source_id, query, items, err } => self.state.on_global_search_loaded(source_id, &query, items, err),
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
-                Msg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
-                    self.state.on_cache_status(used_bytes, files, lan_key_set, lan);
+                Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
+                    self.state.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
                     if matches!(self.state.screen, Screen::Reader | Screen::Player) {
                         continue;
                     }

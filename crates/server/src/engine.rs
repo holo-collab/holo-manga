@@ -92,6 +92,7 @@ pub struct ServerStatus {
     pub library: LibraryStats,
     pub storage: StorageStats,
     pub lan_cache: LanCacheStatusWire,
+    pub cloud_cache: CloudCacheStatusWire,
     pub embedded_sync: EmbeddedSyncStats,
     pub runtime: RuntimeState,
     pub backups: Vec<BackupFileInfo>,
@@ -150,6 +151,31 @@ impl From<LanCacheStatus> for LanCacheStatusWire {
             bytes_served: s.bytes_served,
             hits_reused: s.hits_reused,
             bytes_reused: s.bytes_reused,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CloudCacheStatusWire {
+    pub enabled: bool,
+    pub ready: bool,
+    pub unsupported: bool,
+    pub hits: u64,
+    pub uploads: u64,
+    pub bytes_fetched: u64,
+    pub bytes_uploaded: u64,
+}
+
+impl From<holo_sync_client::CloudCacheStatus> for CloudCacheStatusWire {
+    fn from(s: holo_sync_client::CloudCacheStatus) -> Self {
+        Self {
+            enabled: s.enabled,
+            ready: s.ready,
+            unsupported: s.unsupported,
+            hits: s.hits,
+            uploads: s.uploads,
+            bytes_fetched: s.bytes_fetched,
+            bytes_uploaded: s.bytes_uploaded,
         }
     }
 }
@@ -298,8 +324,17 @@ impl ServerEngine {
         });
         self.host.shared.set_lan_cache_context(self.data_dir.clone(), cfg.device_name.clone());
         self.host.shared.set_lan_allow_private(cfg.include_private);
-        // Server acts as a LAN cache provider (share = cfg.lan_cache_share, reuse = false).
-        self.host.shared.configure_lan_cache(cfg.lan_cache_share, false, String::new(), false, None);
+        // Server acts as a LAN cache provider (share = cfg.lan_cache_share, reuse = false)
+        // and optionally populates/reuses the user's external holo-sync S3/R2 cloud cache.
+        self.host.shared.configure_lan_cache(
+            cfg.lan_cache_share,
+            false,
+            String::new(),
+            false,
+            None,
+            cfg.cloud_cache_enabled,
+            cfg.external_sync_url.clone(),
+        );
         if let Ok(db) = self.db.lock() {
             let _ = db.set_local_device_name(&cfg.device_name);
             let mut s = db.load_settings();
@@ -309,6 +344,7 @@ impl ServerEngine {
             s.cache_ttl_days = cfg.cache_ttl_days;
             s.lan_cache_share = cfg.lan_cache_share;
             s.lan_cache_use = false;
+            s.cloud_cache_enabled = cfg.cloud_cache_enabled;
             let _ = db.save_settings(&s);
         }
         let dirs = self.host.shared.managed_cache_dirs();
@@ -418,6 +454,7 @@ impl ServerEngine {
         };
 
         let lan_cache = LanCacheStatusWire::from(self.host.shared.lan_cache.status());
+        let cloud_cache = CloudCacheStatusWire::from(self.host.shared.cloud_cache.status());
         let embedded_sync = self.embedded_sync.stats();
         let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let backups = self.list_backups();
@@ -455,6 +492,7 @@ impl ServerEngine {
                 persistent_covers_bytes,
             },
             lan_cache,
+            cloud_cache,
             embedded_sync,
             runtime,
             backups,

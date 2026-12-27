@@ -493,6 +493,7 @@ pub enum HostMsg {
         files: usize,
         lan_key_set: bool,
         lan: holo_sync_client::LanCacheStatus,
+        cloud: holo_sync_client::CloudCacheStatus,
     },
     Toast(String),
 }
@@ -696,6 +697,8 @@ pub struct SharedCore {
     cache_writer: Pool,
     /// Direct local-network (LAN / Tailscale) cache sharing & reuse service (never uses Cloudflare).
     pub lan_cache: Arc<holo_sync_client::LanCacheService>,
+    /// Personal zero-knowledge E2EE cloud cache (S3 / Cloudflare R2 via user's DIY holo-sync server).
+    pub cloud_cache: Arc<holo_sync_client::CloudCacheService>,
     /// Data directory (for `manga.db` & `secrets/`) and human-readable device name for LAN beacons.
     lan_ctx: Mutex<(PathBuf, String)>,
     /// Whether `LanCacheService` may serve Private Vault titles (always `false` in client apps;
@@ -733,7 +736,8 @@ impl SharedCore {
         let (data_dir, _) = self.lan_ctx.lock().unwrap().clone();
         let lan_key_set = holo_sync_client::secret_exists(&holo_sync_client::lan_cache_key_path(&data_dir));
         let lan = self.lan_cache.status();
-        self.send(HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan });
+        let cloud = self.cloud_cache.status();
+        self.send(HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud });
     }
 
     pub fn configure_lan_cache(
@@ -743,6 +747,8 @@ impl SharedCore {
         manual_peer: String,
         incognito: bool,
         set_key: Option<manga_core::ui::Secret>,
+        cloud_cache: bool,
+        sync_url: String,
     ) {
         let (data_dir, device_name) = self.lan_ctx.lock().unwrap().clone();
         if let Some(secret) = set_key {
@@ -766,6 +772,25 @@ impl SharedCore {
                 db_path: db_path.is_file().then_some(db_path),
                 allow_private: self.lan_allow_private.load(Ordering::Relaxed),
             },
+        });
+        let cloud_keys = if cloud_cache && !incognito && !sync_url.trim().is_empty() {
+            holo_sync_client::read_secret(&holo_sync_client::passphrase_path(&data_dir))
+                .and_then(|pass| holo_sync_client::derive_vault_keys(&pass).ok())
+                .map(|vk| vk.cloud_cache_keys())
+        } else {
+            None
+        };
+        let access_key = if cloud_cache && !incognito {
+            holo_sync_client::read_secret(&holo_sync_client::access_key_path(&data_dir))
+        } else {
+            None
+        };
+        self.cloud_cache.reconfigure(holo_sync_client::CloudCacheConfig {
+            enabled: cloud_cache,
+            base_url: sync_url,
+            access_key,
+            keys: cloud_keys,
+            incognito,
         });
         if reuse && !incognito {
             self.lan_cache.probe_now();
@@ -911,16 +936,20 @@ impl SharedCore {
             if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
                 return Ok(cached);
             }
-            if let Some(lan_bytes) = self.lan_cache.fetch_page(source, cache_addr, None, None) {
+            let remote_cached = self
+                .lan_cache
+                .fetch_page(source, cache_addr, None, None)
+                .or_else(|| self.cloud_cache.fetch_page(source, cache_addr));
+            if let Some(reused_bytes) = remote_cached {
                 let managed = self.managed_cache_dirs();
-                let to_write = lan_bytes.clone();
+                let to_write = reused_bytes.clone();
                 self.cache_writer.run(move || {
                     if manga_core::disk_cache::write_atomic(&cf, &to_write).is_ok() {
                         let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
                         manga_core::disk_cache::trim_pool_throttled(&refs, to_write.len() as u64);
                     }
                 });
-                return Ok(lan_bytes);
+                return Ok(reused_bytes);
             }
         }
         if intercept {
@@ -973,12 +1002,15 @@ impl SharedCore {
             }
             return;
         }
-        // Fast LAN reuse: check local-network peer cache before hitting remote CDN / JS VM.
+        // Fast LAN / personal E2EE cloud reuse before hitting remote CDN / JS VM.
         if cache_addr.starts_with("http")
-            && let Some(lan_bytes) = self.lan_cache.fetch_page(source, cache_addr, None, Some(index))
-            && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&lan_bytes)
+            && let Some(reused_bytes) = self
+                .lan_cache
+                .fetch_page(source, cache_addr, None, Some(index))
+                .or_else(|| self.cloud_cache.fetch_page(source, cache_addr))
+            && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&reused_bytes)
         {
-            let rgb_for_cache = if cache_file.is_some() && manga_core::disk_cache::should_reencode_page_png(&lan_bytes) {
+            let rgb_for_cache = if cache_file.is_some() && manga_core::disk_cache::should_reencode_page_png(&reused_bytes) {
                 let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
                 for px in rgba.chunks_exact(4) {
                     rgb.extend_from_slice(&px[..3]);
@@ -995,8 +1027,8 @@ impl SharedCore {
                 let managed = self.managed_cache_dirs();
                 self.cache_writer.run(move || {
                     let stored = match rgb_for_cache {
-                        Some(rgb) => manga_core::disk_cache::optimize_page_rgb_to_jpeg(lan_bytes, &rgb, w, h),
-                        None => lan_bytes,
+                        Some(rgb) => manga_core::disk_cache::optimize_page_rgb_to_jpeg(reused_bytes, &rgb, w, h),
+                        None => reused_bytes,
                     };
                     if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
                         let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
@@ -1006,6 +1038,7 @@ impl SharedCore {
             }
             return;
         }
+        let cloud_url = cache_addr.starts_with("http").then(|| cache_addr.to_string());
         let got = req_info.and_then(|(req, intercept)| {
             if self.page_epoch.load(Ordering::Acquire) != epoch {
                 return Err(String::new());
@@ -1053,11 +1086,15 @@ impl SharedCore {
                 self.send(HostMsg::Page { key, index, w, h, rgba });
                 if let Some(cf) = cache_file {
                     let managed = self.managed_cache_dirs();
+                    let cloud_cache = self.cloud_cache.clone();
                     self.cache_writer.run(move || {
                         let stored = match rgb_for_cache {
                             Some(rgb) => manga_core::disk_cache::optimize_page_rgb_to_jpeg(raw_bytes, &rgb, w, h),
                             None => raw_bytes,
                         };
+                        if let Some(ref url) = cloud_url {
+                            cloud_cache.put_page_async(source, url, &stored);
+                        }
                         if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
                             let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
                             manga_core::disk_cache::trim_pool_throttled(&refs, stored.len() as u64);
@@ -1258,9 +1295,12 @@ impl SharedCore {
             }
         }
 
-        // 1.5. Direct LAN peer cover reuse (skips Cloudflare / remote CDN completely when paired peer has it).
-        if let Some(lan_bytes) = self.lan_cache.fetch_cover(&cache_key_url, &key)
-            && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&lan_bytes)
+        // 1.5. Direct LAN peer or personal E2EE cloud cover reuse before hitting upstream CDN.
+        if let Some(reused_bytes) = self
+            .lan_cache
+            .fetch_cover(&cache_key_url, &key)
+            .or_else(|| self.cloud_cache.fetch_cover(0, &cache_key_url))
+            && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&reused_bytes)
         {
             let sq = if (w, h) == (cover_px, cover_px) {
                 rgba
@@ -1293,6 +1333,7 @@ impl SharedCore {
                     manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px)
                 };
                 if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
+                    self.cloud_cache.put_cover_async(0, &cache_key_url, &encoded);
                     let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
                     if let Some(kf) = key_file.as_ref() {
                         let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
@@ -1355,7 +1396,7 @@ impl SharedCore {
         std::fs::write(part.join(format!("{index:04}.{ext}")), bytes).map_err(|e| e.to_string())
     }
 
-    fn save_page(&self, req: &Request, part: &Path, index: usize, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    fn save_page(&self, req: &Request, part: &Path, index: usize, cancelled: &dyn Fn() -> bool) -> Result<PathBuf, String> {
         use std::io::Write;
         let mut response = self.video.open(req, 48 << 20)?;
         let mut prefix = Vec::new();
@@ -1368,7 +1409,8 @@ impl SharedCore {
             return Err(format!("HTTP {} from {}", answer.status, holo_ext_js::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
         }
         let ext = manga_core::avif::image_ext(&answer.body)?;
-        let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
+        let out_path = part.join(format!("{index:04}.{ext}"));
+        let mut file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
         if cancelled() {
             return Err("Cancelled".into());
         }
@@ -1384,7 +1426,7 @@ impl SharedCore {
             }
             file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         }
-        Ok(())
+        Ok(out_path)
     }
 
     /// Downloads a chapter's pages into `downloads/s<source>/m<manga>/c<chapter>` via a `.part` folder.
@@ -1411,17 +1453,31 @@ impl SharedCore {
                     .starts_with("http")
                     .then(|| self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr)))
                     .and_then(|cf| manga_core::disk_cache::read_hit(&cf));
-                let reused = local_hit.or_else(|| {
-                    self.lan_cache.fetch_page(source, cache_addr, Some(url), Some(i as i32))
-                });
+                let reused = local_hit
+                    .or_else(|| self.lan_cache.fetch_page(source, cache_addr, Some(url), Some(i as i32)))
+                    .or_else(|| {
+                        cache_addr
+                            .starts_with("http")
+                            .then(|| self.cloud_cache.fetch_page(source, cache_addr))
+                            .flatten()
+                    });
                 if let Some(bytes) = reused {
                     Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
                 } else if intercept {
                     let bytes = self.engine.image_bytes(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
+                    if cache_addr.starts_with("http") {
+                        self.cloud_cache.put_page_async(source, cache_addr, &bytes);
+                    }
                     Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
                 } else {
-                    self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
+                    let saved_path = self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
                         .map_err(|e| format!("page {}: {e}", i + 1))?;
+                    if cache_addr.starts_with("http")
+                        && self.cloud_cache.is_active()
+                        && let Ok(bytes) = std::fs::read(&saved_path)
+                    {
+                        self.cloud_cache.put_page_async(source, cache_addr, &bytes);
+                    }
                 }
                 self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
             }
@@ -1559,6 +1615,7 @@ impl HostCore {
             send,
             cache_writer: Pool::new_background(1, "page-cache"),
             lan_cache: holo_sync_client::LanCacheService::new(),
+            cloud_cache: holo_sync_client::CloudCacheService::new(),
             lan_ctx: Mutex::new((default_data_dir, "Holo Manga".into())),
             lan_allow_private: std::sync::atomic::AtomicBool::new(false),
         });
@@ -1566,6 +1623,12 @@ impl HostCore {
         let weak_lan = Arc::downgrade(&shared);
         shared.lan_cache.set_on_change(Arc::new(move || {
             if let Some(s) = weak_lan.upgrade() {
+                s.send_cache_status();
+            }
+        }));
+        let weak_cloud = Arc::downgrade(&shared);
+        shared.cloud_cache.set_on_change(Arc::new(move || {
+            if let Some(s) = weak_cloud.upgrade() {
                 s.send_cache_status();
             }
         }));
@@ -1875,10 +1938,10 @@ impl HostCore {
                     s2.send_cache_status();
                 })
             }
-            AppCmd::ConfigureLanCache { share, reuse, manual_peer, incognito, set_key } => {
+            AppCmd::ConfigureLanCache { share, reuse, manual_peer, incognito, set_key, cloud_cache, sync_url } => {
                 let s2 = s.clone();
                 self.lists.run(move || {
-                    s2.configure_lan_cache(share, reuse, manual_peer, incognito, set_key);
+                    s2.configure_lan_cache(share, reuse, manual_peer, incognito, set_key, cloud_cache, sync_url);
                 })
             }
             AppCmd::RefreshCacheStatus => {

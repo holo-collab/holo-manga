@@ -61,6 +61,7 @@ impl Transport for FakeSyncServer {
             server: "holo-sync".into(),
             backend: "fake".into(),
             version: 1,
+            cloud_cache: false,
         })
     }
 
@@ -1567,7 +1568,7 @@ fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
     // Navigate to Local network cache from DataStorage -> LanCache row.
     st.settings_row_tap(SettingsSection::DataStorage, DataRow::LanCache.index(), &db);
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanCache));
-    assert_eq!(st.settings_rows(SettingsSection::LanCache).len(), 5);
+    assert_eq!(st.settings_rows(SettingsSection::LanCache).len(), 6);
     st.take_cmds();
 
     // Reject public internet / Cloudflare URLs for LAN cache peer!
@@ -1610,9 +1611,41 @@ fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
             hits_reused: 9,
             bytes_reused: 12 * 1024 * 1024,
         },
+        holo_sync_client::CloudCacheStatus::default(),
     );
     let summary = st.lan_cache_summary();
     assert!(summary.contains("192.168.1.10:48221"), "{summary}");
     assert!(summary.contains("1 LAN peer"), "{summary}");
     assert!(summary.contains("9 reused"), "{summary}");
+
+    // Toggle Encrypted cloud cache (S3 / R2) ON -> persists & emits ConfigureLanCache with cloud_cache=true.
+    assert!(!st.settings.cloud_cache_enabled);
+    st.settings.sync_url = "https://sync.example.com".into();
+    st.sync_passphrase_set = true;
+    st.take_cmds();
+    st.settings_row_tap(SettingsSection::LanCache, crate::ui::ui_sync::LAN_CACHE_CLOUD_ROW, &db);
+    assert!(st.settings.cloud_cache_enabled);
+    assert!(db.load_settings().cloud_cache_enabled);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        AppCmd::ConfigureLanCache { cloud_cache: true, sync_url, .. } if sync_url == "https://sync.example.com"
+    )));
+    st.on_cache_status(
+        42 * 1024 * 1024,
+        120,
+        true,
+        holo_sync_client::LanCacheStatus::default(),
+        holo_sync_client::CloudCacheStatus {
+            enabled: true,
+            ready: true,
+            unsupported: false,
+            hits: 4,
+            uploads: 7,
+            bytes_fetched: 3 * 1024 * 1024,
+            bytes_uploaded: 5 * 1024 * 1024,
+        },
+    );
+    let summary = st.lan_cache_summary();
+    assert!(summary.contains("Cloud 4 hits"), "{summary}");
 }

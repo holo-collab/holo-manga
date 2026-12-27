@@ -637,13 +637,15 @@ pub enum AppCmd {
         pool_mb: u32,
         ttl_days: u32,
     },
-    /// Live-reconfigure direct LAN cache sharing/reuse (strictly LAN/Tailscale; never Cloudflare).
+    /// Live-reconfigure direct LAN cache sharing/reuse and optional E2EE cloud cache (S3/R2 via holo-sync).
     ConfigureLanCache {
         share: bool,
         reuse: bool,
         manual_peer: String,
         incognito: bool,
         set_key: Option<Secret>,
+        cloud_cache: bool,
+        sync_url: String,
     },
     /// Ask host for live cache pool usage + LAN cache peer/hit status (and trigger a LAN probe).
     RefreshCacheStatus,

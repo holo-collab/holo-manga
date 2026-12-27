@@ -104,6 +104,7 @@ pub enum Msg {
         files: usize,
         lan_key_set: bool,
         lan: holo_sync_client::LanCacheStatus,
+        cloud: holo_sync_client::CloudCacheStatus,
     },
 }
 
@@ -133,8 +134,8 @@ impl From<HostMsg> for Msg {
             HostMsg::Subtitle { url, text, err } => Msg::Subtitle { url, text, err },
             HostMsg::Settings { source_id, json, err } => Msg::Settings { source: source_id, json, err },
             HostMsg::OpenPage { url, title } => Msg::OpenPage { url, title },
-            HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
-                Msg::CacheStatus { used_bytes, files, lan_key_set, lan }
+            HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
+                Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud }
             }
             HostMsg::Toast(t) => Msg::Toast(t),
         }

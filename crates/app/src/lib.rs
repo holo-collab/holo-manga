@@ -32,6 +32,7 @@ mod vsync;
 
 static DB_WORKER: OnceLock<manga_core::db_worker::DbWorker> = OnceLock::new();
 static LAN_CACHE: OnceLock<Arc<holo_sync_client::LanCacheService>> = OnceLock::new();
+static CLOUD_CACHE: OnceLock<Arc<holo_sync_client::CloudCacheService>> = OnceLock::new();
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -1012,6 +1013,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         let host = js_host::AndroidJsHost::start(&data_dir, native_net, Arc::new(|m| send(Msg::JsHost(m))));
                         host.set_device_name(android_device_name());
                         let _ = LAN_CACHE.set(host.lan_cache());
+                        let _ = CLOUD_CACHE.set(host.cloud_cache());
                         host.load_installed();
                         js_host = Some(host);
                     }
@@ -1196,6 +1198,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             }
                             if let Some(lc) = LAN_CACHE.get() {
                                 lc.set_background(false);
+                            }
+                            if let Some(cc) = CLOUD_CACHE.get() {
+                                cc.set_background(false);
                             }
                             if let Some((url, resume_ms, audio_urls, audio_names, start_paused, speed)) = pending_holo_play.take() {
                                 if let Some(act) = activity.as_ref()
@@ -1550,8 +1555,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             state.cmds.push(AppCmd::OpenWebView { url, title });
                             dirty = true;
                         }
-                        HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
-                            state.on_cache_status(used_bytes, files, lan_key_set, lan);
+                        HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
+                            state.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
                             dirty = true;
                         }
                         HostMsg::Toast(msg) => {
@@ -1943,6 +1948,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     if let Some(lc) = LAN_CACHE.get() {
                         lc.set_background(true);
+                    }
+                    if let Some(cc) = CLOUD_CACHE.get() {
+                        cc.set_background(true);
                     }
                     if let Some(g) = gfx.as_mut() {
                         g.suspend();
@@ -6210,13 +6218,18 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLanCacheFetch
 ) -> jni::sys::jbyteArray {
     let mut out: jni::sys::jbyteArray = std::ptr::null_mut();
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        let Some(lan) = LAN_CACHE.get() else {
-            return Ok(());
-        };
         let u = jstr(env, &url);
         let k = jstr(env, &key);
-        if let Some(bytes) = lan.fetch_cover(&u, &k) {
+        if let Some(lan) = LAN_CACHE.get()
+            && let Some(bytes) = lan.fetch_cover(&u, &k)
+        {
             lan.notify_changed();
+            out = env.byte_array_from_slice(&bytes)?.into_raw();
+            return Ok(());
+        }
+        if let Some(cc) = CLOUD_CACHE.get()
+            && let Some(bytes) = cc.fetch_cover(0, &u)
+        {
             out = env.byte_array_from_slice(&bytes)?.into_raw();
         }
         Ok(())
@@ -6233,15 +6246,65 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLanCacheFetch
 ) -> jni::sys::jbyteArray {
     let mut out: jni::sys::jbyteArray = std::ptr::null_mut();
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        let Some(lan) = LAN_CACHE.get() else {
-            return Ok(());
-        };
         let u = jstr(env, &url);
-        if let Some(bytes) = lan.fetch_page(source_id, &u, None, None) {
+        if let Some(lan) = LAN_CACHE.get()
+            && let Some(bytes) = lan.fetch_page(source_id, &u, None, None)
+        {
             lan.notify_changed();
+            out = env.byte_array_from_slice(&bytes)?.into_raw();
+            return Ok(());
+        }
+        if let Some(cc) = CLOUD_CACHE.get()
+            && let Some(bytes) = cc.fetch_page(source_id, &u)
+        {
             out = env.byte_array_from_slice(&bytes)?.into_raw();
         }
         Ok(())
     });
     out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCloudCachePutCover(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    url: JString<'_>,
+    data: jni::objects::JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(cc) = CLOUD_CACHE.get() else {
+            return Ok(());
+        };
+        if !cc.is_active() {
+            return Ok(());
+        }
+        let u = jstr(env, &url);
+        if let Ok(bytes) = env.convert_byte_array(data) {
+            cc.put_cover_async(0, &u, &bytes);
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCloudCachePutPage(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    source_id: jlong,
+    url: JString<'_>,
+    data: jni::objects::JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(cc) = CLOUD_CACHE.get() else {
+            return Ok(());
+        };
+        if !cc.is_active() {
+            return Ok(());
+        }
+        let u = jstr(env, &url);
+        if let Ok(bytes) = env.convert_byte_array(data) {
+            cc.put_page_async(source_id, &u, &bytes);
+        }
+        Ok(())
+    });
 }

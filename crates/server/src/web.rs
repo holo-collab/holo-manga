@@ -171,6 +171,10 @@ pub const DASHBOARD_HTML: &str = r##"<!doctype html>
           <div><span>Share cache &amp; downloads on LAN</span><small>Serves covers, pages, chapters &amp; anime streams on :48221</small></div>
           <input id="cfgLanShare" type="checkbox">
         </div>
+        <div class="toggle">
+          <div><span>Encrypted cloud cache (S3 / R2)</span><small>Populates E2EE covers &amp; pages on your external holo-sync S3 / R2 bucket</small></div>
+          <input id="cfgCloudCache" type="checkbox">
+        </div>
         <div class="field" style="margin-top:8px;">
           <label>Device name (shown to LAN peers)</label>
           <input id="cfgName" type="text">
@@ -312,6 +316,7 @@ function hydrateForm(s) {
   document.getElementById('cfgEmbeddedSync').checked = !!c.embedded_sync_enabled;
   document.getElementById('cfgAllowVaults').checked = !!c.embedded_sync_allow_new_vaults;
   document.getElementById('cfgLanShare').checked = !!c.lan_cache_share;
+  document.getElementById('cfgCloudCache').checked = !!c.cloud_cache_enabled;
   document.getElementById('cfgName').value = c.device_name || '';
   document.getElementById('cfgExtSync').value = c.external_sync_url || '';
   document.getElementById('cfgDlManga').checked = !!c.auto_download_manga;
@@ -425,6 +430,7 @@ async function saveSettings() {
     embedded_sync_enabled: document.getElementById('cfgEmbeddedSync').checked,
     embedded_sync_allow_new_vaults: document.getElementById('cfgAllowVaults').checked,
     lan_cache_share: document.getElementById('cfgLanShare').checked,
+    cloud_cache_enabled: document.getElementById('cfgCloudCache').checked,
     device_name: document.getElementById('cfgName').value.trim(),
     external_sync_url: document.getElementById('cfgExtSync').value.trim(),
     auto_download_manga: document.getElementById('cfgDlManga').checked,

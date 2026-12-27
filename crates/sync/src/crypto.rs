@@ -20,9 +20,13 @@ const VAULT_DOMAIN: &[u8] = b"holo-sync-v1:vault:";
 const LAN_CACHE_TAG_DOMAIN: &[u8] = b"holo-lan-cache-v1:tag:";
 const LAN_CACHE_AUTH_DOMAIN: &[u8] = b"holo-lan-cache-v1:auth:";
 const LAN_CACHE_SHORT_DOMAIN: &[u8] = b"holo-lan-cache-v1:short:";
+const CLOUD_CACHE_ENC_DOMAIN: &[u8] = b"holo-cloud-cache-v1:enc:";
+const CLOUD_CACHE_ID_DOMAIN: &[u8] = b"holo-cloud-cache-v1:id:";
 const AAD_DELTA: &[u8] = b"HOLO-SYNC-V1:DELTA";
 const AAD_SNAPSHOT: &[u8] = b"HOLO-SYNC-V1:SNAPSHOT";
+const AAD_CLOUD_CACHE_PREFIX: &[u8] = b"HOLO-CACHE-V1:";
 const MAGIC: &[u8; 4] = b"HSY1";
+const CACHE_MAGIC: &[u8; 4] = b"HCC1";
 
 // OWASP balanced Argon2id parameters: ~19 MiB, 2 passes, 1 lane.
 // Derived keys are cached in memory on the background worker so reading/page turns do not re-hash.
@@ -86,6 +90,98 @@ impl VaultKeys {
 
         LanCacheKeys { tag, token }
     }
+
+    /// Derives domain-separated zero-knowledge E2EE cloud cache keys from this sync vault.
+    /// Uses instant SHA-256 domain separation (zero extra Argon2id cost).
+    pub fn cloud_cache_keys(&self) -> CloudCacheKeys {
+        let mut enc_h = Sha256::new();
+        enc_h.update(CLOUD_CACHE_ENC_DOMAIN);
+        enc_h.update(self.enc_key);
+        let enc_key: [u8; 32] = enc_h.finalize().into();
+
+        let mut id_h = Sha256::new();
+        id_h.update(CLOUD_CACHE_ID_DOMAIN);
+        id_h.update(self.enc_key);
+        let id_key: [u8; 32] = id_h.finalize().into();
+
+        CloudCacheKeys {
+            vault_id: self.vault_id.clone(),
+            auth_token: self.auth_token.clone(),
+            enc_key,
+            id_key,
+        }
+    }
+}
+
+/// Domain-separated E2EE cloud cache keys (S3 / Cloudflare R2 via `holo-sync`).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct CloudCacheKeys {
+    #[zeroize(skip)]
+    pub vault_id: String,
+    pub auth_token: String,
+    pub enc_key: [u8; 32],
+    pub id_key: [u8; 32],
+}
+
+impl std::fmt::Debug for CloudCacheKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudCacheKeys")
+            .field("vault_id", &self.vault_id)
+            .field("auth_token", &"[REDACTED]")
+            .field("enc_key", &"[REDACTED]")
+            .field("id_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl CloudCacheKeys {
+    /// Computes an opaque 64-hex-char keyed object ID so neither the server nor S3/R2
+    /// can tell which source, title, chapter, or URL any cached blob belongs to.
+    pub fn object_key(&self, kind: &str, source_id: i64, url: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(self.id_key);
+        h.update(kind.as_bytes());
+        h.update(b":");
+        h.update(source_id.to_le_bytes());
+        h.update(b":");
+        h.update(url.as_bytes());
+        hex_lower(&h.finalize())
+    }
+}
+
+/// Encrypts raw cache bytes (image/page/cover) with `XChaCha20-Poly1305` (no redundant gzip)
+/// bound to `object_key` via AEAD AAD so blobs cannot be swapped or tampered with.
+pub fn seal_cache_blob(keys: &CloudCacheKeys, object_key: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let mut nonce_bytes = [0u8; 24];
+    getrandom::getrandom(&mut nonce_bytes).map_err(|e| format!("rng: {e}"))?;
+    let cipher = XChaCha20Poly1305::new((&keys.enc_key).into());
+    let nonce = XNonce::from_slice(&nonce_bytes);
+    let mut aad = Vec::with_capacity(AAD_CLOUD_CACHE_PREFIX.len() + object_key.len());
+    aad.extend_from_slice(AAD_CLOUD_CACHE_PREFIX);
+    aad.extend_from_slice(object_key.as_bytes());
+    let ct = cipher
+        .encrypt(nonce, Payload { msg: plaintext, aad: &aad })
+        .map_err(|_| "cache encrypt failed".to_string())?;
+    let mut out = Vec::with_capacity(CACHE_MAGIC.len() + nonce_bytes.len() + ct.len());
+    out.extend_from_slice(CACHE_MAGIC);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// Decrypts and authenticates a cache blob previously sealed by [`seal_cache_blob`].
+pub fn open_cache_blob(keys: &CloudCacheKeys, object_key: &str, blob: &[u8]) -> Result<Vec<u8>, String> {
+    if blob.len() < CACHE_MAGIC.len() + 24 + 16 || &blob[..4] != CACHE_MAGIC {
+        return Err("invalid encrypted cache header".into());
+    }
+    let nonce = XNonce::from_slice(&blob[4..28]);
+    let cipher = XChaCha20Poly1305::new((&keys.enc_key).into());
+    let mut aad = Vec::with_capacity(AAD_CLOUD_CACHE_PREFIX.len() + object_key.len());
+    aad.extend_from_slice(AAD_CLOUD_CACHE_PREFIX);
+    aad.extend_from_slice(object_key.as_bytes());
+    cipher
+        .decrypt(nonce, Payload { msg: &blob[28..], aad: &aad })
+        .map_err(|_| "cache decrypt failed".to_string())
 }
 
 /// Derives LAN cache credentials from a passphrase.

@@ -184,6 +184,7 @@ impl MangaDb {
                         "lan_cache_share" => s.lan_cache_share = v == "1",
                         "lan_cache_use" => s.lan_cache_use = v != "0",
                         "lan_cache_peer" => s.lan_cache_peer = v,
+                        "cloud_cache_enabled" => s.cloud_cache_enabled = v == "1",
                         _ => {}
                     }
                 }
@@ -329,6 +330,7 @@ impl MangaDb {
             put("lan_cache_share", bool_str(s.lan_cache_share))?;
             put("lan_cache_use", bool_str(s.lan_cache_use))?;
             put("lan_cache_peer", &s.lan_cache_peer)?;
+            put("cloud_cache_enabled", bool_str(s.cloud_cache_enabled))?;
 
             crate::disk_cache::set_cache_policy_from_settings(s.cache_pool_mb, s.cache_ttl_days);
             self.set_sync_active(!s.sync_url.trim().is_empty());

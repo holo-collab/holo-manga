@@ -2208,8 +2208,8 @@ impl App {
             // A title's page is for reading: the person's own browser, which stays open. The
             // bot-check window would close it the moment it loads without a check.
             Msg::OpenPage { url, .. } => open_in_browser(&url),
-            Msg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
-                st.on_cache_status(used_bytes, files, lan_key_set, lan);
+            Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
+                st.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
                 if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
                     return;
                 }

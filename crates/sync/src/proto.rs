@@ -399,6 +399,8 @@ pub struct HealthResponseWire {
     pub backend: String,
     #[serde(default)]
     pub version: u32,
+    #[serde(default)]
+    pub cloud_cache: bool,
 }
 
 /// Commands queued from UI / app state to the non-blocking background sync worker.

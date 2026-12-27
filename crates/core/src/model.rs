@@ -990,6 +990,8 @@ pub struct AppSettings {
     pub lan_cache_use: bool,
     /// Optional explicit LAN / Tailscale peer IP:port (strictly local/private IPs only; never Cloudflare).
     pub lan_cache_peer: String,
+    /// Opt-in: personal zero-knowledge E2EE cloud cache (S3 / Cloudflare R2 via user's DIY holo-sync server).
+    pub cloud_cache_enabled: bool,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -1129,6 +1131,7 @@ impl Default for AppSettings {
             lan_cache_share: false,
             lan_cache_use: true,
             lan_cache_peer: String::new(),
+            cloud_cache_enabled: false,
         }
     }
 }

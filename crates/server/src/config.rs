@@ -35,6 +35,8 @@ pub struct ServerConfig {
     pub external_sync_url: String,
     /// Share covers, reader pages, manga downloads, and anime episodes on LAN / Tailscale (`TCP 48221`, `UDP 48220`).
     pub lan_cache_share: bool,
+    /// Opt-in: populate and reuse personal zero-knowledge E2EE cloud cache (S3 / R2) via `external_sync_url`.
+    pub cloud_cache_enabled: bool,
     /// Scheduled library update interval in minutes (`0` = manual only).
     pub update_interval_mins: u32,
     /// Scheduled sync interval in minutes (`0` = manual only).
@@ -75,6 +77,7 @@ impl Default for ServerConfig {
             embedded_sync_max_vaults: 0,
             external_sync_url: String::new(),
             lan_cache_share: true,
+            cloud_cache_enabled: false,
             update_interval_mins: DEFAULT_UPDATE_INTERVAL_MINS,
             sync_interval_mins: DEFAULT_SYNC_INTERVAL_MINS,
             auto_backup_hours: DEFAULT_AUTO_BACKUP_HOURS,

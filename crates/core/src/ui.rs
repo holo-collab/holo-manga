@@ -690,6 +690,13 @@ pub struct AppState {
     pub lan_cache_bytes_served: u64,
     pub lan_cache_hits_reused: u64,
     pub lan_cache_bytes_reused: u64,
+    /// Personal zero-knowledge E2EE cloud cache (S3/R2 via DIY sync server) live status.
+    pub cloud_cache_ready: bool,
+    pub cloud_cache_unsupported: bool,
+    pub cloud_cache_hits: u64,
+    pub cloud_cache_uploads: u64,
+    pub cloud_cache_bytes_fetched: u64,
+    pub cloud_cache_bytes_uploaded: u64,
     /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
     pub lan_qr: Option<LanQrUiState>,
     /// Interactive crop overlay while saving a selected panel in the manga reader.
@@ -1341,6 +1348,12 @@ impl AppState {
             lan_cache_bytes_served: 0,
             lan_cache_hits_reused: 0,
             lan_cache_bytes_reused: 0,
+            cloud_cache_ready: false,
+            cloud_cache_unsupported: false,
+            cloud_cache_hits: 0,
+            cloud_cache_uploads: 0,
+            cloud_cache_bytes_fetched: 0,
+            cloud_cache_bytes_uploaded: 0,
             lan_qr: None,
             reader_crop: None,
             offline_qr: None,

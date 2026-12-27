@@ -115,6 +115,14 @@ class MainActivity : Activity() {
 
         fun fetchLanCachePage(sourceId: Long, url: String): ByteArray? =
             activeRef?.get()?.runCatching { nativeLanCacheFetchPage(sourceId, url) }?.getOrNull()
+
+        fun putCloudCacheCover(url: String, data: ByteArray) {
+            activeRef?.get()?.runCatching { nativeCloudCachePutCover(url, data) }
+        }
+
+        fun putCloudCachePage(sourceId: Long, url: String, data: ByteArray) {
+            activeRef?.get()?.runCatching { nativeCloudCachePutPage(sourceId, url, data) }
+        }
         init {
             System.loadLibrary("mangareader")
         }
@@ -3523,6 +3531,8 @@ class MainActivity : Activity() {
     private external fun nativeToast(msg: String)
     external fun nativeLanCacheFetchCover(url: String, key: String): ByteArray?
     external fun nativeLanCacheFetchPage(sourceId: Long, url: String): ByteArray?
+    external fun nativeCloudCachePutCover(url: String, data: ByteArray)
+    external fun nativeCloudCachePutPage(sourceId: Long, url: String, data: ByteArray)
 }
 
 /** Where a list's `repo.json` is: beside its index (same rule as the engine's repo_base). */

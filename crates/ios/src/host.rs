@@ -78,6 +78,7 @@ pub enum Msg {
         files: usize,
         lan_key_set: bool,
         lan: holo_sync_client::LanCacheStatus,
+        cloud: holo_sync_client::CloudCacheStatus,
     },
 }
 
@@ -107,8 +108,8 @@ impl From<HostMsg> for Msg {
             HostMsg::Subtitle { url, text, err } => Msg::Subtitle { url, text, err },
             HostMsg::Settings { source_id, json, err } => Msg::Settings { source_id, json, err },
             HostMsg::OpenPage { url, title } => Msg::OpenPage { url, title },
-            HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan } => {
-                Msg::CacheStatus { used_bytes, files, lan_key_set, lan }
+            HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
+                Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud }
             }
             HostMsg::Toast(t) => Msg::Toast(t),
         }
@@ -326,6 +327,7 @@ impl Host {
 
     pub fn set_lan_background(&self, background: bool) {
         self.core.shared.lan_cache.set_background(background);
+        self.core.shared.cloud_cache.set_background(background);
     }
 
     pub fn watch_hls(&self) {

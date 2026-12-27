@@ -103,6 +103,10 @@ impl AndroidJsHost {
         self.core.shared.lan_cache.clone()
     }
 
+    pub fn cloud_cache(&self) -> Arc<holo_sync_client::CloudCacheService> {
+        self.core.shared.cloud_cache.clone()
+    }
+
     pub fn load_installed(&self) {
         let _ = self.core.handle_common(AppCmd::ReloadExtensions);
     }

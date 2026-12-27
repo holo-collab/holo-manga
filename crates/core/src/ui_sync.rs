@@ -1,8 +1,8 @@
 //! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
 
 use holo_sync_client::{
-    Event, Job, LanCacheStatus, LanSyncSettings, LanTarget, LanTransferPayload, SyncConfig,
-    SyncSecret,
+    CloudCacheStatus, Event, Job, LanCacheStatus, LanSyncSettings, LanTarget, LanTransferPayload,
+    SyncConfig, SyncSecret,
     crypto::{MIN_LAN_CACHE_KEY_LEN, MIN_PASSPHRASE_LEN},
     parse_lan_peer_addr,
     qr_fountain::QrFountainEncoder,
@@ -71,6 +71,7 @@ pub const LAN_CACHE_REUSE_ROW: usize = 1;
 pub const LAN_CACHE_KEY_ROW: usize = 2;
 pub const LAN_CACHE_PEER_ROW: usize = 3;
 pub const LAN_CACHE_REFRESH_ROW: usize = 4;
+pub const LAN_CACHE_CLOUD_ROW: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LanQrPhase {
@@ -430,6 +431,7 @@ impl AppState {
                     self.settings.sync_last_ok_ms = 0;
                 }
                 let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
                 if clean.is_empty() {
                     self.toast(self.tr("DIY sync disabled"));
                 } else {
@@ -457,6 +459,7 @@ impl AppState {
                 self.sync_access_key_set = !trimmed.is_empty();
                 self.cmds
                     .push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(trimmed))));
+                self.emit_lan_cache_config(None);
                 if self.sync_access_key_set {
                     self.toast(self.tr("Access key saved"));
                 } else {
@@ -537,6 +540,7 @@ impl AppState {
             Event::SecretsStatus { passphrase_set, access_key_set } => {
                 self.sync_passphrase_set = passphrase_set;
                 self.sync_access_key_set = access_key_set;
+                self.emit_lan_cache_config(None);
                 if !self.sync_startup_done {
                     self.sync_startup_done = true;
                     self.maybe_auto_sync(db);
@@ -1545,16 +1549,19 @@ impl AppState {
             manual_peer: self.settings.lan_cache_peer.clone(),
             incognito: self.settings.incognito_mode,
             set_key,
+            cloud_cache: self.settings.cloud_cache_enabled,
+            sync_url: self.settings.sync_url.clone(),
         });
     }
 
-    /// Updates live cache pool usage and LAN cache peer/hit status reported by the host.
+    /// Updates live cache pool usage, LAN cache peer/hit status, and E2EE cloud cache status reported by the host.
     pub fn on_cache_status(
         &mut self,
         used_bytes: u64,
         files: usize,
         lan_key_set: bool,
         lan: LanCacheStatus,
+        cloud: CloudCacheStatus,
     ) {
         let gained_peer = lan.peer_names.iter().any(|p| !self.lan_cache_peers.contains(p));
         self.cache_pool_used_bytes = used_bytes;
@@ -1567,6 +1574,12 @@ impl AppState {
         self.lan_cache_bytes_served = lan.bytes_served;
         self.lan_cache_hits_reused = lan.hits_reused;
         self.lan_cache_bytes_reused = lan.bytes_reused;
+        self.cloud_cache_ready = cloud.ready;
+        self.cloud_cache_unsupported = cloud.unsupported;
+        self.cloud_cache_hits = cloud.hits;
+        self.cloud_cache_uploads = cloud.uploads;
+        self.cloud_cache_bytes_fetched = cloud.bytes_fetched;
+        self.cloud_cache_bytes_uploaded = cloud.bytes_uploaded;
         // When a LAN peer comes online (including right after cold start), clear failed covers
         // and mark any still-in-flight covers to retry without backoff if their remote fetch fails.
         if gained_peer {
@@ -1584,29 +1597,55 @@ impl AppState {
         if self.settings.incognito_mode {
             return self.tr("Paused in Incognito").into();
         }
-        if !self.settings.lan_cache_share && !self.settings.lan_cache_use {
+        if !self.settings.lan_cache_share
+            && !self.settings.lan_cache_use
+            && !self.settings.cloud_cache_enabled
+        {
             return self.tr("Off").into();
         }
-        if !self.lan_cache_has_key() {
-            return self.tr("Set Sync or LAN cache key").into();
-        }
         let mut parts = Vec::new();
-        if self.lan_cache_sharing && !self.lan_cache_listen_addr.is_empty() {
-            parts.push(format!("Sharing {}", self.lan_cache_listen_addr));
-        } else if self.settings.lan_cache_share {
-            parts.push(self.tr("Sharing").into());
+        if self.settings.lan_cache_share || self.settings.lan_cache_use {
+            if !self.lan_cache_has_key() {
+                if !self.settings.cloud_cache_enabled {
+                    return self.tr("Set Sync or LAN cache key").into();
+                }
+            } else {
+                if self.lan_cache_sharing && !self.lan_cache_listen_addr.is_empty() {
+                    parts.push(format!("Sharing {}", self.lan_cache_listen_addr));
+                } else if self.settings.lan_cache_share {
+                    parts.push(self.tr("Sharing").into());
+                }
+                if !self.lan_cache_peers.is_empty() {
+                    parts.push(format!("{} LAN peer(s)", self.lan_cache_peers.len()));
+                } else if self.settings.lan_cache_use && parts.is_empty() {
+                    parts.push(self.tr("Listening on LAN").into());
+                }
+                if self.lan_cache_hits_reused > 0 {
+                    parts.push(format!(
+                        "{} reused ({})",
+                        self.lan_cache_hits_reused,
+                        crate::disk_cache::format_bytes(self.lan_cache_bytes_reused)
+                    ));
+                }
+            }
         }
-        if !self.lan_cache_peers.is_empty() {
-            parts.push(format!("{} LAN peer(s)", self.lan_cache_peers.len()));
-        } else if self.settings.lan_cache_use && parts.is_empty() {
-            parts.push(self.tr("Listening on LAN").into());
+        if self.settings.cloud_cache_enabled {
+            if self.cloud_cache_hits > 0 {
+                parts.push(format!(
+                    "Cloud {} hits ({})",
+                    self.cloud_cache_hits,
+                    crate::disk_cache::format_bytes(self.cloud_cache_bytes_fetched)
+                ));
+            } else if self.cloud_cache_ready {
+                parts.push(self.tr("Cloud E2EE ready").into());
+            } else if self.cloud_cache_unsupported {
+                parts.push(self.tr("Cloud cache not configured on server").into());
+            } else {
+                parts.push(self.tr("Cloud cache needs DIY Sync").into());
+            }
         }
-        if self.lan_cache_hits_reused > 0 {
-            parts.push(format!(
-                "{} reused ({})",
-                self.lan_cache_hits_reused,
-                crate::disk_cache::format_bytes(self.lan_cache_bytes_reused)
-            ));
+        if parts.is_empty() {
+            return self.tr("Set Sync or LAN cache key").into();
         }
         parts.join(" · ")
     }
@@ -1668,6 +1707,28 @@ impl AppState {
             self.tr("Probe LAN devices and update stats").into()
         };
 
+        let cloud_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if !s.cloud_cache_enabled {
+            self.tr("E2EE covers & pages via your sync server's S3 / R2 bucket").into()
+        } else if s.sync_url.trim().is_empty() || !self.sync_passphrase_set {
+            self.tr("Needs DIY Cloud Sync URL & passphrase").into()
+        } else if self.cloud_cache_unsupported {
+            self.tr("Sync server has no S3 / R2 bucket configured").into()
+        } else if self.cloud_cache_hits > 0 || self.cloud_cache_uploads > 0 {
+            format!(
+                "E2EE active · {} hits ({}) · {} up ({})",
+                self.cloud_cache_hits,
+                crate::disk_cache::format_bytes(self.cloud_cache_bytes_fetched),
+                self.cloud_cache_uploads,
+                crate::disk_cache::format_bytes(self.cloud_cache_bytes_uploaded),
+            )
+        } else if self.cloud_cache_ready {
+            self.tr("Ready · Zero-knowledge E2EE via sync server").into()
+        } else {
+            self.tr("Waiting for sync server").into()
+        };
+
         vec![
             (
                 self.tr("Share cache on LAN").into(),
@@ -1693,6 +1754,11 @@ impl AppState {
                 self.tr("Scan LAN peers").into(),
                 stats_note,
                 RowEnd::Action("Scan"),
+            ),
+            (
+                self.tr("Encrypted cloud cache (S3 / R2)").into(),
+                cloud_note,
+                RowEnd::Toggle(s.cloud_cache_enabled),
             ),
         ]
     }
@@ -1735,6 +1801,16 @@ impl AppState {
             LAN_CACHE_REFRESH_ROW => {
                 self.cmds.push(AppCmd::RefreshCacheStatus);
                 self.toast(self.tr("Scanning local network for peers..."));
+            }
+            LAN_CACHE_CLOUD_ROW => {
+                self.settings.cloud_cache_enabled = !self.settings.cloud_cache_enabled;
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+                if self.settings.cloud_cache_enabled
+                    && (self.settings.sync_url.trim().is_empty() || !self.sync_passphrase_set)
+                {
+                    self.toast(self.tr("Configure DIY Cloud Sync URL & passphrase to use encrypted cloud cache"));
+                }
             }
             _ => {}
         }
