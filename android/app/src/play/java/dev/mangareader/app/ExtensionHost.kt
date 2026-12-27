@@ -212,12 +212,7 @@ class ExtensionHost(private val context: Context) {
             }
             if (downloaded != null) {
                 val decoded = decodeAndCacheCover192(downloaded, file, keyFile, fresh = true, targetAspect = targetAspect)
-                if (decoded != null) {
-                    runCatching { file.takeIf { it.isFile }?.readBytes() }
-                        .getOrNull()
-                        ?.let { MainActivity.putCloudCacheCover(cacheUrl, it) }
-                    return decoded
-                }
+                if (decoded != null) return decoded
             }
             val lateLan = MainActivity.fetchLanCacheCover(cacheUrl, coverKey)
             if (lateLan != null) {

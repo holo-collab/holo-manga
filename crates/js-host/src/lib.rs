@@ -939,7 +939,13 @@ impl SharedCore {
             let remote_cached = self
                 .lan_cache
                 .fetch_page(source, cache_addr, None, None)
-                .or_else(|| self.cloud_cache.fetch_page(source, cache_addr));
+                .or_else(|| {
+                    if !intercept {
+                        self.cloud_cache.fetch_page_or_tee(source, cache_addr, &req.headers)
+                    } else {
+                        self.cloud_cache.fetch_page(source, cache_addr)
+                    }
+                });
             if let Some(reused_bytes) = remote_cached {
                 let managed = self.managed_cache_dirs();
                 let to_write = reused_bytes.clone();
@@ -1002,12 +1008,15 @@ impl SharedCore {
             }
             return;
         }
-        // Fast LAN / personal E2EE cloud reuse before hitting remote CDN / JS VM.
+        // Fast LAN / zero-upload E2EE cloud reuse (1-roundtrip HIT or Worker tee-fetch) before hitting remote CDN.
         if cache_addr.starts_with("http")
             && let Some(reused_bytes) = self
                 .lan_cache
                 .fetch_page(source, cache_addr, None, Some(index))
-                .or_else(|| self.cloud_cache.fetch_page(source, cache_addr))
+                .or_else(|| match req_info.as_ref() {
+                    Ok((req, false)) => self.cloud_cache.fetch_page_or_tee(source, cache_addr, &req.headers),
+                    _ => self.cloud_cache.fetch_page(source, cache_addr),
+                })
             && let Ok((w, h, rgba)) = manga_core::avif::decode_page_rgba(&reused_bytes)
         {
             let rgb_for_cache = if cache_file.is_some() && manga_core::disk_cache::should_reencode_page_png(&reused_bytes) {
@@ -1038,7 +1047,6 @@ impl SharedCore {
             }
             return;
         }
-        let cloud_url = cache_addr.starts_with("http").then(|| cache_addr.to_string());
         let got = req_info.and_then(|(req, intercept)| {
             if self.page_epoch.load(Ordering::Acquire) != epoch {
                 return Err(String::new());
@@ -1086,15 +1094,11 @@ impl SharedCore {
                 self.send(HostMsg::Page { key, index, w, h, rgba });
                 if let Some(cf) = cache_file {
                     let managed = self.managed_cache_dirs();
-                    let cloud_cache = self.cloud_cache.clone();
                     self.cache_writer.run(move || {
                         let stored = match rgb_for_cache {
                             Some(rgb) => manga_core::disk_cache::optimize_page_rgb_to_jpeg(raw_bytes, &rgb, w, h),
                             None => raw_bytes,
                         };
-                        if let Some(ref url) = cloud_url {
-                            cloud_cache.put_page_async(source, url, &stored);
-                        }
                         if manga_core::disk_cache::write_atomic(&cf, &stored).is_ok() {
                             let refs: Vec<&Path> = managed.iter().map(PathBuf::as_path).collect();
                             manga_core::disk_cache::trim_pool_throttled(&refs, stored.len() as u64);
@@ -1295,11 +1299,24 @@ impl SharedCore {
             }
         }
 
-        // 1.5. Direct LAN peer or personal E2EE cloud cover reuse before hitting upstream CDN.
+        // 1.5. Direct LAN peer or zero-upload E2EE cloud cover reuse (1-roundtrip HIT or Worker tee-fetch).
         if let Some(reused_bytes) = self
             .lan_cache
             .fetch_cover(&cache_key_url, &key)
-            .or_else(|| self.cloud_cache.fetch_cover(0, &cache_key_url))
+            .or_else(|| {
+                if !self.cloud_cache.is_active() || !url.starts_with("http") {
+                    return None;
+                }
+                if prefetch_only {
+                    return self.cloud_cache.fetch_cover_or_tee(&cache_key_url, url, &[]);
+                }
+                let (req, intercept) = self.cover_request_info(source, url);
+                if !intercept {
+                    self.cloud_cache.fetch_cover_or_tee(&cache_key_url, &req.url, &req.headers)
+                } else {
+                    self.cloud_cache.fetch_cover(0, &cache_key_url)
+                }
+            })
             && let Ok((w, h, rgba)) = manga_core::avif::decode_rgba(&reused_bytes)
         {
             let sq = if (w, h) == (cover_px, cover_px) {
@@ -1333,7 +1350,6 @@ impl SharedCore {
                     manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px)
                 };
                 if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, cover_px, 85) {
-                    self.cloud_cache.put_cover_async(0, &cache_key_url, &encoded);
                     let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
                     if let Some(kf) = key_file.as_ref() {
                         let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
@@ -1456,28 +1472,23 @@ impl SharedCore {
                 let reused = local_hit
                     .or_else(|| self.lan_cache.fetch_page(source, cache_addr, Some(url), Some(i as i32)))
                     .or_else(|| {
-                        cache_addr
-                            .starts_with("http")
-                            .then(|| self.cloud_cache.fetch_page(source, cache_addr))
-                            .flatten()
+                        if !cache_addr.starts_with("http") {
+                            return None;
+                        }
+                        if !intercept {
+                            self.cloud_cache.fetch_page_or_tee(source, cache_addr, &req.headers)
+                        } else {
+                            self.cloud_cache.fetch_page(source, cache_addr)
+                        }
                     });
                 if let Some(bytes) = reused {
                     Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
                 } else if intercept {
                     let bytes = self.engine.image_bytes(source, &p).map_err(|e| format!("page {}: {e}", i + 1))?;
-                    if cache_addr.starts_with("http") {
-                        self.cloud_cache.put_page_async(source, cache_addr, &bytes);
-                    }
                     Self::save_bytes(&bytes, &part, i).map_err(|e| format!("page {}: {e}", i + 1))?;
                 } else {
-                    let saved_path = self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
+                    self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
                         .map_err(|e| format!("page {}: {e}", i + 1))?;
-                    if cache_addr.starts_with("http")
-                        && self.cloud_cache.is_active()
-                        && let Ok(bytes) = std::fs::read(&saved_path)
-                    {
-                        self.cloud_cache.put_page_async(source, cache_addr, &bytes);
-                    }
                 }
                 self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
             }

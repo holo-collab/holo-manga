@@ -135,6 +135,11 @@ impl std::fmt::Debug for CloudCacheKeys {
 }
 
 impl CloudCacheKeys {
+    /// Hex-encoded 32-byte derived cache encryption key (separate from the sync vault key).
+    pub fn enc_key_hex(&self) -> String {
+        hex_lower(&self.enc_key)
+    }
+
     /// Computes an opaque 64-hex-char keyed object ID so neither the server nor S3/R2
     /// can tell which source, title, chapter, or URL any cached blob belongs to.
     pub fn object_key(&self, kind: &str, source_id: i64, url: &str) -> String {
@@ -169,8 +174,49 @@ pub fn seal_cache_blob(keys: &CloudCacheKeys, object_key: &str, plaintext: &[u8]
     Ok(out)
 }
 
-/// Decrypts and authenticates a cache blob previously sealed by [`seal_cache_blob`].
+const CACHE_MAGIC_V2: &[u8; 4] = b"HCC2";
+const AAD_CLOUD_CACHE_V2_PREFIX: &[u8] = b"HOLO-CACHE-V2:";
+
+/// Encrypts raw cache bytes with hardware-accelerated `AES-256-GCM` (`HCC2` format),
+/// byte-for-byte compatible with Cloudflare Worker WebCrypto `AES-GCM`.
+pub fn seal_cache_blob_v2(keys: &CloudCacheKeys, object_key: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    let mut iv = [0u8; 12];
+    getrandom::getrandom(&mut iv).map_err(|e| format!("rng: {e}"))?;
+    let unbound = UnboundKey::new(&AES_256_GCM, &keys.enc_key).map_err(|_| "aes key init".to_string())?;
+    let key = LessSafeKey::new(unbound);
+    let mut aad = Vec::with_capacity(AAD_CLOUD_CACHE_V2_PREFIX.len() + object_key.len());
+    aad.extend_from_slice(AAD_CLOUD_CACHE_V2_PREFIX);
+    aad.extend_from_slice(object_key.as_bytes());
+    let mut in_out = plaintext.to_vec();
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::from(&aad), &mut in_out)
+        .map_err(|_| "aes-gcm encrypt failed".to_string())?;
+    let mut out = Vec::with_capacity(4 + 12 + in_out.len());
+    out.extend_from_slice(CACHE_MAGIC_V2);
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&in_out);
+    Ok(out)
+}
+
+/// Decrypts and authenticates a cache blob (`HCC2` AES-256-GCM or legacy `HCC1` XChaCha20-Poly1305).
 pub fn open_cache_blob(keys: &CloudCacheKeys, object_key: &str, blob: &[u8]) -> Result<Vec<u8>, String> {
+    if blob.len() >= 4 + 12 + 16 && &blob[..4] == CACHE_MAGIC_V2 {
+        use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+        let mut iv = [0u8; 12];
+        iv.copy_from_slice(&blob[4..16]);
+        let unbound = UnboundKey::new(&AES_256_GCM, &keys.enc_key).map_err(|_| "aes key init".to_string())?;
+        let key = LessSafeKey::new(unbound);
+        let mut aad = Vec::with_capacity(AAD_CLOUD_CACHE_V2_PREFIX.len() + object_key.len());
+        aad.extend_from_slice(AAD_CLOUD_CACHE_V2_PREFIX);
+        aad.extend_from_slice(object_key.as_bytes());
+        let mut buf = blob[16..].to_vec();
+        let plain = key
+            .open_in_place(Nonce::assume_unique_for_key(iv), Aad::from(&aad), &mut buf)
+            .map_err(|_| "cache decrypt failed".to_string())?;
+        let len = plain.len();
+        buf.truncate(len);
+        return Ok(buf);
+    }
     if blob.len() < CACHE_MAGIC.len() + 24 + 16 || &blob[..4] != CACHE_MAGIC {
         return Err("invalid encrypted cache header".into());
     }

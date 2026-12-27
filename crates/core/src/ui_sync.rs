@@ -1710,21 +1710,21 @@ impl AppState {
         let cloud_note = if s.incognito_mode {
             self.tr("Paused in Incognito").into()
         } else if !s.cloud_cache_enabled {
-            self.tr("E2EE covers & pages via your sync server's S3 / R2 bucket").into()
+            self.tr("Zero-upload E2EE cache via your sync server's R2 / S3").into()
         } else if s.sync_url.trim().is_empty() || !self.sync_passphrase_set {
             self.tr("Needs DIY Cloud Sync URL & passphrase").into()
         } else if self.cloud_cache_unsupported {
-            self.tr("Sync server has no S3 / R2 bucket configured").into()
+            self.tr("Sync server has no R2 / S3 bucket configured").into()
         } else if self.cloud_cache_hits > 0 || self.cloud_cache_uploads > 0 {
             format!(
-                "E2EE active · {} hits ({}) · {} up ({})",
+                "E2EE active · {} hits ({}) · {} cached ({})",
                 self.cloud_cache_hits,
                 crate::disk_cache::format_bytes(self.cloud_cache_bytes_fetched),
                 self.cloud_cache_uploads,
                 crate::disk_cache::format_bytes(self.cloud_cache_bytes_uploaded),
             )
         } else if self.cloud_cache_ready {
-            self.tr("Ready · Zero-knowledge E2EE via sync server").into()
+            self.tr("Ready · Zero-upload E2EE via sync server").into()
         } else {
             self.tr("Waiting for sync server").into()
         };

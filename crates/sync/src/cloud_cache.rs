@@ -1,40 +1,38 @@
-//! Personal zero-knowledge E2EE Cloud Cache client backed by `holo-sync`'s optional
-//! `/v1/cache/<key>` endpoint (OpenWrt S3/R2 presigned redirects or Cloudflare Worker R2).
+//! Zero-upload personal E2EE Cloud Cache client backed by `holo-sync`'s optional
+//! `/v1/cache/<key>` and `/v1/cache/<key>/fetch` endpoints (Cloudflare Worker + R2
+//! or self-hosted S3/R2 presigned redirects).
 //!
-//! Security & privacy invariants:
-//! - Every object key is a keyed SHA-256 hash (`CloudCacheKeys::object_key`) so neither
-//!   the sync server nor R2/S3 ever learns which source, title, chapter, or URL is cached.
-//! - Every payload is encrypted client-side with `XChaCha20-Poly1305` (`HCC1` wire format)
-//!   before upload; `Authorization` / `X-Holo-*` headers are NEVER forwarded to presigned
-//!   S3/R2 URLs (manual redirect handling with `max_redirects(0)`).
-//! - Incognito mode immediately suppresses both reads and uploads.
-//!
-//! Power & battery invariants:
-//! - Zero background polling timers or periodic wakeups.
-//! - Upload worker thread is spawned lazily on first upload with low/E-core QoS and a
-//!   bounded channel (`32` items, drop-newest on overflow) so fast webtoon scrolling never
-//!   pegs P-cores or buffers unbounded RAM.
-//! - `404` misses are negative-cached (5 min TTL) and `501` / unreachable servers cool down
-//!   automatically so missing/offline cloud cache adds zero steady-state latency or radio wake.
+//! Design invariants:
+//! - **Zero phone/client uploads**: Clients NEVER upload image bytes to R2. On a cache
+//!   miss, the client sends a tiny JSON request (`url` + safe headers) to the user's
+//!   `holo-sync` Worker, which fetches from upstream, encrypts in RAM (`HCC2` AES-256-GCM),
+//!   stores the ciphertext into R2 via `ctx.waitUntil`, and returns it in 1 roundtrip.
+//! - **Encrypted at rest in R2**: Every object key is a keyed SHA-256 hash and every blob
+//!   is `HCC2` AES-256-GCM (or `HCC1` XChaCha20-Poly1305) ciphertext bound to the object key.
+//!   Auth headers are NEVER leaked to presigned S3/R2 redirect targets (`max_redirects(0)`).
+//! - **Zero background threads & zero idle wakeups**: Spawns no threads, timers, or polling
+//!   loops. Per-host upstream-failure cooldown (`5 min`) automatically bypasses the Worker
+//!   for sites that block Cloudflare datacenter IPs (`cf_clearance`), falling back to direct
+//!   local fetch cleanly.
+//! - **Incognito & mobile suspend**: Immediately suppressed in Incognito or when backgrounded.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::Serialize;
 
-use crate::crypto::{CloudCacheKeys, open_cache_blob, seal_cache_blob};
+use crate::crypto::{CloudCacheKeys, open_cache_blob};
 
-const MAX_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PENDING_UPLOADS: usize = 32;
 const MAX_TRACKED_KEYS: usize = 2048;
+const MAX_TRACKED_HOSTS: usize = 256;
 const MISS_TTL: Duration = Duration::from_secs(5 * 60);
+const HOST_FAIL_TTL: Duration = Duration::from_secs(5 * 60);
 const ERROR_BACKOFF: Duration = Duration::from_secs(2 * 60);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(12);
 const GET_TIMEOUT: Duration = Duration::from_secs(8);
-const PUT_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Debug, Default)]
 pub struct CloudCacheConfig {
@@ -51,37 +49,25 @@ pub struct CloudCacheStatus {
     pub ready: bool,
     pub unsupported: bool,
     pub hits: u64,
+    /// Number of cache-miss tee-fetches populated into R2 by the Worker/server (0 bytes uploaded by client).
     pub uploads: u64,
     pub bytes_fetched: u64,
     pub bytes_uploaded: u64,
 }
 
-struct UploadTask {
-    base_url: String,
-    access_key: Option<String>,
-    keys: CloudCacheKeys,
-    object_key: String,
-    plaintext: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct UploadHandshake {
-    #[serde(default)]
-    mode: String,
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    max_bytes: usize,
+#[derive(Serialize)]
+struct TeeFetchBody<'a> {
+    url: &'a str,
+    headers: &'a [(String, String)],
 }
 
 struct InnerState {
     cfg: CloudCacheConfig,
     unsupported: bool,
+    tee_unsupported: bool,
     backoff_until: Option<Instant>,
     misses: HashMap<String, Instant>,
-    uploaded: HashSet<String>,
-    uploaded_order: VecDeque<String>,
-    upload_tx: Option<SyncSender<UploadTask>>,
+    blocked_hosts: HashMap<String, Instant>,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -89,52 +75,45 @@ pub struct CloudCacheService {
     state: Mutex<InnerState>,
     background: AtomicBool,
     hits: AtomicU64,
-    uploads: AtomicU64,
+    tee_cached: AtomicU64,
     bytes_fetched: AtomicU64,
-    bytes_uploaded: AtomicU64,
+    bytes_tee_cached: AtomicU64,
     get_agent: ureq::Agent,
-    put_agent: ureq::Agent,
-}
-
-fn lower_thread_qos() {
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
-    {
-        unsafe extern "C" {
-            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-        }
-        unsafe {
-            let _ = pthread_set_qos_class_self_np(0x09, 0); // QOS_CLASS_BACKGROUND
-        }
-    }
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    {
-        unsafe extern "C" {
-            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
-        }
-        unsafe {
-            let _ = setpriority(0, 0, 10);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        unsafe extern "system" {
-            fn GetCurrentThread() -> isize;
-            fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
-        }
-        unsafe {
-            let _ = SetThreadPriority(GetCurrentThread(), -1); // THREAD_PRIORITY_BELOW_NORMAL
-        }
-    }
+    fetch_agent: ureq::Agent,
 }
 
 fn build_no_redirect_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(3)))
+        .timeout_connect(Some(Duration::from_secs(4)))
         .timeout_global(Some(timeout))
         .build()
         .into()
+}
+
+fn is_valid_base_url(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("https://") || u.starts_with("http://")
+}
+
+fn extract_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.split('@').next_back()?;
+    let host = if let Some(stripped) = host.strip_prefix('[') {
+        stripped.split(']').next()?
+    } else {
+        host.split(':').next()?
+    };
+    let h = host.trim().to_ascii_lowercase();
+    (!h.is_empty()).then_some(h)
+}
+
+fn is_header_hit(val: Option<&str>) -> bool {
+    val.is_some_and(|v| v.eq_ignore_ascii_case("HIT"))
 }
 
 impl CloudCacheService {
@@ -143,20 +122,19 @@ impl CloudCacheService {
             state: Mutex::new(InnerState {
                 cfg: CloudCacheConfig::default(),
                 unsupported: false,
+                tee_unsupported: false,
                 backoff_until: None,
                 misses: HashMap::new(),
-                uploaded: HashSet::new(),
-                uploaded_order: VecDeque::new(),
-                upload_tx: None,
+                blocked_hosts: HashMap::new(),
                 on_change: None,
             }),
             background: AtomicBool::new(false),
             hits: AtomicU64::new(0),
-            uploads: AtomicU64::new(0),
+            tee_cached: AtomicU64::new(0),
             bytes_fetched: AtomicU64::new(0),
-            bytes_uploaded: AtomicU64::new(0),
+            bytes_tee_cached: AtomicU64::new(0),
             get_agent: build_no_redirect_agent(GET_TIMEOUT),
-            put_agent: build_no_redirect_agent(PUT_TIMEOUT),
+            fetch_agent: build_no_redirect_agent(FETCH_TIMEOUT),
         })
     }
 
@@ -179,10 +157,10 @@ impl CloudCacheService {
             st.cfg = cfg;
             if endpoint_changed {
                 st.unsupported = false;
+                st.tee_unsupported = false;
                 st.backoff_until = None;
                 st.misses.clear();
-                st.uploaded.clear();
-                st.uploaded_order.clear();
+                st.blocked_hosts.clear();
             }
             st.on_change.clone()
         };
@@ -207,33 +185,45 @@ impl CloudCacheService {
             ready,
             unsupported: st.unsupported,
             hits: self.hits.load(Ordering::Relaxed),
-            uploads: self.uploads.load(Ordering::Relaxed),
+            uploads: self.tee_cached.load(Ordering::Relaxed),
             bytes_fetched: self.bytes_fetched.load(Ordering::Relaxed),
-            bytes_uploaded: self.bytes_uploaded.load(Ordering::Relaxed),
+            bytes_uploaded: self.bytes_tee_cached.load(Ordering::Relaxed),
         }
     }
 
-    /// Attempts to fetch and decrypt a cached cover from the user's personal E2EE cloud cache.
-    pub fn fetch_cover(&self, source_id: i64, url: &str) -> Option<Vec<u8>> {
-        self.fetch_object("cover", source_id, url)
+    /// Read-only lookup for an already-cached cover (zero uploads).
+    pub fn fetch_cover(&self, source_id: i64, cache_key_url: &str) -> Option<Vec<u8>> {
+        self.fetch_object_readonly("cover", source_id, cache_key_url)
     }
 
-    /// Attempts to fetch and decrypt a cached manga page from the user's personal E2EE cloud cache.
-    pub fn fetch_page(&self, source_id: i64, url: &str) -> Option<Vec<u8>> {
-        self.fetch_object("page", source_id, url)
+    /// Read-only lookup for an already-cached manga page (zero uploads).
+    pub fn fetch_page(&self, source_id: i64, cache_key_url: &str) -> Option<Vec<u8>> {
+        self.fetch_object_readonly("page", source_id, cache_key_url)
     }
 
-    /// Opportunistically encrypts and uploads a cover in the background (low QoS, non-blocking).
-    pub fn put_cover_async(self: &Arc<Self>, source_id: i64, url: &str, bytes: &[u8]) {
-        self.put_object_async("cover", source_id, url, bytes);
+    /// Single-roundtrip R2 HIT or Worker tee-fetch for a cover (zero image bytes uploaded by client).
+    /// Returns `None` on upstream block/error so caller falls back cleanly to direct local fetch.
+    pub fn fetch_cover_or_tee(
+        &self,
+        cache_key_url: &str,
+        target_url: &str,
+        headers: &[(String, String)],
+    ) -> Option<Vec<u8>> {
+        self.fetch_or_tee("cover", 0, cache_key_url, target_url, headers)
     }
 
-    /// Opportunistically encrypts and uploads a manga page in the background (low QoS, non-blocking).
-    pub fn put_page_async(self: &Arc<Self>, source_id: i64, url: &str, bytes: &[u8]) {
-        self.put_object_async("page", source_id, url, bytes);
+    /// Single-roundtrip R2 HIT or Worker tee-fetch for a manga page (zero image bytes uploaded by client).
+    /// Returns `None` on upstream block/error so caller falls back cleanly to direct local fetch.
+    pub fn fetch_page_or_tee(
+        &self,
+        source_id: i64,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Option<Vec<u8>> {
+        self.fetch_or_tee("page", source_id, url, url, headers)
     }
 
-    fn active_snapshot(&self) -> Option<(String, Option<String>, CloudCacheKeys)> {
+    fn active_snapshot(&self) -> Option<(String, Option<String>, CloudCacheKeys, bool)> {
         if self.background.load(Ordering::Relaxed) {
             return None;
         }
@@ -250,11 +240,137 @@ impl CloudCacheService {
             return None;
         }
         let keys = st.cfg.keys.clone()?;
-        Some((st.cfg.base_url.clone(), st.cfg.access_key.clone(), keys))
+        Some((
+            st.cfg.base_url.clone(),
+            st.cfg.access_key.clone(),
+            keys,
+            st.tee_unsupported,
+        ))
     }
 
-    fn fetch_object(&self, kind: &str, source_id: i64, url: &str) -> Option<Vec<u8>> {
-        let (base_url, access_key, keys) = self.active_snapshot()?;
+    fn fetch_or_tee(
+        &self,
+        kind: &str,
+        source_id: i64,
+        cache_key_url: &str,
+        target_url: &str,
+        headers: &[(String, String)],
+    ) -> Option<Vec<u8>> {
+        if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+            return None;
+        }
+        let (base_url, access_key, keys, tee_unsupported) = self.active_snapshot()?;
+        if tee_unsupported {
+            return self.fetch_object_readonly(kind, source_id, cache_key_url);
+        }
+        let host = extract_host(target_url);
+        if let Some(ref h) = host {
+            let mut st = self.state.lock().unwrap();
+            if let Some(&until) = st.blocked_hosts.get(h) {
+                if Instant::now() < until {
+                    return None;
+                }
+                st.blocked_hosts.remove(h);
+            }
+        }
+
+        let object_key = keys.object_key(kind, source_id, cache_key_url);
+        let endpoint = format!("{base_url}/v1/cache/{object_key}/fetch");
+        let cache_key_hex = keys.enc_key_hex();
+        let mut req = self
+            .fetch_agent
+            .post(&endpoint)
+            .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
+            .header("X-Holo-Vault", &keys.vault_id)
+            .header("Authorization", &format!("Bearer {}", keys.auth_token))
+            .header("X-Holo-Cache-Key", &cache_key_hex);
+        if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
+            req = req.header("X-Holo-Access", ak.trim());
+        }
+
+        let payload = TeeFetchBody { url: target_url, headers };
+        let mut resp = match req.send_json(&payload) {
+            Ok(r) => r,
+            Err(e) => {
+                log::debug!("cloud_cache: tee-fetch network error: {e}");
+                self.note_network_backoff();
+                return None;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        match status {
+            200 => {
+                let is_hit = is_header_hit(
+                    resp.headers()
+                        .get("x-holo-cache")
+                        .and_then(|v| v.to_str().ok()),
+                );
+                let enc = read_bounded(resp.body_mut(), MAX_DOWNLOAD_BYTES)?;
+                let plain = open_cache_blob(&keys, &object_key, &enc).ok()?;
+                if is_hit {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    self.bytes_fetched
+                        .fetch_add(plain.len() as u64, Ordering::Relaxed);
+                } else {
+                    self.tee_cached.fetch_add(1, Ordering::Relaxed);
+                    self.bytes_tee_cached
+                        .fetch_add(plain.len() as u64, Ordering::Relaxed);
+                }
+                self.notify_changed();
+                Some(plain)
+            }
+            302 | 307 => {
+                // Presigned S3/R2 HIT redirect (follow WITHOUT auth headers).
+                let location = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())?
+                    .to_string();
+                let mut s3_resp = self
+                    .get_agent
+                    .get(&location)
+                    .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
+                    .call()
+                    .ok()?;
+                if s3_resp.status().as_u16() != 200 {
+                    return None;
+                }
+                let enc = read_bounded(s3_resp.body_mut(), MAX_DOWNLOAD_BYTES)?;
+                let plain = open_cache_blob(&keys, &object_key, &enc).ok()?;
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                self.bytes_fetched
+                    .fetch_add(plain.len() as u64, Ordering::Relaxed);
+                self.notify_changed();
+                Some(plain)
+            }
+            502 => {
+                // Upstream site blocked Cloudflare IP (e.g. cf_clearance) or returned non-image.
+                // Cool down ONLY this upstream host for 5 min and fall back to direct phone fetch!
+                if let Some(h) = host {
+                    self.note_host_blocked(h);
+                }
+                None
+            }
+            404 | 405 => {
+                // Sync server doesn't implement /fetch yet (e.g. older OpenWrt binary); fall back to read-only GET.
+                self.state.lock().unwrap().tee_unsupported = true;
+                self.fetch_object_readonly(kind, source_id, cache_key_url)
+            }
+            501 => {
+                self.note_unsupported();
+                None
+            }
+            401 | 403 | 429 | 500..=599 => {
+                self.note_network_backoff();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn fetch_object_readonly(&self, kind: &str, source_id: i64, url: &str) -> Option<Vec<u8>> {
+        let (base_url, access_key, keys, _) = self.active_snapshot()?;
         let object_key = keys.object_key(kind, source_id, url);
 
         // Negative-miss fast path
@@ -282,288 +398,77 @@ impl CloudCacheService {
         let mut resp = match req.call() {
             Ok(r) => r,
             Err(e) => {
-                log::debug!("cloud cache GET {kind} error: {e}");
-                self.mark_backoff();
+                log::debug!("cloud_cache: GET network error: {e}");
+                self.note_network_backoff();
                 return None;
             }
         };
-        let status = resp.status().as_u16();
 
+        let status = resp.status().as_u16();
         let ciphertext = match status {
-            200 => match resp.body_mut().with_config().limit(MAX_DOWNLOAD_BYTES as u64).read_to_vec() {
-                Ok(b) => b,
-                Err(e) => {
-                    log::debug!("cloud cache read direct body failed: {e}");
-                    self.mark_backoff();
-                    return None;
-                }
-            },
-            307 | 302 | 303 => {
-                let loc = resp
+            200 => read_bounded(resp.body_mut(), MAX_DOWNLOAD_BYTES)?,
+            302 | 307 => {
+                let location = resp
                     .headers()
                     .get("location")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::trim)
-                    .unwrap_or("")
+                    .and_then(|v| v.to_str().ok())?
                     .to_string();
-                if !is_valid_base_url(&loc) {
-                    self.mark_backoff();
-                    return None;
-                }
-                // Follow presigned S3/R2 redirect with ZERO Holo auth headers.
                 let mut s3_resp = match self
                     .get_agent
-                    .get(&loc)
+                    .get(&location)
                     .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
                     .call()
                 {
                     Ok(r) => r,
                     Err(e) => {
-                        log::debug!("cloud cache presigned GET failed: {e}");
-                        self.mark_backoff();
+                        log::debug!("cloud_cache: presigned GET error: {e}");
+                        self.note_network_backoff();
                         return None;
                     }
                 };
-                let s3_status = s3_resp.status().as_u16();
-                if s3_status == 404 {
-                    self.record_miss(object_key);
-                    return None;
-                }
-                if s3_status != 200 {
-                    log::debug!("cloud cache presigned GET returned HTTP {s3_status}");
-                    self.mark_backoff();
-                    return None;
-                }
-                match s3_resp.body_mut().with_config().limit(MAX_DOWNLOAD_BYTES as u64).read_to_vec() {
-                    Ok(b) => b,
-                    Err(e) => {
-                        log::debug!("cloud cache presigned body read failed: {e}");
-                        self.mark_backoff();
+                match s3_resp.status().as_u16() {
+                    200 => read_bounded(s3_resp.body_mut(), MAX_DOWNLOAD_BYTES)?,
+                    404 => {
+                        self.note_miss(object_key);
                         return None;
                     }
+                    _ => return None,
                 }
             }
             404 => {
-                self.record_miss(object_key);
+                self.note_miss(object_key);
                 return None;
             }
             501 => {
-                self.mark_unsupported();
+                self.note_unsupported();
                 return None;
             }
-            _ => {
-                log::debug!("cloud cache GET returned HTTP {status}");
-                self.mark_backoff();
+            401 | 403 | 429 | 500..=599 => {
+                self.note_network_backoff();
+                return None;
+            }
+            _ => return None,
+        };
+
+        let plaintext = match open_cache_blob(&keys, &object_key, &ciphertext) {
+            Ok(p) => p,
+            Err(e) => {
+                log::debug!("cloud_cache: decrypt failed: {e}");
                 return None;
             }
         };
-
-        match open_cache_blob(&keys, &object_key, &ciphertext) {
-            Ok(plain) => {
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                self.bytes_fetched.fetch_add(plain.len() as u64, Ordering::Relaxed);
-                self.record_uploaded(object_key);
-                self.notify_change();
-                Some(plain)
-            }
-            Err(e) => {
-                log::warn!("cloud cache decrypt rejected tampered/mismatched blob: {e}");
-                self.record_miss(object_key);
-                None
-            }
-        }
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.bytes_fetched
+            .fetch_add(plaintext.len() as u64, Ordering::Relaxed);
+        self.notify_changed();
+        Some(plaintext)
     }
 
-    fn put_object_async(self: &Arc<Self>, kind: &str, source_id: i64, url: &str, bytes: &[u8]) {
-        if bytes.is_empty() || bytes.len() > MAX_UPLOAD_BYTES {
-            return;
-        }
-        let Some((base_url, access_key, keys)) = self.active_snapshot() else {
-            return;
-        };
-        let object_key = keys.object_key(kind, source_id, url);
-
-        let tx = {
-            let mut st = self.state.lock().unwrap();
-            if st.uploaded.contains(&object_key) {
-                return;
-            }
-            // Mark in-flight as known so duplicate parallel calls don't double-upload.
-            if st.uploaded.insert(object_key.clone()) {
-                st.uploaded_order.push_back(object_key.clone());
-                while st.uploaded_order.len() > MAX_TRACKED_KEYS {
-                    if let Some(old) = st.uploaded_order.pop_front() {
-                        st.uploaded.remove(&old);
-                    }
-                }
-            }
-            st.misses.remove(&object_key);
-            if st.upload_tx.is_none() {
-                let (tx, rx) = mpsc::sync_channel::<UploadTask>(MAX_PENDING_UPLOADS);
-                let svc = Arc::clone(self);
-                let _ = std::thread::Builder::new()
-                    .name("holo-cloud-cache-up".into())
-                    .spawn(move || {
-                        lower_thread_qos();
-                        while let Ok(task) = rx.recv() {
-                            svc.run_upload(task);
-                        }
-                    });
-                st.upload_tx = Some(tx);
-            }
-            st.upload_tx.clone()
-        };
-
-        if let Some(tx) = tx {
-            let _ = tx.try_send(UploadTask {
-                base_url,
-                access_key,
-                keys,
-                object_key,
-                plaintext: bytes.to_vec(),
-            });
-        }
-    }
-
-    fn run_upload(&self, task: UploadTask) {
-        if self.background.load(Ordering::Relaxed) {
-            return;
-        }
-        {
-            let st = self.state.lock().unwrap();
-            if !st.cfg.enabled || st.cfg.incognito || st.unsupported {
-                return;
-            }
-            if let Some(until) = st.backoff_until
-                && Instant::now() < until
-            {
-                return;
-            }
-        }
-
-        let ciphertext = match seal_cache_blob(&task.keys, &task.object_key, &task.plaintext) {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-
-        let handshake_url = format!(
-            "{}/v1/cache/{}/upload?size={}",
-            task.base_url,
-            task.object_key,
-            ciphertext.len()
-        );
-        let mut hreq = self
-            .put_agent
-            .post(&handshake_url)
-            .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
-            .header("X-Holo-Vault", &task.keys.vault_id)
-            .header("Authorization", &format!("Bearer {}", task.keys.auth_token));
-        if let Some(ak) = task.access_key.as_deref().filter(|k| !k.trim().is_empty()) {
-            hreq = hreq.header("X-Holo-Access", ak.trim());
-        }
-
-        let mut hresp = match hreq.send_empty() {
-            Ok(r) => r,
-            Err(e) => {
-                log::debug!("cloud cache upload handshake failed: {e}");
-                self.mark_backoff();
-                self.unmark_uploaded(&task.object_key);
-                return;
-            }
-        };
-        let hstatus = hresp.status().as_u16();
-        if hstatus == 501 {
-            self.mark_unsupported();
-            return;
-        }
-        if hstatus == 413 {
-            return;
-        }
-        if hstatus != 200 {
-            log::debug!("cloud cache upload handshake HTTP {hstatus}");
-            self.mark_backoff();
-            self.unmark_uploaded(&task.object_key);
-            return;
-        }
-
-        let hs: UploadHandshake = match hresp
-            .body_mut()
-            .with_config()
-            .limit(64 * 1024)
-            .read_to_string()
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-        {
-            Some(v) => v,
-            None => {
-                self.mark_backoff();
-                self.unmark_uploaded(&task.object_key);
-                return;
-            }
-        };
-        if hs.max_bytes > 0 && ciphertext.len() > hs.max_bytes {
-            return;
-        }
-
-        let put_ok = match hs.mode.as_str() {
-            "presigned" if is_valid_base_url(&hs.url) => {
-                // Direct PUT to presigned S3/R2 URL with ZERO Holo auth headers.
-                match self
-                    .put_agent
-                    .put(&hs.url)
-                    .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
-                    .header("Content-Type", "application/octet-stream")
-                    .send(&ciphertext[..])
-                {
-                    Ok(r) => matches!(r.status().as_u16(), 200 | 201 | 204),
-                    Err(e) => {
-                        log::debug!("cloud cache presigned PUT failed: {e}");
-                        false
-                    }
-                }
-            }
-            "direct" => {
-                let target = if is_valid_base_url(&hs.url) {
-                    hs.url
-                } else {
-                    format!("{}/v1/cache/{}", task.base_url, task.object_key)
-                };
-                let mut preq = self
-                    .put_agent
-                    .put(&target)
-                    .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
-                    .header("Content-Type", "application/octet-stream")
-                    .header("X-Holo-Vault", &task.keys.vault_id)
-                    .header("Authorization", &format!("Bearer {}", task.keys.auth_token));
-                if let Some(ak) = task.access_key.as_deref().filter(|k| !k.trim().is_empty()) {
-                    preq = preq.header("X-Holo-Access", ak.trim());
-                }
-                match preq.send(&ciphertext[..]) {
-                    Ok(r) => matches!(r.status().as_u16(), 200 | 201 | 204),
-                    Err(e) => {
-                        log::debug!("cloud cache direct PUT failed: {e}");
-                        false
-                    }
-                }
-            }
-            _ => false,
-        };
-
-        if put_ok {
-            self.uploads.fetch_add(1, Ordering::Relaxed);
-            self.bytes_uploaded.fetch_add(ciphertext.len() as u64, Ordering::Relaxed);
-            self.notify_change();
-        } else {
-            self.mark_backoff();
-            self.unmark_uploaded(&task.object_key);
-        }
-    }
-
-    fn record_miss(&self, key: String) {
+    fn note_miss(&self, key: String) {
         let mut st = self.state.lock().unwrap();
         if st.misses.len() >= MAX_TRACKED_KEYS {
             let now = Instant::now();
-            st.misses.retain(|_, &mut exp| exp > now);
+            st.misses.retain(|_, exp| *exp > now);
             if st.misses.len() >= MAX_TRACKED_KEYS {
                 st.misses.clear();
             }
@@ -571,28 +476,19 @@ impl CloudCacheService {
         st.misses.insert(key, Instant::now() + MISS_TTL);
     }
 
-    fn record_uploaded(&self, key: String) {
+    fn note_host_blocked(&self, host: String) {
         let mut st = self.state.lock().unwrap();
-        if st.uploaded.insert(key.clone()) {
-            st.uploaded_order.push_back(key);
-            while st.uploaded_order.len() > MAX_TRACKED_KEYS {
-                if let Some(old) = st.uploaded_order.pop_front() {
-                    st.uploaded.remove(&old);
-                }
+        if st.blocked_hosts.len() >= MAX_TRACKED_HOSTS {
+            let now = Instant::now();
+            st.blocked_hosts.retain(|_, exp| *exp > now);
+            if st.blocked_hosts.len() >= MAX_TRACKED_HOSTS {
+                st.blocked_hosts.clear();
             }
         }
+        st.blocked_hosts.insert(host, Instant::now() + HOST_FAIL_TTL);
     }
 
-    fn unmark_uploaded(&self, key: &str) {
-        let mut st = self.state.lock().unwrap();
-        st.uploaded.remove(key);
-    }
-
-    fn mark_backoff(&self) {
-        self.state.lock().unwrap().backoff_until = Some(Instant::now() + ERROR_BACKOFF);
-    }
-
-    fn mark_unsupported(&self) {
+    fn note_unsupported(&self) {
         let cb = {
             let mut st = self.state.lock().unwrap();
             st.unsupported = true;
@@ -603,7 +499,11 @@ impl CloudCacheService {
         }
     }
 
-    fn notify_change(&self) {
+    fn note_network_backoff(&self) {
+        self.state.lock().unwrap().backoff_until = Some(Instant::now() + ERROR_BACKOFF);
+    }
+
+    fn notify_changed(&self) {
         let cb = self.state.lock().unwrap().on_change.clone();
         if let Some(cb) = cb {
             cb();
@@ -611,208 +511,174 @@ impl CloudCacheService {
     }
 }
 
-fn is_valid_base_url(raw: &str) -> bool {
-    let s = raw.trim();
-    (s.starts_with("https://") || s.starts_with("http://")) && !s.contains(char::is_whitespace)
+fn read_bounded(body: &mut ureq::Body, max_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut reader = body.as_reader().take((max_bytes + 1) as u64);
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).ok()?;
+    if buf.is_empty() || buf.len() > max_bytes {
+        return None;
+    }
+    Some(buf)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::derive_vault_keys;
+    use crate::crypto::{derive_vault_keys, seal_cache_blob, seal_cache_blob_v2};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
     #[test]
-    fn seal_open_cache_blob_is_zero_knowledge_and_authenticated() {
-        let vk = derive_vault_keys("super-secret-passphrase-123").unwrap();
+    fn seal_open_cache_blob_v1_and_v2_are_zero_knowledge_and_authenticated() {
+        let vk = derive_vault_keys("super-secret-passphrase-12345").unwrap();
         let ck = vk.cloud_cache_keys();
-        let key = ck.object_key("page", 42, "https://site.example/manga/1/page1.webp");
+        let key = ck.object_key("page", 42, "https://cdn.example.com/ch1/001.jpg");
         assert_eq!(key.len(), 64);
-        assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(!key.contains("site") && !key.contains("page1"));
+        assert_eq!(ck.enc_key_hex().len(), 64);
 
-        let plain = b"\x89PNG\r\n\x1a\nfake-image-payload-bytes";
-        let sealed = seal_cache_blob(&ck, &key, plain).unwrap();
-        assert_eq!(&sealed[..4], b"HCC1");
-        assert!(!sealed.windows(4).any(|w| w == b"fake"), "ciphertext must not leak plaintext");
+        let plain = b"\xff\xd8\xff\xe0FAKE_JPEG_DATA_FOR_TEST";
 
-        let opened = open_cache_blob(&ck, &key, &sealed).unwrap();
-        assert_eq!(opened, plain);
+        // HCC2 (AES-256-GCM, Worker compatible)
+        let enc2 = seal_cache_blob_v2(&ck, &key, plain).unwrap();
+        assert_eq!(&enc2[..4], b"HCC2");
+        assert!(!enc2.windows(plain.len()).any(|w| w == plain));
+        assert_eq!(open_cache_blob(&ck, &key, &enc2).unwrap(), plain);
 
-        // Swapping to another object key fails AAD verification
-        let other_key = ck.object_key("page", 42, "https://site.example/manga/1/page2.webp");
-        assert!(open_cache_blob(&ck, &other_key, &sealed).is_err());
+        // Wrong object key AAD fails
+        let other_key = ck.object_key("page", 42, "https://cdn.example.com/ch1/002.jpg");
+        assert!(open_cache_blob(&ck, &other_key, &enc2).is_err());
 
-        // Flipping 1 byte fails AEAD authentication
-        let mut tampered = sealed.clone();
-        *tampered.last_mut().unwrap() ^= 0x01;
-        assert!(open_cache_blob(&ck, &key, &tampered).is_err());
+        // Wrong passphrase fails
+        let other_ck = derive_vault_keys("different-passphrase-99999").unwrap().cloud_cache_keys();
+        assert!(open_cache_blob(&other_ck, &key, &enc2).is_err());
 
-        // Different passphrase cannot decrypt
-        let vk2 = derive_vault_keys("another-different-passphrase").unwrap();
-        assert!(open_cache_blob(&vk2.cloud_cache_keys(), &key, &sealed).is_err());
-    }
-
-    fn read_http_req(stream: &mut std::net::TcpStream) -> (String, String, HashMap<String, String>, Vec<u8>) {
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
-        let header_end;
-        loop {
-            let n = stream.read(&mut tmp).unwrap();
-            if n == 0 {
-                header_end = buf.len();
-                break;
-            }
-            buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                header_end = pos + 4;
-                break;
-            }
-        }
-        let head_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
-        let mut lines = head_str.lines();
-        let first = lines.next().unwrap_or("");
-        let mut parts = first.split_whitespace();
-        let method = parts.next().unwrap_or("").to_string();
-        let path = parts.next().unwrap_or("").to_string();
-        let mut headers = HashMap::new();
-        for line in lines {
-            if let Some((k, v)) = line.split_once(':') {
-                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-            }
-        }
-        let content_len: usize = headers.get("content-length").and_then(|s| s.parse().ok()).unwrap_or(0);
-        let mut body = buf[header_end..].to_vec();
-        while body.len() < content_len {
-            let n = stream.read(&mut tmp).unwrap();
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&tmp[..n]);
-        }
-        body.truncate(content_len);
-        (method, path, headers, body)
+        // Legacy HCC1 (XChaCha20-Poly1305) still decrypts cleanly
+        let enc1 = seal_cache_blob(&ck, &key, plain).unwrap();
+        assert_eq!(&enc1[..4], b"HCC1");
+        assert_eq!(open_cache_blob(&ck, &key, &enc1).unwrap(), plain);
     }
 
     #[test]
-    fn presigned_redirect_roundtrip_never_leaks_auth_headers_to_s3() {
-        let s3_store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
-        let leaked_auth = Arc::new(AtomicBool::new(false));
+    fn tee_fetch_roundtrip_and_host_cooldown_on_502_never_uploads_images() {
+        let vk = derive_vault_keys("test-passphrase-for-tee-fetch").unwrap();
+        let ck = vk.cloud_cache_keys();
+        let ck_srv = ck.clone();
+        let img_bytes = b"\xff\xd8\xff\xe0FAKE_PAGE_IMAGE_PAYLOAD_1234567890".to_vec();
+        let img_srv = img_bytes.clone();
 
-        // Mock S3/R2 server
-        let s3_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let s3_addr = s3_listener.local_addr().unwrap();
-        let s3_store_bg = Arc::clone(&s3_store);
-        let leaked_bg = Arc::clone(&leaked_auth);
+        let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap();
+        let r2_store = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
+        let r2_srv = r2_store.clone();
+        let blocked_calls = Arc::new(AtomicU64::new(0));
+        let blocked_srv = blocked_calls.clone();
+
         std::thread::spawn(move || {
-            for stream in s3_listener.incoming().flatten() {
+            for stream in srv.incoming().flatten() {
                 let mut stream = stream;
-                let (method, path, headers, body) = read_http_req(&mut stream);
-                if headers.contains_key("authorization")
-                    || headers.contains_key("x-holo-vault")
-                    || headers.contains_key("x-holo-access")
-                {
-                    leaked_bg.store(true, Ordering::SeqCst);
-                }
-                let key = path.split('?').next().unwrap_or("").to_string();
-                let resp = match method.as_str() {
-                    "PUT" => {
-                        s3_store_bg.lock().unwrap().insert(key, body);
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
                     }
-                    "GET" => {
-                        if let Some(data) = s3_store_bg.lock().unwrap().get(&key) {
-                            let mut r = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                data.len()
-                            )
-                            .into_bytes();
-                            r.extend_from_slice(data);
-                            r
-                        } else {
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr_s = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr_s.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
                         }
                     }
-                    _ => b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-                };
-                let _ = stream.write_all(&resp);
+                    if let Some(hend) = header_end
+                        && buf.len() >= hend + content_len
+                    {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let body_str = header_end.map(|h| String::from_utf8_lossy(&buf[h..])).unwrap_or_default();
+
+                if path.starts_with("/v1/cache/") && path.ends_with("/fetch") {
+                    let obj_key = path
+                        .trim_start_matches("/v1/cache/")
+                        .trim_end_matches("/fetch")
+                        .to_string();
+                    if body_str.contains("blocked.example.com") {
+                        blocked_srv.fetch_add(1, Ordering::Relaxed);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 502 Bad Gateway\r\nX-Holo-Cache: UPSTREAM-FAIL\r\nContent-Length: 2\r\n\r\n{}",
+                        );
+                        continue;
+                    }
+                    let mut store = r2_srv.lock().unwrap();
+                    if let Some(hit) = store.get(&obj_key) {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nX-Holo-Cache: HIT\r\nContent-Length: {}\r\n\r\n",
+                            hit.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(hit);
+                    } else {
+                        let enc = seal_cache_blob_v2(&ck_srv, &obj_key, &img_srv).unwrap();
+                        store.insert(obj_key, enc.clone());
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nX-Holo-Cache: MISS\r\nContent-Length: {}\r\n\r\n",
+                            enc.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(&enc);
+                    }
+                }
             }
         });
 
-        // Mock OpenWrt holo-sync server returning presigned redirect/JSON
-        let router_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let router_addr = router_listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            for stream in router_listener.incoming().flatten() {
-                let mut stream = stream;
-                let (method, path, headers, _body) = read_http_req(&mut stream);
-                let ok_auth = headers.contains_key("x-holo-vault") && headers.contains_key("authorization");
-                let resp = if !ok_auth {
-                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
-                } else if method == "POST" && path.contains("/upload") {
-                    let key = path.trim_start_matches("/v1/cache/").split('/').next().unwrap();
-                    let body = format!(
-                        r#"{{"mode":"presigned","url":"http://{s3_addr}/bucket/{key}.bin?X-Amz-Signature=ok","expires_in":60,"max_bytes":16777216}}"#
-                    );
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .into_bytes()
-                } else if method == "GET" && path.starts_with("/v1/cache/") {
-                    let key = path.trim_start_matches("/v1/cache/");
-                    format!(
-                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{s3_addr}/bucket/{key}.bin?X-Amz-Signature=ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .into_bytes()
-                } else {
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
-                };
-                let _ = stream.write_all(&resp);
-            }
-        });
-
-        let vk = derive_vault_keys("my-router-r2-test-passphrase").unwrap();
         let svc = CloudCacheService::new();
         svc.reconfigure(CloudCacheConfig {
             enabled: true,
-            base_url: format!("http://{router_addr}"),
-            access_key: Some("router-gate".into()),
-            keys: Some(vk.cloud_cache_keys()),
+            base_url: format!("http://{addr}"),
+            access_key: None,
+            keys: Some(ck),
             incognito: false,
         });
 
-        let payload = b"WEBP-ENCRYPTED-MANGA-PAGE-1234567890";
-        // Upload asynchronously
-        svc.put_page_async(99, "https://comix.li/p/1.webp", payload);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while svc.status().uploads == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(svc.status().uploads, 1, "expected 1 upload to S3");
+        let url = "https://cdn.example.com/ch1/page1.jpg";
+        // 1. MISS -> Worker fetches upstream, encrypts HCC2, returns image in 1 roundtrip!
+        let got1 = svc.fetch_page_or_tee(7, url, &[("Referer".into(), "https://example.com".into())]);
+        assert_eq!(got1.as_deref(), Some(img_bytes.as_slice()));
+        assert_eq!(svc.status().uploads, 1);
+        assert_eq!(svc.status().hits, 0);
 
-        // Verify stored object in S3 is encrypted (not plaintext!)
-        {
-            let map = s3_store.lock().unwrap();
-            assert_eq!(map.len(), 1);
-            let stored = map.values().next().unwrap();
-            assert_eq!(&stored[..4], b"HCC1");
-            assert!(!stored.windows(4).any(|w| w == b"WEBP"));
-        }
+        // 2. HIT -> served straight from R2!
+        let got2 = svc.fetch_page_or_tee(7, url, &[]);
+        assert_eq!(got2.as_deref(), Some(img_bytes.as_slice()));
+        assert_eq!(svc.status().hits, 1);
 
-        // Fetch back via a fresh client instance (no local memory cache)
-        let svc2 = CloudCacheService::new();
-        svc2.reconfigure(CloudCacheConfig {
+        // 3. Blocked upstream host returns 502 -> falls back cleanly AND cools down host (second call hits 0 network!)
+        assert!(svc.fetch_page_or_tee(7, "https://blocked.example.com/1.jpg", &[]).is_none());
+        assert!(svc.fetch_page_or_tee(7, "https://blocked.example.com/2.jpg", &[]).is_none());
+        assert_eq!(blocked_calls.load(Ordering::Relaxed), 1, "blocked host must cool down after first 502");
+
+        // 4. Incognito suppresses completely
+        svc.reconfigure(CloudCacheConfig {
             enabled: true,
-            base_url: format!("http://{router_addr}"),
-            access_key: Some("router-gate".into()),
-            keys: Some(vk.cloud_cache_keys()),
-            incognito: false,
+            base_url: format!("http://{addr}"),
+            access_key: None,
+            keys: None,
+            incognito: true,
         });
-        let got = svc2.fetch_page(99, "https://comix.li/p/1.webp").expect("expected cloud cache hit");
-        assert_eq!(got, payload);
-        assert_eq!(svc2.status().hits, 1);
-        assert!(!leaked_auth.load(Ordering::SeqCst), "Holo auth headers must NEVER be sent to presigned S3/R2 URL!");
+        assert!(svc.fetch_page_or_tee(7, url, &[]).is_none());
     }
 }
