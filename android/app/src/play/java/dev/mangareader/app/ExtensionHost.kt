@@ -53,6 +53,7 @@ class ExtensionHost(private val context: Context) {
 
     fun updateTicket(): Long = guard.ticket()
     fun stopUpdates() = guard.stop()
+    fun resetUpdateBreakers() = guard.resetBreakers()
 
     fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filtersJson: String = "[]"): Triple<String, Boolean, String> =
         Triple("[]", false, "Source not found")

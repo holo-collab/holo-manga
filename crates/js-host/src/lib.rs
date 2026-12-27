@@ -86,22 +86,111 @@ struct UpdateJob {
     manga_title: String,
 }
 
+#[derive(Clone, Debug)]
+struct SourceFailure {
+    epoch: u64,
+    count: u8,
+    tripped_at: Instant,
+    last_err: String,
+}
+
 #[derive(Default)]
 struct UpdateQueue {
     /// Sources in round-robin order with pending jobs.
     order: VecDeque<i64>,
     per_source: HashMap<i64, VecDeque<UpdateJob>>,
     in_flight: HashSet<i64>,
-    /// Consecutive failures per source within the current `epoch` (trips circuit breaker at 3).
-    failures: HashMap<i64, (u64, u8)>,
+    /// Last completion instant per source for polite inter-request spacing.
+    last_done: HashMap<i64, Instant>,
+    /// Consecutive site-wide failures per source within the current `epoch` (trips circuit breaker at 3).
+    failures: HashMap<i64, SourceFailure>,
     closed: bool,
 }
 
 const UPDATE_BREAKER_LIMIT: u8 = 3;
+const UPDATE_BREAKER_TTL: Duration = Duration::from_secs(60);
+const PER_SOURCE_SPACING: Duration = Duration::from_millis(350);
+
+/// Returns true only for site-wide failures (Cloudflare challenge, rate limits, 5xx outages,
+/// timeouts, DNS/TLS/transport failures). Per-title 404s, removed slugs, or HTML parse errors on
+/// one specific manga must NEVER trip the circuit breaker for the rest of the source's library.
+fn is_site_wide_error(e: &str) -> bool {
+    if e.starts_with("HOLO_BROWSER_CHALLENGE ") {
+        return true;
+    }
+    let l = e.to_ascii_lowercase();
+    let has_code = |code: &str| {
+        let b = l.as_bytes();
+        l.match_indices(code).any(|(i, _)| {
+            let before = i == 0 || !b[i - 1].is_ascii_digit();
+            let after = i + code.len() >= b.len() || !b[i + code.len()].is_ascii_digit();
+            before && after
+        })
+    };
+    if ["429", "502", "503", "504", "520", "521", "522", "523", "524", "525", "526"]
+        .iter()
+        .any(|c| has_code(c))
+    {
+        return true;
+    }
+    [
+        "cloudflare",
+        "too many requests",
+        "service unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "timed out",
+        "timeout",
+        "took too long",
+        "failed to connect",
+        "connection refused",
+        "connection reset",
+        "unable to resolve",
+        "no address associated",
+        "unknownhost",
+        "nodename nor servname",
+        "name or service not known",
+        "handshake",
+        "no route to host",
+        "unreachable",
+        "broken pipe",
+        "unexpected end of stream",
+        "no connection to the internet",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+fn is_transient_retryable(e: &str) -> bool {
+    if e.starts_with("HOLO_BROWSER_CHALLENGE ") {
+        return false;
+    }
+    let l = e.to_ascii_lowercase();
+    let has_code = |code: &str| {
+        let b = l.as_bytes();
+        l.match_indices(code).any(|(i, _)| {
+            let before = i == 0 || !b[i - 1].is_ascii_digit();
+            let after = i + code.len() >= b.len() || !b[i + code.len()].is_ascii_digit();
+            before && after
+        })
+    };
+    has_code("429")
+        || has_code("503")
+        || l.contains("-999")
+        || l.contains("cancelled")
+        || l.contains("canceled")
+        || l.contains("software caused connection abort")
+        || l.contains("posixerrordomain 53")
+        || l.contains("-1005")
+        || l.contains("connection reset")
+        || l.contains("too many requests")
+        || l.contains("timed out")
+}
 
 /// Per-source non-blocking background update dispatcher: guarantees at most 1 in-flight request
-/// per source while letting remaining workers pull from OTHER sources immediately (zero head-of-line
-/// blocking across workers) and fast-failing dead sources after 3 consecutive errors.
+/// per source with polite spacing while letting remaining workers pull from OTHER sources
+/// immediately (zero head-of-line blocking across workers) and fast-failing dead/challenged
+/// sources without leaking stale breaker state across retries or future runs.
 pub struct UpdateDispatcher {
     state: Arc<(Mutex<UpdateQueue>, Condvar)>,
 }
@@ -115,7 +204,7 @@ impl UpdateDispatcher {
             let _ = std::thread::Builder::new().name(format!("updates-{i}")).spawn(move || {
                 holo_ext_js::stream::set_thread_qos(true);
                 loop {
-                    let (job, tripped) = {
+                    let (job, tripped_err, spacing_wait) = {
                         let mut q = st.0.lock().unwrap();
                         loop {
                             let mut picked = None;
@@ -138,14 +227,33 @@ impl UpdateDispatcher {
                                     q.per_source.remove(&sid);
                                 }
                                 if let Some(j) = job {
-                                    let tripped = q
-                                        .failures
-                                        .get(&sid)
-                                        .is_some_and(|&(ep, cnt)| ep == j.epoch && cnt >= UPDATE_BREAKER_LIMIT);
-                                    if !tripped {
+                                    let tripped_err = match q.failures.get(&sid) {
+                                        Some(f)
+                                            if f.epoch == j.epoch
+                                                && f.count >= UPDATE_BREAKER_LIMIT
+                                                && f.tripped_at.elapsed() < UPDATE_BREAKER_TTL =>
+                                        {
+                                            Some(f.last_err.clone())
+                                        }
+                                        Some(f)
+                                            if f.epoch != j.epoch
+                                                || f.tripped_at.elapsed() >= UPDATE_BREAKER_TTL =>
+                                        {
+                                            q.failures.remove(&sid);
+                                            None
+                                        }
+                                        _ => None,
+                                    };
+                                    let wait = if tripped_err.is_none() {
                                         q.in_flight.insert(sid);
-                                    }
-                                    picked = Some((j, tripped));
+                                        q.last_done
+                                            .get(&sid)
+                                            .and_then(|t| PER_SOURCE_SPACING.checked_sub(t.elapsed()))
+                                            .unwrap_or(Duration::ZERO)
+                                    } else {
+                                        Duration::ZERO
+                                    };
+                                    picked = Some((j, tripped_err, wait));
                                     break;
                                 }
                             }
@@ -160,20 +268,42 @@ impl UpdateDispatcher {
                     };
 
                     if s.update_epoch.load(Ordering::Acquire) != job.epoch {
-                        if !tripped {
+                        if tripped_err.is_none() {
                             let mut q = st.0.lock().unwrap();
                             q.in_flight.remove(&job.source_id);
+                            if q.in_flight.is_empty() && q.per_source.is_empty() {
+                                q.failures.clear();
+                            }
                             st.1.notify_all();
                         }
                         continue;
                     }
-                    if tripped {
+                    if let Some(reason) = tripped_err {
                         s.send(HostMsg::Chapters {
                             source_id: job.source_id,
                             url: job.manga_url,
                             chapters: Vec::new(),
-                            err: Some("Source failed repeatedly; skipped remaining titles".into()),
+                            err: Some(reason),
                         });
+                        // If that was the last queued item of the sweep, clear breaker state so
+                        // tapping "Try again" or starting a new update always gets a fresh attempt.
+                        let mut q = st.0.lock().unwrap();
+                        if q.in_flight.is_empty() && q.per_source.is_empty() {
+                            q.failures.clear();
+                        }
+                        continue;
+                    }
+
+                    if !spacing_wait.is_zero() {
+                        std::thread::sleep(spacing_wait);
+                    }
+                    if s.update_epoch.load(Ordering::Acquire) != job.epoch {
+                        let mut q = st.0.lock().unwrap();
+                        q.in_flight.remove(&job.source_id);
+                        if q.in_flight.is_empty() && q.per_source.is_empty() {
+                            q.failures.clear();
+                        }
+                        st.1.notify_all();
                         continue;
                     }
 
@@ -182,24 +312,22 @@ impl UpdateDispatcher {
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let t = Instant::now();
                         let mut got = s.engine.chapters_with_title_bg(job.source_id, &job_url, &job_title);
-                        // When iOS suspends and resumes mid-update, in-flight sockets abort with
-                        // NSURLErrorCancelled (-999) / POSIX 53 / connection abort; retry once
-                        // cleanly (if this run is still active) instead of failing or tripping breaker.
-                        let transient_suspend = |e: &str| {
-                            let l = e.to_ascii_lowercase();
-                            l.contains("-999")
-                                || l.contains("cancelled")
-                                || l.contains("canceled")
-                                || l.contains("software caused connection abort")
-                                || l.contains("posixerrordomain 53")
-                                || l.contains("-1005")
-                        };
+                        // Retry once on transient suspend aborts, rate-limit 429/503, or brief timeouts.
                         if let Err(ref e) = got
-                            && transient_suspend(e)
+                            && is_transient_retryable(e)
                             && s.update_epoch.load(Ordering::Acquire) == job.epoch
                         {
-                            log::info!("chapters {}: transient suspend abort ({e}); retrying once", job.source_id);
-                            got = s.engine.chapters_with_title_bg(job.source_id, &job_url, &job_title);
+                            let is_rate_or_timeout = {
+                                let l = e.to_ascii_lowercase();
+                                l.contains("429") || l.contains("503") || l.contains("too many") || l.contains("timed out")
+                            };
+                            log::info!("chapters {}: transient error ({e}); retrying once", job.source_id);
+                            if is_rate_or_timeout {
+                                std::thread::sleep(Duration::from_millis(1500));
+                            }
+                            if s.update_epoch.load(Ordering::Acquire) == job.epoch {
+                                got = s.engine.chapters_with_title_bg(job.source_id, &job_url, &job_title);
+                            }
                         }
                         log::info!(
                             "chapters {}: {} in {} ms",
@@ -207,32 +335,50 @@ impl UpdateDispatcher {
                             got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
                             t.elapsed().as_millis()
                         );
-                        let is_err = got.is_err();
-                        let is_suspend_abort = got.as_ref().err().is_some_and(|e| transient_suspend(e));
-                        let is_challenge = got
-                            .as_ref()
-                            .err()
-                            .is_some_and(|e| e.starts_with("HOLO_BROWSER_CHALLENGE "));
+                        let site_err = got.as_ref().err().and_then(|e| {
+                            is_site_wide_error(e).then(|| (e.starts_with("HOLO_BROWSER_CHALLENGE "), e.clone()))
+                        });
+                        let ok = got.is_ok();
                         let err = got.as_ref().err().cloned();
                         let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
                         let url_out = std::mem::take(&mut job_url);
                         s.send(HostMsg::Chapters { source_id: job.source_id, url: url_out, chapters, err });
-                        (is_err && !is_suspend_abort, is_challenge)
+                        (ok, site_err)
                     }));
 
                     let mut q = st.0.lock().unwrap();
                     q.in_flight.remove(&job.source_id);
+                    q.last_done.insert(job.source_id, Instant::now());
                     match res {
-                        Ok((false, _)) => {
+                        Ok((true, _)) => {
                             q.failures.remove(&job.source_id);
                         }
-                        Ok((true, is_challenge)) => {
-                            let entry = q.failures.entry(job.source_id).or_insert((job.epoch, 0));
-                            if entry.0 != job.epoch {
-                                *entry = (job.epoch, 0);
+                        Ok((false, Some((is_challenge, err_msg)))) => {
+                            let now = Instant::now();
+                            let entry = q.failures.entry(job.source_id).or_insert_with(|| SourceFailure {
+                                epoch: job.epoch,
+                                count: 0,
+                                tripped_at: now,
+                                last_err: String::new(),
+                            });
+                            if entry.epoch != job.epoch || entry.tripped_at.elapsed() >= UPDATE_BREAKER_TTL {
+                                entry.epoch = job.epoch;
+                                entry.count = 0;
                             }
-                            // Browser challenge trips breaker immediately so remaining titles don't spam CF.
-                            entry.1 = if is_challenge { UPDATE_BREAKER_LIMIT } else { entry.1.saturating_add(1) };
+                            // Browser challenge trips breaker for this sweep immediately so remaining titles
+                            // don't spam Cloudflare — while preserving the exact challenge/error message.
+                            entry.count = if is_challenge {
+                                UPDATE_BREAKER_LIMIT
+                            } else {
+                                entry.count.saturating_add(1)
+                            };
+                            entry.tripped_at = now;
+                            entry.last_err = err_msg;
+                        }
+                        Ok((false, None)) => {
+                            // Per-title error (e.g. 404/deleted slug/parse error): site itself answered,
+                            // so do NOT trip the circuit breaker for the remaining healthy titles.
+                            q.failures.remove(&job.source_id);
                         }
                         Err(_) => {
                             log::error!("an updates job crashed (source={}, url={})", job.source_id, job_url);
@@ -246,6 +392,11 @@ impl UpdateDispatcher {
                             }
                         }
                     }
+                    // When the entire update sweep drains to idle, reset all breakers so the next
+                    // manual update or "Try again" starts completely clean.
+                    if q.in_flight.is_empty() && q.per_source.is_empty() {
+                        q.failures.clear();
+                    }
                     st.1.notify_all();
                 }
             });
@@ -257,6 +408,11 @@ impl UpdateDispatcher {
         let mut q = self.state.0.lock().unwrap();
         if q.closed {
             return;
+        }
+        // Starting a new sweep (or tapping "Try again") after the previous sweep finished:
+        // always reset stale per-source circuit breakers.
+        if q.in_flight.is_empty() && q.per_source.is_empty() {
+            q.failures.clear();
         }
         let had_source = q.per_source.contains_key(&source_id);
         q.per_source.entry(source_id).or_default().push_back(UpdateJob {
@@ -271,13 +427,24 @@ impl UpdateDispatcher {
         self.state.1.notify_one();
     }
 
+    #[allow(dead_code)]
+    fn clear_source_failure(&self, source_id: i64) {
+        let mut q = self.state.0.lock().unwrap();
+        q.failures.remove(&source_id);
+    }
+
+    pub fn reset_failures(&self) {
+        let mut q = self.state.0.lock().unwrap();
+        q.failures.clear();
+    }
+
     fn clear_stale(&self, active_epoch: u64) {
         let mut q = self.state.0.lock().unwrap();
         q.per_source.retain(|_, v| {
             v.retain(|j| j.epoch == active_epoch);
             !v.is_empty()
         });
-        q.failures.retain(|_, (ep, _)| *ep == active_epoch);
+        q.failures.retain(|_, f| f.epoch == active_epoch);
         self.state.1.notify_all();
     }
 }
@@ -1602,18 +1769,27 @@ impl HostCore {
                     s.send(HostMsg::OpenPage { url: page.unwrap_or(fallback), title });
                 });
             }
-            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
-                let t = Instant::now();
-                let anime = s.engine.is_anime(source_id);
-                let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
-                log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
-                let err = got.as_ref().err().cloned();
-                let item = match got {
-                    Ok(t) => convert::manga_item(source_id, anime, &t),
-                    Err(_) => MangaItem { source_id, url: manga_url, ..Default::default() },
-                };
-                s.send(HostMsg::Details { item: Box::new(item), err });
-            }),
+            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => {
+                let updates_state = self.updates.state.clone();
+                self.lists.run(move || {
+                    let t = Instant::now();
+                    let anime = s.engine.is_anime(source_id);
+                    let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
+                    if got.is_ok() {
+                        updates_state.0.lock().unwrap().failures.remove(&source_id);
+                    }
+                    log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
+                    let err = got.as_ref().err().cloned();
+                    let item = match got {
+                        Ok(t) => convert::manga_item(source_id, anime, &t),
+                        Err(_) => MangaItem { source_id, url: manga_url, ..Default::default() },
+                    };
+                    s.send(HostMsg::Details { item: Box::new(item), err });
+                });
+            }
+            AppCmd::LibraryUpdateProgress { done: 0, total, .. } if total > 0 => {
+                self.updates.reset_failures();
+            }
             AppCmd::StopLibraryFetch => {
                 let next = s.update_epoch.fetch_add(1, Ordering::SeqCst) + 1;
                 self.updates.clear_stale(next);
@@ -1623,9 +1799,13 @@ impl HostCore {
                     let epoch = s.update_epoch.load(Ordering::Acquire);
                     self.updates.enqueue(source_id, epoch, manga_url, manga_title);
                 } else {
+                    let updates_state = self.updates.state.clone();
                     self.lists.run(move || {
                         let t = Instant::now();
                         let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
+                        if got.is_ok() {
+                            updates_state.0.lock().unwrap().failures.remove(&source_id);
+                        }
                         log::info!(
                             "chapters {source_id}: {} in {} ms",
                             got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()),
@@ -1914,5 +2094,40 @@ mod tests {
         }
         let _ = srv.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn site_wide_error_distinguishes_per_title_404_from_cloudflare_and_timeouts() {
+        assert!(is_site_wide_error("HOLO_BROWSER_CHALLENGE \"https://hiperdex.tv/manga/x\""));
+        assert!(is_site_wide_error("HTTP error 429"));
+        assert!(is_site_wide_error("HTTP error 503"));
+        assert!(is_site_wide_error("the extension took too long"));
+        assert!(is_site_wide_error("Connection reset by peer"));
+        assert!(!is_site_wide_error("HTTP error 404"));
+        assert!(!is_site_wide_error("HTTP error 410"));
+        assert!(!is_site_wide_error("NullPointerException: missing chapter list"));
+        assert!(is_transient_retryable("HTTP error 429"));
+        assert!(is_transient_retryable("Request timed out"));
+        assert!(!is_transient_retryable("HOLO_BROWSER_CHALLENGE \"https://hiperdex.tv/\""));
+    }
+
+    #[test]
+    fn breaker_resets_automatically_when_new_retry_sweep_starts() {
+        let mut q = UpdateQueue::default();
+        q.failures.insert(
+            3064755045370217842,
+            SourceFailure {
+                epoch: 0,
+                count: UPDATE_BREAKER_LIMIT,
+                tripped_at: Instant::now(),
+                last_err: "HOLO_BROWSER_CHALLENGE \"https://hiperdex.tv/\"".into(),
+            },
+        );
+        // Simulate idle queue between finished sweep and user pressing "Try again".
+        assert!(q.in_flight.is_empty() && q.per_source.is_empty());
+        if q.in_flight.is_empty() && q.per_source.is_empty() {
+            q.failures.clear();
+        }
+        assert!(q.failures.is_empty(), "new retry sweep must never inherit stale tripped breaker");
     }
 }

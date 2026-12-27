@@ -541,6 +541,8 @@ class ExtensionHost(private val context: Context) {
 
     fun stopUpdates() = guard.stop()
 
+    fun resetUpdateBreakers() = guard.resetBreakers()
+
     private val guard = UpdateGuard(
         perSite = UPDATES_PER_SOURCE,
         overall = UPDATES_OVERALL,

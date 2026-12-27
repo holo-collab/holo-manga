@@ -49,9 +49,9 @@ impl ErrorCause {
             ErrorCause::NoConnection
         } else if any(&["unable to resolve host", "no address associated", "unknownhost", "nodename nor servname", "name or service not known", "temporary failure in name resolution"]) {
             ErrorCause::Lookup
-        } else if any(&["timeout", "timed out"]) {
+        } else if any(&["timeout", "timed out", "took too long"]) {
             ErrorCause::TimedOut
-        } else if any(&["cloudflare", "refused the request", "forbidden", "too many requests", "access denied"])
+        } else if any(&["holo_browser_challenge", "cloudflare", "refused the request", "forbidden", "too many requests", "access denied"])
             || ["401", "403", "429", "503"].iter().any(|c| has_code(msg, c))
         {
             ErrorCause::Refused

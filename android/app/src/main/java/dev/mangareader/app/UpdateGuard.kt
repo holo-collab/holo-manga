@@ -49,6 +49,14 @@ class UpdateGuard(
     /** Titles queued so far, and not yet started, are dropped. */
     fun stop() {
         stoppedBelow = tickets.get()
+        resetBreakers()
+    }
+
+    /** Clears per-site circuit breakers when a fresh library update or user retry starts. */
+    fun resetBreakers() {
+        fails.clear()
+        failedAt.clear()
+        lastMessage.clear()
     }
 
     fun <T> run(site: Long, ticket: Long = Long.MAX_VALUE, useBreaker: Boolean = true, task: () -> T): T {

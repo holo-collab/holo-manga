@@ -207,8 +207,30 @@ object DirectMediaRules {
         }
     }
 
-    private fun stripTags(text: String): String =
-        text.replace(Regex("<[^>]+>"), "").replace(Regex("\\{\\\\[^}]*}"), "")
+    private fun stripTags(text: String): String {
+        val sb = StringBuilder(text.length)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            if (c == '<') {
+                val close = text.indexOf('>', i + 1)
+                if (close > i + 1) {
+                    i = close + 1
+                    continue
+                }
+            } else if (c == '{' && i + 1 < n && text[i + 1] == '\\') {
+                val close = text.indexOf('}', i + 2)
+                if (close > i + 1) {
+                    i = close + 1
+                    continue
+                }
+            }
+            sb.append(c)
+            i += 1
+        }
+        return sb.toString()
+    }
 }
 
 /**

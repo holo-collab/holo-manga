@@ -1317,6 +1317,9 @@ class MainActivity : Activity() {
     }
 
     fun onLibraryUpdateProgress(done: Int, total: Int, title: String, anime: Boolean) {
+        if (done == 0 && total > 0) {
+            extHost.resetUpdateBreakers()
+        }
         main.post {
             libraryNotifier.progress(done, total, title, anime)
             if (UpdateService.run.progress(done, total) == UpdateRun.Step.START_SERVICE) {
