@@ -149,6 +149,21 @@ impl Worker {
         let latest = Arc::new(LatestTickets::default());
         let latest_bg = latest.clone();
         let started = std::thread::Builder::new().name("tracker-worker".into()).spawn(move || {
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            {
+                unsafe extern "C" { fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32; }
+                unsafe { let _ = pthread_set_qos_class_self_np(0x09, 0); }
+            }
+            #[cfg(target_os = "android")]
+            {
+                unsafe extern "C" { fn setpriority(which: i32, who: u32, prio: i32) -> i32; }
+                unsafe { let _ = setpriority(0, 0, 10); }
+            }
+            #[cfg(windows)]
+            {
+                unsafe extern "system" { fn GetCurrentThread() -> isize; fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32; }
+                unsafe { let _ = SetThreadPriority(GetCurrentThread(), -1); }
+            }
             let mut core = Core::new(cfg, meta_proxy, Box::new(events), own, latest_bg);
             core.run(rx);
         });

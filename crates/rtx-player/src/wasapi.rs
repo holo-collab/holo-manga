@@ -204,7 +204,7 @@ impl ClockState {
             self.anchor_at = now;
             self.anchor_pts_ms.round() as i64
         } else {
-            let since_cb = now.duration_since(self.audio_at).as_secs_f64().min(0.06) * 1000.0 * f64::from(self.speed);
+            let since_cb = now.duration_since(self.audio_at).as_secs_f64().min(0.12) * 1000.0 * f64::from(self.speed);
             let t = (self.audio_pts_ms + since_cb).round() as i64;
             self.anchor_pts_ms = t as f64;
             self.anchor_at = now;
@@ -232,7 +232,7 @@ impl ClockState {
     fn fallback_to_wall_clock(&mut self, speed: f64) {
         if self.have_audio_pts {
             let now = Instant::now();
-            let since_cb = now.duration_since(self.audio_at).as_secs_f64().min(0.06) * 1000.0 * speed;
+            let since_cb = now.duration_since(self.audio_at).as_secs_f64().min(0.12) * 1000.0 * speed;
             self.anchor_pts_ms = self.audio_pts_ms + since_cb;
             self.anchor_at = now;
             self.have_audio_pts = false;
@@ -303,8 +303,25 @@ impl ClockState {
             // because `pts` is the timestamp of the *last* frame written at the tail of the buffer.
             let total_queued_hw_frames = f64::from(hw_padding_frames) + (written as f64);
             let hw_lag_ms = (total_queued_hw_frames * 1000.0 / f64::from(SAMPLE_RATE)) * speed;
-            self.audio_pts_ms = (pts as f64 - hw_lag_ms).max(0.0);
-            self.audio_at = Instant::now();
+            let raw_pts = (pts as f64 - hw_lag_ms).max(0.0);
+            let now = Instant::now();
+            if self.have_audio_pts {
+                // Smooth OS audio-callback scheduling jitter (±10–25 ms on CoreAudio AudioQueue,
+                // Android AAudio POWER_SAVING, PulseAudio, and event-driven WASAPI) via a gentle
+                // PLL so `clock_ms()` never jumps backward or bursts multiple 60p frames at once,
+                // while snapping immediately on real seeks / discontinuities (>= 60 ms).
+                let pred = self.audio_pts_ms
+                    + now.duration_since(self.audio_at).as_secs_f64().min(0.25) * 1000.0 * speed;
+                let err = raw_pts - pred;
+                self.audio_pts_ms = if err.abs() < 60.0 {
+                    (pred + err * 0.15).max(0.0)
+                } else {
+                    raw_pts
+                };
+            } else {
+                self.audio_pts_ms = raw_pts;
+            }
+            self.audio_at = now;
             self.have_audio_pts = true;
         }
         if underran && self.chunks.is_empty() && self.wsola.out_buf.is_empty() {
@@ -434,26 +451,35 @@ impl AudioClock {
 
     pub fn set_paused(&self, paused: bool) {
         let mut g = self.state.lock().unwrap();
-        let was_paused = g.paused;
-        let _ = g.current_ms();
+        if g.paused == paused {
+            return;
+        }
+        let cur = g.current_ms();
         g.paused = paused;
-        g.anchor_at = Instant::now();
-        g.audio_at = Instant::now();
+        let now = Instant::now();
+        g.anchor_pts_ms = cur as f64;
+        g.anchor_at = now;
+        g.audio_pts_ms = cur as f64;
+        g.audio_at = now;
         drop(g);
-        if paused && !was_paused {
+        if paused {
             self.flush_gen.fetch_add(1, Ordering::Release);
         }
-        if paused != was_paused {
-            self.notify_wake();
-        }
+        self.notify_wake();
     }
 
     pub fn set_buffering(&self, buffering: bool) {
         let mut g = self.state.lock().unwrap();
-        let _ = g.current_ms();
+        if g.buffering == buffering {
+            return;
+        }
+        let cur = g.current_ms();
         g.buffering = buffering;
-        g.anchor_at = Instant::now();
-        g.audio_at = Instant::now();
+        let now = Instant::now();
+        g.anchor_pts_ms = cur as f64;
+        g.anchor_at = now;
+        g.audio_pts_ms = cur as f64;
+        g.audio_at = now;
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -462,14 +488,18 @@ impl AudioClock {
 
     pub fn set_speed(&self, speed: f32) {
         let mut g = self.state.lock().unwrap();
-        let _ = g.current_ms();
         let clamped = speed.clamp(0.25, 4.0);
-        if (g.speed - clamped).abs() > 0.001 {
-            g.speed = clamped;
-            g.wsola.reset();
+        if (g.speed - clamped).abs() <= 0.001 {
+            return;
         }
-        g.anchor_at = Instant::now();
-        g.audio_at = Instant::now();
+        let cur = g.current_ms();
+        g.speed = clamped;
+        g.wsola.reset();
+        let now = Instant::now();
+        g.anchor_pts_ms = cur as f64;
+        g.anchor_at = now;
+        g.audio_pts_ms = cur as f64;
+        g.audio_at = now;
     }
 
     pub fn set_wasapi_live(&self, live: bool) {
@@ -641,11 +671,30 @@ mod win {
     const E_RENDER: u32 = 0;
     const E_CONSOLE: u32 = 0;
     const AUDCLNT_SHAREMODE_SHARED: u32 = 0;
+    const AUDCLNT_STREAMFLAGS_EVENTCALLBACK: u32 = 0x0004_0000;
     const AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: u32 = 0x8000_0000;
     const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
     const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004u32 as i32;
     const AUDCLNT_E_RESOURCES_INVALIDATED: i32 = 0x8889_0026u32 as i32;
     const AUDCLNT_E_SERVICE_NOT_RUNNING: i32 = 0x8889_0010u32 as i32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateEventW(lp_event_attributes: *mut c_void, b_manual_reset: i32, b_initial_state: i32, lp_name: *const u16) -> *mut c_void;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    struct WinEvent(*mut c_void);
+    impl Drop for WinEvent {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
 
     #[link(name = "ole32")]
     unsafe extern "system" {
@@ -757,9 +806,11 @@ mod win {
         let client = ComObj(client_raw);
 
         // Initialize IAudioClient (slot 3): 60 ms shared buffer in 100-ns units = 600_000.
+        // Prefer event-driven callbacks (AUDCLNT_STREAMFLAGS_EVENTCALLBACK) so Windows enters
+        // deep C-states instead of waking 166x/sec with Sleep(6ms).
         let init: unsafe extern "system" fn(*mut c_void, u32, u32, i64, i64, *const WaveFormatEx, *const c_void) -> i32 =
             unsafe { std::mem::transmute(*vtbl(client.0).add(3)) };
-        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let base_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         let wf = WaveFormatEx {
             w_format_tag: 3, // WAVE_FORMAT_IEEE_FLOAT
             n_channels: CHANNELS as u16,
@@ -769,29 +820,55 @@ mod win {
             w_bits_per_sample: 32,
             cb_size: 0,
         };
-        let mut hr = unsafe { init(client.0, AUDCLNT_SHAREMODE_SHARED, flags, 600_000, 0, &wf, std::ptr::null()) };
+        let wf_ext = WaveFormatExtensible {
+            format: WaveFormatEx {
+                w_format_tag: 0xFFFE,
+                cb_size: 22,
+                ..wf
+            },
+            w_valid_bits_per_sample: 32,
+            dw_channel_mask: 0x3,
+            sub_format: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+        };
+        let mut event_handle: Option<WinEvent> = None;
+        let evt_raw = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null()) };
+        let mut hr = if !evt_raw.is_null() {
+            let ev_flags = base_flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+            let mut r = unsafe { init(client.0, AUDCLNT_SHAREMODE_SHARED, ev_flags, 600_000, 0, &wf, std::ptr::null()) };
+            if r < 0 {
+                r = unsafe { init(client.0, AUDCLNT_SHAREMODE_SHARED, ev_flags, 600_000, 0, &wf_ext.format, std::ptr::null()) };
+            }
+            if r >= 0 {
+                // IAudioClient::SetEventHandle (slot 13)
+                let set_evt: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 =
+                    unsafe { std::mem::transmute(*vtbl(client.0).add(13)) };
+                if unsafe { set_evt(client.0, evt_raw) } >= 0 {
+                    event_handle = Some(WinEvent(evt_raw));
+                } else {
+                    unsafe { let _ = CloseHandle(evt_raw); }
+                }
+            } else {
+                unsafe { let _ = CloseHandle(evt_raw); }
+            }
+            r
+        } else {
+            -1
+        };
         if hr < 0 {
-            let wf_ext = WaveFormatExtensible {
-                format: WaveFormatEx {
-                    w_format_tag: 0xFFFE,
-                    cb_size: 22,
-                    ..wf
-                },
-                w_valid_bits_per_sample: 32,
-                dw_channel_mask: 0x3,
-                sub_format: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
-            };
-            hr = unsafe {
-                init(
-                    client.0,
-                    AUDCLNT_SHAREMODE_SHARED,
-                    flags,
-                    600_000,
-                    0,
-                    &wf_ext.format,
-                    std::ptr::null(),
-                )
-            };
+            hr = unsafe { init(client.0, AUDCLNT_SHAREMODE_SHARED, base_flags, 600_000, 0, &wf, std::ptr::null()) };
+            if hr < 0 {
+                hr = unsafe {
+                    init(
+                        client.0,
+                        AUDCLNT_SHAREMODE_SHARED,
+                        base_flags,
+                        600_000,
+                        0,
+                        &wf_ext.format,
+                        std::ptr::null(),
+                    )
+                };
+            }
         }
         if hr < 0 {
             return if is_device_lost_hr(hr) {
@@ -900,7 +977,13 @@ mod win {
                     };
                 }
             }
-            std::thread::sleep(Duration::from_millis(6));
+            if let Some(ref ev) = event_handle {
+                unsafe {
+                    let _ = WaitForSingleObject(ev.0, 40);
+                }
+            } else {
+                clock.wait_wake(Duration::from_millis(18));
+            }
         }
 
         let _ = unsafe { stop_fn(client.0) };
@@ -974,7 +1057,7 @@ mod linux_audio {
             (pa_new, pa_write, pa_flush, pa_latency, pa_free)
         };
 
-        let chunk_frames = (SAMPLE_RATE as usize) / 100; // 10 ms = 480 frames
+        let chunk_frames = (SAMPLE_RATE as usize) / 25; // 40 ms = 1920 frames (25 writes/s vs 100/s)
         let frame_bytes = (CHANNELS * std::mem::size_of::<f32>()) as u32;
         let ss = PaSampleSpec {
             format: PA_SAMPLE_FLOAT32LE,
@@ -983,7 +1066,7 @@ mod linux_audio {
         };
         let attr = PaBufferAttr {
             maxlength: u32::MAX,
-            tlength: (SAMPLE_RATE / 20) * frame_bytes, // ~50 ms target buffer
+            tlength: (SAMPLE_RATE * 2 / 25) * frame_bytes, // ~80 ms target buffer
             prebuf: u32::MAX,
             minreq: (chunk_frames as u32) * frame_bytes,
             fragsize: u32::MAX,
@@ -1029,6 +1112,8 @@ mod linux_audio {
             attempts = 0;
             clock.set_wasapi_live(true);
             let mut seen_flush = clock.flush_counter();
+            let mut cached_pad_frames: u32 = (SAMPLE_RATE / 20) as u32;
+            let mut last_lat_poll = std::time::Instant::now() - Duration::from_secs(1);
 
             while !stop.load(Ordering::Acquire) {
                 if clock.is_paused() {
@@ -1040,6 +1125,7 @@ mod linux_audio {
                         clock.wait_wake(Duration::from_secs(60));
                     }
                     seen_flush = clock.flush_counter();
+                    last_lat_poll = std::time::Instant::now() - Duration::from_secs(1);
                     continue;
                 }
                 let cur_flush = clock.flush_counter();
@@ -1049,15 +1135,17 @@ mod linux_audio {
                     unsafe {
                         let _ = pa_flush(pa, &mut ferr);
                     }
+                    last_lat_poll = std::time::Instant::now() - Duration::from_secs(1);
                 }
-                let mut lerr: c_int = 0;
-                let lat_us = unsafe { pa_latency(pa, &mut lerr) };
-                let hw_pad_frames = if lerr == 0 && lat_us < 500_000 {
-                    ((lat_us * u64::from(SAMPLE_RATE)) / 1_000_000) as u32
-                } else {
-                    (SAMPLE_RATE / 25) as u32
-                };
-                clock.fill_pcm(&mut buf, hw_pad_frames);
+                if last_lat_poll.elapsed() >= Duration::from_millis(250) {
+                    last_lat_poll = std::time::Instant::now();
+                    let mut lerr: c_int = 0;
+                    let lat_us = unsafe { pa_latency(pa, &mut lerr) };
+                    if lerr == 0 && lat_us < 500_000 {
+                        cached_pad_frames = ((lat_us * u64::from(SAMPLE_RATE)) / 1_000_000) as u32;
+                    }
+                }
+                clock.fill_pcm(&mut buf, cached_pad_frames);
                 let mut werr: c_int = 0;
                 let wr = unsafe {
                     pa_write(
@@ -1099,7 +1187,10 @@ mod macos_audio {
     const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
     const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
     const NUM_BUFFERS: usize = 3;
-    const BUF_FRAMES: usize = 960; // 20 ms at 48 kHz
+    #[cfg(target_os = "ios")]
+    const BUF_FRAMES: usize = 4096; // ~85.3 ms at 48 kHz (256 ms ring; halves CoreAudio wakeups to ~11.7 Hz)
+    #[cfg(not(target_os = "ios"))]
+    const BUF_FRAMES: usize = 2048; // ~42.7 ms at 48 kHz (halves CoreAudio callback wakeups)
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1201,6 +1292,7 @@ mod macos_audio {
     }
 
     pub(super) fn run_coreaudio(clock: AudioClock, stop: Arc<AtomicBool>) {
+        crate::engine::set_thread_qos(crate::engine::ThreadQos::Worker);
         if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
             return;
         }
@@ -1333,7 +1425,7 @@ mod macos_audio {
             let wait = if aq_paused {
                 Duration::from_secs(60)
             } else {
-                Duration::from_millis(150)
+                Duration::from_millis(1000)
             };
             clock.wait_wake(wait);
         }
@@ -1359,7 +1451,11 @@ mod android_audio {
     const AAUDIO_FORMAT_PCM_FLOAT: i32 = 2;
     const AAUDIO_SHARING_MODE_SHARED: i32 = 1;
     const AAUDIO_PERFORMANCE_MODE_NONE: i32 = 10;
-    const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
+    const AAUDIO_PERFORMANCE_MODE_POWER_SAVING: i32 = 11;
+    const AAUDIO_USAGE_MEDIA: i32 = 1;
+    const AAUDIO_CONTENT_TYPE_MOVIE: i32 = 3;
+    const AAUDIO_ALLOW_CAPTURE_BY_NONE: i32 = 3;
+    const AAUDIO_SPATIALIZATION_BEHAVIOR_NEVER: i32 = 2;
     const AAUDIO_CALLBACK_RESULT_CONTINUE: i32 = 0;
     const AAUDIO_STREAM_STATE_STOPPED: i32 = 10;
     const AAUDIO_STREAM_STATE_CLOSED: i32 = 12;
@@ -1381,6 +1477,10 @@ mod android_audio {
         set_format: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
         set_sharing_mode: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
         set_performance_mode: unsafe extern "C" fn(*mut AAudioStreamBuilder, i32),
+        set_usage: Option<unsafe extern "C" fn(*mut AAudioStreamBuilder, i32)>,
+        set_content_type: Option<unsafe extern "C" fn(*mut AAudioStreamBuilder, i32)>,
+        set_allowed_capture_policy: Option<unsafe extern "C" fn(*mut AAudioStreamBuilder, i32)>,
+        set_spatialization_behavior: Option<unsafe extern "C" fn(*mut AAudioStreamBuilder, i32)>,
         set_data_cb: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioDataCallback, *mut c_void),
         set_error_cb: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioErrorCallback, *mut c_void),
         open_stream: unsafe extern "C" fn(*mut AAudioStreamBuilder, *mut *mut AAudioStream) -> i32,
@@ -1391,6 +1491,9 @@ mod android_audio {
         get_state: unsafe extern "C" fn(*mut AAudioStream) -> i32,
         wait_for_state_change: Option<unsafe extern "C" fn(*mut AAudioStream, i32, *mut i32, i64) -> i32>,
         get_frames_per_burst: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        get_buffer_size: Option<unsafe extern "C" fn(*mut AAudioStream) -> i32>,
+        get_buffer_capacity: Option<unsafe extern "C" fn(*mut AAudioStream) -> i32>,
+        set_buffer_size: Option<unsafe extern "C" fn(*mut AAudioStream, i32) -> i32>,
     }
 
     // Keep `libaaudio.so` mapped for the lifetime of the process: on Android 8.0 (API 26),
@@ -1414,6 +1517,10 @@ mod android_audio {
                 let set_format = *lib.get(b"AAudioStreamBuilder_setFormat\0").ok()?;
                 let set_sharing_mode = *lib.get(b"AAudioStreamBuilder_setSharingMode\0").ok()?;
                 let set_performance_mode = *lib.get(b"AAudioStreamBuilder_setPerformanceMode\0").ok()?;
+                let set_usage = lib.get(b"AAudioStreamBuilder_setUsage\0").ok().map(|s| *s);
+                let set_content_type = lib.get(b"AAudioStreamBuilder_setContentType\0").ok().map(|s| *s);
+                let set_allowed_capture_policy = lib.get(b"AAudioStreamBuilder_setAllowedCapturePolicy\0").ok().map(|s| *s);
+                let set_spatialization_behavior = lib.get(b"AAudioStreamBuilder_setSpatializationBehavior\0").ok().map(|s| *s);
                 let set_data_cb = *lib.get(b"AAudioStreamBuilder_setDataCallback\0").ok()?;
                 let set_error_cb = *lib.get(b"AAudioStreamBuilder_setErrorCallback\0").ok()?;
                 let open_stream = *lib.get(b"AAudioStreamBuilder_openStream\0").ok()?;
@@ -1424,6 +1531,9 @@ mod android_audio {
                 let get_state = *lib.get(b"AAudioStream_getState\0").ok()?;
                 let wait_for_state_change = lib.get(b"AAudioStream_waitForStateChange\0").ok().map(|s| *s);
                 let get_frames_per_burst = *lib.get(b"AAudioStream_getFramesPerBurst\0").ok()?;
+                let get_buffer_size = lib.get(b"AAudioStream_getBufferSizeInFrames\0").ok().map(|s| *s);
+                let get_buffer_capacity = lib.get(b"AAudioStream_getBufferCapacityInFrames\0").ok().map(|s| *s);
+                let set_buffer_size = lib.get(b"AAudioStream_setBufferSizeInFrames\0").ok().map(|s| *s);
                 Some(Self {
                     _lib: lib,
                     create_builder,
@@ -1434,6 +1544,10 @@ mod android_audio {
                     set_format,
                     set_sharing_mode,
                     set_performance_mode,
+                    set_usage,
+                    set_content_type,
+                    set_allowed_capture_policy,
+                    set_spatialization_behavior,
                     set_data_cb,
                     set_error_cb,
                     open_stream,
@@ -1444,6 +1558,9 @@ mod android_audio {
                     get_state,
                     wait_for_state_change,
                     get_frames_per_burst,
+                    get_buffer_size,
+                    get_buffer_capacity,
+                    set_buffer_size,
                 })
             }
         }
@@ -1454,6 +1571,7 @@ mod android_audio {
         stop: Arc<AtomicBool>,
         reopen: AtomicBool,
         get_frames_per_burst: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+        get_buffer_size: Option<unsafe extern "C" fn(*mut AAudioStream) -> i32>,
     }
 
     unsafe extern "C" fn data_cb(
@@ -1474,8 +1592,14 @@ mod android_audio {
             slice.fill(0.0);
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
-        let burst = unsafe { (ctx.get_frames_per_burst)(stream) }.max(0) as u32;
-        ctx.clock.fill_pcm(slice, burst);
+        let hw_pad = if let Some(get_bs) = ctx.get_buffer_size {
+            // `AudioClock::fill_pcm` adds `written` (`num_frames`) to `hw_padding_frames`, so
+            // subtract `num_frames` here to keep A/V sync exact with deep 200 ms buffers.
+            (unsafe { get_bs(stream) } - num_frames).max(0) as u32
+        } else {
+            unsafe { (ctx.get_frames_per_burst)(stream) }.max(0) as u32
+        };
+        ctx.clock.fill_pcm(slice, hw_pad);
         AAUDIO_CALLBACK_RESULT_CONTINUE
     }
 
@@ -1487,7 +1611,7 @@ mod android_audio {
         }
     }
 
-    unsafe fn open_stream(api: &AAudioApi, ctx_ptr: *mut AaCtx, low_latency: bool) -> Option<*mut AAudioStream> {
+    unsafe fn open_stream(api: &AAudioApi, ctx_ptr: *mut AaCtx, power_saving: bool) -> Option<*mut AAudioStream> {
         let mut builder: *mut AAudioStreamBuilder = std::ptr::null_mut();
         if unsafe { (api.create_builder)(&mut builder) } != 0 || builder.is_null() {
             return None;
@@ -1498,10 +1622,25 @@ mod android_audio {
             (api.set_channel_count)(builder, CHANNELS as i32);
             (api.set_format)(builder, AAUDIO_FORMAT_PCM_FLOAT);
             (api.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
+            // Video playback never needs 2-4 ms FastTrack/LOW_LATENCY bursts (which cause 250-500
+            // CPU wakes/sec and disable Android deep-buffer / DSP offload). Always prefer POWER_SAVING,
+            // and opt out of Spatializer DSP interception so stereo anime routes straight to DEEP_BUFFER.
             (api.set_performance_mode)(
                 builder,
-                if low_latency { AAUDIO_PERFORMANCE_MODE_LOW_LATENCY } else { AAUDIO_PERFORMANCE_MODE_NONE },
+                if power_saving { AAUDIO_PERFORMANCE_MODE_POWER_SAVING } else { AAUDIO_PERFORMANCE_MODE_NONE },
             );
+            if let Some(f) = api.set_usage {
+                f(builder, AAUDIO_USAGE_MEDIA);
+            }
+            if let Some(f) = api.set_content_type {
+                f(builder, AAUDIO_CONTENT_TYPE_MOVIE);
+            }
+            if let Some(f) = api.set_allowed_capture_policy {
+                f(builder, AAUDIO_ALLOW_CAPTURE_BY_NONE);
+            }
+            if let Some(f) = api.set_spatialization_behavior {
+                f(builder, AAUDIO_SPATIALIZATION_BEHAVIOR_NEVER);
+            }
             (api.set_data_cb)(builder, data_cb, ctx_ptr.cast());
             (api.set_error_cb)(builder, error_cb, ctx_ptr.cast());
         }
@@ -1512,6 +1651,18 @@ mod android_audio {
         }
         if rc != 0 || stream.is_null() {
             return None;
+        }
+        if power_saving
+            && let (Some(get_cap), Some(set_bs)) = (api.get_buffer_capacity, api.set_buffer_size)
+        {
+            let cap = unsafe { get_cap(stream) };
+            let burst = unsafe { (api.get_frames_per_burst)(stream) }.max(0);
+            if cap > 0 {
+                let max_target = (SAMPLE_RATE / 5) as i32; // 200 ms at 48 kHz (9600 frames)
+                let target = cap.min(max_target.max(burst.saturating_mul(4)));
+                let applied = unsafe { set_bs(stream, target) };
+                log::info!("holo-player AAudio buffer: cap={cap} burst={burst} target={target} applied={applied}");
+            }
         }
         if unsafe { (api.request_start)(stream) } != 0 {
             unsafe {
@@ -1694,7 +1845,7 @@ mod android_audio {
         }
     }
 
-    const SL_FRAMES: usize = 960; // 20 ms at 48 kHz
+    const SL_FRAMES: usize = 3840; // 80 ms at 48 kHz (2 buffers = 160 ms deep mixer, avoids 20 ms wakes)
     const SL_SAMPLES: usize = SL_FRAMES * CHANNELS;
 
     struct SlCtx {
@@ -1733,6 +1884,7 @@ mod android_audio {
     }
 
     fn run_opensles(clock: AudioClock, stop: Arc<AtomicBool>) {
+        crate::engine::set_thread_qos(crate::engine::ThreadQos::Worker);
         let Some(sl) = OpenSlApi::get() else {
             log::warn!("libOpenSLES.so unavailable; using silent wall clock");
             return;
@@ -1843,7 +1995,7 @@ mod android_audio {
                 let wait = if sl_paused {
                     Duration::from_secs(60)
                 } else {
-                    Duration::from_millis(250)
+                    Duration::from_millis(1000)
                 };
                 clock.wait_wake(wait);
             }
@@ -1871,6 +2023,7 @@ mod android_audio {
     }
 
     pub(super) fn run_aaudio(clock: AudioClock, stop: Arc<AtomicBool>) {
+        crate::engine::set_thread_qos(crate::engine::ThreadQos::Worker);
         if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
             return;
         }
@@ -1891,6 +2044,7 @@ mod android_audio {
             stop: stop.clone(),
             reopen: AtomicBool::new(false),
             get_frames_per_burst: api.get_frames_per_burst,
+            get_buffer_size: api.get_buffer_size,
         }));
 
         while !stop.load(Ordering::Acquire) {
@@ -1935,7 +2089,7 @@ mod android_audio {
                 let wait = if aa_paused {
                     Duration::from_secs(60)
                 } else {
-                    Duration::from_millis(150)
+                    Duration::from_millis(1000)
                 };
                 clock.wait_wake(wait);
             }
@@ -2038,5 +2192,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         let now = clock.clock_ms();
         assert!(now >= 530, "expected silent clock advance, got {now}");
+    }
+
+    #[test]
+    fn noop_set_buffering_does_not_freeze_audio_clock_interpolation() {
+        let clock = AudioClock::new(1000, true, true);
+        let pcm = vec![0.25f32; 4800 * 2];
+        clock.push(1000, pcm);
+        clock.set_buffering(false);
+        let mut out = vec![0.0f32; 4800 * 2];
+        clock.fill_pcm(&mut out, 0);
+        let t0 = clock.clock_ms();
+        // Repeated no-op `set_buffering(false)` calls (as done every render loop tick) must NEVER
+        // reset `audio_at` and freeze wall-clock interpolation between hardware audio callbacks.
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(12));
+            clock.set_buffering(false);
+        }
+        let t1 = clock.clock_ms();
+        assert!(
+            t1 - t0 >= 30,
+            "audio clock froze under no-op set_buffering(false): t0={t0}ms t1={t1}ms"
+        );
     }
 }

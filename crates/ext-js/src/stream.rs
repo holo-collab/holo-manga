@@ -345,7 +345,9 @@ pub struct Pool {
 
 impl Pool {
     pub fn new(threads: usize, name: &'static str) -> Self {
-        Self::build(threads, name, None)
+        // Default to utility QoS so pools spawned from a high-priority render thread never
+        // inherit urgent-display (`nice = -8`) priority and boost big/prime CPU clocks.
+        Self::build(threads, name, Some(false))
     }
 
     pub fn new_utility(threads: usize, name: &'static str) -> Self {

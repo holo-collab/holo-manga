@@ -13,6 +13,8 @@ use glow::HasContext;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,6 +53,36 @@ pub struct Options {
     pub host: GlHost,
     /// Shared `wgpu` graphics device from the app window, allowing zero-copy video rendering.
     pub wgpu: Option<WgpuHost>,
+    /// Optional Android `android.view.Surface` JNI `jobject` pointer (GlobalRef kept alive by caller)
+    /// for direct zero-copy `MediaCodec -> SurfaceView` hardware DPU output.
+    pub android_surface: Option<usize>,
+    /// Optional native display presenter (iOS `AVSampleBufferDisplayLayer`) for direct zero-GPU
+    /// `VideoToolbox CVPixelBuffer -> Display Engine` playback.
+    pub direct_presenter: Option<Arc<dyn DirectVideoPresenter>>,
+}
+
+/// Platform native video display layer (iOS `AVSampleBufferDisplayLayer`) that accepts
+/// hardware `CVPixelBufferRef` frames directly, bypassing GPU shaders and display-link draws.
+pub trait DirectVideoPresenter: Send + Sync {
+    /// Enqueues a hardware pixel buffer (`CVPixelBufferRef`) for display. Returns `true` if
+    /// accepted by the native display layer, or `false` to fall back to GPU rendering.
+    fn enqueue_cv_pixel_buffer(&self, pixbuf: *mut std::ffi::c_void, pts_ms: i64, dur_ms: i64) -> bool;
+    /// Flushes queued frames (on seek or stop); `remove_image` clears the currently shown image.
+    fn flush(&self, remove_image: bool);
+    /// Updates active state, video display dimensions, and source FPS.
+    fn set_active(&self, active: bool, w: u32, h: u32, fps: f32);
+}
+
+/// Tightly-cropped straight-RGBA subtitle image for compositing over a native
+/// hardware video overlay (`SurfaceView` / `AVSampleBufferDisplayLayer`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubOverlayFrame {
+    pub w: u32,
+    pub h: u32,
+    /// Straight (unpremultiplied) RGBA pixels (`w * h * 4`), ready for `PagePass`.
+    pub rgba: Vec<u8>,
+    /// Normalized `[x, y, w, h]` placement inside the fitted video rect.
+    pub norm_rect: [f32; 4],
 }
 
 /// Shared `wgpu` graphics device from the app window, allowing zero-copy video rendering.
@@ -79,6 +111,11 @@ pub enum Note {
     State { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: u32, h: u32 },
     /// A new picture is waiting in `take_frame`.
     Frame,
+    /// Native hardware video overlay (`SurfaceView` / `AVSampleBufferDisplayLayer`) became active
+    /// or inactive, with display aspect dimensions `(w, h)` and effective playback `fps`.
+    DirectOverlay { active: bool, w: u32, h: u32, fps: f32 },
+    /// Subtitle bitmap changed while `DirectOverlay` is active (`None` clears subtitles).
+    SubOverlay(Option<SubOverlayFrame>),
     /// The card couldn't keep up and something was lowered: the person is told, in these words.
     Lowered(String),
     /// The video played to its end.
@@ -233,9 +270,77 @@ pub(crate) enum In {
 
 #[derive(Default)]
 pub(crate) struct Shared {
-    pub(crate) frame: Mutex<Option<Frame>>,
+    pub(crate) frames: Mutex<VecDeque<Frame>>,
+    pub(crate) overwrites: AtomicU64,
     pub(crate) spare: Mutex<Vec<Vec<u8>>>,
     pub(crate) yuv_spare: Mutex<Vec<Vec<u8>>>,
+    pub(crate) fps_bits: std::sync::atomic::AtomicU32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadQos {
+    /// Real-time frame-pacing thread (`"video"`): ultra-lightweight (`~0.3 ms`/frame) but needs
+    /// sub-millisecond timer precision so Apple XNU `QOS_CLASS_UTILITY` timer coalescing (10–50 ms
+    /// slack) never drops or halves 24p/60p video playback cadence during GPU shader rendering.
+    Pacing,
+    /// Frame-pacing thread when a native hardware display layer (`AVSampleBufferDisplayLayer` or
+    /// Android `MediaCodec -> SurfaceView`) owns presentation with zero GPU work: E-core QoS so
+    /// P-core clusters stay completely asleep.
+    DirectPacing,
+    /// Bulk demux/decode/network I/O workers buffered several frames ahead: E-core energy-efficient.
+    Worker,
+    /// Deferred thread reaping / cleanup.
+    Background,
+}
+
+pub(crate) fn set_thread_qos(tier: ThreadQos) {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        // Apple Darwin <sys/qos.h>: USER_INITIATED = 0x19, UTILITY = 0x11, BACKGROUND = 0x09.
+        let qos = match tier {
+            ThreadQos::Pacing => 0x19,
+            ThreadQos::DirectPacing | ThreadQos::Worker => 0x11,
+            ThreadQos::Background => 0x09,
+        };
+        unsafe {
+            let _ = pthread_set_qos_class_self_np(qos, 0);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        let nice = match tier {
+            ThreadQos::Pacing => 0,
+            ThreadQos::DirectPacing => 6,
+            ThreadQos::Worker => 8,
+            ThreadQos::Background => 10,
+        };
+        unsafe {
+            let _ = setpriority(0, 0, nice);
+        }
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+        }
+        let prio = match tier {
+            ThreadQos::Pacing | ThreadQos::DirectPacing => 0,
+            ThreadQos::Worker => -1,
+            ThreadQos::Background => -2,
+        };
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), prio);
+        }
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "android", windows)))]
+    let _ = tier;
 }
 
 /// A video playing. Dropping it stops the video.
@@ -254,6 +359,8 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("video".into())
             .spawn(move || {
+                let direct = opts.direct_presenter.is_some() || opts.android_surface.is_some();
+                set_thread_qos(if direct { ThreadQos::DirectPacing } else { ThreadQos::Pacing });
                 let backend_env = std::env::var("HOLO_PLAYER_BACKEND").ok();
                 let force_mpv = backend_env.as_deref() == Some("mpv");
                 let force_gl = backend_env.as_deref() == Some("gl");
@@ -299,10 +406,25 @@ impl Engine {
         let _ = self.tx.send(In::Ctl(c));
     }
 
-    /// The newest picture, if one came since the last call. Hand its memory back with
-    /// `give_back` once it's shown.
+    /// Reported source video frame rate in Hz (e.g. 23.976, 30.0, 60.0), or 0.0 until known.
+    pub fn fps(&self) -> f32 {
+        f32::from_bits(self.shared.fps_bits.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// True when at least one finished video frame is waiting to be presented.
+    pub fn has_frame(&self) -> bool {
+        !self.shared.frames.lock().unwrap().is_empty()
+    }
+
+    /// Number of published frames dropped because the UI did not consume them in time.
+    pub fn overwritten_frames(&self) -> u64 {
+        self.shared.overwrites.load(AtomicOrdering::Relaxed)
+    }
+
+    /// The oldest unread finished picture, if one came since the last call. Hand its memory back
+    /// with `give_back` once it's shown.
     pub fn take_frame(&self) -> Option<Frame> {
-        self.shared.frame.lock().unwrap().take()
+        self.shared.frames.lock().unwrap().pop_front()
     }
 
     pub fn give_back(&self, rgba: Vec<u8>) {
@@ -333,6 +455,7 @@ impl Drop for Engine {
         if let Some(t) = self.thread.take() {
             // Reap off-thread so Back / server switch never blocks the UI thread if FFmpeg is mid-connect.
             let _ = std::thread::Builder::new().name("video-reap".into()).spawn(move || {
+                set_thread_qos(ThreadQos::Background);
                 let _ = t.join();
             });
         }
@@ -1427,8 +1550,21 @@ impl OutputStage {
 
     pub(crate) fn publish(&self, shared: &Shared, f: Frame, note: &dyn Fn(Note)) {
         self.stats.borrow_mut().shown += 1;
-        let old = shared.frame.lock().unwrap().replace(f);
-        if let Some(o) = old && !o.rgba.is_empty() {
+        // 2-slot FIFO prevents phase-boundary overwrites when a display-paced UI (24/60 Hz
+        // CADisplayLink / Choreographer) ticks slightly out of phase with the audio-clock
+        // video thread, while capping queue depth at 2 so A/V latency never drifts.
+        let dropped = {
+            let mut q = shared.frames.lock().unwrap();
+            let old = if q.len() >= 2 {
+                shared.overwrites.fetch_add(1, AtomicOrdering::Relaxed);
+                q.pop_front()
+            } else {
+                None
+            };
+            q.push_back(f);
+            old
+        };
+        if let Some(o) = dropped && !o.rgba.is_empty() {
             let mut spare = shared.spare.lock().unwrap();
             if spare.len() < 3 {
                 spare.push(o.rgba);

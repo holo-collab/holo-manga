@@ -161,6 +161,8 @@ fn main() {
             give_way: holo_rtx_player::engine::GiveWay::default(),
             host: gl_host(),
             wgpu: wgpu_host.clone(),
+            android_surface: None,
+            direct_presenter: None,
         },
         move |n| {
             let _ = tx.send(n);

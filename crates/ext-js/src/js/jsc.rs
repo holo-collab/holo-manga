@@ -198,6 +198,7 @@ mod apple {
             std::thread::Builder::new()
                 .name("script".into())
                 .spawn(move || {
+                    crate::stream::set_thread_qos(false);
                     let _ = tx.send(run(&script, &name, &lim));
                 })
                 .map_err(|e| e.to_string())?;

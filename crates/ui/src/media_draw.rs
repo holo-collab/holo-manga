@@ -1013,7 +1013,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                     let v: Cow<'static, str> = manga_core::i18n::interpolate(st.tr("{n} of {total}"), &[("n", &(p.episode_idx + 1).to_string()), ("total", &p.episodes.len().to_string())]).into();
                     line(row, &label, false, Some(v), None, false, true, false);
                 }
-                PanelAct::RtxHdr => line(row, &label, false, st.player_panel_value(act).map(Cow::Owned), None, false, false, false),
+                PanelAct::RtxHdr | PanelAct::AutoplayNext => line(row, &label, false, st.player_panel_value(act).map(Cow::Owned), None, false, false, false),
                 PanelAct::Lock => line(row, &label, false, None, Some(LineIcon::Lock), false, false, false),
                 PanelAct::PrevEpisode => line(row, &label, false, None, Some(LineIcon::SkipPrev), false, false, false),
                 PanelAct::NextEpisode => line(row, &label, false, None, Some(LineIcon::SkipNext), false, false, false),

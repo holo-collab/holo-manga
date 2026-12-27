@@ -143,6 +143,8 @@ static NSURLSession *shared_send_session(int proxy_port, HoloNet **delegate_out)
         }
         d = [HoloNet new];
         NSOperationQueue *q = [NSOperationQueue new];
+        q.qualityOfService = NSQualityOfServiceUtility;
+        q.maxConcurrentOperationCount = 2;
         s = [NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:q];
         g_send_sessions[key] = s;
         g_send_delegates[key] = d;
@@ -363,6 +365,7 @@ static NSURLSession *shared_stream_session(int proxy_port, HoloStreamMux **mux_o
         }
         m = [HoloStreamMux new];
         NSOperationQueue *q = [NSOperationQueue new];
+        q.qualityOfService = NSQualityOfServiceUtility;
         q.maxConcurrentOperationCount = 1;
         s = [NSURLSession sessionWithConfiguration:cfg delegate:m delegateQueue:q];
         sessions[key] = s;

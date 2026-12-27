@@ -21,6 +21,14 @@ pub fn take_retained_stats() -> (u32, u32, u32) {
     )
 }
 
+pub(super) fn record_retained_hit() {
+    RETAINED_HITS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(super) fn record_retained_build() {
+    RETAINED_BUILDS.fetch_add(1, Ordering::Relaxed);
+}
+
 use manga_core::ui::{AppState, BrowseSubTab, MainTab};
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};

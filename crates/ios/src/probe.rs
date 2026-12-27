@@ -7,6 +7,7 @@ unsafe extern "C" {
     fn hp_footprint() -> u64;
     fn hp_available() -> u64;
     fn hp_thermal() -> c_int;
+    fn hp_low_power_mode() -> c_int;
     fn hp_age_s() -> f64;
     fn hp_info(dst: *mut c_char, cap: usize);
     fn hp_device_name(dst: *mut c_char, cap: usize);
@@ -39,6 +40,16 @@ pub fn thermal() -> &'static str {
         2 => "serious",
         _ => "critical",
     }
+}
+
+/// Raw iOS thermal state: 0=nominal, 1=fair, 2=serious, 3=critical.
+pub fn thermal_level() -> i32 {
+    unsafe { hp_thermal() }
+}
+
+/// True when iOS Low Power Mode is enabled.
+pub fn low_power_mode() -> bool {
+    unsafe { hp_low_power_mode() != 0 }
 }
 
 pub fn age_s() -> f64 {

@@ -1332,7 +1332,7 @@ impl App {
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url: play_url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), app_scales, give_way: engine_give_way(s.player_gives_way), host, wgpu: wgpu_host };
+        let opts = Options { url: play_url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), app_scales, give_way: engine_give_way(s.player_gives_way), host, wgpu: wgpu_host, android_surface: None, direct_presenter: None };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -2242,6 +2242,7 @@ impl App {
                         }
                     }
                     Note::Frame => self.show_frame(),
+                    Note::DirectOverlay { .. } | Note::SubOverlay(_) => return,
                     Note::Ended => {
                         st.on_playback_completed(db);
                         let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
@@ -2332,6 +2333,9 @@ impl App {
             }
         } else {
             g.pages.clear_pending_upload_keys();
+        }
+        if self.state.reader.is_none() && self.state.player.is_none() && !g.pages.is_empty() {
+            g.pages.clear_all(&g.gl);
         }
         if !self.pending_covers.is_empty() && !self.state.is_actively_scrolling() {
             manga_core::budget::drain_within(&mut self.pending_covers, Duration::from_micros(4000), |(key, cw, ch, rgba)| {
@@ -3184,8 +3188,7 @@ impl ApplicationHandler<Msg> for App {
         } else {
             self.big_status_minute = u64::MAX;
         }
-        if self.state.pending_center_tap.is_some() || self.state.long_press_pending() {
-            self.state.tick_taps(now);
+        if self.state.tick_taps(now) {
             self.dirty = true;
         }
         if self.state.needs_scroll_frame() && !self.stepped {
@@ -3263,8 +3266,6 @@ impl ApplicationHandler<Msg> for App {
             return el.exit();
         }
         let animating = self.state.spinner_drawn
-            || self.state.pending_center_tap.is_some()
-            || self.state.long_press_pending()
             || !self.pending_pages.is_empty()
             || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
         if let Some(at) = self.redraw_after {
@@ -3281,7 +3282,7 @@ impl ApplicationHandler<Msg> for App {
             g.window.request_redraw();
         }
         let waiting_on_time = animating || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
-        let next_wake = [hud_wake, self.state.indicator_wake_ms(), self.state.player_tick_wake_ms()]
+        let next_wake = [hud_wake, self.state.indicator_wake_ms(), self.state.player_tick_wake_ms(), self.state.tap_wake_ms()]
             .into_iter()
             .flatten()
             .min();

@@ -54,4 +54,16 @@ class DisplayModesTest {
         val c = m(3, 1080, 2400, 119.99f)
         assertEquals(3, DisplayModes.fastest(c, listOf(a, c)).id)
     }
+
+    @Test
+    fun videoRefreshRateMaps24pTo48HzWhen24IsMissing() {
+        val oppoRates = listOf(144f, 120f, 90f, 72f, 60f, 48f, 45f, 40f, 36f, 30f, 28.8f)
+        assertEquals(48f, DisplayModes.videoRefreshRate(23.976f, oppoRates), 0.01f)
+        assertEquals(48f, DisplayModes.videoRefreshRate(24f, oppoRates), 0.01f)
+        assertEquals(30f, DisplayModes.videoRefreshRate(29.97f, oppoRates), 0.01f)
+        assertEquals(60f, DisplayModes.videoRefreshRate(59.94f, oppoRates), 0.01f)
+        assertEquals(24f, DisplayModes.videoRefreshRate(23.976f, listOf(24f, 48f, 60f, 120f)), 0.01f)
+        assertEquals(60f, DisplayModes.videoRefreshRate(23.976f, listOf(60f, 90f, 120f)), 0.01f)
+        assertEquals(0f, DisplayModes.videoRefreshRate(0f, oppoRates), 0.01f)
+    }
 }

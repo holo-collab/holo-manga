@@ -474,7 +474,7 @@ fn reader_preload_queues_current_and_forward_pages_before_backward_and_continue_
     let cont = crate::ui::ui_continue::continue_item_for(m.clone(), chs[2].id, &db, false).unwrap();
     assert_eq!(cont.chapter_id, chs[0].id, "continue_item_for must skip already-read Ch 2 and land on Ch 3");
 
-    // Preload order from page 5 of 12 must put [5, 6, 7, 4, 8, 9, 10, 3, 2].
+    // Mobile-bounded preload order from page 5 of 12 puts [5, 6, 7, 4, 8, 9, 3] (fits 96 MiB GPU cap).
     let mut st = AppState::new(1.0);
     db.update_chapter_progress(chs[0].id, m.id, 5, 12, false, 200, true).unwrap();
     let chs2 = db.list_chapters(m.id).unwrap();
@@ -486,5 +486,5 @@ fn reader_preload_queues_current_and_forward_pages_before_backward_and_continue_
         AppCmd::FetchPageImage { page_index, .. } => Some(*page_index),
         _ => None,
     }).collect();
-    assert_eq!(queued, vec![5, 6, 7, 4, 8, 9, 10, 3, 2]);
+    assert_eq!(queued, vec![5, 6, 7, 4, 8, 9, 3]);
 }

@@ -3,23 +3,32 @@
 #![cfg(target_os = "android")]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use holo_rtx_player::engine::{
     Ctl, Engine as HoloEngine, Frame, GiveWay, GlHost, LookCtl, Note, Options, TrackInfo, TrackKind,
     WgpuHost,
 };
+use jni::objects::JObject;
+use jni::refs::Global;
 use serde_json::{Value, json};
 
 pub struct HoloAndroidVideo {
     engine: HoloEngine,
     source_url: String,
     audio_urls: Vec<String>,
+    audio_names: Vec<String>,
     tracks: Arc<Mutex<Vec<TrackInfo>>>,
     sub_dir: PathBuf,
     sub_gen: u64,
     had_ext_sub: bool,
     last_look: (bool, bool),
+    osd_visible: Arc<AtomicBool>,
+    /// Kept alive across the engine's lifetime so `holo_ff_open_with_surface` always sees a valid
+    /// JNI `android.view.Surface` object before taking its own GlobalRef.
+    _video_surface: Option<Global<JObject<'static>>>,
 }
 
 fn language_name(code: &str) -> Option<&'static str> {
@@ -131,6 +140,7 @@ impl HoloAndroidVideo {
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         wgpu: Option<WgpuHost>,
+        video_surface: Option<Global<JObject<'static>>>,
         url: String,
         resume_ms: i64,
         audio_urls: Vec<String>,
@@ -152,10 +162,16 @@ impl HoloAndroidVideo {
             lists.push(("audio-files".into(), "append".into(), clean.clone()));
         }
         let source_url = url.clone();
+        let saved_audio_names = audio_names.clone();
         let tracks = Arc::new(Mutex::new(Vec::<TrackInfo>::new()));
         let audio_names_arc = Arc::new(Mutex::new(audio_names));
         let tracks_cb = tracks.clone();
         let names_cb = audio_names_arc.clone();
+        let android_surface = video_surface.as_ref().map(|g| g.as_raw() as usize);
+        let osd_visible = Arc::new(AtomicBool::new(true));
+        let osd_cb = osd_visible.clone();
+        let direct_active_cb = Arc::new(AtomicBool::new(false));
+        let last_state = Arc::new(Mutex::new((false, true, 0u32, 0u32, Instant::now() - Duration::from_secs(60))));
 
         let opts = Options {
             url,
@@ -175,9 +191,31 @@ impl HoloAndroidVideo {
             give_way: GiveWay::default(),
             host: GlHost {},
             wgpu,
+            android_surface,
+            direct_presenter: None,
         };
 
         let engine = HoloEngine::start(opts, move |note| {
+            match &note {
+                Note::DirectOverlay { active, .. } => {
+                    direct_active_cb.store(*active, Ordering::Release);
+                }
+                Note::State { playing, buffering, w, h, .. } => {
+                    let mut st = last_state.lock().unwrap();
+                    let status_changed = st.0 != *playing || st.1 != *buffering || st.2 != *w || st.3 != *h;
+                    let direct = direct_active_cb.load(Ordering::Acquire);
+                    let osd = osd_cb.load(Ordering::Acquire);
+                    if direct && *playing && !*buffering && !osd && !status_changed {
+                        // In passive direct-overlay mode with OSD hidden, avoid waking the
+                        // `nice=-8` render thread 5x/sec; forward once every 15s for DB resume save.
+                        if st.4.elapsed() < Duration::from_secs(15) {
+                            return;
+                        }
+                    }
+                    *st = (*playing, *buffering, *w, *h, Instant::now());
+                }
+                _ => {}
+            }
             let tracks_json = if let Note::Tracks(ref list) = note {
                 *tracks_cb.lock().unwrap() = list.clone();
                 let names = names_cb.lock().unwrap();
@@ -192,16 +230,36 @@ impl HoloAndroidVideo {
             engine,
             source_url,
             audio_urls: kept_audio_urls,
+            audio_names: saved_audio_names,
             tracks,
             sub_dir,
             sub_gen: u64::MAX,
             had_ext_sub: false,
             last_look: (anime4k, smooth),
+            osd_visible,
+            _video_surface: video_surface,
         }
+    }
+
+    pub fn set_osd_visible(&self, visible: bool) {
+        self.osd_visible.store(visible, Ordering::Release);
+    }
+
+    pub fn uses_direct_surface(&self) -> bool {
+        self._video_surface.is_some()
+    }
+
+    pub fn audio_names(&self) -> &[String] {
+        &self.audio_names
     }
 
     pub fn source_url(&self) -> &str {
         &self.source_url
+    }
+
+    /// Source video frame rate in Hz (e.g. 23.976, 30.0, 60.0), or 0.0 until known.
+    pub fn fps(&self) -> f32 {
+        self.engine.fps()
     }
 
     pub fn audio_urls(&self) -> &[String] {

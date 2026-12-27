@@ -891,6 +891,8 @@ pub struct AppSettings {
     pub player_watched_pct: i32,
     /// Player: show subtitles when the video has them.
     pub player_subs_on: bool,
+    /// Player: automatically start the next episode when the current one finishes.
+    pub player_autoplay_next: bool,
     /// Player: which upscaler enlarges low-resolution video on the graphics chip, a key
     /// from [`PLAYER_UPSCALERS`].
     pub player_upscaler: String,
@@ -1076,6 +1078,7 @@ impl Default for AppSettings {
             player_skip_s: 10,
             player_watched_pct: 90,
             player_subs_on: true,
+            player_autoplay_next: true,
             player_upscaler: "off".into(),
             player_smooth: 0,
             player_smooth_method: SmoothMethod::Automatic,
@@ -1083,7 +1086,7 @@ impl Default for AppSettings {
             player_rtx_hdr: false,
             player_one_hand: PlayerOneHand::Off,
             npu_upscale: false,
-            npu_model_realesrgan: true,
+            npu_model_realesrgan: cfg!(not(any(target_os = "android", target_os = "ios"))),
             sharpen_rtx: false,
             sharpen_apple: false,
             download_sharpen: false,

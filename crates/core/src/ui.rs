@@ -59,7 +59,7 @@ pub(crate) use ui_reader::PAGE_REQUEST_TIMEOUT_MS;
 pub(crate) use ui_reader::{format_page_key, PAGE_PICTURE_RELOAD_INTERVAL_MS};
 #[path = "ui_touch.rs"]
 mod ui_touch;
-pub use ui_touch::{glide_step, TouchTracker, CARRY_MIN_DP, LIFT_TRAVEL_DP, LIFT_WINDOW_MS, MIN_FLING_DP};
+pub use ui_touch::{glide_step, reader_glide_step, TouchTracker, CARRY_MIN_DP, LIFT_TRAVEL_DP, LIFT_WINDOW_MS, MIN_FLING_DP};
 pub(crate) use ui_touch::fling_after;
 #[cfg(test)]
 pub(crate) use ui_touch::glide_distance;
@@ -743,6 +743,12 @@ pub struct AppState {
     /// The platform hands each video picture over to draw (as the computer does) instead of
     /// showing the video behind the app's window (set at start-up).
     pub video_as_pictures: bool,
+    /// Display aspect dimensions `(w, h)` of the native hardware video overlay (`SurfaceView` /
+    /// `AVSampleBufferDisplayLayer`) when `video_as_pictures == false`, used to position subtitles.
+    pub hw_video_size: (u32, u32),
+    /// Normalized `[x, y, w, h]` placement inside the fitted video rect for the cropped
+    /// `SUBTITLE_FRAME` texture when rendering subtitles over a native hardware video overlay.
+    pub sub_overlay_rect: Option<[f32; 4]>,
     /// What Data and storage shows for the local manga folder instead of its address, when the
     /// address means nothing to the person (empty: show the address).
     pub local_dir_label: String,
@@ -1363,6 +1369,8 @@ impl AppState {
             browser_check: None,
             ext_settings: None,
             video_as_pictures: false,
+            hw_video_size: (0, 0),
+            sub_overlay_rect: None,
             local_dir_label: String::new(),
             keyboard_shows_page: false,
             bands_to_screen_edges: false,

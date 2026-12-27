@@ -283,7 +283,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let blk = yp >> vec2<u32>(3u, 3u);
         let my = textureLoad(t_cdef_y, blk, 0);
         let muv = textureLoad(t_cdef_uv, blk, 0);
-        y = select(textureSampleLevel(t_y, samp, uv_y, 0.0).r, cdef_plane8(t_y, yp, u.y_size, my), my.g != 0u || my.b != 0u);
+        if (my.g != 0u || my.b != 0u) {
+            y = cdef_plane8(t_y, yp, u.y_size, my);
+        } else {
+            y = textureSampleLevel(t_y, samp, uv_y, 0.0).r;
+        }
         if (muv.g != 0u || muv.b != 0u) {
             let uvp = clamp(vec2<i32>(in.uv * vec2<f32>(u.uv_size)), vec2<i32>(0, 0), u.uv_size - vec2<i32>(1, 1));
             cb = cdef_plane8(t_u, uvp, u.uv_size, muv) - 0.5;
@@ -421,7 +425,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let blk = yp >> vec2<u32>(3u, 3u);
         let my = textureLoad(t_cdef_y, blk, 0);
         let muv = textureLoad(t_cdef_uv, blk, 0);
-        y = select(f32(textureLoad(t_y, yp, 0).r) / u.max_val, cdef_plane16(t_y, yp, u.y_size, my), my.g != 0u || my.b != 0u);
+        if (my.g != 0u || my.b != 0u) {
+            y = cdef_plane16(t_y, yp, u.y_size, my);
+        } else {
+            y = f32(textureLoad(t_y, yp, 0).r) / u.max_val;
+        }
         if (muv.g != 0u || muv.b != 0u) {
             let uvp = clamp(vec2<i32>(ruv * vec2<f32>(u.uv_size)), vec2<i32>(0, 0), u.uv_size - vec2<i32>(1, 1));
             cb = cdef_plane16(t_u, uvp, u.uv_size, muv) - 0.5;
@@ -659,7 +667,13 @@ impl UniformData {
     }
 }
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TEX_SLOT_ID: AtomicU64 = AtomicU64::new(1);
+
 struct TexSlot {
+    id: u64,
     tex: wgpu::Texture,
     view: wgpu::TextureView,
     w: u32,
@@ -680,7 +694,7 @@ impl TexSlot {
             view_formats: &[],
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { tex, view, w: w.max(1), h: h.max(1), format }
+        Self { id: NEXT_TEX_SLOT_ID.fetch_add(1, Ordering::Relaxed), tex, view, w: w.max(1), h: h.max(1), format }
     }
 
     fn ensure<'a>(
@@ -727,8 +741,11 @@ impl OutputRing {
         let h = h.max(1);
         if self.textures.is_empty() || (self.w, self.h) != (w, h) {
             self.textures.clear();
-            // Double-buffer on iOS (strict 4 GB Jetsam budget) and triple-buffer elsewhere.
-            let slots = if cfg!(target_os = "ios") { 2 } else { 3 };
+            // Triple-buffer up to 1080p everywhere (safe for 2-slot FIFO without reusing the
+            // texture currently displayed on screen); drop to double-buffer only for 4K UHD on iOS
+            // to stay comfortably inside the 4 GB Jetsam budget.
+            let is_uhd = u64::from(w) * u64::from(h) > 2_500_000;
+            let slots = if cfg!(target_os = "ios") && is_uhd { 2 } else { 3 };
             for _ in 0..slots {
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("video-out-ring"),
@@ -765,7 +782,6 @@ pub struct VideoWgpu {
     queue: wgpu::Queue,
     sampler: wgpu::Sampler,
     uniform_buf: wgpu::Buffer,
-    yuv_bgl: wgpu::BindGroupLayout,
     tex_bgl: wgpu::BindGroupLayout,
     yuv8_pipe: wgpu::RenderPipeline,
     yuv10_pipe: wgpu::RenderPipeline,
@@ -783,6 +799,9 @@ pub struct VideoWgpu {
     cdef_y: Option<TexSlot>,
     cdef_uv: Option<TexSlot>,
     sub_tex: Option<TexSlot>,
+    sub_bg: Option<wgpu::BindGroup>,
+    /// Normalized `[x, y, w, h]` (in `0..=1` of the output video target) for tight-cropped subtitle compositing.
+    sub_norm_rect: [f32; 4],
     sub_visible: bool,
     rotation_quad: u32,
 
@@ -790,6 +809,16 @@ pub struct VideoWgpu {
     dummy_f8: TexSlot,
     dummy_u16: TexSlot,
     dummy_cdef: TexSlot,
+
+    // Cached YUV bind group keyed by `(mode, y_id, u_id, v_id, cy_id, cuv_id)` so steady-state
+    // 24–60 FPS video playback allocates zero `wgpu::BindGroup`s per frame.
+    cached_yuv_bg: RefCell<Option<((UploadedMode, u64, u64, u64, u64, u64), wgpu::BindGroup)>>,
+    // Cached external zero-copy bind groups keyed by `(surface_key, is_u16_int)` (`<= 16` pooled
+    // VideoToolbox IOSurfaces) so steady-state HW playback allocates zero `wgpu::BindGroup`s.
+    ext_bg_cache: Vec<((u64, bool), wgpu::BindGroup)>,
+    // Last 80-byte uniform payload written to `uniform_buf` (skips redundant `queue.write_buffer`
+    // staging allocations when resolution/color metadata is unchanged between frames).
+    last_uniform_bytes: RefCell<Option<[u8; 80]>>,
 
     // Staging readback buffer (used when RTX CUDA is active or in unit tests).
     readback_buf: Option<(wgpu::Buffer, u64)>,
@@ -985,7 +1014,6 @@ impl VideoWgpu {
             queue,
             sampler,
             uniform_buf,
-            yuv_bgl: yuv8_bgl,
             tex_bgl,
             yuv8_pipe,
             yuv10_pipe,
@@ -1001,11 +1029,16 @@ impl VideoWgpu {
             cdef_y: None,
             cdef_uv: None,
             sub_tex: None,
+            sub_bg: None,
+            sub_norm_rect: [0.0, 0.0, 1.0, 1.0],
             sub_visible: false,
             rotation_quad: 0,
             dummy_f8,
             dummy_u16,
             dummy_cdef,
+            cached_yuv_bg: RefCell::new(None),
+            ext_bg_cache: Vec::with_capacity(16),
+            last_uniform_bytes: RefCell::new(None),
             readback_buf: None,
             mode: None,
             uniform_state: UniformData {
@@ -1161,7 +1194,35 @@ impl VideoWgpu {
         let uvs_px = (uv_stride_px.max(uv_w as i32)) as u32;
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
 
-        if bpc > 8 {
+        if bpc > 8 && semiplanar && sample_shift == 6 && apply_cdef == 0 && self.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+            // 10-bit P010 fast-path: upload as R16Unorm + Rg16Unorm so the GPU TMU does hardware
+            // single-tap bilinear filtering via `yuv8_pipe` (zero manual 4-tap shader math).
+            let y_bpr = ys_px * 2;
+            let ty = TexSlot::ensure(&mut self.y8, &self.device, "y16-unorm", w, h, wgpu::TextureFormat::R16Unorm, usage);
+            Self::write_2d(&self.queue, ty, y, w, h, y_bpr, w * 2);
+            let uv_bpr = uvs_px * 4;
+            let tu = TexSlot::ensure(&mut self.u8, &self.device, "uv16-unorm", uv_w, uv_h, wgpu::TextureFormat::Rg16Unorm, usage);
+            Self::write_2d(&self.queue, tu, u, uv_w, uv_h, uv_bpr, uv_w * 4);
+            self.mode = Some(UploadedMode::Yuv8);
+            self.uniform_state = UniformData {
+                uv_scale_y: [1.0, 1.0],
+                uv_scale_uv: [1.0, 1.0],
+                y_size: [w as i32, h as i32],
+                uv_size: [uv_w as i32, uv_h as i32],
+                apply_cdef: 0,
+                grain_seed,
+                grain_amp,
+                bt2020: u32::from(color_space == 2),
+                full_range: u32::from(full_range),
+                semiplanar: 1,
+                max_val: 255.0,
+                bd_shift: 0,
+                sample_shift: 0,
+                color_space: u32::from(color_space),
+                color_trc: u32::from(color_trc),
+                rotation_quad: self.rotation_quad,
+            };
+        } else if bpc > 8 {
             let max_val = ((1u32 << bpc) - 1) as f32;
             let bd_shift = u32::from(bpc.saturating_sub(8));
             let y_bpr = ys_px * 2;
@@ -1258,28 +1319,38 @@ impl VideoWgpu {
         );
     }
 
-    pub fn draw_yuv(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView) {
-        let Some(mode) = self.mode else { return };
-        self.queue.write_buffer(&self.uniform_buf, 0, &self.uniform_state.to_bytes());
+    fn yuv_pipe_and_bg(&self, mode: UploadedMode) -> Option<(&wgpu::RenderPipeline, wgpu::BindGroup)> {
         let cy = self.cdef_y.as_ref().unwrap_or(&self.dummy_cdef);
         let cuv = self.cdef_uv.as_ref().unwrap_or(&self.dummy_cdef);
-
-        let (pipe, layout, yv, uv, vv) = match mode {
+        let (pipe, y, u, v) = match mode {
             UploadedMode::Yuv8 => {
-                let Some(y) = self.y8.as_ref() else { return };
-                let Some(u) = self.u8.as_ref() else { return };
-                let v = if self.uniform_state.semiplanar != 0 { &self.dummy_f8 } else { self.v8.as_ref().unwrap_or(&self.dummy_f8) };
-                (&self.yuv8_pipe, &self.yuv_bgl, &y.view, &u.view, &v.view)
+                let y = self.y8.as_ref()?;
+                let u = self.u8.as_ref()?;
+                let v = if self.uniform_state.semiplanar != 0 {
+                    &self.dummy_f8
+                } else {
+                    self.v8.as_ref().unwrap_or(&self.dummy_f8)
+                };
+                (&self.yuv8_pipe, y, u, v)
             }
             UploadedMode::Yuv10 => {
-                let Some(y) = self.y16.as_ref() else { return };
-                let Some(u) = self.u16.as_ref() else { return };
-                let v = if self.uniform_state.semiplanar != 0 { &self.dummy_u16 } else { self.v16.as_ref().unwrap_or(&self.dummy_u16) };
-                (&self.yuv10_pipe, &self.yuv10_pipe.get_bind_group_layout(0), &y.view, &u.view, &v.view)
+                let y = self.y16.as_ref()?;
+                let u = self.u16.as_ref()?;
+                let v = if self.uniform_state.semiplanar != 0 {
+                    &self.dummy_u16
+                } else {
+                    self.v16.as_ref().unwrap_or(&self.dummy_u16)
+                };
+                (&self.yuv10_pipe, y, u, v)
             }
         };
-        let _ = layout;
-
+        let key = (mode, y.id, u.id, v.id, cy.id, cuv.id);
+        let mut cache = self.cached_yuv_bg.borrow_mut();
+        if let Some((k, bg)) = cache.as_ref()
+            && *k == key
+        {
+            return Some((pipe, bg.clone()));
+        }
         let bgl = pipe.get_bind_group_layout(0);
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("yuv-bg"),
@@ -1287,13 +1358,33 @@ impl VideoWgpu {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(yv) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(uv) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(vv) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&y.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&u.view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&v.view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&cy.view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&cuv.view) },
             ],
         });
+        *cache = Some((key, bg.clone()));
+        Some((pipe, bg))
+    }
+
+    pub fn clear_ext_bg_cache(&mut self) {
+        self.ext_bg_cache.clear();
+    }
+
+    fn write_uniform_if_changed(&self, bytes: [u8; 80]) {
+        let mut last = self.last_uniform_bytes.borrow_mut();
+        if last.as_ref() != Some(&bytes) {
+            self.queue.write_buffer(&self.uniform_buf, 0, &bytes);
+            *last = Some(bytes);
+        }
+    }
+
+    pub fn draw_yuv(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView) {
+        let Some(mode) = self.mode else { return };
+        self.write_uniform_if_changed(self.uniform_state.to_bytes());
+        let Some((pipe, bg)) = self.yuv_pipe_and_bg(mode) else { return };
 
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("video-yuv-pass"),
@@ -1302,7 +1393,7 @@ impl VideoWgpu {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: unsafe { wgpu::LoadOp::DontCare(wgpu::LoadOpDontCare::enabled()) },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1316,8 +1407,36 @@ impl VideoWgpu {
         rp.draw(0..3, 0..1);
     }
 
+    /// Renders uploaded YUV and (when visible) composites the tight-cropped subtitle quad inside
+    /// the SAME TBDR render pass (zero extra `LoadOp::Load` pass, 0 extra DRAM tile round-trip).
+    pub fn draw_yuv_with_sub(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView, dst_size: (u32, u32)) {
+        let Some(mode) = self.mode else { return };
+        self.write_uniform_if_changed(self.uniform_state.to_bytes());
+        let Some((pipe, bg)) = self.yuv_pipe_and_bg(mode) else { return };
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("video-yuv-sub-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: unsafe { wgpu::LoadOp::DontCare(wgpu::LoadOpDontCare::enabled()) },
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(pipe);
+        rp.set_bind_group(0, &bg, &[]);
+        rp.draw(0..3, 0..1);
+        self.draw_subtitle_in_pass(&mut rp, dst_size);
+    }
+
     /// Renders zero-copy external bi-planar NV12 (`R8Unorm` + `Rg8Unorm`) or 10-bit P010
-    /// (`R16Uint` + `Rg16Uint`) texture views (Linux VAAPI DMA-BUF or macOS VideoToolbox IOSurface)
+    /// (`R16Unorm`/`Rg16Unorm` hardware bilinear when supported, else `R16Uint`/`Rg16Uint`)
     /// directly through our YUV + HDR10-PQ/HLG WGSL pipeline with zero CPU pixel copies.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_external_semiplanar(
@@ -1325,6 +1444,7 @@ impl VideoWgpu {
         encoder: &mut wgpu::CommandEncoder,
         y_view: &wgpu::TextureView,
         uv_view: &wgpu::TextureView,
+        surface_key: u64,
         dst_view: &wgpu::TextureView,
         w: u32,
         h: u32,
@@ -1333,11 +1453,13 @@ impl VideoWgpu {
         uv_w: u32,
         uv_h: u32,
         bpc: u8,
+        unorm_16: bool,
         color_space: u8,
         color_trc: u8,
         full_range: bool,
+        composite_sub_dst: Option<(u32, u32)>,
     ) {
-        let is_10 = bpc > 8;
+        let is_u16_int = bpc > 8 && !unorm_16;
         let act_uv_w = w.div_ceil(2);
         let act_uv_h = h.div_ceil(2);
         let uniforms = UniformData {
@@ -1351,33 +1473,46 @@ impl VideoWgpu {
             bt2020: u32::from(color_space == 2),
             full_range: u32::from(full_range),
             semiplanar: 1,
-            max_val: if is_10 { 1023.0 } else { 255.0 },
-            bd_shift: if is_10 { 2 } else { 0 },
-            sample_shift: if is_10 { 6 } else { 0 },
+            max_val: if is_u16_int { 1023.0 } else { 255.0 },
+            bd_shift: if is_u16_int { 2 } else { 0 },
+            sample_shift: if is_u16_int { 6 } else { 0 },
             color_space: u32::from(color_space),
             color_trc: u32::from(color_trc),
             rotation_quad: self.rotation_quad,
         };
-        self.queue.write_buffer(&self.uniform_buf, 0, &uniforms.to_bytes());
-        let (pipe, dummy_v) = if is_10 {
+        self.write_uniform_if_changed(uniforms.to_bytes());
+        let (pipe, dummy_v) = if is_u16_int {
             (&self.yuv10_pipe, &self.dummy_u16.view)
         } else {
             (&self.yuv8_pipe, &self.dummy_f8.view)
         };
-        let bgl = pipe.get_bind_group_layout(0);
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ext-yuv-bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(y_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(uv_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(dummy_v) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy_cdef.view) },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.dummy_cdef.view) },
-            ],
-        });
+        let bg = if surface_key != 0
+            && let Some((_, cached)) = self.ext_bg_cache.iter().find(|(k, _)| *k == (surface_key, is_u16_int))
+        {
+            cached.clone()
+        } else {
+            let bgl = pipe.get_bind_group_layout(0);
+            let created = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ext-yuv-bg"),
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(y_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(uv_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(dummy_v) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy_cdef.view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.dummy_cdef.view) },
+                ],
+            });
+            if surface_key != 0 {
+                if self.ext_bg_cache.len() >= 16 {
+                    self.ext_bg_cache.remove(0);
+                }
+                self.ext_bg_cache.push(((surface_key, is_u16_int), created.clone()));
+            }
+            created
+        };
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("video-ext-yuv-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1385,7 +1520,7 @@ impl VideoWgpu {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: unsafe { wgpu::LoadOp::DontCare(wgpu::LoadOpDontCare::enabled()) },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1397,6 +1532,9 @@ impl VideoWgpu {
         rp.set_pipeline(pipe);
         rp.set_bind_group(0, &bg, &[]);
         rp.draw(0..3, 0..1);
+        if let Some(dst_size) = composite_sub_dst {
+            self.draw_subtitle_in_pass(&mut rp, dst_size);
+        }
     }
 
     /// Copies NV12 / P010 planes from a GPU-resident `wgpu::Buffer` (e.g. CUDA->Vulkan external
@@ -1419,7 +1557,47 @@ impl VideoWgpu {
         let uv_w = w.div_ceil(2);
         let uv_h = h.div_ceil(2);
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        if bpc > 8 {
+        if bpc > 8 && self.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+            // 10-bit P010 VRAM fast-path: copy into R16Unorm + Rg16Unorm so the GPU TMU does
+            // hardware single-tap bilinear filtering via `yuv8_pipe` (zero 4-tap shader math).
+            let ty = TexSlot::ensure(&mut self.y8, &self.device, "y16-unorm", w, h, wgpu::TextureFormat::R16Unorm, usage);
+            let tu = TexSlot::ensure(&mut self.u8, &self.device, "uv16-unorm", uv_w, uv_h, wgpu::TextureFormat::Rg16Unorm, usage);
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(y_pitch), rows_per_image: Some(h) },
+                },
+                ty.as_image_copy(),
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: uv_offset, bytes_per_row: Some(uv_pitch), rows_per_image: Some(uv_h) },
+                },
+                tu.as_image_copy(),
+                wgpu::Extent3d { width: uv_w, height: uv_h, depth_or_array_layers: 1 },
+            );
+            self.mode = Some(UploadedMode::Yuv8);
+            self.uniform_state = UniformData {
+                uv_scale_y: [1.0, 1.0],
+                uv_scale_uv: [1.0, 1.0],
+                y_size: [w as i32, h as i32],
+                uv_size: [uv_w as i32, uv_h as i32],
+                apply_cdef: 0,
+                grain_seed: 0,
+                grain_amp: 0.0,
+                bt2020: u32::from(color_space == 2),
+                full_range: u32::from(full_range),
+                semiplanar: 1,
+                max_val: 255.0,
+                bd_shift: 0,
+                sample_shift: 0,
+                color_space: u32::from(color_space),
+                color_trc: u32::from(color_trc),
+                rotation_quad: self.rotation_quad,
+            };
+        } else if bpc > 8 {
             let ty = TexSlot::ensure(&mut self.y16, &self.device, "y16", w, h, wgpu::TextureFormat::R16Uint, usage);
             let tu = TexSlot::ensure(&mut self.u16, &self.device, "uv16", uv_w, uv_h, wgpu::TextureFormat::Rg16Uint, usage);
             encoder.copy_buffer_to_texture(
@@ -1524,7 +1702,7 @@ impl VideoWgpu {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: unsafe { wgpu::LoadOp::DontCare(wgpu::LoadOpDontCare::enabled()) },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1560,7 +1738,7 @@ impl VideoWgpu {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: unsafe { wgpu::LoadOp::DontCare(wgpu::LoadOpDontCare::enabled()) },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -1575,13 +1753,47 @@ impl VideoWgpu {
     }
 
     pub fn upload_subtitle(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        if w == 0 || h == 0 {
+        self.upload_subtitle_rect(0, 0, w, h, w.max(1), h.max(1), rgba);
+    }
+
+    /// Uploads a tightly cropped subtitle bitmap `(x, y, bw, bh)` within `(canvas_w, canvas_h)`
+    /// and caches its `BindGroup` so steady-state frames do zero descriptor allocations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_subtitle_rect(
+        &mut self,
+        x: u32,
+        y: u32,
+        bw: u32,
+        bh: u32,
+        canvas_w: u32,
+        canvas_h: u32,
+        rgba: &[u8],
+    ) {
+        if bw == 0 || bh == 0 || canvas_w == 0 || canvas_h == 0 {
             self.sub_visible = false;
             return;
         }
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        let tex = TexSlot::ensure(&mut self.sub_tex, &self.device, "video-sub", w, h, wgpu::TextureFormat::Rgba8Unorm, usage);
-        Self::write_2d(&self.queue, tex, rgba, w, h, w * 4, w * 4);
+        let realloc = self.sub_tex.as_ref().is_none_or(|s| s.w != bw || s.h != bh);
+        let tex = TexSlot::ensure(&mut self.sub_tex, &self.device, "video-sub", bw, bh, wgpu::TextureFormat::Rgba8Unorm, usage);
+        Self::write_2d(&self.queue, tex, rgba, bw, bh, bw * 4, bw * 4);
+        if realloc || self.sub_bg.is_none() {
+            let view = &self.sub_tex.as_ref().unwrap().view;
+            self.sub_bg = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sub-bg"),
+                layout: &self.tex_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                ],
+            }));
+        }
+        self.sub_norm_rect = [
+            (x as f32 / canvas_w as f32).clamp(0.0, 1.0),
+            (y as f32 / canvas_h as f32).clamp(0.0, 1.0),
+            (bw as f32 / canvas_w as f32).clamp(0.0, 1.0),
+            (bh as f32 / canvas_h as f32).clamp(0.0, 1.0),
+        ];
         self.sub_visible = true;
     }
 
@@ -1589,19 +1801,31 @@ impl VideoWgpu {
         self.sub_visible = false;
     }
 
-    pub fn draw_subtitle(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView) {
+    /// Composites the cached subtitle texture inside an already-open video `RenderPass`, using a
+    /// tight viewport so only the ~5–10% of tiles containing subtitle pixels are shaded.
+    pub fn draw_subtitle_in_pass<'a>(&'a self, rp: &mut wgpu::RenderPass<'a>, dst_size: (u32, u32)) {
         if !self.sub_visible {
             return;
         }
-        let Some(sub) = self.sub_tex.as_ref() else { return };
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sub-bg"),
-            layout: &self.tex_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sub.view) },
-            ],
-        });
+        let Some(bg) = self.sub_bg.as_ref() else { return };
+        let (dw, dh) = (dst_size.0.max(1) as f32, dst_size.1.max(1) as f32);
+        let vx = (self.sub_norm_rect[0] * dw).floor().clamp(0.0, dw - 1.0);
+        let vy = (self.sub_norm_rect[1] * dh).floor().clamp(0.0, dh - 1.0);
+        let vw = (self.sub_norm_rect[2] * dw).ceil().clamp(1.0, dw - vx);
+        let vh = (self.sub_norm_rect[3] * dh).ceil().clamp(1.0, dh - vy);
+        rp.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
+        rp.set_pipeline(&self.sub_pipe);
+        rp.set_bind_group(0, bg, &[]);
+        rp.draw(0..3, 0..1);
+    }
+
+    pub fn draw_subtitle(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView, dst_size: (u32, u32)) {
+        if !self.sub_visible {
+            return;
+        }
+        if self.sub_bg.is_none() {
+            return;
+        }
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("video-sub-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1618,9 +1842,7 @@ impl VideoWgpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        rp.set_pipeline(&self.sub_pipe);
-        rp.set_bind_group(0, &bg, &[]);
-        rp.draw(0..3, 0..1);
+        self.draw_subtitle_in_pass(&mut rp, dst_size);
     }
 
     /// Reads back an `Rgba8Unorm` texture to CPU `out` (`w * h * 4` bytes, tightly packed).

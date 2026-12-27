@@ -53,11 +53,18 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((img.width(), img.height(), img.into_raw()))
 }
 
-/// Maximum pixels (`16 MP` = 64 MiB RGBA) and texture width allowed without CPU downscaling.
-/// Normal manga pages (<= 4096x4096) and tall webtoon strips (<= 2048 wide, <= 16 MP) are decoded
-/// at native resolution and filtered by the GPU's hardware bilinear sampler at 0% CPU cost.
+/// Maximum pixels and texture width allowed without CPU downscaling.
+/// Normal phone/webtoon pages (<= 1440 wide on mobile, <= 2048 on desktop) decode at native
+/// resolution with zero CPU resampling; monstrous oversized strips are shrunk once on decode so
+/// mobile GPU VRAM, upload latency, and LPDDR5X read bandwidth stay bounded.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const PAGE_MAX_PIXELS: u64 = 8_000_000;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const PAGE_MAX_PIXELS: u64 = 16_000_000;
 const PAGE_MAX_NORMAL_DIM: u32 = 4096;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const PAGE_MAX_STRIP_WIDTH: u32 = 1440;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const PAGE_MAX_STRIP_WIDTH: u32 = 2048;
 
 /// Computes safe GPU target dimensions for a decoded reader page without shrinking ordinary

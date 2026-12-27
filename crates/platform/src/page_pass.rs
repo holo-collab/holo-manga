@@ -8,8 +8,15 @@ use crate::gpu::{self, Gl};
 use manga_draw::Rect;
 use manga_draw::tiles::tile_rows;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const MAX_CACHED_PAGES: usize = 10;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const MAX_CACHED_PAGES: usize = 24;
 /// Graphics memory pages may use; long strips are big, so count bytes too.
+/// Mobile caps tightly to avoid 500–600 MB GPU VRAM bloat while keeping ~8–9 webtoon pages hot.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const MAX_CACHED_BYTES: usize = 96 << 20;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const MAX_CACHED_BYTES: usize = 384 << 20;
 /// Tallest piece of a page in one texture. Long webtoon strips are cut into
 /// stacked pieces this tall (or the chip's limit, if lower) and drawn together.
@@ -40,6 +47,11 @@ pub struct PagePass {
     max_bytes: usize,
     #[cfg(feature = "wgpu")]
     video: VideoUp,
+    /// Recycled GPU `PageTile` wrappers for `holo-player`'s `OutputRing` (matched via `wgpu::Texture`
+    /// identity `PartialEq`) so steady-state 24–60 FPS video playback performs zero per-frame
+    /// `TextureView`/`BindGroup` allocations.
+    #[cfg(feature = "wgpu")]
+    video_ring_cache: Vec<gpu::PageTile>,
     /// The video's frame when it is HDR, by key: drawn as a hole the HDR window fills.
     #[cfg(feature = "wgpu")]
     hdr: Option<(String, gpu::HdrFrame)>,
@@ -82,6 +94,8 @@ impl PagePass {
             max_bytes,
             #[cfg(feature = "wgpu")]
             video: VideoUp::default(),
+            #[cfg(feature = "wgpu")]
+            video_ring_cache: Vec::new(),
             #[cfg(feature = "wgpu")]
             hdr: None,
             #[cfg(feature = "wgpu")]
@@ -298,9 +312,36 @@ impl PagePass {
         }
         self.tick += 1;
         if let Some(old) = self.pages.remove(key) {
-            Self::delete(gl, old);
+            let mut old_tiles = old.tiles;
+            if old_tiles.len() == 1
+                && let Some((old_tile, _, _)) = old_tiles.pop()
+            {
+                if let Some(old_tex) = old_tile.texture() {
+                    if !self.video_ring_cache.iter().any(|t| t.texture() == Some(old_tex)) {
+                        if self.video_ring_cache.len() >= 4 {
+                            let evicted = self.video_ring_cache.remove(0);
+                            gpu::delete_tile(gl, evicted);
+                        }
+                        self.video_ring_cache.push(old_tile);
+                    } else {
+                        gpu::delete_tile(gl, old_tile);
+                    }
+                } else {
+                    gpu::delete_tile(gl, old_tile);
+                }
+            } else {
+                for (t, _, _) in old_tiles {
+                    gpu::delete_tile(gl, t);
+                }
+            }
         }
-        let tile = gpu::PageTile::from_texture(gl, tex);
+        let tile = if let Some(pos) = self.video_ring_cache.iter().position(|t| t.texture() == Some(&tex)) {
+            let cached = self.video_ring_cache.swap_remove(pos);
+            drop(tex);
+            cached
+        } else {
+            gpu::PageTile::from_texture(gl, tex)
+        };
         self.pages.insert(key.to_string(), PageTex { tiles: vec![(tile, 0, h)], w, h, last_used: self.tick });
         self.video.frame += 1;
     }
@@ -377,9 +418,33 @@ impl PagePass {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        let mut empty = self.pages.is_empty();
+        #[cfg(feature = "wgpu")]
+        {
+            empty = empty && self.hdr.is_none() && self.video.up.is_none() && self.video_ring_cache.is_empty();
+        }
+        #[cfg(feature = "gl-fallback")]
+        {
+            empty = empty && self.yuv.is_none();
+        }
+        empty
+    }
+
     pub fn clear_all(&mut self, gl: &Gl) {
         for (_, p) in self.pages.drain() {
             Self::delete(gl, p);
+        }
+        self.protected_pages.clear();
+        #[cfg(feature = "wgpu")]
+        {
+            self.video.up = None;
+            self.video.made = None;
+            self.hdr = None;
+            self.hdr_at = None;
+            for tile in self.video_ring_cache.drain(..) {
+                gpu::delete_tile(gl, tile);
+            }
         }
         #[cfg(feature = "gl-fallback")]
         if let Some((_, old)) = self.yuv.take() {
@@ -435,16 +500,37 @@ impl PagePass {
         let page_h = entry.h.max(1) as f32;
         let sh = screen.1 as f32;
         // Each piece in its own slice of the page's rectangle; skip ones off screen.
-        let tiles: Vec<(&gpu::PageTile, Rect)> = entry
-            .tiles
-            .iter()
-            .filter_map(|(tile, y0, rows)| {
+        // Fast stack path for normal 1–8 tile pages (zero per-frame heap alloc at 120 Hz).
+        if entry.tiles.len() <= 8 {
+            let mut stack: [Option<(&gpu::PageTile, Rect)>; 8] = [None; 8];
+            let mut n = 0usize;
+            for (tile, y0, rows) in &entry.tiles {
                 let ty = dst.y + dst.h * (*y0 as f32 / page_h);
                 let th = dst.h * (*rows as f32 / page_h);
-                (ty + th >= 0.0 && ty <= sh).then_some((tile, Rect::new(dst.x, ty, dst.w, th)))
-            })
-            .collect();
-        self.pass.draw(gl, screen, &tiles, alpha);
+                if ty + th >= 0.0 && ty <= sh {
+                    stack[n] = Some((tile, Rect::new(dst.x, ty, dst.w, th)));
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                let mut slice_buf: [(&gpu::PageTile, Rect); 8] = [stack[0].unwrap(); 8];
+                for i in 1..n {
+                    slice_buf[i] = stack[i].unwrap();
+                }
+                self.pass.draw(gl, screen, &slice_buf[..n], alpha);
+            }
+        } else {
+            let tiles: Vec<(&gpu::PageTile, Rect)> = entry
+                .tiles
+                .iter()
+                .filter_map(|(tile, y0, rows)| {
+                    let ty = dst.y + dst.h * (*y0 as f32 / page_h);
+                    let th = dst.h * (*rows as f32 / page_h);
+                    (ty + th >= 0.0 && ty <= sh).then_some((tile, Rect::new(dst.x, ty, dst.w, th)))
+                })
+                .collect();
+            self.pass.draw(gl, screen, &tiles, alpha);
+        }
         true
     }
 }

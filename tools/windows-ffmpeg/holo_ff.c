@@ -29,12 +29,17 @@ static const GUID HOLO_IID_ID3D11VideoContext1 = {0xa7f026da, 0xa5f8, 0x4487, {0
 #ifdef _WIN32
 #include <libavutil/hwcontext_d3d11va.h>
 #elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <IOSurface/IOSurfaceRef.h>
 #include <TargetConditionals.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <pthread.h>
 #elif defined(__ANDROID__)
+#include <jni.h>
 #include <libavcodec/jni.h>
+#include <libavcodec/mediacodec.h>
 #include <libavutil/opt.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include <dlfcn.h>
@@ -86,6 +91,28 @@ typedef struct {
     const uint8_t* data;
     int32_t len;
 } AttachSlot;
+
+#ifdef __APPLE__
+#define VT_AV1_Q_CAP 16
+typedef struct {
+    CVPixelBufferRef cv;
+    int64_t pts;
+} VtAv1Slot;
+
+typedef struct {
+    VTDecompressionSessionRef session;
+    CMVideoFormatDescriptionRef fmt_desc;
+    pthread_mutex_t lock;
+    int lock_init;
+    VtAv1Slot q[VT_AV1_Q_CAP];
+    int q_head;
+    int q_tail;
+    int q_len;
+    OSStatus last_err;
+    int active;
+    int bpc;
+} AppleVtAv1;
+#endif
 
 struct HoloFf {
     volatile LONG aborted;
@@ -150,6 +177,21 @@ struct HoloFf {
     int eof_input;
     int has_buffered_av_pkt;
     AVPacket* pending_pkt;
+    volatile LONG video_paused;
+    int vdec_poll_skip;
+#define VPKT_Q_CAP 256
+    AVPacket* vpkt_q[VPKT_Q_CAP];
+    int vpkt_q_head;
+    int vpkt_q_tail;
+    int vpkt_q_len;
+
+#ifdef __APPLE__
+    AppleVtAv1 vt_av1;
+#endif
+#ifdef __ANDROID__
+    void* android_surface;
+    int mediacodec_surface_active;
+#endif
 
 #ifdef _WIN32
 #define PKT_Q_CAP 4096
@@ -597,7 +639,91 @@ static const char* android_mediacodec_name(enum AVCodecID id) {
         default: return NULL;
     }
 }
+
+static void* android_new_global_ref(void* obj) {
+    if (!obj) return NULL;
+    JavaVM* vm = (JavaVM*)av_jni_get_java_vm(NULL);
+    if (!vm) return NULL;
+    JNIEnv* env = NULL;
+    int detach = 0;
+    jint rc = (*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK || !env) return NULL;
+        detach = 1;
+    } else if (rc != JNI_OK || !env) {
+        return NULL;
+    }
+    jobject gref = (*env)->NewGlobalRef(env, (jobject)obj);
+    if (detach) (*vm)->DetachCurrentThread(vm);
+    return (void*)gref;
+}
+
+static void android_delete_global_ref(void** slot) {
+    if (!slot || !*slot) return;
+    jobject gref = (jobject)*slot;
+    *slot = NULL;
+    JavaVM* vm = (JavaVM*)av_jni_get_java_vm(NULL);
+    if (!vm) return;
+    JNIEnv* env = NULL;
+    int detach = 0;
+    jint rc = (*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK || !env) return;
+        detach = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    (*env)->DeleteGlobalRef(env, gref);
+    if (detach) (*vm)->DetachCurrentThread(vm);
+}
+static enum AVPixelFormat select_mediacodec_format(AVCodecContext* avctx, const enum AVPixelFormat* pix_fmts) {
+    (void)avctx;
+    for (const enum AVPixelFormat* p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+        if (*p == AV_PIX_FMT_MEDIACODEC) return *p;
+    }
+    return AV_PIX_FMT_NONE;
+}
 #endif
+
+static int stream_rotation_deg(const AVStream* st) {
+    if (!st || !st->codecpar) return 0;
+    const AVPacketSideData* sd = av_packet_side_data_get(
+        st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (sd && sd->size >= 9 * (int)sizeof(int32_t)) {
+        double theta = av_display_rotation_get((const int32_t*)sd->data);
+        if (!isnan(theta)) {
+            int rot = ((int)llround(-theta)) % 360;
+            if (rot < 0) rot += 360;
+            return ((rot + 45) / 90 * 90) % 360;
+        }
+    }
+    return 0;
+}
+
+static void vpkt_q_flush(HoloFf* ctx) {
+    if (!ctx) return;
+    while (ctx->vpkt_q_len > 0) {
+        AVPacket* p = ctx->vpkt_q[ctx->vpkt_q_head];
+        ctx->vpkt_q[ctx->vpkt_q_head] = NULL;
+        ctx->vpkt_q_head = (ctx->vpkt_q_head + 1) % VPKT_Q_CAP;
+        ctx->vpkt_q_len--;
+        if (p) av_packet_free(&p);
+    }
+    ctx->vpkt_q_head = 0;
+    ctx->vpkt_q_tail = 0;
+}
+
+static void free_video_decoder(HoloFf* ctx) {
+    if (!ctx || !ctx->vdec) return;
+#ifdef __ANDROID__
+    if (ctx->vdec->hwaccel_context) {
+        av_mediacodec_default_free(ctx->vdec);
+    }
+    ctx->mediacodec_surface_active = 0;
+#endif
+    ctx->vdec_poll_skip = 0;
+    avcodec_free_context(&ctx->vdec);
+}
 
 static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int err_len) {
     if (idx < 0 || (unsigned)idx >= ctx->fmt->nb_streams) return -1;
@@ -647,6 +773,9 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
     }
     c->pkt_timebase = st->time_base;
     c->opaque = ctx;
+#ifdef __ANDROID__
+    int tried_surface = 0;
+#endif
 #ifdef _WIN32
     if (use_hw && ctx->hw_device_ctx) {
         c->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
@@ -658,6 +787,17 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
     if (use_hw && dec && strstr(dec->name, "_mediacodec") != NULL) {
         av_opt_set_int(c->priv_data, "ndk_codec", 1, 0);
         c->thread_count = 1;
+        if (ctx->android_surface && stream_rotation_deg(st) == 0) {
+            AVMediaCodecContext* mc = av_mediacodec_alloc_context();
+            if (mc) {
+                if (av_mediacodec_default_init(c, mc, ctx->android_surface) == 0) {
+                    c->get_format = select_mediacodec_format;
+                    tried_surface = 1;
+                } else {
+                    av_free(mc);
+                }
+            }
+        }
     } else
 #else
     if (use_hw && ctx->hw_device_ctx && ctx->hw_pix_fmt != AV_PIX_FMT_NONE) {
@@ -668,15 +808,45 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
     } else
 #endif
     {
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+        // Cap mobile SW video decode threads to 4 so VP9 / SW fallback doesn't wake all
+        // 8-10 big P-cores and double SoC power draw on 1080p 24-60fps playback.
+        c->thread_count = 4;
+#else
         c->thread_count = 0;
+#endif
         c->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     }
     r = avcodec_open2(c, dec, NULL);
+#ifdef __ANDROID__
+    if (r < 0 && tried_surface) {
+        // Surface output configuration failed for this codec/device; retry HW ByteBuffer mode cleanly.
+        av_mediacodec_default_free(c);
+        avcodec_free_context(&c);
+        c = avcodec_alloc_context3(dec);
+        if (c && avcodec_parameters_to_context(c, st->codecpar) >= 0) {
+            c->pkt_timebase = st->time_base;
+            c->opaque = ctx;
+            av_opt_set_int(c->priv_data, "ndk_codec", 1, 0);
+            c->thread_count = 1;
+            tried_surface = 0;
+            r = avcodec_open2(c, dec, NULL);
+        }
+    }
+#endif
     if (r < 0) {
+#ifdef __ANDROID__
+        if (c && c->hwaccel_context) {
+            av_mediacodec_default_free(c);
+        }
+#endif
         avcodec_free_context(&c);
         set_av_err(err, err_len, "avcodec_open2", r);
         return -1;
     }
+#ifdef __ANDROID__
+    ctx->mediacodec_surface_active = tried_surface;
+#endif
     ctx->vdec = c;
     return 0;
 }
@@ -705,7 +875,13 @@ static int open_decoder_for_stream(AVFormatContext* fmt, int idx, AVCodecContext
     }
     c->pkt_timebase = st->time_base;
     if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+        // Cap mobile SW video decode threads to 4 so VP9 / SW fallback doesn't wake all
+        // 8-10 big P-cores and double SoC power draw on 1080p 24-60fps playback.
+        c->thread_count = 4;
+#else
         c->thread_count = 0;
+#endif
         c->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     } else {
         // Audio/subtitle decoders (notably FLAC, which supports FF_THREAD_FRAME) must run
@@ -721,6 +897,376 @@ static int open_decoder_for_stream(AVFormatContext* fmt, int idx, AVCodecContext
     *out_dec = c;
     return 0;
 }
+
+#ifdef __APPLE__
+static int classify_color_space(enum AVColorSpace cs, int w, int h);
+static int classify_color_trc(enum AVColorTransferCharacteristic trc);
+
+static void apple_cv_buf_free(void* opaque, uint8_t* data) {
+    (void)opaque;
+    if (data) CVPixelBufferRelease((CVPixelBufferRef)data);
+}
+
+static void apple_vt_av1_drain_queue(AppleVtAv1* v) {
+    if (!v || !v->lock_init) return;
+    pthread_mutex_lock(&v->lock);
+    while (v->q_len > 0) {
+        CVPixelBufferRef cv = v->q[v->q_head].cv;
+        v->q[v->q_head].cv = NULL;
+        v->q_head = (v->q_head + 1) % VT_AV1_Q_CAP;
+        v->q_len--;
+        if (cv) CVPixelBufferRelease(cv);
+    }
+    v->q_head = 0;
+    v->q_tail = 0;
+    v->last_err = noErr;
+    pthread_mutex_unlock(&v->lock);
+}
+
+static void apple_vt_av1_close(HoloFf* ctx) {
+    if (!ctx) return;
+    AppleVtAv1* v = &ctx->vt_av1;
+    if (v->session) {
+        VTDecompressionSessionWaitForAsynchronousFrames(v->session);
+        VTDecompressionSessionInvalidate(v->session);
+        CFRelease(v->session);
+        v->session = NULL;
+    }
+    if (v->fmt_desc) {
+        CFRelease(v->fmt_desc);
+        v->fmt_desc = NULL;
+    }
+    apple_vt_av1_drain_queue(v);
+    if (v->lock_init) {
+        pthread_mutex_destroy(&v->lock);
+        v->lock_init = 0;
+    }
+    v->active = 0;
+    v->bpc = 0;
+}
+
+static void apple_vt_av1_flush(HoloFf* ctx) {
+    if (!ctx || !ctx->vt_av1.active) return;
+    if (ctx->vt_av1.session) {
+        VTDecompressionSessionWaitForAsynchronousFrames(ctx->vt_av1.session);
+    }
+    apple_vt_av1_drain_queue(&ctx->vt_av1);
+}
+
+static void apple_vt_av1_drain_eof(HoloFf* ctx) {
+    if (!ctx || !ctx->vt_av1.active || !ctx->vt_av1.session) return;
+    VTDecompressionSessionFinishDelayedFrames(ctx->vt_av1.session);
+    VTDecompressionSessionWaitForAsynchronousFrames(ctx->vt_av1.session);
+}
+
+static void apple_vt_av1_cb(void* decompressionOutputRefCon,
+                            void* sourceFrameRefCon,
+                            OSStatus status,
+                            VTDecodeInfoFlags infoFlags,
+                            CVImageBufferRef imageBuffer,
+                            CMTime presentationTimeStamp,
+                            CMTime presentationDuration) {
+    (void)presentationTimeStamp;
+    (void)presentationDuration;
+    HoloFf* ctx = (HoloFf*)decompressionOutputRefCon;
+    if (!ctx) return;
+    AppleVtAv1* v = &ctx->vt_av1;
+    pthread_mutex_lock(&v->lock);
+    if (status != noErr) {
+        v->last_err = status;
+    } else if (imageBuffer && !(infoFlags & kVTDecodeInfo_FrameDropped)) {
+        if (v->q_len >= VT_AV1_Q_CAP) {
+            CVPixelBufferRef old = v->q[v->q_head].cv;
+            v->q[v->q_head].cv = NULL;
+            v->q_head = (v->q_head + 1) % VT_AV1_Q_CAP;
+            v->q_len--;
+            if (old) CVPixelBufferRelease(old);
+        }
+        CVPixelBufferRetain(imageBuffer);
+        v->q[v->q_tail].cv = imageBuffer;
+        v->q[v->q_tail].pts = (int64_t)(intptr_t)sourceFrameRefCon;
+        v->q_tail = (v->q_tail + 1) % VT_AV1_Q_CAP;
+        v->q_len++;
+    }
+    pthread_mutex_unlock(&v->lock);
+}
+
+static int apple_vt_av1_open(HoloFf* ctx, AVStream* st) {
+    if (!ctx || !st || !st->codecpar) return -1;
+    AVCodecParameters* par = st->codecpar;
+    if (par->codec_id != AV_CODEC_ID_AV1 || par->width <= 0 || par->height <= 0) return -1;
+    if (!VTIsHardwareDecodeSupported(0x61763031u /* 'av01' */)) return -1;
+    // Require standard AV1CodecConfigurationRecord ('av1C', marker=1 version=1 => 0x81).
+    if (!par->extradata || par->extradata_size < 4 || par->extradata[0] != 0x81) return -1;
+
+    uint8_t flags = par->extradata[2];
+    int high_bitdepth = (flags >> 6) & 1;
+    int twelve_bit = (flags >> 5) & 1;
+    int monochrome = (flags >> 4) & 1;
+    int sub_x = (flags >> 3) & 1;
+    int sub_y = (flags >> 2) & 1;
+    if (twelve_bit || monochrome || !(sub_x == 1 && sub_y == 1)) {
+        return -1;
+    }
+    int bpc = (high_bitdepth || codecpar_bpc(par) > 8) ? 10 : 8;
+    int full_range = (par->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+
+    apple_vt_av1_close(ctx);
+
+    CFMutableDictionaryRef atoms = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFMutableDictionaryRef exts = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!atoms || !exts) {
+        if (atoms) CFRelease(atoms);
+        if (exts) CFRelease(exts);
+        return -1;
+    }
+    CFDataRef av1c = CFDataCreate(kCFAllocatorDefault, par->extradata, par->extradata_size);
+    if (!av1c) {
+        CFRelease(atoms);
+        CFRelease(exts);
+        return -1;
+    }
+    CFDictionarySetValue(atoms, CFSTR("av1C"), av1c);
+    CFRelease(av1c);
+    CFDictionarySetValue(exts, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, atoms);
+    CFRelease(atoms);
+    CFDictionarySetValue(exts, kCMFormatDescriptionExtension_FullRangeVideo,
+                         full_range ? kCFBooleanTrue : kCFBooleanFalse);
+
+    int cs = classify_color_space(par->color_space, par->width, par->height);
+    if (cs == HOLO_FF_CS_BT2020) {
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_ColorPrimaries,
+                             kCMFormatDescriptionColorPrimaries_ITU_R_2020);
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_YCbCrMatrix,
+                             kCMFormatDescriptionYCbCrMatrix_ITU_R_2020);
+    } else if (cs == HOLO_FF_CS_BT601) {
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_ColorPrimaries,
+                             kCMFormatDescriptionColorPrimaries_SMPTE_C);
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_YCbCrMatrix,
+                             kCMFormatDescriptionYCbCrMatrix_ITU_R_601_4);
+    } else {
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_ColorPrimaries,
+                             kCMFormatDescriptionColorPrimaries_ITU_R_709_2);
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_YCbCrMatrix,
+                             kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2);
+    }
+    int trc = classify_color_trc(par->color_trc);
+    if (trc == HOLO_FF_TRC_PQ) {
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_TransferFunction,
+                             kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ);
+    } else if (trc == HOLO_FF_TRC_HLG) {
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_TransferFunction,
+                             kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG);
+    } else {
+        CFDictionarySetValue(exts, kCMFormatDescriptionExtension_TransferFunction,
+                             kCMFormatDescriptionTransferFunction_ITU_R_709_2);
+    }
+
+    CMVideoFormatDescriptionRef fmt_desc = NULL;
+    OSStatus st_err = CMVideoFormatDescriptionCreate(
+        kCFAllocatorDefault, 0x61763031u /* 'av01' */, par->width, par->height, exts, &fmt_desc);
+    CFRelease(exts);
+    if (st_err != noErr || !fmt_desc) {
+        if (fmt_desc) CFRelease(fmt_desc);
+        return -1;
+    }
+
+    CFMutableDictionaryRef dest = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFMutableDictionaryRef io_props = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!dest || !io_props) {
+        if (dest) CFRelease(dest);
+        if (io_props) CFRelease(io_props);
+        CFRelease(fmt_desc);
+        return -1;
+    }
+    int32_t pix_fmt = (bpc > 8)
+        ? (full_range ? (int32_t)kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                      : (int32_t)kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        : (full_range ? (int32_t)kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                      : (int32_t)kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+    int32_t w32 = par->width;
+    int32_t h32 = par->height;
+    CFNumberRef pix_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pix_fmt);
+    CFNumberRef w_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &w32);
+    CFNumberRef h_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &h32);
+    if (pix_num) { CFDictionarySetValue(dest, kCVPixelBufferPixelFormatTypeKey, pix_num); CFRelease(pix_num); }
+    if (w_num) { CFDictionarySetValue(dest, kCVPixelBufferWidthKey, w_num); CFRelease(w_num); }
+    if (h_num) { CFDictionarySetValue(dest, kCVPixelBufferHeightKey, h_num); CFRelease(h_num); }
+    CFDictionarySetValue(dest, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+    CFDictionarySetValue(dest, kCVPixelBufferIOSurfacePropertiesKey, io_props);
+    CFRelease(io_props);
+
+    CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+#if !TARGET_OS_IPHONE
+    if (spec) {
+        CFDictionarySetValue(spec, kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+    }
+#endif
+
+    pthread_mutex_init(&ctx->vt_av1.lock, NULL);
+    ctx->vt_av1.lock_init = 1;
+    ctx->vt_av1.q_head = 0;
+    ctx->vt_av1.q_tail = 0;
+    ctx->vt_av1.q_len = 0;
+    ctx->vt_av1.last_err = noErr;
+
+    VTDecompressionOutputCallbackRecord cb;
+    cb.decompressionOutputCallback = apple_vt_av1_cb;
+    cb.decompressionOutputRefCon = ctx;
+
+    VTDecompressionSessionRef session = NULL;
+    st_err = VTDecompressionSessionCreate(kCFAllocatorDefault, fmt_desc, spec, dest, &cb, &session);
+    if (spec) CFRelease(spec);
+    CFRelease(dest);
+    if (st_err != noErr || !session) {
+        if (session) CFRelease(session);
+        CFRelease(fmt_desc);
+        pthread_mutex_destroy(&ctx->vt_av1.lock);
+        ctx->vt_av1.lock_init = 0;
+        return -1;
+    }
+
+    // Hint real-time playback pacing so Apple's media engine runs at low playback DVFS clocks.
+    VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+
+    ctx->vt_av1.session = session;
+    ctx->vt_av1.fmt_desc = fmt_desc;
+    ctx->vt_av1.bpc = bpc;
+    ctx->vt_av1.active = 1;
+    return 0;
+}
+
+static int apple_vt_av1_send(HoloFf* ctx, AVPacket* pkt) {
+    if (!ctx || !ctx->vt_av1.active || !ctx->vt_av1.session || !pkt || !pkt->data || pkt->size <= 0) {
+        return 0;
+    }
+    CMBlockBufferRef block = NULL;
+    OSStatus st = CMBlockBufferCreateWithMemoryBlock(
+        kCFAllocatorDefault, NULL, (size_t)pkt->size, kCFAllocatorDefault,
+        NULL, 0, (size_t)pkt->size, kCMBlockBufferAssureMemoryNowFlag, &block);
+    if (st != noErr || !block) {
+        if (block) CFRelease(block);
+        return -1;
+    }
+    st = CMBlockBufferReplaceDataBytes(pkt->data, block, 0, (size_t)pkt->size);
+    if (st != noErr) {
+        CFRelease(block);
+        return -1;
+    }
+
+    AVStream* vst = ctx->fmt->streams[ctx->video_idx];
+    int64_t raw_pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+    CMSampleTimingInfo timing;
+    timing.duration = kCMTimeInvalid;
+    timing.decodeTimeStamp = kCMTimeInvalid;
+    if (raw_pts != AV_NOPTS_VALUE) {
+        int64_t us = av_rescale_q(raw_pts, vst->time_base, (AVRational){1, 1000000});
+        timing.presentationTimeStamp = CMTimeMake(us, 1000000);
+    } else {
+        timing.presentationTimeStamp = kCMTimeInvalid;
+    }
+
+    size_t sample_size = (size_t)pkt->size;
+    CMSampleBufferRef sbuf = NULL;
+    st = CMSampleBufferCreateReady(
+        kCFAllocatorDefault, block, ctx->vt_av1.fmt_desc,
+        1, 1, &timing, 1, &sample_size, &sbuf);
+    CFRelease(block);
+    if (st != noErr || !sbuf) {
+        if (sbuf) CFRelease(sbuf);
+        return -1;
+    }
+
+    VTDecodeInfoFlags info_flags = 0;
+    // Synchronous decode (flags = 0) guarantees the callback runs before returning and keeps
+    // memory bounded to 1 active decode slot while the AV1 ASIC runs at playback clocks.
+    st = VTDecompressionSessionDecodeFrame(
+        ctx->vt_av1.session, sbuf, 0, (void*)(intptr_t)raw_pts, &info_flags);
+    CFRelease(sbuf);
+    if (st != noErr) {
+        return -1;
+    }
+    pthread_mutex_lock(&ctx->vt_av1.lock);
+    OSStatus cb_err = ctx->vt_av1.last_err;
+    ctx->vt_av1.last_err = noErr;
+    pthread_mutex_unlock(&ctx->vt_av1.lock);
+    return (cb_err == noErr) ? 0 : -1;
+}
+
+static int apple_vt_av1_pop(HoloFf* ctx, CVPixelBufferRef* out_cv, int64_t* out_pts) {
+    if (!ctx || !ctx->vt_av1.active || !ctx->vt_av1.lock_init) return 0;
+    AppleVtAv1* v = &ctx->vt_av1;
+    pthread_mutex_lock(&v->lock);
+    if (v->q_len <= 0) {
+        pthread_mutex_unlock(&v->lock);
+        return 0;
+    }
+    *out_cv = v->q[v->q_head].cv;
+    *out_pts = v->q[v->q_head].pts;
+    v->q[v->q_head].cv = NULL;
+    v->q_head = (v->q_head + 1) % VT_AV1_Q_CAP;
+    v->q_len--;
+    pthread_mutex_unlock(&v->lock);
+    return 1;
+}
+
+static int apple_copy_cv_to_avframe(CVPixelBufferRef cv, AVFrame* dst) {
+    if (!cv || !dst) return -1;
+    OSType pix = CVPixelBufferGetPixelFormatType(cv);
+    enum AVPixelFormat avfmt = AV_PIX_FMT_NONE;
+    int bpp = 1;
+    if (pix == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        pix == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+        avfmt = AV_PIX_FMT_NV12;
+        bpp = 1;
+    } else if (pix == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+               pix == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) {
+        avfmt = AV_PIX_FMT_P010LE;
+        bpp = 2;
+    } else {
+        return -1;
+    }
+    if (CVPixelBufferLockBaseAddress(cv, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return -1;
+    }
+    int w = (int)CVPixelBufferGetWidth(cv);
+    int h = (int)CVPixelBufferGetHeight(cv);
+    av_frame_unref(dst);
+    dst->format = avfmt;
+    dst->width = w;
+    dst->height = h;
+    if (av_frame_get_buffer(dst, 32) < 0) {
+        CVPixelBufferUnlockBaseAddress(cv, kCVPixelBufferLock_ReadOnly);
+        return -1;
+    }
+    const uint8_t* y_src = (const uint8_t*)CVPixelBufferGetBaseAddressOfPlane(cv, 0);
+    size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(cv, 0);
+    const uint8_t* uv_src = (const uint8_t*)CVPixelBufferGetBaseAddressOfPlane(cv, 1);
+    size_t uv_stride = CVPixelBufferGetBytesPerRowOfPlane(cv, 1);
+    if (!y_src || !uv_src) {
+        CVPixelBufferUnlockBaseAddress(cv, kCVPixelBufferLock_ReadOnly);
+        return -1;
+    }
+    int y_row_bytes = w * bpp;
+    for (int r = 0; r < h; r++) {
+        memcpy(dst->data[0] + (size_t)r * (size_t)dst->linesize[0],
+               y_src + (size_t)r * y_stride, (size_t)y_row_bytes);
+    }
+    int uv_h = (h + 1) / 2;
+    int uv_row_bytes = ((w + 1) / 2) * 2 * bpp;
+    for (int r = 0; r < uv_h; r++) {
+        memcpy(dst->data[1] + (size_t)r * (size_t)dst->linesize[1],
+               uv_src + (size_t)r * uv_stride, (size_t)uv_row_bytes);
+    }
+    CVPixelBufferUnlockBaseAddress(cv, kCVPixelBufferLock_ReadOnly);
+    return 0;
+}
+#endif
 
 static void apply_audio_discard(HoloFf* ctx) {
     for (int i = 0; i < ctx->num_audio; i++) {
@@ -1023,6 +1569,12 @@ static int read_next_packet_from_queue(HoloFf* ctx, AVPacket* dst, char* err, in
 HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user_agent,
                      const char* referer, int64_t start_ms, int audio_only,
                      char* err, int err_len) {
+    return holo_ff_open_with_surface(url, headers_crlf, user_agent, referer, start_ms, audio_only, NULL, err, err_len);
+}
+
+HoloFf* holo_ff_open_with_surface(const char* url, const char* headers_crlf, const char* user_agent,
+                                  const char* referer, int64_t start_ms, int audio_only,
+                                  void* android_surface, char* err, int err_len) {
     if (!url || !*url) {
         set_err(err, err_len, "empty url");
         return NULL;
@@ -1037,6 +1589,13 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
         set_err(err, err_len, "out of memory");
         return NULL;
     }
+#ifdef __ANDROID__
+    if (android_surface && !audio_only) {
+        ctx->android_surface = android_new_global_ref(android_surface);
+    }
+#else
+    (void)android_surface;
+#endif
     ctx->audio_only = audio_only ? 1 : 0;
     ctx->video_idx = -1;
     ctx->selected_audio_idx = -1;
@@ -1154,7 +1713,19 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                         // 'av01' == kCMVideoCodecType_AV1 (M3+/A17 Pro+ only; false on M1/M2/A15).
                         apple_hw_ok = VTIsHardwareDecodeSupported(0x61763031u) ? 1 : 0;
                     }
-                    if (apple_hw_ok &&
+#if TARGET_OS_IPHONE
+                    if (vst->codecpar->codec_id == AV_CODEC_ID_VP9) {
+                        // FFmpeg 7.1.1 gates supplemental VP9 VideoToolbox to !TARGET_OS_IPHONE;
+                        // skip the doomed VT probe so VP9 opens straight into SW decode with zero seek-back.
+                        apple_hw_ok = 0;
+                    }
+#endif
+                    if (apple_hw_ok && vst->codecpar->codec_id == AV_CODEC_ID_AV1) {
+                        // Direct VTDecompressionSession ('av01') bypasses FFmpeg 7.1.1's missing
+                        // av1_videotoolbox hwaccel and exports IOSurface directly to Metal.
+                        ctx->hw_pix_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
+                        want_hw = 1;
+                    } else if (apple_hw_ok &&
                         av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
                         ctx->hw_device_ctx) {
                         ctx->hw_pix_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
@@ -1191,10 +1762,11 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                 }
 #endif
                 if (vst->codecpar->codec_id == AV_CODEC_ID_AV1) {
-                    if (want_hw && open_video_decoder(ctx, best_v, 1, err, err_len) == 0) {
+#ifdef __APPLE__
+                    if (want_hw && apple_vt_av1_open(ctx, vst) == 0) {
                         ctx->video_is_av1 = 0;
                         ctx->hwaccel_active = 1;
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+#if !TARGET_OS_IPHONE
                     } else if (avcodec_find_decoder_by_name("libdav1d") != NULL &&
                                open_video_decoder(ctx, best_v, 0, err, err_len) == 0) {
                         ctx->video_is_av1 = 0;
@@ -1204,6 +1776,19 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                         ctx->video_is_av1 = 1;
                         ctx->hwaccel_active = 0;
                     }
+#else
+                    if (want_hw && open_video_decoder(ctx, best_v, 1, err, err_len) == 0) {
+                        ctx->video_is_av1 = 0;
+                        ctx->hwaccel_active = 1;
+                    } else if (avcodec_find_decoder_by_name("libdav1d") != NULL &&
+                               open_video_decoder(ctx, best_v, 0, err, err_len) == 0) {
+                        ctx->video_is_av1 = 0;
+                        ctx->hwaccel_active = 0;
+                    } else {
+                        ctx->video_is_av1 = 1;
+                        ctx->hwaccel_active = 0;
+                    }
+#endif
                 } else if (want_hw && open_video_decoder(ctx, best_v, 1, err, err_len) == 0) {
                     ctx->hwaccel_active = 1;
                 } else {
@@ -1345,8 +1930,15 @@ void holo_ff_close(HoloFf* ctx) {
     }
 #endif
     free_swr(ctx);
+    vpkt_q_flush(ctx);
     if (ctx->sws) sws_freeContext(ctx->sws);
-    if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+#ifdef __APPLE__
+    apple_vt_av1_close(ctx);
+#endif
+    free_video_decoder(ctx);
+#ifdef __ANDROID__
+    android_delete_global_ref(&ctx->android_surface);
+#endif
     if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
     if (ctx->adec) avcodec_free_context(&ctx->adec);
     if (ctx->pkt) av_packet_free(&ctx->pkt);
@@ -1539,11 +2131,16 @@ int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
     if (r < 0) return -1;
     av_packet_unref(ctx->pkt);
     av_packet_unref(ctx->pending_pkt);
+    vpkt_q_flush(ctx);
     av_frame_unref(ctx->vframe);
     av_frame_unref(ctx->hw_sw_frame);
     av_frame_unref(ctx->sw_frame);
     av_frame_unref(ctx->aframe);
     ctx->has_buffered_av_pkt = 0;
+    ctx->vdec_poll_skip = 0;
+#ifdef __APPLE__
+    apple_vt_av1_flush(ctx);
+#endif
     if (ctx->vdec) avcodec_flush_buffers(ctx->vdec);
     if (ctx->adec) avcodec_flush_buffers(ctx->adec);
     for (int i = 0; i < ctx->num_sub; i++) {
@@ -1672,6 +2269,15 @@ void holo_ff_set_d3d11_zero_copy(HoloFf* ctx, int enable) {
 #endif
 }
 
+void holo_ff_set_video_paused(HoloFf* ctx, int paused) {
+    if (!ctx) return;
+#ifdef _WIN32
+    InterlockedExchange(&ctx->video_paused, paused ? 1 : 0);
+#else
+    __atomic_store_n(&ctx->video_paused, paused ? 1 : 0, __ATOMIC_SEQ_CST);
+#endif
+}
+
 void holo_ff_hw_frame_unref(void* hw_frame) {
     AVFrame* f = (AVFrame*)hw_frame;
     if (f) av_frame_free(&f);
@@ -1692,6 +2298,14 @@ int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_fr
     if (src->format == AV_PIX_FMT_CUDA || src->format == AV_PIX_FMT_VAAPI) is_hw_fmt = 1;
 #endif
     if (is_hw_fmt) {
+#ifdef __APPLE__
+        if (src->format == AV_PIX_FMT_VIDEOTOOLBOX && !src->hw_frames_ctx && src->data[3]) {
+            if (apple_copy_cv_to_avframe((CVPixelBufferRef)src->data[3], sw) < 0) {
+                av_frame_free(&sw);
+                return -1;
+            }
+        } else
+#endif
         if (av_hwframe_transfer_data(sw, src, 0) < 0) {
             av_frame_free(&sw);
             return -1;
@@ -1749,6 +2363,38 @@ int holo_ff_vt_export_iosurface(void* hw_frame, HoloVtSurface* out) {
     out->bpc = bpc;
     return (out->surf_w > 0 && out->surf_h > 0 && out->uv_w > 0 && out->uv_h > 0) ? 0 : -1;
 #else
+    return -1;
+#endif
+}
+
+void* holo_ff_vt_get_pixel_buffer(void* hw_frame) {
+#ifdef __APPLE__
+    if (!hw_frame) return NULL;
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f->format != AV_PIX_FMT_VIDEOTOOLBOX || !f->data[3]) return NULL;
+    return (void*)f->data[3];
+#else
+    (void)hw_frame;
+    return NULL;
+#endif
+}
+
+int holo_ff_mediacodec_render(void* hw_frame, int64_t render_time_ns) {
+#ifdef __ANDROID__
+    if (!hw_frame) return -1;
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f->format != AV_PIX_FMT_MEDIACODEC || !f->data[3]) return -1;
+    AVMediaCodecBuffer* buf = (AVMediaCodecBuffer*)f->data[3];
+    if (render_time_ns > 0) {
+        return av_mediacodec_render_buffer_at_time(buf, render_time_ns);
+    } else if (render_time_ns == 0) {
+        return av_mediacodec_release_buffer(buf, 1);
+    } else {
+        return av_mediacodec_release_buffer(buf, 0);
+    }
+#else
+    (void)hw_frame;
+    (void)render_time_ns;
     return -1;
 #endif
 }
@@ -2095,12 +2741,12 @@ int holo_ff_d3d11_blitter_blit_ex(HoloD3D11Blitter* b, void* hw_frame,
     if (b->shared_handle[slot] && b->done_query[slot]) {
         BOOL done = FALSE;
         ULONGLONG t0 = GetTickCount64();
-        for (;;) {
+        for (int spin = 0; ; spin++) {
             HRESULT qhr = ID3D11DeviceContext_GetData(b->dctx, (ID3D11Asynchronous*)b->done_query[slot], &done, sizeof(done), 0);
             if (qhr == S_OK && done) break;
             if (qhr != S_OK && qhr != S_FALSE) break;
             if (GetTickCount64() - t0 >= 50) break;
-            Sleep(0);
+            Sleep(spin < 2 ? 0 : 1);
         }
     }
 
@@ -2423,9 +3069,20 @@ static int try_fallback_sw_video(HoloFf* ctx, char* err, int err_len) {
     if (ctx->video_idx < 0 || (unsigned)ctx->video_idx >= ctx->fmt->nb_streams) return 0;
     AVStream* st = ctx->fmt->streams[ctx->video_idx];
     ctx->hw_fallback_tried = 1;
-    if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+#ifdef __APPLE__
+    apple_vt_av1_close(ctx);
+#endif
+    free_video_decoder(ctx);
     ctx->hwaccel_active = 0;
     if (st->codecpar->codec_id == AV_CODEC_ID_AV1) {
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+        if (avcodec_find_decoder_by_name("libdav1d") != NULL &&
+            open_video_decoder(ctx, ctx->video_idx, 0, err, err_len) == 0) {
+            ctx->video_is_av1 = 0;
+            holo_ff_seek(ctx, ctx->start_ms);
+            return 1;
+        }
+#endif
         ctx->video_is_av1 = 1;
         holo_ff_seek(ctx, ctx->start_ms);
         return 1;
@@ -2446,7 +3103,11 @@ static int try_recover_hw_video(HoloFf* ctx, char* err, int err_len) {
     AVStream* st = ctx->fmt->streams[ctx->video_idx];
     ctx->hw_recover_count++;
     int64_t resume_ms = ctx->last_vpts_ms > 0 ? ctx->last_vpts_ms : ctx->start_ms;
-    if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+#ifdef __APPLE__
+    int was_vt_av1 = ctx->vt_av1.active;
+    apple_vt_av1_close(ctx);
+#endif
+    free_video_decoder(ctx);
 
     // Refresh platform HW device context cleanly before reopening the HW decoder.
 #ifdef _WIN32
@@ -2456,9 +3117,14 @@ static int try_recover_hw_video(HoloFf* ctx, char* err, int err_len) {
         ctx->hw_device_ctx && d3d11_can_decode(ctx->hw_device_ctx, st->codecpar));
 #elif defined(__APPLE__)
     if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
-    int hw_ready = (!hwdec_disabled() &&
-        av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
-        ctx->hw_device_ctx);
+    int hw_ready = 0;
+    if (was_vt_av1 || st->codecpar->codec_id == AV_CODEC_ID_AV1) {
+        hw_ready = (!hwdec_disabled() && VTIsHardwareDecodeSupported(0x61763031u)) ? 1 : 0;
+    } else {
+        hw_ready = (!hwdec_disabled() &&
+            av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
+            ctx->hw_device_ctx);
+    }
 #elif defined(__ANDROID__)
     int hw_ready = (!hwdec_disabled() && android_mediacodec_name(st->codecpar->codec_id) != NULL);
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -2487,14 +3153,29 @@ static int try_recover_hw_video(HoloFf* ctx, char* err, int err_len) {
     char rerr[256];
     rerr[0] = '\0';
     int opened = 0;
+#ifdef __APPLE__
+    if (hw_ready && st->codecpar->codec_id == AV_CODEC_ID_AV1 && apple_vt_av1_open(ctx, st) == 0) {
+        ctx->hwaccel_active = 1;
+        opened = 1;
+    } else
+#endif
     if (hw_ready && open_video_decoder(ctx, ctx->video_idx, 1, rerr, sizeof(rerr)) == 0) {
         ctx->hwaccel_active = 1;
         opened = 1;
     } else {
         ctx->hwaccel_active = 0;
         if (st->codecpar->codec_id == AV_CODEC_ID_AV1) {
-            ctx->video_is_av1 = 1;
-            opened = 1;
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+            if (avcodec_find_decoder_by_name("libdav1d") != NULL &&
+                open_video_decoder(ctx, ctx->video_idx, 0, err, err_len) == 0) {
+                ctx->video_is_av1 = 0;
+                opened = 1;
+            } else
+#endif
+            {
+                ctx->video_is_av1 = 1;
+                opened = 1;
+            }
         } else if (open_video_decoder(ctx, ctx->video_idx, 0, err, err_len) == 0) {
             opened = 1;
         }
@@ -2529,8 +3210,99 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
             return -1;
         }
 
-        // 1. Drain any ready decoded video frames first.
-        if (ctx->vdec) {
+#ifdef _WIN32
+        int v_paused = (!ctx->eof_input && InterlockedCompareExchange(&ctx->video_paused, 0, 0) != 0);
+#else
+        int v_paused = (!ctx->eof_input && __atomic_load_n(&ctx->video_paused, __ATOMIC_SEQ_CST) != 0);
+#endif
+
+        // 1. Drain any ready decoded audio frames FIRST (instant non-blocking CPU decode so
+        // MediaCodec's 8ms output dequeue timeout never stalls audio or causes AAudio underruns).
+        if (ctx->adec) {
+            int r = avcodec_receive_frame(ctx->adec, ctx->aframe);
+            if (r == 0) {
+                int er = emit_audio_frame(ctx, ctx->aframe, out);
+                av_frame_unref(ctx->aframe);
+                if (er < 0) {
+                    set_err(err, err_len, "audio resample failed");
+                    out->kind = HOLO_FF_EVENT_ERROR;
+                    return -1;
+                }
+                if (out->audio_frames > 0) return 0;
+                continue;
+            } else if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
+                av_frame_unref(ctx->aframe);
+                set_av_err(err, err_len, "audio decode", r);
+                out->kind = HOLO_FF_EVENT_ERROR;
+                return -1;
+            }
+        }
+
+        // 2. Drain any ready decoded video frames (unless video output is paused to bound HW
+        // Surface buffers while continuing to demux interleaved audio, or vdec just returned EAGAIN).
+#ifdef __APPLE__
+        if (!v_paused && ctx->vt_av1.active) {
+            CVPixelBufferRef cv = NULL;
+            int64_t raw_pts = AV_NOPTS_VALUE;
+            if (apple_vt_av1_pop(ctx, &cv, &raw_pts)) {
+                AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                int64_t ms = ts_to_ms_norm(ctx, raw_pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
+                ctx->last_vpts_ms = ms;
+                if (__atomic_load_n(&ctx->d3d11_zero_copy, __ATOMIC_SEQ_CST) != 0) {
+                    AVFrame* wrapped = av_frame_alloc();
+                    AVBufferRef* buf = wrapped
+                        ? av_buffer_create((uint8_t*)cv, 1, apple_cv_buf_free, NULL, AV_BUFFER_FLAG_READONLY)
+                        : NULL;
+                    if (wrapped && buf) {
+                        wrapped->format = AV_PIX_FMT_VIDEOTOOLBOX;
+                        wrapped->width = (int)CVPixelBufferGetWidth(cv);
+                        wrapped->height = (int)CVPixelBufferGetHeight(cv);
+                        wrapped->data[3] = (uint8_t*)cv;
+                        wrapped->buf[0] = buf;
+                        wrapped->pts = raw_pts;
+                        wrapped->best_effort_timestamp = raw_pts;
+                        wrapped->colorspace = st->codecpar->color_space;
+                        wrapped->color_range = st->codecpar->color_range;
+                        wrapped->color_trc = st->codecpar->color_trc;
+                        OSType pix = CVPixelBufferGetPixelFormatType(cv);
+                        int bpc = (pix == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                                   pix == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 10 : 8;
+                        memset(out, 0, sizeof(*out));
+                        out->kind = HOLO_FF_EVENT_VIDEO_IOSURFACE;
+                        out->pts_ms = ms;
+                        out->w = wrapped->width;
+                        out->h = wrapped->height;
+                        out->bpc = bpc;
+                        out->color_space = classify_color_space(wrapped->colorspace, wrapped->width, wrapped->height);
+                        out->color_trc = effective_color_trc(wrapped, st);
+                        out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
+                        out->full_range = (wrapped->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                        out->hw_frame = (void*)wrapped;
+                        ctx->hw_frames_decoded++;
+                        return 0;
+                    }
+                    if (wrapped) av_frame_free(&wrapped);
+                }
+                if (apple_copy_cv_to_avframe(cv, ctx->hw_sw_frame) == 0) {
+                    ctx->hw_sw_frame->pts = raw_pts;
+                    ctx->hw_sw_frame->best_effort_timestamp = raw_pts;
+                    ctx->hw_sw_frame->colorspace = st->codecpar->color_space;
+                    ctx->hw_sw_frame->color_range = st->codecpar->color_range;
+                    ctx->hw_sw_frame->color_trc = st->codecpar->color_trc;
+                    CVPixelBufferRelease(cv);
+                    ctx->hw_frames_decoded++;
+                    emit_video_frame(ctx, ctx->hw_sw_frame, out);
+                    return 0;
+                }
+                CVPixelBufferRelease(cv);
+                int fb = try_fallback_sw_video(ctx, err, err_len);
+                if (fb > 0) continue;
+                int rec = try_recover_hw_video(ctx, err, err_len);
+                if (rec > 0) continue;
+            }
+        }
+#endif
+        if (!v_paused && ctx->vdec && (!ctx->vdec_poll_skip || ctx->flushing_v)) {
             int r = avcodec_receive_frame(ctx->vdec, ctx->vframe);
             if (r == 0) {
 #ifdef _WIN32
@@ -2597,6 +3369,30 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                         return 0;
                     }
                 }
+#elif defined(__ANDROID__)
+                if (ctx->vframe->format == AV_PIX_FMT_MEDIACODEC && ctx->vframe->data[3]) {
+                    AVFrame* cloned = av_frame_clone(ctx->vframe);
+                    if (cloned) {
+                        AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                        int64_t pts = (cloned->best_effort_timestamp != AV_NOPTS_VALUE) ? cloned->best_effort_timestamp : cloned->pts;
+                        int64_t ms = ts_to_ms_norm(ctx, pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
+                        ctx->last_vpts_ms = ms;
+                        memset(out, 0, sizeof(*out));
+                        out->kind = HOLO_FF_EVENT_VIDEO_MEDIACODEC;
+                        out->pts_ms = ms;
+                        out->w = cloned->width;
+                        out->h = cloned->height;
+                        out->bpc = codecpar_bpc(st->codecpar);
+                        out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
+                        out->color_trc = effective_color_trc(cloned, st);
+                        out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
+                        out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                        out->hw_frame = (void*)cloned;
+                        ctx->hw_frames_decoded++;
+                        av_frame_unref(ctx->vframe);
+                        return 0;
+                    }
+                }
 #elif defined(__linux__) && !defined(__ANDROID__)
                 if ((ctx->vframe->format == AV_PIX_FMT_VAAPI || ctx->vframe->format == AV_PIX_FMT_CUDA) &&
                     __atomic_load_n(&ctx->d3d11_zero_copy, __ATOMIC_SEQ_CST) != 0) {
@@ -2643,7 +3439,11 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                 ctx->hw_frames_decoded++;
                 emit_video_frame(ctx, ready, out);
                 return 0;
-            } else if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
+            } else if (r == AVERROR(EAGAIN)) {
+                // Avoid re-blocking in MediaCodec's 8 ms OUTPUT_DEQUEUE_TIMEOUT_US until a new
+                // video packet is submitted to `vdec`.
+                ctx->vdec_poll_skip = 1;
+            } else if (r != AVERROR_EOF) {
                 av_frame_unref(ctx->vframe);
                 int fb = try_fallback_sw_video(ctx, err, err_len);
                 if (fb > 0) continue;
@@ -2655,36 +3455,36 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
             }
         }
 
-        // 2. Drain any ready decoded audio frames.
-        if (ctx->adec) {
-            int r = avcodec_receive_frame(ctx->adec, ctx->aframe);
-            if (r == 0) {
-                int er = emit_audio_frame(ctx, ctx->aframe, out);
-                av_frame_unref(ctx->aframe);
-                if (er < 0) {
-                    set_err(err, err_len, "audio resample failed");
-                    out->kind = HOLO_FF_EVENT_ERROR;
-                    return -1;
+        // 3. If EOF was reached and both decoders + buffered video packets finished draining, emit EOF.
+        if (ctx->eof_input && ctx->vpkt_q_len == 0) {
+            if (!v_paused && !ctx->flushing_v) {
+#ifdef __APPLE__
+                if (ctx->vt_av1.active) {
+                    apple_vt_av1_drain_eof(ctx);
                 }
-                if (out->audio_frames > 0) return 0;
+#endif
+                if (ctx->vdec) {
+                    avcodec_send_packet(ctx->vdec, NULL);
+                    ctx->vdec_poll_skip = 0;
+                }
+                ctx->flushing_v = 1;
                 continue;
-            } else if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
-                av_frame_unref(ctx->aframe);
-                set_av_err(err, err_len, "audio decode", r);
-                out->kind = HOLO_FF_EVENT_ERROR;
-                return -1;
             }
-        }
-
-        // 3. If EOF was reached and both decoders finished draining, emit EOF.
-        if (ctx->eof_input) {
             memset(out, 0, sizeof(*out));
             out->kind = HOLO_FF_EVENT_EOF;
             return 0;
         }
 
-        // 4. Re-submit buffered packet if decoder previously returned EAGAIN.
-        if (!ctx->has_buffered_av_pkt) {
+        // 4. Feed queued compressed video packets first once video output is unpaused,
+        // else re-submit buffered EAGAIN packet, else read next packet from container.
+        if (!v_paused && ctx->vpkt_q_len > 0 && !ctx->has_buffered_av_pkt) {
+            AVPacket* qp = ctx->vpkt_q[ctx->vpkt_q_head];
+            ctx->vpkt_q[ctx->vpkt_q_head] = NULL;
+            ctx->vpkt_q_head = (ctx->vpkt_q_head + 1) % VPKT_Q_CAP;
+            ctx->vpkt_q_len--;
+            av_packet_move_ref(ctx->pkt, qp);
+            av_packet_free(&qp);
+        } else if (!ctx->has_buffered_av_pkt) {
             int r;
 #ifdef _WIN32
             if (ctx->use_reader_thread && ctx->pkt_q_init) {
@@ -2701,8 +3501,16 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
             }
             if (r == AVERROR_EOF) {
                 ctx->eof_input = 1;
-                if (ctx->vdec && !ctx->flushing_v) {
-                    avcodec_send_packet(ctx->vdec, NULL);
+                if (!v_paused && ctx->vpkt_q_len == 0 && !ctx->flushing_v) {
+#ifdef __APPLE__
+                    if (ctx->vt_av1.active) {
+                        apple_vt_av1_drain_eof(ctx);
+                    }
+#endif
+                    if (ctx->vdec) {
+                        avcodec_send_packet(ctx->vdec, NULL);
+                        ctx->vdec_poll_skip = 0;
+                    }
                     ctx->flushing_v = 1;
                 }
                 if (ctx->adec && !ctx->flushing_a) {
@@ -2723,6 +3531,29 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
         int sidx = ctx->pkt->stream_index;
 
         if (sidx == ctx->video_idx) {
+            if (v_paused && ctx->vpkt_q_len < VPKT_Q_CAP) {
+                AVPacket* qp = av_packet_alloc();
+                if (qp) {
+                    av_packet_move_ref(qp, ctx->pkt);
+                    ctx->vpkt_q[ctx->vpkt_q_tail] = qp;
+                    ctx->vpkt_q_tail = (ctx->vpkt_q_tail + 1) % VPKT_Q_CAP;
+                    ctx->vpkt_q_len++;
+                    continue;
+                }
+            }
+#ifdef __APPLE__
+            if (ctx->vt_av1.active) {
+                int sr = apple_vt_av1_send(ctx, ctx->pkt);
+                av_packet_unref(ctx->pkt);
+                if (sr < 0) {
+                    int fb = try_fallback_sw_video(ctx, err, err_len);
+                    if (fb > 0) continue;
+                    int rec = try_recover_hw_video(ctx, err, err_len);
+                    if (rec > 0) continue;
+                }
+                continue;
+            }
+#endif
             if (ctx->video_is_av1) {
                 if (copy_pkt_data(ctx, ctx->pkt->data, ctx->pkt->size) < 0) {
                     av_packet_unref(ctx->pkt);
@@ -2743,6 +3574,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                 av_packet_unref(ctx->pkt);
                 return 0;
             } else if (ctx->vdec) {
+                ctx->vdec_poll_skip = 0;
                 int sr = avcodec_send_packet(ctx->vdec, ctx->pkt);
                 if (sr == AVERROR(EAGAIN)) {
                     av_packet_move_ref(ctx->pending_pkt, ctx->pkt);

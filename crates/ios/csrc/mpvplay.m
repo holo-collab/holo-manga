@@ -293,7 +293,8 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         s->lock = [NSLock new];
         s->sub_lock = [NSLock new];
         s->cue = @"";
-        s->q = dispatch_queue_create("holo.mpv.render", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        s->q = dispatch_queue_create("holo.mpv.render", qattr);
         s->m = mpv_create();
         if (!s->m) return NULL;
         set_str(s, "config", "no");
@@ -363,6 +364,7 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         mpv_render_context_set_update_callback(s->rc, on_update, retained);
         s->events = [[NSThread alloc] initWithBlock:^{ event_loop(s); }];
         s->events.name = @"holo-mpv-events";
+        s->events.qualityOfService = NSQualityOfServiceUtility;
         [s->events start];
         NSError *err = nil;
         [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&err];

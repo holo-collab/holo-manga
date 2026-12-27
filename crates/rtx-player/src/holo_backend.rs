@@ -107,7 +107,7 @@ impl DecodedVideo {
                 );
                 true
             }
-            DecodedVideo::D3D11 { .. } | DecodedVideo::Cuda { .. } | DecodedVideo::DmaBuf { .. } | DecodedVideo::IoSurface { .. } => false,
+            DecodedVideo::D3D11 { .. } | DecodedVideo::Cuda { .. } | DecodedVideo::DmaBuf { .. } | DecodedVideo::IoSurface { .. } | DecodedVideo::MediaCodec { .. } => false,
         }
     }
 }
@@ -245,10 +245,12 @@ pub(crate) fn run(
     let mut last_sub_key: (u32, u32, u64) = (0, 0, 0);
     let start_wall = Instant::now();
 
+    let mut ended_notified = false;
     let res = loop {
         // 1. Drain control commands from app in strict FIFO order.
         let should_stop = session.drain_ctls(&rx, &mut opts, &mut stage, note, |sess, opts, stage, eff| {
             if eff.seeked {
+                ended_notified = false;
                 if let Some(sm) = smooth.as_mut() {
                     sm.reset();
                 }
@@ -277,6 +279,7 @@ pub(crate) fn run(
                 } => {
                     session.dur_ms = info.dur_ms;
                     session.fps = info.fps;
+                    shared.fps_bits.store((info.fps as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
                     log::info!(
                         "holo-player stream ready: {}x{} codec={} av1_sw={} hwaccel={} zero_copy_probe={}",
                         info.w,
@@ -354,7 +357,8 @@ pub(crate) fn run(
                 let uploaded = match frame {
                     DecodedVideo::Cuda { frame: hw_frame, .. }
                     | DecodedVideo::DmaBuf { frame: hw_frame, .. }
-                    | DecodedVideo::IoSurface { frame: hw_frame, .. } => {
+                    | DecodedVideo::IoSurface { frame: hw_frame, .. }
+                    | DecodedVideo::MediaCodec { frame: hw_frame, .. } => {
                         session.zero_copy_flag.store(false, Ordering::Release);
                         zero_copy_rgba_ready = false;
                         upload_gl_hw_fallback_yuv(&mut video_pass, &gl, hw_frame, frame_pts_ms, &session.pool)
@@ -441,7 +445,7 @@ pub(crate) fn run(
         // 5. Render video + upscaler + smooth motion + subtitles into Target -> OutputStage -> Note::Frame.
         let use_smooth = session.parsed.smooth && !smooth_failed && stage.frames.is_none();
         let wall_ms = start_wall.elapsed().as_secs_f64() * 1000.0;
-        let smooth_tick = use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
+        let smooth_tick = !session.paused && use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
 
         if stage.target_info().is_none() && video_size.0 > 0 && video_size.1 > 0 {
             stage.fit(&gl, &mut opts, video_size, note)?;
@@ -645,10 +649,26 @@ pub(crate) fn run(
         // 6. Emit State notifications cleanly (immediate on change, throttled 4x/sec for pos_ms).
         session.notify_state(buffering, video_size, note);
 
-        // 7. End playback cleanly after queued frames & audio drain.
+        // 7. End playback cleanly while keeping the thread parked at 0% CPU for instant replay.
         if session.is_eof_drained(demux_eof, q_empty) {
-            note(Note::Ended);
-            break Ok(());
+            if !ended_notified {
+                ended_notified = true;
+                session.paused = true;
+                session.clock.set_paused(true);
+                note(Note::Ended);
+            }
+        } else {
+            ended_notified = false;
+        }
+
+        if session.paused && !session.needs_redraw && !smooth_tick && ended_notified {
+            if let Ok(In::Ctl(c)) = rx.recv() {
+                if matches!(c, Ctl::Stop) {
+                    break Ok(());
+                }
+                session.pending_ctl = Some(c);
+            }
+            continue;
         }
 
         // 8. Sleep briefly until next frame PTS, control message, or smooth-motion tick.

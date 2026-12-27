@@ -66,7 +66,8 @@ typedef NS_ENUM(NSInteger, HoloBleMode) {
         _onRx = onRx;
         _onError = onError;
         _onDisconnected = onDisconnected;
-        _queue = dispatch_queue_create("dev.holomanga.ble", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        _queue = dispatch_queue_create("dev.holomanga.ble", attr);
         _discovered = [NSMutableDictionary dictionary];
         _txQueue = [NSMutableArray array];
         _alive = YES;

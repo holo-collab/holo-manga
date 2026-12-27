@@ -321,8 +321,51 @@ fn draw_app_frame(
                 page_pass.draw(gl, screen_u, VIDEO_FRAME, vrect, 1.0);
                 if page_pass.size(SUBTITLE_FRAME).is_some() {
                     let lift = st.player_subtitle_lift(vrect.y + vrect.h);
-                    page_pass.draw(gl, screen_u, SUBTITLE_FRAME, Rect::new(vrect.x, vrect.y - lift, vrect.w, vrect.h), 1.0);
+                    // Subtitles are transparent RGBA overlays: keep alpha < 0.999 so GPU selects the alpha-blended page pipeline.
+                    page_pass.draw(gl, screen_u, SUBTITLE_FRAME, Rect::new(vrect.x, vrect.y - lift, vrect.w, vrect.h), 0.998);
                 }
+            }
+        } else {
+            manga_platform::gpu::clear_transparent(gl, screen);
+            let (vw, vh) = st.hw_video_size;
+            let vrect = if vw > 0 && vh > 0 {
+                fit_picture(vw, vh, st.width, st.height)
+            } else {
+                Rect::new(0.0, 0.0, st.width, st.height)
+            };
+            if vw > 0 && vh > 0 {
+                let black = Rgba::hex(0x000000);
+                if vrect.x > 0.5 {
+                    let lx = vrect.x.floor();
+                    let rx = (vrect.x + vrect.w).ceil();
+                    batch.rect(Rect::new(0.0, 0.0, lx, st.height), black, 0.0);
+                    if rx < st.width {
+                        batch.rect(Rect::new(rx, 0.0, st.width - rx, st.height), black, 0.0);
+                    }
+                }
+                if vrect.y > 0.5 {
+                    let ty = vrect.y.floor();
+                    let by = (vrect.y + vrect.h).ceil();
+                    batch.rect(Rect::new(0.0, 0.0, st.width, ty), black, 0.0);
+                    if by < st.height {
+                        batch.rect(Rect::new(0.0, by, st.width, st.height - by), black, 0.0);
+                    }
+                }
+            }
+            if page_pass.size(SUBTITLE_FRAME).is_some() {
+                let lift = st.player_subtitle_lift(vrect.y + vrect.h);
+                let srect = if let Some([nx, ny, nw, nh]) = st.sub_overlay_rect {
+                    Rect::new(
+                        vrect.x + nx * vrect.w,
+                        vrect.y + ny * vrect.h - lift,
+                        nw * vrect.w,
+                        nh * vrect.h,
+                    )
+                } else {
+                    Rect::new(vrect.x, vrect.y - lift, vrect.w, vrect.h)
+                };
+                // Subtitles are transparent RGBA overlays: keep alpha < 0.999 so GPU selects the alpha-blended page pipeline.
+                page_pass.draw(gl, screen_u, SUBTITLE_FRAME, srect, 0.998);
             }
         }
         draw_player_overlay(gl, r, batch, st);

@@ -3,6 +3,7 @@
 //! through holo-infer. Without a real card pages aren't sharpened.
 
 mod apple_sr;
+mod apple_xlsr;
 use std::collections::VecDeque;
 
 /// True when Apple VideoToolbox 4x AI image super-resolution is supported on this device.
@@ -16,7 +17,23 @@ const TILE: usize = 512;
 /// The big model looks 34 pixels around each point (34 layers of 3x3); the squares overlap
 /// by more than that, so the joins come out as if the page were whole.
 const OVERLAP: usize = 36;
+/// XLSR has four 3x3 convolutions (receptive field 4 px), so an 8-pixel overlap joins seamlessly.
+const XLSR_OVERLAP: usize = 8;
 const SCALE: usize = 4;
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const MAX_INPUT_SIDE: u32 = 1104;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const MAX_INPUT_SIDE: u32 = 1536;
+
+fn resize_rgba(rgba: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Option<Vec<u8>> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(out) = apple_xlsr::vimage_resize_rgba(rgba, w, h, nw, nh) {
+        return Some(out);
+    }
+    let img = image::RgbaImage::from_raw(w, h, rgba.get(..(w as usize * h as usize * 4))?.to_vec())?;
+    Some(image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle).into_raw())
+}
 
 static XLSR: &[u8] = include_bytes!("../assets/xlsr.onnx");
 static REAL_ESRGAN: &[u8] = include_bytes!("../assets/real_esrgan_general_x4v3.onnx");
@@ -47,6 +64,9 @@ pub struct Sharpener {
     /// Apple VideoToolbox AI upscaler, once opened; or why it couldn't be.
     #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
     apple_sr: Option<Result<apple_sr::AppleSr, String>>,
+    /// Apple FP16 MPSGraph XLSR upscaler, once opened; or why it couldn't be.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    apple_xlsr: Option<Result<apple_xlsr::AppleXlsr, String>>,
 }
 
 impl Sharpener {
@@ -61,6 +81,8 @@ impl Sharpener {
             rtx: None,
             #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
             apple_sr: None,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            apple_xlsr: None,
         }
     }
 
@@ -88,38 +110,63 @@ impl Sharpener {
     /// NVIDIA RTX enlarges to a 4096-pixel long side instead, and falls back to Real-ESRGAN
     /// when it can't run.
     pub fn upscale(&mut self, w: u32, h: u32, rgba: &[u8], model: &Model) -> Option<(u32, u32, Vec<u8>)> {
-        if w == 0 || h == 0 || w.max(h) >= 2600 || rgba.len() < (w * h * 4) as usize {
+        self.upscale_with_cancel(w, h, rgba, model, &|| false)
+    }
+
+    fn upscale_with_cancel(
+        &mut self,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+        model: &Model,
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        if w == 0 || h == 0 || w.max(h) >= 2600 || rgba.len() < (w * h * 4) as usize || cancel() {
             return None;
         }
         let realesrgan = match model {
-            Model::Xlsr => false,
+            Model::Xlsr => {
+                if let Some(page) = self.upscale_apple_xlsr(w, h, rgba, cancel) {
+                    return Some(page);
+                }
+                if cancel() {
+                    return None;
+                }
+                false
+            }
             Model::RealEsrgan => true,
             Model::Rtx(libs) => {
                 if let Some(page) = self.upscale_rtx(w, h, rgba, libs) {
-                    return Some(page);
+                    return Some(cap_mobile_output(page.0, page.1, page.2));
                 }
                 true
             }
             Model::AppleAi => {
-                if let Some(page) = self.upscale_apple(w, h, rgba) {
-                    return Some(page);
+                if let Some(page) = self.upscale_apple(w, h, rgba, cancel) {
+                    return Some(cap_mobile_output(page.0, page.1, page.2));
+                }
+                if cancel() {
+                    return None;
                 }
                 true
             }
         };
-        let small;
-        let (w, h, src) = if w.max(h) > 1536 {
-            let s = 1536.0 / w.max(h) as f32;
+        let small: Vec<u8>;
+        let (w, h, src) = if w.max(h) > MAX_INPUT_SIDE {
+            let s = MAX_INPUT_SIDE as f32 / w.max(h) as f32;
             let (nw, nh) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
-            let img = image::RgbaImage::from_raw(w, h, rgba[..(w * h * 4) as usize].to_vec())?;
-            small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-            (nw, nh, small.as_raw().as_slice())
+            small = resize_rgba(rgba, w, h, nw, nh)?;
+            (nw, nh, small.as_slice())
         } else {
             (w, h, rgba)
         };
+        let overlap = if realesrgan { OVERLAP } else { XLSR_OVERLAP };
         let t = std::time::Instant::now();
         // A failed page gets a second try with the model opened afresh.
         for attempt in 0..2 {
+            if cancel() {
+                return None;
+            }
             let model = match self.open(realesrgan) {
                 Ok(m) => m,
                 Err(e) => {
@@ -128,11 +175,13 @@ impl Sharpener {
                 }
             };
             let mut run = |t: &[u8], tw: usize, th: usize| Ok(model.run_rgba(t, tw, th).map_err(anyhow::Error::msg)?.0);
-            match upscale_tiled(&mut run, w as usize, h as usize, src, TILE, OVERLAP) {
-                Ok(big) => {
-                    log::debug!("sharpened a {w}x{h} page in {} ms", t.elapsed().as_millis());
-                    return Some((w * SCALE as u32, h * SCALE as u32, big));
+            match upscale_tiled_with_cancel(&mut run, w as usize, h as usize, src, TILE, overlap, cancel) {
+                Ok(Some(big)) => {
+                    let (ow, oh, out) = cap_mobile_output(w * SCALE as u32, h * SCALE as u32, big);
+                    log::debug!("sharpened a {w}x{h} page -> {ow}x{oh} in {} ms", t.elapsed().as_millis());
+                    return Some((ow, oh, out));
                 }
+                Ok(None) => return None,
                 Err(e) => {
                     log::warn!("sharpening a {w}x{h} page failed (try {}): {e:#}", attempt + 1);
                     self.model = None;
@@ -167,15 +216,73 @@ impl Sharpener {
         None
     }
 
-    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
-    fn upscale_apple(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-        let small;
-        let (w, h, src) = if w.max(h) > 1536 {
-            let s = 1536.0 / w.max(h) as f32;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn upscale_apple_xlsr(&mut self, w: u32, h: u32, rgba: &[u8], cancel: &dyn Fn() -> bool) -> Option<(u32, u32, Vec<u8>)> {
+        let small: Vec<u8>;
+        let (w, h, src) = if w.max(h) > MAX_INPUT_SIDE {
+            let s = MAX_INPUT_SIDE as f32 / w.max(h) as f32;
             let (nw, nh) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
-            let img = image::RgbaImage::from_raw(w, h, rgba[..(w * h * 4) as usize].to_vec())?;
-            small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-            (nw, nh, small.as_raw().as_slice())
+            small = resize_rgba(rgba, w, h, nw, nh)?;
+            (nw, nh, small.as_slice())
+        } else {
+            (w, h, rgba)
+        };
+        let sess = match self.apple_xlsr.get_or_insert_with(|| apple_xlsr::AppleXlsr::open(XLSR)) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("MPSGraph XLSR unavailable, falling back to wgpu: {e}");
+                return None;
+            }
+        };
+        let dev_name = sess.device_name.clone();
+        let t = std::time::Instant::now();
+        let mut tile_idx = 0usize;
+        let mut run = |tile: &[u8], tw: usize, th: usize| {
+            #[cfg(target_os = "ios")]
+            if tile_idx > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            tile_idx += 1;
+            sess.run_tile(tile, tw, th).map_err(anyhow::Error::msg)
+        };
+        match upscale_tiled_rect_with_cancel(
+            &mut run,
+            w as usize,
+            h as usize,
+            src,
+            apple_xlsr::APPLE_XLSR_TILE_W,
+            apple_xlsr::APPLE_XLSR_TILE_H,
+            apple_xlsr::APPLE_XLSR_OVERLAP,
+            cancel,
+        ) {
+            Ok(Some(big)) => {
+                let (ow, oh, out) = cap_mobile_output(w * SCALE as u32, h * SCALE as u32, big);
+                log::info!("XLSR MPSGraph ({dev_name}): {w}x{h} -> {ow}x{oh} ({tile_idx} tiles) in {:.1}ms", t.elapsed().as_secs_f64() * 1000.0);
+                self.device = Some(dev_name);
+                Some((ow, oh, out))
+            }
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("MPSGraph XLSR failed on {w}x{h}: {e:#}");
+                self.apple_xlsr = None;
+                None
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    fn upscale_apple_xlsr(&mut self, _: u32, _: u32, _: &[u8], _: &dyn Fn() -> bool) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+
+    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+    fn upscale_apple(&mut self, w: u32, h: u32, rgba: &[u8], cancel: &dyn Fn() -> bool) -> Option<(u32, u32, Vec<u8>)> {
+        let small: Vec<u8>;
+        let (w, h, src) = if w.max(h) > MAX_INPUT_SIDE {
+            let s = MAX_INPUT_SIDE as f32 / w.max(h) as f32;
+            let (nw, nh) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
+            small = resize_rgba(rgba, w, h, nw, nh)?;
+            (nw, nh, small.as_slice())
         } else {
             (w, h, rgba)
         };
@@ -188,12 +295,14 @@ impl Sharpener {
         };
         let t = std::time::Instant::now();
         let mut run = |tile: &[u8], tw: usize, th: usize| sess.run_tile(tile, tw, th).map_err(anyhow::Error::msg);
-        match upscale_tiled(&mut run, w as usize, h as usize, src, TILE, OVERLAP) {
-            Ok(big) => {
-                log::debug!("Apple AI sharpened a {w}x{h} page in {} ms", t.elapsed().as_millis());
+        match upscale_tiled_with_cancel(&mut run, w as usize, h as usize, src, TILE, OVERLAP, cancel) {
+            Ok(Some(big)) => {
+                let (ow, oh, out) = cap_mobile_output(w * SCALE as u32, h * SCALE as u32, big);
+                log::debug!("Apple AI sharpened a {w}x{h} page -> {ow}x{oh} in {} ms", t.elapsed().as_millis());
                 self.device = Some("Apple AI Super Resolution".into());
-                Some((w * SCALE as u32, h * SCALE as u32, big))
+                Some((ow, oh, out))
             }
+            Ok(None) => None,
             Err(e) => {
                 log::warn!("Apple AI couldn't enlarge a {w}x{h} page: {e:#}");
                 self.apple_sr = None;
@@ -203,7 +312,7 @@ impl Sharpener {
     }
 
     #[cfg(not(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))))]
-    fn upscale_apple(&mut self, _: u32, _: u32, _: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    fn upscale_apple(&mut self, _: u32, _: u32, _: &[u8], _: &dyn Fn() -> bool) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
 
@@ -218,6 +327,10 @@ impl Sharpener {
         {
             self.apple_sr = None;
         }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            self.apple_xlsr = None;
+        }
     }
 }
 
@@ -226,14 +339,48 @@ pub enum Job {
     Chapter { chapter_id: i64, dir: String, model: Model },
 }
 
+/// Mobile VRAM & upload-bandwidth cap (`<= 2240 px` long side, `<= 4 Mpx` = `<= 16 MiB` RGBA,
+/// matching Android `upscale.rs`) so sharpened pages fit inside the `96 MiB` mobile PagePass
+/// cache without stalling 120 Hz ProMotion frames during texture upload.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn cap_mobile_output(ow: u32, oh: u32, big: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    const MAX_DIM: u32 = 2240;
+    const MAX_PIXELS: u64 = 4_000_000;
+    let max_dim = ow.max(oh);
+    let px = ow as u64 * oh as u64;
+    if max_dim <= MAX_DIM && px <= MAX_PIXELS {
+        return (ow, oh, big);
+    }
+    let s_dim = MAX_DIM as f64 / max_dim.max(1) as f64;
+    let s_px = (MAX_PIXELS as f64 / px.max(1) as f64).sqrt();
+    let s = s_dim.min(s_px).min(1.0);
+    let nw = ((ow as f64 * s).round() as u32).max(1);
+    let nh = ((oh as f64 * s).round() as u32).max(1);
+    match resize_rgba(&big, ow, oh, nw, nh) {
+        Some(scaled) => (nw, nh, scaled),
+        None => (ow, oh, Vec::new()),
+    }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn cap_mobile_output(ow: u32, oh: u32, big: Vec<u8>) -> (u32, u32, Vec<u8>) {
+    (ow, oh, big)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const MAX_QUEUED_PAGES: usize = 6;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const MAX_QUEUED_PAGES: usize = 24;
+
 /// Adds a job: a page already waiting isn't added twice, `priority` puts it first, and
-/// past 24 waiting pages the newest is dropped (the reader asks again when it needs it).
+/// past `MAX_QUEUED_PAGES` (6 on mobile, 24 on desktop) the newest is dropped.
+#[cfg(test)]
 fn push(q: &mut VecDeque<Job>, job: Job, priority: bool) {
     if let Job::Page { key, .. } = &job {
         if q.iter().any(|j| matches!(j, Job::Page { key: k, .. } if k == key)) {
             return;
         }
-        while q.iter().filter(|j| matches!(j, Job::Page { .. })).count() >= 24 {
+        while q.iter().filter(|j| matches!(j, Job::Page { .. })).count() >= MAX_QUEUED_PAGES {
             let Some(i) = q.iter().rposition(|j| matches!(j, Job::Page { .. })) else { break };
             q.remove(i);
         }
@@ -250,7 +397,8 @@ pub struct Worker {
 }
 
 struct Shared {
-    queue: std::sync::Mutex<VecDeque<Job>>,
+    queue: std::sync::Mutex<VecDeque<(u64, Job)>>,
+    reader_epoch: std::sync::atomic::AtomicU64,
     wake: std::sync::Condvar,
     stop: std::sync::atomic::AtomicBool,
     /// Set once the thread has let go of its models and the card.
@@ -264,6 +412,7 @@ impl Worker {
         use std::sync::atomic::Ordering;
         let shared = std::sync::Arc::new(Shared {
             queue: std::sync::Mutex::new(VecDeque::new()),
+            reader_epoch: std::sync::atomic::AtomicU64::new(0),
             wake: std::sync::Condvar::new(),
             stop: std::sync::atomic::AtomicBool::new(false),
             ended: std::sync::Mutex::new(false),
@@ -273,11 +422,39 @@ impl Worker {
         std::thread::Builder::new()
             .name("holo-sharpen".into())
             .spawn(move || {
+                #[cfg(any(target_os = "ios", target_os = "macos"))]
+                {
+                    unsafe extern "C" {
+                        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+                    }
+                    unsafe {
+                        let _ = pthread_set_qos_class_self_np(0x09, 0); // QOS_CLASS_BACKGROUND
+                    }
+                }
+                #[cfg(target_os = "android")]
+                {
+                    unsafe extern "C" {
+                        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                    }
+                    unsafe {
+                        let _ = setpriority(0, 0, 10);
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    unsafe extern "system" {
+                        fn GetCurrentThread() -> isize;
+                        fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+                    }
+                    unsafe {
+                        let _ = SetThreadPriority(GetCurrentThread(), -2); // THREAD_PRIORITY_LOWEST
+                    }
+                }
                 let mut s = Sharpener::new();
                 let mut told: Option<String> = None;
                 let stopped = || sh.stop.load(Ordering::SeqCst);
                 loop {
-                    let job = {
+                    let item = {
                         let mut g = sh.queue.lock().unwrap();
                         loop {
                             if stopped() {
@@ -293,7 +470,7 @@ impl Worker {
                             }
                         }
                     };
-                    let Some(job) = job else { break };
+                    let Some((epoch, job)) = item else { break };
                     let report = |s: &Sharpener, told: &mut Option<String>| {
                         if s.device.is_some() && s.device != *told {
                             *told = s.device.clone();
@@ -302,8 +479,11 @@ impl Worker {
                     };
                     match job {
                         Job::Page { key, index, w, h, rgba, model } => {
-                            if let Some((w, h, rgba)) = s.upscale(w, h, &rgba, &model) {
-                                done(Done::Page { key, index, w, h, rgba });
+                            let cancel = || stopped() || sh.reader_epoch.load(Ordering::Acquire) != epoch;
+                            if let Some((w, h, rgba)) = s.upscale_with_cancel(w, h, &rgba, &model, &cancel) {
+                                if !cancel() {
+                                    done(Done::Page { key, index, w, h, rgba });
+                                }
                             }
                         }
                         Job::Chapter { chapter_id, dir, model } => {
@@ -327,8 +507,39 @@ impl Worker {
     }
 
     pub fn add(&self, job: Job, priority: bool) {
-        push(&mut self.shared.queue.lock().unwrap(), job, priority);
+        use std::sync::atomic::Ordering;
+        let mut g = self.shared.queue.lock().unwrap();
+        let epoch = self.shared.reader_epoch.load(Ordering::Acquire);
+        if let Job::Page { key, .. } = &job {
+            if g.iter().any(|(_, j)| matches!(j, Job::Page { key: k, .. } if k == key)) {
+                return;
+            }
+            while g.iter().filter(|(_, j)| matches!(j, Job::Page { .. })).count() >= MAX_QUEUED_PAGES {
+                let Some(i) = g.iter().rposition(|(_, j)| matches!(j, Job::Page { .. })) else { break };
+                g.remove(i);
+            }
+        }
+        if priority { g.push_front((epoch, job)) } else { g.push_back((epoch, job)) }
         self.shared.wake.notify_one();
+    }
+
+    /// Drops queued page-sharpening jobs and cancels any in-flight page job (called when
+    /// closing the reader or switching chapters). Chapter pre-sharpen jobs stay queued.
+    pub fn clear_pages(&self) {
+        use std::sync::atomic::Ordering;
+        let mut g = self.shared.queue.lock().unwrap();
+        self.shared.reader_epoch.fetch_add(1, Ordering::AcqRel);
+        g.retain(|(_, j)| !matches!(j, Job::Page { .. }));
+    }
+
+    /// Drops queued (not-yet-started) page jobs outside `min_idx..=max_idx` so rapid
+    /// scrolling never wastes battery sharpening pages already scrolled past.
+    pub fn retain_page_window(&self, min_idx: i32, max_idx: i32) {
+        let mut g = self.shared.queue.lock().unwrap();
+        g.retain(|(_, j)| match j {
+            Job::Page { index, .. } => (*index >= min_idx) && (*index <= max_idx),
+            Job::Chapter { .. } => true,
+        });
     }
 
     /// Stops sharpening once the page in hand is done and waits, at most `wait`, for the
@@ -380,12 +591,41 @@ pub fn upscale_tiled(
     tile: usize,
     overlap: usize,
 ) -> anyhow::Result<Vec<u8>> {
+    upscale_tiled_with_cancel(run, w, h, rgba, tile, overlap, &|| false)
+        .map(|o| o.expect("uncancellable"))
+}
+
+fn upscale_tiled_with_cancel(
+    run: &mut dyn FnMut(&[u8], usize, usize) -> anyhow::Result<Vec<u8>>,
+    w: usize,
+    h: usize,
+    rgba: &[u8],
+    tile: usize,
+    overlap: usize,
+    cancel: &dyn Fn() -> bool,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    upscale_tiled_rect_with_cancel(run, w, h, rgba, tile, tile, overlap, cancel)
+}
+
+fn upscale_tiled_rect_with_cancel(
+    run: &mut dyn FnMut(&[u8], usize, usize) -> anyhow::Result<Vec<u8>>,
+    w: usize,
+    h: usize,
+    rgba: &[u8],
+    tile_w: usize,
+    tile_h: usize,
+    overlap: usize,
+    cancel: &dyn Fn() -> bool,
+) -> anyhow::Result<Option<Vec<u8>>> {
     let (ow, oh) = (w * SCALE, h * SCALE);
     let mut out = vec![255u8; ow * oh * 4];
-    let (tw, th) = (tile.min(w), tile.min(h));
+    let (tw, th) = (tile_w.min(w), tile_h.min(h));
     let mut square = vec![0u8; tw * th * 4];
-    for &ty in &starts(h, tile, overlap) {
-        for &tx in &starts(w, tile, overlap) {
+    for &ty in &starts(h, tile_h, overlap) {
+        for &tx in &starts(w, tile_w, overlap) {
+            if cancel() {
+                return Ok(None);
+            }
             for y in 0..th {
                 let si = ((ty + y) * w + tx) * 4;
                 square[y * tw * 4..(y + 1) * tw * 4].copy_from_slice(&rgba[si..si + tw * 4]);
@@ -405,7 +645,7 @@ pub fn upscale_tiled(
             }
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[cfg(test)]

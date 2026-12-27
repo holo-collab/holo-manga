@@ -174,6 +174,22 @@ class MainActivity : Activity() {
     @Volatile private var latestMigrateMatch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var uiSurfaceView: SurfaceView
+    private lateinit var videoSurfaceView: SurfaceView
+    private lateinit var directPlayer: DirectMediaPlayer
+    private var videoOverlayVisible = false
+    private var videoOverlayW = 0
+    private var videoOverlayH = 0
+    private var videoOverlayFps = 0f
+    private var lastAppliedVideoHz = -1f
+    @Volatile private var videoUpscalerMode: String = "off"
+    private var glVideoUpscaler: GlVideoUpscaler? = null
+    private var activeDecoderSurface: Surface? = null
+    private var rawVideoSurfW = 0
+    private var rawVideoSurfH = 0
+    @Volatile private var uiLayerVisible = true
+    private val uiLayerLock = Any()
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var inlineSearch: EditText
     /** The typing line laid over the field of the app's own question box (password, name, address). */
@@ -223,38 +239,8 @@ class MainActivity : Activity() {
             }
         })
 
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0C0C0C"))
-            setOnApplyWindowInsetsListener { v, insets ->
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val i = insets.getInsets(
-                        android.view.WindowInsets.Type.systemBars()
-                            or android.view.WindowInsets.Type.displayCutout()
-                    )
-                    nativeInsets(i.top, i.bottom)
-                    // How wide the system's own gesture strip (Back) is at each side edge: the
-                    // app leaves a drag that starts inside it to the system.
-                    val g = insets.getInsets(android.view.WindowInsets.Type.systemGestures())
-                    val e = PlayerGestures.edgeStrips(g.left, g.right, resources.displayMetrics.widthPixels)
-                    nativeGestureInsets(e[0], e[1])
-                    // The keyboard's height (0 when it is down): the question box stays above it.
-                    nativeKeyboard(insets.getInsets(android.view.WindowInsets.Type.ime()).bottom)
-                } else {
-                    @Suppress("DEPRECATION")
-                    nativeInsets(insets.stableInsetTop, insets.stableInsetBottom)
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        @Suppress("DEPRECATION")
-                        val g = insets.systemGestureInsets
-                        val e = PlayerGestures.edgeStrips(g.left, g.right, resources.displayMetrics.widthPixels)
-                        nativeGestureInsets(e[0], e[1])
-                    }
-                }
-                v.onApplyWindowInsets(insets)
-            }
-        }
-
         val maxFlingVel = ViewConfiguration.get(this).scaledMaximumFlingVelocity.toFloat()
-        val surfaceView = object : SurfaceView(this) {
+        val root = object : FrameLayout(this) {
             override fun onTouchEvent(ev: MotionEvent): Boolean {
                 scaleDetector.onTouchEvent(ev)
                 // The system took the touch away (its Back swipe from a side edge, Home or
@@ -320,10 +306,133 @@ class MainActivity : Activity() {
                 }
                 return super.onTouchEvent(ev)
             }
+        }.apply {
+            setBackgroundColor(Color.parseColor("#0C0C0C"))
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if ((r - l != or - ol || b - t != ob - ot) && videoOverlayVisible) {
+                    applyVideoOverlayLayout()
+                }
+            }
+            setOnApplyWindowInsetsListener { v, insets ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val i = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars()
+                            or android.view.WindowInsets.Type.displayCutout()
+                    )
+                    nativeInsets(i.top, i.bottom)
+                    // How wide the system's own gesture strip (Back) is at each side edge: the
+                    // app leaves a drag that starts inside it to the system.
+                    val g = insets.getInsets(android.view.WindowInsets.Type.systemGestures())
+                    val e = PlayerGestures.edgeStrips(g.left, g.right, resources.displayMetrics.widthPixels)
+                    nativeGestureInsets(e[0], e[1])
+                    // The keyboard's height (0 when it is down): the question box stays above it.
+                    nativeKeyboard(insets.getInsets(android.view.WindowInsets.Type.ime()).bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    nativeInsets(insets.stableInsetTop, insets.stableInsetBottom)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        @Suppress("DEPRECATION")
+                        val g = insets.systemGestureInsets
+                        val e = PlayerGestures.edgeStrips(g.left, g.right, resources.displayMetrics.widthPixels)
+                        nativeGestureInsets(e[0], e[1])
+                    }
+                }
+                v.onApplyWindowInsets(insets)
+            }
         }
+
+        rootLayout = root
+
+        directPlayer = DirectMediaPlayer(
+            context = applicationContext,
+            main = main,
+            surfaceProvider = { activeDecoderSurface },
+            callbacks = object : DirectMediaPlayer.Callbacks {
+                override fun onOverlay(active: Boolean, w: Int, h: Int, fps: Float) {
+                    if (active && w > 0 && h > 0) {
+                        glVideoUpscaler?.setSourceSize(w, h)
+                    }
+                    nativeDirectOverlay(active, w, h, fps)
+                }
+                override fun onSubOverlay(w: Int, h: Int, rgba: ByteArray?, nx: Float, ny: Float, nw: Float, nh: Float) {
+                    nativeDirectSubOverlay(w, h, rgba, nx, ny, nw, nh)
+                }
+                override fun onState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int) {
+                    nativeDirectState(playing, buffering, posMs, durMs, w, h)
+                }
+                override fun onTracks(json: String) {
+                    nativeDirectTracks(json)
+                }
+                override fun onEnded() {
+                    nativeDirectEnded()
+                }
+                override fun onFailover(
+                    origUrl: String,
+                    origHeaders: Map<String, String>,
+                    posMs: Long,
+                    paused: Boolean,
+                    speed: Float,
+                    origAudioJson: String,
+                ) {
+                    failoverToHoloPlayer(origUrl, origHeaders, posMs, paused, speed, origAudioJson)
+                }
+            },
+        )
+
+        // Dedicated hardware DPU video SurfaceView behind the UI SurfaceView (`z = -2`).
+        // Hidden (`GONE`) outside direct-overlay video playback so Library / Reader / Webtoon
+        // run on a single opaque Vulkan/GLES3 surface with zero extra HWC layers.
+        videoSurfaceView = SurfaceView(this).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    refreshVideoDecoderSurface(forceNotify = true)
+                    if (videoOverlayFps > 1f) {
+                        applyVideoSurfaceFrameRate(videoOverlayFps)
+                    }
+                }
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    rawVideoSurfW = width
+                    rawVideoSurfH = height
+                    glVideoUpscaler?.setOutputSize(width, height)
+                    if (videoOverlayFps > 1f) {
+                        applyVideoSurfaceFrameRate(videoOverlayFps)
+                    }
+                }
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    rawVideoSurfW = 0
+                    rawVideoSurfH = 0
+                    glVideoUpscaler?.release()
+                    glVideoUpscaler = null
+                    activeDecoderSurface = null
+                    if (directPlayer.isActive()) {
+                        directPlayer.detachSurface()
+                    }
+                    nativeVideoSurfaceDestroyed()
+                }
+            })
+        }
+        root.addView(
+            videoSurfaceView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            ),
+        )
+
+        val surfaceView = SurfaceView(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        uiSurfaceView = surfaceView
+        surfaceView.setZOrderMediaOverlay(true)
         surfaceView.holder.setFormat(android.graphics.PixelFormat.RGBA_8888)
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
+                onSetUiLayerVisible(true)
                 nativeSurfaceReady(holder.surface)
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -503,6 +612,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        onSetUiLayerVisible(true)
         (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(displayListener)
     }
 
@@ -541,6 +651,8 @@ class MainActivity : Activity() {
         }
     }
 
+    private var lastDisplayRateKey: Triple<Int, Int, Int>? = null
+
     private fun askForTopRefreshRate() {
         try {
             @Suppress("DEPRECATION")
@@ -549,12 +661,24 @@ class MainActivity : Activity() {
             val all = d.supportedModes.map { ScreenMode(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
             val now = ScreenMode(cur.modeId, cur.physicalWidth, cur.physicalHeight, cur.refreshRate)
             val best = DisplayModes.fastest(now, all)
-            val lp = window.attributes
-            if (lp.preferredDisplayModeId != best.id) {
-                lp.preferredDisplayModeId = best.id
-                window.attributes = lp
+            // On Android 11+ (API 30+), ANativeWindow_setFrameRate handles interactive 120 Hz voting
+            // and idle release; pinning preferredDisplayModeId overrides ARR/LTPO and traps panels
+            // at 120–144 Hz Exact even when stationary. Only pin preferredDisplayModeId on API < 30.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                val lp = window.attributes
+                if (lp.preferredDisplayModeId != best.id) {
+                    lp.preferredDisplayModeId = best.id
+                    window.attributes = lp
+                }
             }
-            nativeDisplayRate(best.hz)
+            // Cap adaptive UI voting at 120 Hz unless the system is already running faster (avoids
+            // forcing 144 Hz gaming overdrive on LTPO phones while keeping full 120 Hz scrolling).
+            val targetHz = cur.refreshRate.coerceAtLeast(best.hz.coerceAtMost(120f))
+            val key = Triple(cur.physicalWidth, cur.physicalHeight, (targetHz * 10f).toInt())
+            if (key != lastDisplayRateKey) {
+                lastDisplayRateKey = key
+                nativeDisplayRate(targetHz)
+            }
         } catch (e: Exception) {
             Log.w("HoloManga", "refresh rate request failed", e)
         }
@@ -633,6 +757,7 @@ class MainActivity : Activity() {
     fun onPlayerScreen(on: Boolean) {
         main.post {
             playerScreenOn = on
+            rootLayout.setBackgroundColor(if (on) Color.BLACK else Color.parseColor("#0C0C0C"))
             val autoRotate = android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 1
             for (step in PlayerOrientation.steps(on, resources.configuration.smallestScreenWidthDp, autoRotate, heldSideways)) {
                 if (step.delayed) {
@@ -726,6 +851,10 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         live = false
         if (activeRef?.get() === this) activeRef = null
+        if (::directPlayer.isInitialized) directPlayer.stop(hideOverlay = false)
+        glVideoUpscaler?.release()
+        glVideoUpscaler = null
+        activeDecoderSurface = null
         nativeSurfaceDestroyed()
         ioPool.shutdownNow()
         pagePool.shutdownNow()
@@ -1475,8 +1604,58 @@ class MainActivity : Activity() {
         holoFocusRequest = null
     }
 
-    fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String, audioJson: String) {
+    private fun debugSysProp(name: String): String {
+        if (!isDebuggableBuild()) return ""
+        return try {
+            val cls = Class.forName("android.os.SystemProperties")
+            val get = cls.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, name, "") as? String)?.trim() ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun failoverToHoloPlayer(
+        url: String,
+        headers: Map<String, String>,
+        resumeMs: Long,
+        startPaused: Boolean,
+        speed: Float,
+        audioJson: String,
+    ) {
+        nativeDirectActive(false)
+        onSetUiLayerVisible(true)
+        val gen = playGen.get()
+        if (TorrentioRoute.of(this).ownsUrl(url) || !(url.startsWith("http://") || url.startsWith("https://"))) {
+            nativeHoloPlay(url, resumeMs, "[]", startPaused, speed)
+            return
+        }
+        val audioPairs = try {
+            val a = org.json.JSONArray(audioJson)
+            (0 until a.length()).mapNotNull { i ->
+                val o = a.getJSONObject(i)
+                val u = o.optString("url", "")
+                if (u.startsWith("http://") || u.startsWith("https://")) u to o.optString("lang", "") else null
+            }
+        } catch (_: Exception) { emptyList() }
+        val audioList = audioPairs.map { it.first }
+        openPool.execute {
+            val group = streamProxy.prepareGroup(url, audioList, headers)
+            val prepared = group.picture
+            if (playGen.get() != gen) return@execute
+            if (prepared.problem != null) { nativePlaybackError(prepared.problem); return@execute }
+            val outAudio = org.json.JSONArray()
+            group.sound.forEachIndexed { idx, s ->
+                outAudio.put(org.json.JSONObject().put("url", s.target).put("lang", audioPairs.getOrNull(idx)?.second ?: ""))
+            }
+            nativeHoloPlay(prepared.target, resumeMs, outAudio.toString(), startPaused, speed)
+        }
+    }
+
+    fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String, audioJson: String, allowDirect: Boolean) {
+        val gen = playGen.incrementAndGet()
         main.post {
+            directPlayer.stop(hideOverlay = false)
             playerKeepsScreenOn = true
             syncKeepScreenOn()
             acquireHoloAudioFocus()
@@ -1486,22 +1665,35 @@ class MainActivity : Activity() {
             val o = org.json.JSONObject(headersJson)
             for (k in o.keys()) headers[k] = o.getString(k)
         } catch (_: Exception) {}
+        val audioPairs = try {
+            val a = org.json.JSONArray(audioJson)
+            (0 until a.length()).mapNotNull { i ->
+                val o = a.getJSONObject(i)
+                val u = o.optString("url", "")
+                if (u.startsWith("http://") || u.startsWith("https://")) u to o.optString("lang", "") else null
+            }
+        } catch (_: Exception) { emptyList() }
+        val noDirectMp = debugSysProp("debug.holo.no_direct_mp") == "1"
+        if (DirectMediaRules.isEligible(url, audioPairs.size, allowDirect, null, disabledForDebug = noDirectMp)) {
+            Log.i("HoloDirectMP", "routing to direct MediaPlayer: ${url.take(120)}")
+            nativeDirectActive(true)
+            main.post {
+                if (playGen.get() != gen) return@post
+                if (videoSurfaceView.visibility != View.VISIBLE) {
+                    videoSurfaceView.visibility = View.VISIBLE
+                }
+                directPlayer.start(url, headers, resumeMs, startPaused = false, initialSpeed = 1.0f, audioJson = audioJson)
+            }
+            reportPlayerLevels()
+            return
+        }
+        nativeDirectActive(false)
         // The add-on's own address (this phone, no relay needed) is played as it is.
         if (TorrentioRoute.of(this).ownsUrl(url) || !(url.startsWith("http://") || url.startsWith("https://"))) {
-            nativeHoloPlay(url, resumeMs, "[]")
+            nativeHoloPlay(url, resumeMs, "[]", false, 1.0f)
         } else {
-            // The separate sound playlists the source lists: each goes through the proxy with the same headers.
-            val audioPairs = try {
-                val a = org.json.JSONArray(audioJson)
-                (0 until a.length()).mapNotNull { i ->
-                    val o = a.getJSONObject(i)
-                    val u = o.optString("url", "")
-                    if (u.startsWith("http://") || u.startsWith("https://")) u to o.optString("lang", "") else null
-                }
-            } catch (_: Exception) { emptyList() }
             val audioList = audioPairs.map { it.first }
             // The relay looks at what the site answers first (this waits on the network): off the main thread.
-            val gen = playGen.incrementAndGet()
             openPool.execute {
                 // One group: the picture and its sound playlists are opened together, so none wipes another.
                 // A sound playlist the proxy can't prepare is left out: the picture still plays.
@@ -1513,10 +1705,45 @@ class MainActivity : Activity() {
                 group.sound.forEachIndexed { idx, s ->
                     outAudio.put(org.json.JSONObject().put("url", s.target).put("lang", audioPairs.getOrNull(idx)?.second ?: ""))
                 }
-                nativeHoloPlay(prepared.target, resumeMs, outAudio.toString())
+                nativeHoloPlay(prepared.target, resumeMs, outAudio.toString(), false, 1.0f)
             }
         }
         reportPlayerLevels()
+    }
+
+    fun onDirectPause(paused: Boolean) {
+        main.post { directPlayer.pause(paused) }
+    }
+
+    fun onDirectSeek(ms: Long) {
+        main.post { directPlayer.seekTo(ms) }
+    }
+
+    fun onDirectSpeed(speed: Float) {
+        main.post { directPlayer.setSpeed(speed) }
+    }
+
+    fun onDirectFocus(paused: Int, volume: Float) {
+        main.post {
+            if (volume >= 0f) directPlayer.setVolume(volume)
+            if (paused == 0) directPlayer.pause(false) else if (paused == 1) directPlayer.pause(true)
+        }
+    }
+
+    fun onDirectSelectTrack(isSub: Boolean, id: Long) {
+        main.post { directPlayer.selectTrack(isSub, id) }
+    }
+
+    fun onDirectOsdVisible(visible: Boolean) {
+        main.post { directPlayer.setOsdVisible(visible) }
+    }
+
+    fun onDirectSubtitle(subGen: Long, text: String) {
+        main.post { directPlayer.setSubtitle(subGen, text) }
+    }
+
+    fun onDirectFailover() {
+        main.post { directPlayer.failoverNow("upscaler or smooth motion enabled") }
     }
 
     /** Downloads a subtitle file with the video's headers (and the app's cookies). */
@@ -1643,6 +1870,7 @@ class MainActivity : Activity() {
         streamProxy.clear()
         TorrentioAddon.playerClosed()
         main.post {
+            directPlayer.stop(hideOverlay = true)
             abandonHoloAudioFocus()
             val lp = window.attributes
             if (lp.screenBrightness >= 0f) {
@@ -1666,11 +1894,238 @@ class MainActivity : Activity() {
         main.post { syncKeepScreenOn() }
     }
 
+    private fun applyVideoOverlayLayout() {
+        val rootW = rootLayout.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val rootH = rootLayout.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        if (rootW <= 0 || rootH <= 0) return
+        val (fitW, fitH) = if (videoOverlayW > 0 && videoOverlayH > 0) {
+            val scale = minOf(rootW.toFloat() / videoOverlayW.toFloat(), rootH.toFloat() / videoOverlayH.toFloat())
+            Pair(
+                (videoOverlayW * scale).toInt().coerceIn(2, rootW),
+                (videoOverlayH * scale).toInt().coerceIn(2, rootH),
+            )
+        } else {
+            Pair(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val cur = videoSurfaceView.layoutParams as? FrameLayout.LayoutParams
+        if (cur == null || cur.width != fitW || cur.height != fitH || cur.gravity != Gravity.CENTER) {
+            videoSurfaceView.layoutParams = FrameLayout.LayoutParams(fitW, fitH, Gravity.CENTER)
+        }
+    }
+
+    private fun collectSupportedRefreshRates(): List<Float> {
+        val rates = LinkedHashSet<Float>()
+        try {
+            @Suppress("DEPRECATION")
+            val d = windowManager.defaultDisplay ?: return emptyList()
+            val cur = d.mode
+            for (m in d.supportedModes) {
+                if (m.physicalWidth == cur.physicalWidth && m.physicalHeight == cur.physicalHeight) {
+                    rates.add(m.refreshRate)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        for (alt in m.alternativeRefreshRates) rates.add(alt)
+                    }
+                }
+            }
+            @Suppress("DEPRECATION")
+            try {
+                for (r in d.supportedRefreshRates) rates.add(r)
+            } catch (_: Throwable) {}
+            try {
+                val infoCls = Class.forName("android.view.DisplayInfo")
+                val info = infoCls.getDeclaredConstructor().newInstance()
+                val getInfo = d.javaClass.getMethod("getDisplayInfo", infoCls)
+                if (getInfo.invoke(d, info) == true) {
+                    val f = infoCls.getDeclaredField("supportedRefreshRates")
+                    f.isAccessible = true
+                    val arr = f.get(info) as? FloatArray
+                    if (arr != null) for (r in arr) rates.add(r)
+                }
+            } catch (_: Throwable) {}
+        } catch (_: Throwable) {}
+        return rates.filter { it >= 23.5f }.sorted()
+    }
+
+    private fun applyVideoSurfaceFrameRate(fps: Float) {
+        val surf = videoSurfaceView.holder.surface
+        if (surf == null || !surf.isValid) return
+        val targetHz = if (fps > 1f) {
+            val dbg = debugSysProp("debug.holo.video_hz")
+            val dbgVal = dbg.toFloatOrNull()
+            if (dbgVal != null && dbgVal >= 0f) {
+                dbgVal
+            } else {
+                val supported = collectSupportedRefreshRates()
+                val mapped = DisplayModes.videoRefreshRate(fps, supported)
+                if (kotlin.math.abs(lastAppliedVideoHz - mapped) > 0.05f) {
+                    Log.i("HoloDisplay", "video fps=$fps supported=$supported -> vote=${mapped}Hz")
+                }
+                mapped
+            }
+        } else {
+            0f
+        }
+        lastAppliedVideoHz = targetHz
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val compat = if (targetHz > 1f) Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                val seamless = if (debugSysProp("debug.holo.video_seamless") == "0") {
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                } else {
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+                }
+                surf.setFrameRate(if (targetHz > 1f) targetHz else 0f, compat, seamless)
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                val compat = if (targetHz > 1f) Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                surf.setFrameRate(if (targetHz > 1f) targetHz else 0f, compat)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Hides or restores the full-screen RGBA8888 UI `SurfaceControl` in `SurfaceFlinger` during
+     * stationary direct hardware video playback (API 29+) without destroying the `SurfaceView` or
+     * its Vulkan swapchain, allowing true single-plane NV12 UBWC DPU scanout (0 RGBA DRAM reads).
+     */
+    fun onSetUiLayerVisible(visible: Boolean) {
+        if (!::uiSurfaceView.isInitialized) return
+        synchronized(uiLayerLock) {
+            if (uiLayerVisible == visible) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    val sc = uiSurfaceView.surfaceControl
+                    if (sc != null && sc.isValid) {
+                        android.view.SurfaceControl.Transaction()
+                            .setVisibility(sc, visible)
+                            .apply()
+                        uiLayerVisible = visible
+                    }
+                } catch (_: Throwable) {}
+            } else {
+                // API 26-28: move UI SurfaceView off-screen so Display 0 HWC drops the 2nd full-screen
+                // RGBA layer at 120 Hz without destroying the EGL/GLES3 surface.
+                uiLayerVisible = visible
+                main.post {
+                    if (::uiSurfaceView.isInitialized) {
+                        uiSurfaceView.translationX = if (uiLayerVisible) 0f else 10000f
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshVideoDecoderSurface(forceNotify: Boolean = false) {
+        if (!::videoSurfaceView.isInitialized) return
+        val raw = videoSurfaceView.holder.surface?.takeIf { it.isValid }
+        if (raw == null) {
+            glVideoUpscaler?.release()
+            glVideoUpscaler = null
+            if (activeDecoderSurface != null) {
+                activeDecoderSurface = null
+                if (directPlayer.isActive()) directPlayer.detachSurface()
+                nativeVideoSurfaceDestroyed()
+            }
+            return
+        }
+        val mode = GlVideoUpscalerRules.normalizeMode(videoUpscalerMode)
+        val target: Surface = if (mode.isNotEmpty()) {
+            val cur = glVideoUpscaler
+            val up = if (cur != null && cur.outputSurface === raw) {
+                cur.setMode(mode)
+                cur.setOutputSize(rawVideoSurfW, rawVideoSurfH)
+                cur.setSourceSize(videoOverlayW, videoOverlayH)
+                cur
+            } else {
+                cur?.release()
+                try {
+                    GlVideoUpscaler(raw, rawVideoSurfW, rawVideoSurfH, videoOverlayW, videoOverlayH, mode)
+                } catch (t: Throwable) {
+                    Log.w("GlVideoUpscaler", "init failed, falling back to raw Surface: ${t.message}")
+                    null
+                }
+            }
+            glVideoUpscaler = up
+            up?.decoderSurface ?: raw
+        } else {
+            glVideoUpscaler?.release()
+            glVideoUpscaler = null
+            raw
+        }
+        if (target !== activeDecoderSurface || forceNotify) {
+            activeDecoderSurface = target
+            nativeVideoSurfaceReady(target)
+            if (directPlayer.isActive()) {
+                directPlayer.attachSurface(target)
+            }
+        }
+    }
+
+    /** Configures zero-copy GLES3 video upscaling (`gsr`, `fsr`, or `off`) on `videoSurfaceView`. */
+    fun onSetVideoUpscaler(mode: String) {
+        val norm = GlVideoUpscalerRules.normalizeMode(mode)
+        if (videoUpscalerMode == norm && (norm.isEmpty() == (glVideoUpscaler == null))) return
+        videoUpscalerMode = norm
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            refreshVideoDecoderSurface()
+            return
+        }
+        val waitForSwap = ::videoSurfaceView.isInitialized && videoSurfaceView.holder.surface?.isValid == true
+        if (waitForSwap) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            main.post {
+                try {
+                    refreshVideoDecoderSurface()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            try {
+                latch.await(250L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {}
+        } else {
+            main.post { refreshVideoDecoderSurface() }
+        }
+    }
+
+    /** Shows/sizes/hides the hardware DPU `videoSurfaceView` behind the transparent UI surface. */
+    fun onSetVideoOverlay(visible: Boolean, videoW: Int, videoH: Int, fps: Float) {
+        if (!visible) {
+            onSetUiLayerVisible(true)
+        }
+        main.post {
+            videoOverlayVisible = visible
+            videoOverlayW = videoW
+            videoOverlayH = videoH
+            videoOverlayFps = fps
+            if (visible) {
+                applyVideoOverlayLayout()
+                if (videoW > 0 && videoH > 0) {
+                    glVideoUpscaler?.setSourceSize(videoW, videoH)
+                }
+                if (videoSurfaceView.visibility != View.VISIBLE) {
+                    videoSurfaceView.visibility = View.VISIBLE
+                }
+                applyVideoSurfaceFrameRate(fps)
+            } else {
+                applyVideoSurfaceFrameRate(0f)
+                if (videoSurfaceView.visibility != View.GONE) {
+                    videoSurfaceView.visibility = View.GONE
+                }
+            }
+        }
+    }
+
     @Volatile private var readerKeepsScreenOn = false
     @Volatile private var playerKeepsScreenOn = false
 
-    private external fun nativeHoloPlay(url: String, resumeMs: Long, audioJson: String)
+    private external fun nativeHoloPlay(url: String, resumeMs: Long, audioJson: String, startPaused: Boolean, speed: Float)
     private external fun nativeHoloFocus(paused: Int, volume: Float)
+    private external fun nativeDirectActive(active: Boolean)
+    private external fun nativeDirectOverlay(active: Boolean, w: Int, h: Int, fps: Float)
+    private external fun nativeDirectSubOverlay(w: Int, h: Int, rgba: ByteArray?, nx: Float, ny: Float, nw: Float, nh: Float)
+    private external fun nativeDirectState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int)
+    private external fun nativeDirectTracks(json: String)
+    private external fun nativeDirectEnded()
     private external fun nativeVideosLoaded(json: String, error: String)
     private external fun nativeVideoResolved(token: String, json: String, error: String)
     private external fun nativeTorrentStats(hash: String, json: String)
@@ -3013,6 +3468,8 @@ class MainActivity : Activity() {
     private external fun nativeTranslatePackChanged()
     private external fun nativeSurfaceReady(surface: Surface)
     private external fun nativeSurfaceDestroyed()
+    private external fun nativeVideoSurfaceReady(surface: Surface)
+    private external fun nativeVideoSurfaceDestroyed()
     private external fun nativeSetSystemLook(dark: Boolean, lang: String)
     private external fun nativeSetReduceMotion(on: Boolean)
     private external fun nativeInsets(top: Int, bottom: Int)

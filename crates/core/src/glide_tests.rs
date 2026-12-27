@@ -37,6 +37,29 @@ fn a_flick_still_glides_far() {
 }
 
 #[test]
+fn reader_webtoon_glide_matches_60_and_120_hz_and_stops_crisply() {
+    for v0 in [600.0f32, 1500.0, 4000.0] {
+        let run = |hz: f32| {
+            let dt = 1.0 / hz;
+            let (mut v, mut dist, mut steps, mut last) = (v0 * 3.0, 0.0f32, 0usize, 0.0f32);
+            while v.abs() > 14.0 && steps < 5000 {
+                let d = v.abs() * dt;
+                last = d;
+                dist += d;
+                v = reader_glide_step(v, dt, 3.0);
+                steps += 1;
+            }
+            (dist, steps as f32 * dt, last)
+        };
+        let (d60, t60, last60) = run(60.0);
+        let (d120, t120, last120) = run(120.0);
+        assert!((d60 - d120).abs() < 0.04 * d60, "v0={v0}: 60Hz {d60} vs 120Hz {d120}");
+        assert!(t60 < 1.3 && t120 < 1.3, "v0={v0}: crisp stop t60={t60:.2}s t120={t120:.2}s");
+        assert!(last60 < 0.65 && last120 < 0.35, "v0={v0}: smooth finish last60={last60:.2} last120={last120:.2}");
+    }
+}
+
+#[test]
 fn letting_go_after_holding_still_does_not_glide() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(3.0);

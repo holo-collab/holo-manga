@@ -215,7 +215,8 @@ int hb_metered(void) {
     __block int r = -1;
     dispatch_semaphore_t s = dispatch_semaphore_create(0);
     nw_path_monitor_t m = nw_path_monitor_create();
-    nw_path_monitor_set_queue(m, dispatch_queue_create("hb.path", DISPATCH_QUEUE_SERIAL));
+    dispatch_queue_attr_t pattr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+    nw_path_monitor_set_queue(m, dispatch_queue_create("hb.path", pattr));
     nw_path_monitor_set_update_handler(m, ^(nw_path_t p) {
         if (r == -1) {
             r = nw_path_is_expensive(p) ? 1 : 0;

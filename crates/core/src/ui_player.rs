@@ -1760,7 +1760,9 @@ impl AppState {
         }
         p.playing = false;
         self.player_progress(db, true);
-        if self.player.as_ref().is_some_and(|p| p.has_next_episode()) {
+        if self.settings.player_autoplay_next
+            && self.player.as_ref().is_some_and(|p| p.has_next_episode())
+        {
             self.player_next_episode(db);
         } else if let Some(p) = self.player.as_mut() {
             p.osd_visible = true;

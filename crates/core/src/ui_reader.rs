@@ -593,7 +593,11 @@ impl AppState {
                 continue;
             }
             let key = r.page_key(idx);
-            if !r.page_errors.contains_key(&idx) && !r.page_retry_at.contains_key(&idx) && r.requested_pages.insert(key.clone()) {
+            if !r.page_errors.contains_key(&idx)
+                && !r.page_retry_at.contains_key(&idx)
+                && !r.requested_pages.contains(&key)
+            {
+                r.requested_pages.insert(key.clone());
                 r.page_pending.insert(idx, self.clock_ms);
                 *r.page_attempts.entry(idx).or_default() += 1;
                 let p = &r.pages[idx];
@@ -1355,12 +1359,25 @@ impl AppState {
         64.0 * self.density
     }
 
-    /// Called by the host every frame: a lone middle tap toggles the bars
-    /// once no second tap came in time.
-    pub fn tick_taps(&mut self, now_ms: u64) {
-        self.check_long_press(now_ms);
+    /// Called by the host on wakeup/tick: a lone middle tap toggles the bars once no second tap
+    /// came in time, and a resting hold fires its menu/selection. Returns true if state changed.
+    pub fn tick_taps(&mut self, now_ms: u64) -> bool {
+        let mut changed = self.check_long_press(now_ms);
         if self.pending_center_tap.is_some_and(|(_, _, t)| now_ms.saturating_sub(t) >= DOUBLE_TAP_MS) {
             self.flush_center_tap();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Next epoch ms when a pending center tap or long-press hold will expire, so hosts can
+    /// schedule a single wakeup at that deadline instead of redrawing static frames at 60-120 Hz.
+    pub fn tap_wake_ms(&self) -> Option<u64> {
+        let tap = self.pending_center_tap.map(|(_, _, t)| t.saturating_add(DOUBLE_TAP_MS));
+        let hold = self.long_press_pending().then(|| self.touch.down_ms.saturating_add(LONG_PRESS_MS));
+        match (tap, hold) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 

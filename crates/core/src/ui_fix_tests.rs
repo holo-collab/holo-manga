@@ -55,7 +55,13 @@ fn touching_the_page_gives_covers_with_no_room_another_go() {
     let mut st = AppState::new(3.0);
     st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
     st.on_cover_unplaced("cov:1:/a");
+    // TouchMove (kind 1) must NOT clear unplaced_covers at 120 Hz while dragging.
     st.on_touch(1, 10.0, 10.0, 0, &db);
+    st.cmds.clear();
+    st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
+    assert_eq!(st.cmds.len(), 0);
+    // TouchUp (kind 2) retries covers once the gesture ends.
+    st.on_touch(2, 10.0, 10.0, 16, &db);
     st.cmds.clear();
     st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
     assert_eq!(st.cmds.len(), 1);
@@ -868,7 +874,7 @@ fn dragging_from_page_14_to_70_loads_only_around_70() {
     assert!(fetched(&st).is_empty(), "nothing loads while the finger moves");
     st.on_touch(2, x_for(69), y, 2000, &db);
     assert_eq!(st.reader.as_ref().unwrap().current_page, 69, "page 70");
-    assert_eq!(fetched(&st), (66..=74).collect::<Vec<_>>(), "only pages 67-75 load");
+    assert_eq!(fetched(&st), (67..=73).collect::<Vec<_>>(), "only mobile-bounded pages 68-74 load");
 }
 
 #[test]

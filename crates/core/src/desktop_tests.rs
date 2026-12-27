@@ -321,13 +321,17 @@ fn the_rtx_upscaler_is_offered_only_when_the_computer_can_run_it() {
 #[test]
 fn rtx_hdr_is_a_player_setting_where_the_card_can_do_it() {
     let db = MangaDb::open_in_memory().unwrap();
-    // No NVIDIA card: the settings end at smooth motion.
+    // No NVIDIA card: RTX HDR is absent, row 6 is "Autoplay next episode", and rows beyond it do nothing.
     let mut st = library(true, 1280.0);
     let before = format!("{:?}", st.settings);
-    for row in 6..9 {
+    for row in (st.player_autoplay_row() + 1)..(st.player_autoplay_row() + 4) {
         st.player_settings_tap(row, &db);
     }
     assert_eq!(format!("{:?}", st.settings), before);
+    st.player_settings_tap(6, &db);
+    assert!(!st.settings.player_autoplay_next && !st.settings.player_rtx_hdr);
+    st.player_settings_tap(6, &db);
+    assert!(st.settings.player_autoplay_next);
     // With one, row 6 turns RTX HDR on and off, and it's kept.
     st.rtx_hdr = true;
     st.player_settings_tap(6, &db);

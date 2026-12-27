@@ -27,6 +27,10 @@ int hp_thermal(void) {
     return (int)NSProcessInfo.processInfo.thermalState;
 }
 
+int hp_low_power_mode(void) {
+    return NSProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0;
+}
+
 // Seconds since this process started.
 double hp_age_s(void) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
@@ -217,18 +221,29 @@ void hp_show_text(const char *title, const char *body) {
     });
 }
 
-// One HTTPS GET with the system's own client (it speaks HTTP/2, which some secure lookup services need).
+// One HTTPS GET with a pooled system client (HTTP/2 for DoH on a low-power Utility queue).
 // Fills `out` (up to `cap` bytes) and returns the length, or -1 on any failure.
 long hp_https_get(const char *url, const char *accept, unsigned char *out, long cap) {
+    static NSURLSession *g_doh_session = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        c.HTTPShouldSetCookies = NO;
+        c.URLCache = nil;
+        c.timeoutIntervalForRequest = 6;
+        c.timeoutIntervalForResource = 8;
+        NSOperationQueue *q = [NSOperationQueue new];
+        q.qualityOfService = NSQualityOfServiceUtility;
+        q.maxConcurrentOperationCount = 1;
+        g_doh_session = [NSURLSession sessionWithConfiguration:c delegate:nil delegateQueue:q];
+    });
     NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
     if (!u) return -1;
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:6];
     [r setValue:[NSString stringWithUTF8String:accept] forHTTPHeaderField:@"accept"];
     __block long n = -1;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    NSURLSession *s = [NSURLSession sessionWithConfiguration:c];
-    [[s dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+    [[g_doh_session dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
         NSHTTPURLResponse *h = (NSHTTPURLResponse *)resp;
         if (!e && d && [h isKindOfClass:[NSHTTPURLResponse class]] && h.statusCode == 200 && (long)d.length <= cap) {
             memcpy(out, d.bytes, d.length);
@@ -237,7 +252,6 @@ long hp_https_get(const char *url, const char *accept, unsigned char *out, long 
         dispatch_semaphore_signal(sem);
     }] resume];
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC));
-    [s finishTasksAndInvalidate];
     return n;
 }
 

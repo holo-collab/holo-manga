@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 fn renderer_config(gl: &Gl) -> RendererConfig {
     let max_tex = manga_platform::gpu::max_texture_size(gl).max(2048);
     RendererConfig {
-        image_atlas: (4096.min(max_tex), 6144.min(max_tex)),
+        // Start at 4096×1024 (16 MiB, ~105 covers) and grow dynamically up to 8192 for large
+        // libraries instead of pinning 96 MiB upfront on iOS.
+        image_atlas: (4096.min(max_tex), 1024.min(max_tex)),
         image_atlas_max_h: 8192.min(max_tex),
         glyph_atlas: (2048, 1024),
     }
@@ -66,6 +68,7 @@ struct FrameStats {
     measuring: bool,
     window_start: Option<Instant>,
     last_start: Option<Instant>,
+    ticks: usize,
     work_ms: Vec<f32>,
     gap_ms: Vec<f32>,
 }
@@ -94,6 +97,7 @@ impl FrameStats {
     fn clear(&mut self) {
         self.window_start = None;
         self.last_start = None;
+        self.ticks = 0;
         self.work_ms.clear();
         self.gap_ms.clear();
     }
@@ -115,8 +119,9 @@ impl FrameStats {
         let (wa, wp, wm) = stats(&mut self.work_ms);
         let (ga, gp, gm) = stats(&mut self.gap_ms);
         let median = self.gap_ms.get(self.gap_ms.len() / 2).copied().unwrap_or(0.0);
+        let ticks = std::mem::take(&mut self.ticks);
         log::info!(
-            "FRAMES n={n} work_ms avg={wa:.2} p95={wp:.2} max={wm:.2} work>8.33ms={over_budget} | start_gap_ms avg={ga:.2} p95={gp:.2} max={gm:.2} median={median:.2} gaps<=20ms={on_time} gaps>20ms={gap_over_20} gaps>34ms={gap_over_34}"
+            "FRAMES n={n} ticks={ticks} work_ms avg={wa:.2} p95={wp:.2} max={wm:.2} work>8.33ms={over_budget} | start_gap_ms avg={ga:.2} p95={gp:.2} max={gm:.2} median={median:.2} gaps<=20ms={on_time} gaps>20ms={gap_over_20} gaps>34ms={gap_over_34}"
         );
         self.work_ms.clear();
         self.gap_ms.clear();
@@ -137,6 +142,7 @@ struct Gfx {
     gl: Gl,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    supported_alpha_modes: Vec<wgpu::CompositeAlphaMode>,
     adapter_name: String,
     gpu_tier: manga_platform::GlassTier,
 }
@@ -158,14 +164,38 @@ impl Gfx {
             info.device_type == wgpu::DeviceType::DiscreteGpu,
         );
         log::info!("drawing with {} on {:?} (glass_tier={:?})", adapter_name, info.backend, gpu_tier);
+        let supported_alpha_modes = surface.get_capabilities(&adapter).alpha_modes;
         let (config, _) = manga_platform::gpu::unorm_surface_config(&adapter, &surface, w, h)
             .ok_or("this graphics chip can't draw into the view")?;
         surface.configure(&device, &config);
-        log::info!("SURFACE present_mode={:?} frame_latency={} pacing=display_link", config.present_mode, config.desired_maximum_frame_latency);
+        log::info!("SURFACE present_mode={:?} frame_latency={} alpha={:?} pacing=display_link", config.present_mode, config.desired_maximum_frame_latency, config.alpha_mode);
         let gl = Gl::new(device, queue, config.format);
         let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
-        Ok(Gfx { renderer, pages, gl, surface, config, adapter_name, gpu_tier })
+        Ok(Gfx { renderer, pages, gl, surface, config, supported_alpha_modes, adapter_name, gpu_tier })
+    }
+
+    fn set_transparent(&mut self, transparent: bool) {
+        let want = if transparent {
+            if self.supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+                wgpu::CompositeAlphaMode::PreMultiplied
+            } else if self.supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+                wgpu::CompositeAlphaMode::PostMultiplied
+            } else if self.supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::Inherit) {
+                wgpu::CompositeAlphaMode::Inherit
+            } else {
+                wgpu::CompositeAlphaMode::Auto
+            }
+        } else if self.supported_alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+            wgpu::CompositeAlphaMode::Opaque
+        } else {
+            wgpu::CompositeAlphaMode::Auto
+        };
+        if self.config.alpha_mode != want {
+            self.config.alpha_mode = want;
+            self.surface.configure(&self.gl.device, &self.config);
+            log::info!("SURFACE alpha_mode={want:?} (transparent={transparent})");
+        }
     }
 
     fn resize(&mut self, (w, h): (u32, u32)) {
@@ -192,6 +222,9 @@ struct VideoSaid {
     first_picture: bool,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
+    /// Last sampled `pos_ms` and wall instant for waking external `.srt`/`.vtt` cues while `CADisplayLink` is paused.
+    pos_sample_ms: i64,
+    pos_sample_at: Option<Instant>,
     /// The subtitle document the cues below were read from, and the ASS compositor state.
     sub_doc: Option<String>,
     sub_gen: u64,
@@ -212,6 +245,7 @@ struct App {
     gpu_key: String,
     last_present: Option<Instant>,
     pending_pages: VecDeque<(String, i32, u32, u32, Vec<u8>)>,
+    last_reader_chapter: Option<(i64, usize)>,
     pending_covers: VecDeque<(String, u32, u32, Vec<u8>)>,
     last_system_poll: Option<Instant>,
     geo: Option<Geometry>,
@@ -219,6 +253,11 @@ struct App {
     dirty: bool,
     /// The finger being followed (a second finger is ignored).
     finger: Option<usize>,
+    /// Last touch-move instant while `finger.is_some()` so `CADisplayLink` doesn't pause/unpause 120x/s mid-drag.
+    last_drag_at: Option<Instant>,
+    /// Cached iOS Low Power Mode & thermal level (`0=nominal, 1=fair, 2=serious, 3=critical`), refreshed in `follow_system`.
+    low_power_mode: bool,
+    thermal_level: i32,
     last_pos: (f32, f32),
     vel: Velocity,
     stepped: bool,
@@ -268,6 +307,11 @@ struct App {
     no_fallback: bool,
     /// Test aid (`--force-fallback`): the fallback player plays everything.
     force_fallback: bool,
+    /// Test aid (`--landscape`): locks orientation to landscape for standalone `--play-url` benchmarks.
+    force_landscape: bool,
+    /// Test aids (`--test-bri=0..1`, `--test-vol=0..1`): override playback brightness/volume for calibrated benchmarks (restored on exit).
+    test_bri: Option<f32>,
+    test_vol: Option<f32>,
     /// The separate sound the video being played lists, and the address and headers it was opened with (so the
     /// fallback player can start the same video again), and the last position known.
     play_audio: Vec<String>,
@@ -283,6 +327,8 @@ struct App {
     shots_dir: std::path::PathBuf,
     /// The video that is playing, and what was last said about it to the screens.
     video: Option<crate::video::Video>,
+    video_direct_overlay: bool,
+    video_direct_allowed: bool,
     video_said: VideoSaid,
     housekeeping: crate::playback::Housekeeping,
     /// The system's background task being run now (`bg::UPDATE`, `bg::BACKUP`, `bg::REFRESH`, or `HLS_EVENTS`).
@@ -340,6 +386,77 @@ pub fn tick_frame(target_ns: i64, period: f32) {
     with_app(|app| { uikit::with_ui(|ui| app.tick(ui, Some((target_ns, period)))); });
 }
 
+/// Coalesced background-thread wake on the main queue while `CADisplayLink` is paused.
+/// Drains worker messages & commands cleanly and ONLY unpauses `CADisplayLink` when an actual
+/// visual change or frame needs presenting (preventing non-visual DB/sync/update messages from
+/// spiking ProMotion to 120 Hz while stationary).
+pub fn on_background_wake(ui: &Ui) {
+    with_app(|app| {
+        if !uikit::is_active() {
+            return;
+        }
+        app.deliver();
+        app.run_cmds(ui);
+        app.follow_status_bar(ui);
+        let want_awake = app.housekeeping.want_awake(app.always_awake, app.state.long_work_running());
+        if want_awake != app.awake_set {
+            app.awake_set = want_awake;
+            ui.keep_awake(want_awake);
+        }
+        let video_needs_tick = app.video.as_ref().is_some_and(|v| v.has_pending_output());
+        let now = now_ms();
+        let now_inst = Instant::now();
+        let runner_wait_ms = app.runner.as_ref().and_then(|r| r.wake_in_ms(now_inst));
+        let runner_active = app.runner.is_some() && runner_wait_ms.is_none();
+        let need_draw = app.dirty
+            || video_needs_tick
+            || uikit::has_queued_events()
+            || app.state.spinner_drawn
+            || !app.pending_pages.is_empty()
+            || (!app.pending_covers.is_empty() && !app.state.is_actively_scrolling())
+            || app.state.needs_scroll_frame()
+            || app.drag.is_some()
+            || !app.script.is_empty()
+            || runner_active
+            || app.end_at.is_some();
+        if need_draw {
+            ui.kick();
+        } else {
+            let next_deadline = [
+                app.state.tap_wake_ms(),
+                app.state.indicator_wake_ms(),
+                app.state.player_tick_wake_ms(),
+                runner_wait_ms.map(|d| now.saturating_add(d)),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            ui.schedule_deadline_ms(next_deadline, now);
+            let need_fast_idle = app.state.indicator_drawn || app.state.ble_nearby.is_some();
+            ui.set_idle_timer(need_fast_idle);
+        }
+    });
+}
+
+/// Releases transient GPU page textures and offscreen frost targets on iOS memory pressure.
+pub fn memory_warning() {
+    with_app(|app| {
+        let before = crate::probe::footprint_mb();
+        app.pending_pages.clear();
+        app.pending_covers.clear();
+        if let Some(g) = app.gfx.as_mut() {
+            g.pages.clear_all(&g.gl);
+            g.gl.clear_frost_targets();
+        }
+        app.dirty = true;
+        log::warn!(
+            "memory warning: released transient GPU textures & frost targets (footprint {:.1} -> {:.1} MB)",
+            before,
+            crate::probe::footprint_mb()
+        );
+    });
+}
+
 extern "C" fn on_audio_interruption(began: std::ffi::c_int, should_resume: std::ffi::c_int) {
     with_app(|app| {
         if began != 0 {
@@ -391,7 +508,10 @@ pub fn activity(on: bool) {
             // Cancel any half-started touch (e.g. pulling down Notification Center / Control Center
             // from the top status bar) so stale drags never linger or trigger stray taps on return.
             if app.finger.take().is_some() {
+                app.last_drag_at = None;
                 app.touch_cancel();
+            } else {
+                app.last_drag_at = None;
             }
             // Pause video & set Background(true) while inactive/covered (Control Center,
             // Notification Center, private cover) so VideoToolbox/Metal never submit GPU work
@@ -440,6 +560,14 @@ pub fn background() {
         }
         if app.state.close_lan_qr_if_listening(&app.db) {
             app.state.cmds.retain(|c| !crate::sync::handle(c));
+        }
+        // Release transient Metal page textures & offscreen frost scratch targets while backgrounded
+        // so iOS Jetsam keeps the app alive during background library updates / switching.
+        app.pending_pages.clear();
+        app.pending_covers.clear();
+        if let Some(g) = app.gfx.as_mut() {
+            g.pages.clear_all(&g.gl);
+            g.gl.clear_frost_targets();
         }
         app.host.set_lan_background(true);
         // Downloads and a library check go on for the ~30s grace window iOS allows: pump
@@ -498,6 +626,7 @@ impl App {
     fn touch_move_at(&mut self, x: f32, y: f32, now: u64) {
         self.vel.add(now, x, y);
         self.last_pos = (x, y);
+        self.last_drag_at = Some(Instant::now());
         self.state.on_touch(1, x, y, now, &self.db);
         self.dirty = true;
     }
@@ -507,6 +636,7 @@ impl App {
     }
 
     fn touch_up_at(&mut self, x: f32, y: f32, now: u64) {
+        self.last_drag_at = None;
         let (vx, vy) = self.vel.get(now);
         let before = self.state.scroll_y;
         self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);
@@ -523,6 +653,7 @@ impl App {
     }
 
     fn touch_cancel(&mut self) {
+        self.last_drag_at = None;
         let (x, y) = self.last_pos;
         self.state.on_touch(3, x, y, now_ms(), &self.db);
         self.dirty = true;
@@ -634,7 +765,8 @@ impl App {
             Ev::OfflineQrBackup(bytes) => {
                 self.state.begin_offline_qr_restore(bytes);
                 self.dirty = true;
-                std::thread::spawn(|| {
+                let _ = std::thread::Builder::new().name("offline-qr-delay".into()).spawn(|| {
+                    holo_ext_js::stream::set_thread_qos(true);
                     std::thread::sleep(std::time::Duration::from_millis(90));
                     crate::uikit::post(crate::uikit::Ev::RunOfflineQrRestore);
                     crate::uikit::wake();
@@ -729,6 +861,13 @@ impl App {
             self.state.set_system_reduced(rm);
             self.dirty = true;
         }
+        let lpm = crate::probe::low_power_mode();
+        let thermal = crate::probe::thermal_level();
+        if lpm != self.low_power_mode || thermal != self.thermal_level {
+            log::info!("system power/thermal: low_power_mode={lpm} thermal={} ({thermal})", crate::probe::thermal());
+            self.low_power_mode = lpm;
+            self.thermal_level = thermal;
+        }
         true
     }
 
@@ -780,9 +919,13 @@ impl App {
                 AppCmd::PlayVideo { url, headers, resume_ms, audio, .. } if !audio.is_empty() && url.starts_with("http") => {
                     self.play_audio = audio.iter().map(|t| t.url.clone()).collect();
                     self.play_audio_names = audio.iter().map(|t| t.lang.clone()).collect();
-                    // holo-player opens separate audio streams directly in parallel; skip the
-                    // AVPlayer master-playlist HTTP round-trip on the images pool.
-                    if !self.no_fallback && crate::video::Video::holo_built() && self.gfx.is_some() {
+                    // Direct `AVPlayerLayer` plays separate audio tracks via a synthesized `holo-master://`
+                    // playlist (0.12% CPU + Audio DSP offload); otherwise `holo-player` opens them directly.
+                    if !self.should_use_direct_avplayer(url)
+                        && !self.no_fallback
+                        && crate::video::Video::holo_built()
+                        && self.gfx.is_some()
+                    {
                         self.play_pending = None;
                         let url = url.clone();
                         let headers = headers.clone();
@@ -892,8 +1035,18 @@ impl App {
                     crate::probe::brightness(frac);
                 }
                 AppCmd::ShowSelectableText { title, body } => crate::probe::show_text(&title, &body),
-                // The upscaler setting is read again at every frame (poll_video).
-                AppCmd::PlayerLookChanged => {}
+                // If user toggled GPU upscaler / Smooth Motion mid-playback, switch seamlessly
+                // between direct `AVPlayerLayer` / `AVSampleBufferDisplayLayer` and Metal shaders.
+                AppCmd::PlayerLookChanged => {
+                    let want_direct = self.allow_direct_video_overlay();
+                    if self.video.as_ref().is_some_and(|v| v.is_holo() || v.is_direct_avplayer())
+                        && want_direct != self.video_direct_allowed
+                        && let Some((url, headers)) = self.play_open.clone()
+                    {
+                        log::info!("video: look changed (allow_direct={want_direct}), reopening at {} ms", self.play_pos);
+                        self.start_video(ui, &url, None, &headers, self.play_pos);
+                    }
+                }
                 AppCmd::PickBackupToCreate { is_private } => {
                     let _ = std::fs::create_dir_all(&self.backups);
                     let file = self.backups.join(crate::backups::name(is_private, now_ms() as i64, self.state.tz_offset_ms));
@@ -957,13 +1110,56 @@ impl App {
         }
     }
 
+    fn allow_direct_video_overlay(&self) -> bool {
+        matches!(self.state.settings.player_upscaler.as_str(), "" | "off" | "none")
+            && self.state.settings.player_smooth == 0
+    }
+
+    fn should_use_direct_avplayer(&self, url: &str) -> bool {
+        let has_ext_ass = self
+            .state
+            .player
+            .as_ref()
+            .and_then(|p| p.sub_text.as_deref())
+            .is_some_and(crate::fallback::is_ass_subtitle);
+        !self.force_fallback
+            && self.allow_direct_video_overlay()
+            && !has_ext_ass
+            && !crate::fallback::needs_fallback_from_start(url)
+    }
+
+    fn set_direct_overlay(&mut self, ui: &Ui, active: bool, is_sample_layer: bool, w: u32, h: u32) {
+        self.video_direct_overlay = active;
+        self.state.video_as_pictures = !active;
+        self.state.hw_video_size = if active { (w, h) } else { (0, 0) };
+        if !active {
+            self.state.sub_overlay_rect = None;
+        }
+        if let Some(g) = self.gfx.as_mut() {
+            g.set_transparent(active);
+            if active {
+                g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
+            } else {
+                g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+            }
+        }
+        if is_sample_layer || !active {
+            ui.set_video_overlay_active(active);
+        }
+        self.dirty = true;
+    }
+
     /// Opens the video the shared player asked for (the one before it is let go).
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
+        self.set_direct_overlay(ui, false, false, 0, 0);
         if let Some(old) = self.video_said.ext_sub_path.take() {
             let _ = std::fs::remove_file(old);
         }
         self.video_said = VideoSaid::default();
+        let allow_direct = self.allow_direct_video_overlay();
+        self.video_direct_allowed = allow_direct;
+        let use_direct_avplayer = self.should_use_direct_avplayer(url);
         let wgpu_host = self.gfx.as_ref().map(|g| {
             (
                 holo_rtx_player::engine::WgpuHost {
@@ -974,13 +1170,24 @@ impl App {
                 (g.config.width, g.config.height),
             )
         });
-        let opened = if !self.no_fallback
+        let opened = if use_direct_avplayer {
+            let (play_url, play_headers, _) = if headers.is_empty() || master.is_some() {
+                (url.to_string(), Vec::new(), Vec::new())
+            } else {
+                self.host.wrap_video(url, headers, &[])
+            };
+            log::info!("video: starting direct hardware AVPlayerLayer zero-copy (master={}, relayed={})", master.is_some(), play_url != url);
+            match master {
+                Some(m) => crate::video::Video::open_master_direct(m, &play_headers, resume_ms),
+                None => crate::video::Video::open_direct(&play_url, &play_headers, resume_ms),
+            }
+        } else if !self.no_fallback
             && crate::video::Video::holo_built()
             && let Some((wgpu, size)) = wgpu_host
         {
             let (play_url, play_headers, play_audio) = self.host.wrap_video(url, headers, &self.play_audio);
-            log::info!("video: starting holo-player (wgpu Metal zero-copy, relayed={})", play_url != url);
-            crate::video::Video::open_holo(wgpu, &play_url, &play_headers, resume_ms, &play_audio, &self.play_audio_names, size, Arc::new(uikit::wake))
+            log::info!("video: starting holo-player (wgpu Metal zero-copy, direct_overlay={allow_direct}, relayed={})", play_url != url);
+            crate::video::Video::open_holo(wgpu, &play_url, &play_headers, resume_ms, &play_audio, &self.play_audio_names, size, allow_direct, Arc::new(uikit::wake))
         } else {
             let has_ext_ass = self
                 .state
@@ -1014,11 +1221,20 @@ impl App {
         self.play_pos = resume_ms;
         match opened {
             Some(v) => {
-                log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
+                if v.is_direct_avplayer() {
+                    self.set_direct_overlay(ui, true, false, 0, 0);
+                }
+                log::info!("video: opened {} via {} (headers: {})", url.chars().take(160).collect::<String>(), v.engine_name(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
                 if let Some(p) = self.state.player.as_ref()
                     && (p.speed - 1.0).abs() > 0.01
                 {
                     v.speed(p.speed);
+                }
+                if let Some(b) = self.test_bri {
+                    crate::probe::brightness(b.clamp(0.0, 1.0));
+                }
+                if let Some(vol) = self.test_vol {
+                    v.volume(vol.clamp(0.0, 1.0));
                 }
                 self.video = Some(v);
                 self.video_said.opened_ms = now_ms();
@@ -1045,19 +1261,107 @@ impl App {
                 g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
             }
         }
+        self.set_direct_overlay(ui, false, false, 0, 0);
+        self.dirty = true;
+    }
+
+    fn reopen_with_holo_or_fallback(&mut self, ui: &Ui, url: &str, headers: &[(String, String)], resume_ms: i64, now: u64) {
+        self.video = None;
+        self.set_direct_overlay(ui, false, false, 0, 0);
+        let (play_url, play_headers, play_audio) = self.host.wrap_video(url, headers, &self.play_audio);
+        let allow_direct = self.allow_direct_video_overlay();
+        let wgpu_host = self.gfx.as_ref().map(|g| {
+            (
+                holo_rtx_player::engine::WgpuHost {
+                    device: g.gl.device.clone(),
+                    queue: g.gl.queue.clone(),
+                    backend: wgpu::Backend::Metal,
+                },
+                (g.config.width, g.config.height),
+            )
+        });
+        let replacement = if crate::video::Video::holo_built()
+            && let Some((wgpu, size)) = wgpu_host
+        {
+            crate::video::Video::open_holo(wgpu, &play_url, &play_headers, resume_ms, &play_audio, &self.play_audio_names, size, allow_direct, Arc::new(uikit::wake))
+        } else {
+            crate::video::Video::open_fallback(&play_url, &play_headers, resume_ms, &play_audio).map(|mut nv| {
+                nv.set_audio_names(self.play_audio_names.clone());
+                nv
+            })
+        };
+        if let Some(nv) = replacement {
+            log::info!("video: switched to {} at {} ms", nv.engine_name(), resume_ms);
+            self.video = Some(nv);
+            self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
+            self.housekeeping.on_opened(ui);
+        } else {
+            self.housekeeping.on_exited(ui);
+            self.state.on_playback_error("The fallback player couldn't start this video");
+        }
         self.dirty = true;
     }
 
     /// Tells the player screens where the video is, and draws its newest picture under them.
-    fn poll_video(&mut self) {
+    fn poll_video(&mut self, ui: &Ui) {
         let Some(v) = self.video.as_mut() else { return };
+        v.set_osd_visible(self.state.player_osd_visible());
         let now = now_ms();
+        let direct_overlay_ev = v.take_direct_overlay();
+        let sub_overlay_ev = v.take_sub_overlay();
+        if let Some((active, w, h, fps)) = direct_overlay_ev {
+            log::info!("video: direct display-layer overlay active={active} {}x{} @{fps:.2}fps", w, h);
+            self.set_direct_overlay(ui, active, true, w, h);
+            if active && !self.video_said.first_picture {
+                self.video_said.first_picture = true;
+                log::info!(
+                    "video: first picture {}x{} after {} ms (AVSampleBufferDisplayLayer zero-copy)",
+                    w,
+                    h,
+                    now.saturating_sub(self.video_said.opened_ms)
+                );
+            }
+        }
+        if let Some(opt_sub) = sub_overlay_ev {
+            if let Some(g) = self.gfx.as_mut() {
+                match opt_sub {
+                    Some(sub) if sub.w > 0 && sub.h > 0 && !sub.rgba.is_empty() => {
+                        g.pages.video_frame(&g.gl, draw_ui::SUBTITLE_FRAME, sub.w, sub.h, &sub.rgba);
+                        self.state.sub_overlay_rect = Some(sub.norm_rect);
+                    }
+                    _ => {
+                        g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                        self.state.sub_overlay_rect = None;
+                    }
+                }
+            }
+            self.dirty = true;
+        }
+        let Some(v) = self.video.as_mut() else { return };
         let st = crate::playback::Engine::snapshot(v);
         if st.pos_ms > 0 {
             self.play_pos = st.pos_ms;
         }
-        // Apple's player said it can't play this (AV1 with no decoder, a container it can't open): the fallback
-        // player takes the same video from where it was.
+        self.video_said.pos_sample_ms = st.pos_ms;
+        self.video_said.pos_sample_at = Some(Instant::now());
+        if v.is_direct_avplayer() && st.w > 0 && st.h > 0 {
+            let sz = (st.w as u32, st.h as u32);
+            if self.state.hw_video_size != sz {
+                self.state.hw_video_size = sz;
+                self.dirty = true;
+            }
+            if !self.video_said.first_picture {
+                self.video_said.first_picture = true;
+                log::info!(
+                    "video: first picture {}x{} after {} ms (Apple AVPlayerLayer zero-copy)",
+                    st.w,
+                    st.h,
+                    now.saturating_sub(self.video_said.opened_ms)
+                );
+            }
+        }
+        // Apple's player said it can't play this (AV1 with no decoder, a container it can't open): `holo-player`
+        // (with fallback to libmpv if unbuilt) takes the same video from where it was.
         if let Some(why) = st.failed.as_deref()
             && !v.is_fallback()
             && !self.no_fallback
@@ -1065,29 +1369,16 @@ impl App {
             && crate::fallback::retry_with_fallback(why)
             && let Some((url, headers)) = self.play_open.clone()
         {
-            log::info!("video: Apple's player said '{why}'; the fallback player takes over at {} ms", self.play_pos);
-            // Closing the old engine deactivates its audio session. Do that before
-            // the fallback opens and activates the replacement session.
-            self.video = None;
-            let (play_url, play_headers, play_audio) = self.host.wrap_video(&url, &headers, &self.play_audio);
-            if let Some(mut nv) = crate::video::Video::open_fallback(&play_url, &play_headers, self.play_pos, &play_audio) {
-                nv.set_audio_names(self.play_audio_names.clone());
-                self.video = Some(nv);
-                self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
-                crate::uikit::with_ui(|ui| self.housekeeping.on_opened(ui));
-            } else {
-                crate::uikit::with_ui(|ui| self.housekeeping.on_exited(ui));
-                self.state.on_playback_error("The fallback player couldn't start this video");
-            }
-            self.dirty = true;
+            log::info!("video: Apple's player said '{why}'; switching engine at {} ms", self.play_pos);
+            self.reopen_with_holo_or_fallback(ui, &url, &headers, self.play_pos, now);
             return;
         }
         self.housekeeping.on_state(&st);
         if self.video_said.events.report_state(&st, now, &mut self.state, &self.db) {
             self.dirty = true;
         }
-        if let Some(line) = v.stats()
-            && now >= self.video_said.stats_at_ms + 10_000
+        if now >= self.video_said.stats_at_ms + 10_000
+            && let Some(line) = v.stats()
         {
             self.video_said.stats_at_ms = now;
             log::info!("video: fallback stats: {line}, memory {:.0} MB, heat {}", crate::probe::footprint_mb(), crate::probe::thermal());
@@ -1100,65 +1391,57 @@ impl App {
             self.video_said.sound = st.sound;
             log::info!("video: {}", if st.sound == Some(true) { "sound: present" } else { "sound: absent" });
         }
-        // What the stream holds (sound and subtitle tracks) once the player knows; again when it changes.
-        if now >= self.video_said.tracks_at_ms + 500 {
+        // Track list: event-driven for `holo-player` and direct `AVPlayerLayer` (zero 500ms JSON spam);
+        // 500ms fallback poll only for legacy CPU-copy AVPlayer/mpv.
+        let tracks_opt = if v.is_holo() || v.is_direct_avplayer() {
+            v.take_tracks_json()
+        } else if now >= self.video_said.tracks_at_ms + 500 {
             self.video_said.tracks_at_ms = now;
-            if let Some(j) = v.tracks_json()
-                && self.video_said.tracks.as_deref() != Some(j.as_str())
-            {
-                log::info!("video: tracks {j}");
-                self.state.on_file_tracks_json(&j);
-                self.video_said.tracks = Some(j);
-                self.dirty = true;
-            }
+            v.tracks_json()
+        } else {
+            None
+        };
+        if let Some(j) = tracks_opt
+            && self.video_said.tracks.as_deref() != Some(j.as_str())
+        {
+            log::info!("video: tracks {j}");
+            self.state.on_file_tracks_json(&j);
+            self.video_said.tracks = Some(j);
+            self.dirty = true;
         }
-        // External subtitles:
-        // - External ASS/SSA scripts hand off to the fallback player (libmpv + libass CoreText)
-        //   for full styling, animations, vector drawings, and CJK/Emoji glyph coverage.
-        // - When already on the fallback player, hand external subs directly to libmpv via sub-add
-        //   so libass renders them at native speed with zero duplicate overlay.
-        // - On AVPlayer (plain SRT/VTT or --no-fallback), use bundled AssCompositor fonts if present,
-        //   otherwise Apple's native CoreText UILabel caption.
-        let (sub_doc, sub_gen) = self
-            .state
-            .player
-            .as_ref()
-            .map(|p| (p.sub_text.clone(), p.sub_gen))
-            .unwrap_or((None, 0));
-        if !v.is_fallback()
+        // External subtitles: gate strictly on `sub_gen` so we never clone/diff a 100KB–2MB external
+        // `.ass` string 24–120x/sec on the main thread.
+        let cur_sub_gen = self.state.player.as_ref().map_or(0, |p| p.sub_gen);
+        let sub_changed = cur_sub_gen != self.video_said.sub_gen;
+        let sub_doc_opt = if sub_changed {
+            self.state.player.as_ref().and_then(|p| p.sub_text.clone())
+        } else {
+            None
+        };
+        if sub_changed
+            && !v.is_fallback()
             && !self.no_fallback
             && crate::video::Video::fallback_built()
-            && sub_doc.as_deref().is_some_and(crate::fallback::is_ass_subtitle)
+            && sub_doc_opt.as_deref().is_some_and(crate::fallback::is_ass_subtitle)
             && let Some((url, headers)) = self.play_open.clone()
         {
-            log::info!("video: external ASS subtitle; the fallback player takes over at {} ms", self.play_pos);
+            log::info!("video: external ASS subtitle; switching to holo-player at {} ms", self.play_pos);
             crate::video::caption("", 0.0, 0.0);
             if let Some(g) = self.gfx.as_mut() {
                 g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
             }
-            self.video = None;
-            let (play_url, play_headers, play_audio) = self.host.wrap_video(&url, &headers, &self.play_audio);
-            if let Some(mut nv) = crate::video::Video::open_fallback(&play_url, &play_headers, self.play_pos, &play_audio) {
-                nv.set_audio_names(self.play_audio_names.clone());
-                self.video = Some(nv);
-                self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
-                crate::uikit::with_ui(|ui| self.housekeeping.on_opened(ui));
-            } else {
-                crate::uikit::with_ui(|ui| self.housekeeping.on_exited(ui));
-                self.state.on_playback_error("The fallback player couldn't start this video");
-            }
-            self.dirty = true;
+            self.reopen_with_holo_or_fallback(ui, &url, &headers, self.play_pos, now);
             return;
         }
         if v.is_fallback() {
-            if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+            if sub_changed {
                 let had_ext = self.video_said.sub_doc.is_some();
-                self.video_said.sub_doc = sub_doc.clone();
-                self.video_said.sub_gen = sub_gen;
+                self.video_said.sub_doc = sub_doc_opt.clone();
+                self.video_said.sub_gen = cur_sub_gen;
                 if let Some(old) = self.video_said.ext_sub_path.take() {
                     let _ = std::fs::remove_file(old);
                 }
-                if let Some(text) = sub_doc.as_deref() {
+                if let Some(text) = sub_doc_opt.as_deref() {
                     let ext = if crate::fallback::is_ass_subtitle(text) {
                         "ass"
                     } else if text.trim_start_matches('\u{feff}').starts_with("WEBVTT") {
@@ -1166,7 +1449,7 @@ impl App {
                     } else {
                         "srt"
                     };
-                    let path = std::env::temp_dir().join(format!("holo-ext-sub-{sub_gen}.{ext}"));
+                    let path = std::env::temp_dir().join(format!("holo-ext-sub-{cur_sub_gen}.{ext}"));
                     match std::fs::write(&path, text.as_bytes()) {
                         Ok(()) => {
                             log::info!("video: external subtitle handed to {} ({} bytes, .{ext})", v.engine_name(), text.len());
@@ -1187,11 +1470,11 @@ impl App {
                 }
             }
         } else {
-            if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
-                self.video_said.ass_doc = sub_doc.as_deref().map(holo_media::ass::SubtitleDoc::parse_auto);
-                self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
-                self.video_said.sub_doc = sub_doc.clone();
-                self.video_said.sub_gen = sub_gen;
+            if sub_changed {
+                self.video_said.ass_doc = sub_doc_opt.as_deref().map(holo_media::ass::SubtitleDoc::parse_auto);
+                self.video_said.cues = sub_doc_opt.as_deref().map(crate::subs::parse).unwrap_or_default();
+                self.video_said.sub_doc = sub_doc_opt;
+                self.video_said.sub_gen = cur_sub_gen;
                 self.video_said.caption = String::from("\u{0}");
                 if let Some(c) = self.video_said.ass_comp.as_mut() {
                     c.clear_embedded_fonts();
@@ -1394,12 +1677,19 @@ impl App {
                 Msg::Page { key, index, w, h, rgba } => {
                     self.state.on_page_arrived(&key, index);
                     self.state.on_page_size(&key, index, w, h, &self.db);
-                    // Sharpening while reading, pages near the one shown first.
+                    // Sharpening while reading: accept ahead preloads (`cur - 1 ..= cur + 5`) and
+                    // prune pages scrolled past (`< cur - 1`) so scrolling never sharpens stale pages.
                     if self.state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !self.state.reader_chapter_presharpened() {
-                        let near = self.state.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
-                        log::info!("sharpening page {index} ({w}x{h}){}", if near { ", near the one shown" } else { "" });
-                        let model = self.sharpen_model(self.state.settings.npu_model_realesrgan);
-                        self.host.sharpen(holo_sharpen::Job::Page { key: key.clone(), index, w, h, rgba: rgba.clone(), model }, near);
+                        if let Some(cur) = self.state.reader.as_ref().map(|r| r.current_page as i32) {
+                            self.host.retain_sharpen_window(cur - 1, cur + 5);
+                            let dist = index - cur;
+                            if (-1..=5).contains(&dist) {
+                                let near = (-1..=1).contains(&dist);
+                                log::info!("sharpening page {index} ({w}x{h}){}", if near { ", near the one shown" } else { "" });
+                                let model = self.sharpen_model(self.state.settings.npu_model_realesrgan);
+                                self.host.sharpen(holo_sharpen::Job::Page { key: key.clone(), index, w, h, rgba: rgba.clone(), model }, near);
+                            }
+                        }
                     }
                     self.pending_pages.push_back((key, index, w, h, rgba));
                     self.dirty = true;
@@ -1408,14 +1698,14 @@ impl App {
                     let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
-                        if let Some(g) = self.gfx.as_mut() {
-                            let dual = self.state.is_dual_page_active();
-                            g.pages.set_reader_pages(self.state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
-                            g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
-                        }
+                        // Queue through `pending_pages` so sharpened textures respect the 1-page/frame
+                        // scroll upload budget instead of stalling a 120 Hz ProMotion glide frame.
+                        self.pending_pages.retain(|(k, _, _, _, _)| k != &key);
+                        self.pending_pages.push_back((key.clone(), index, w, h, rgba));
                         if let Some(r) = self.state.reader.as_mut() {
                             r.record_page_size(&key, index as usize, w, h);
                         }
+                        self.dirty = true;
                     }
                 }
                 Msg::Sharpened(holo_sharpen::Done::Device(name)) => self.state.sharpen_device = Some(name),
@@ -1547,6 +1837,20 @@ impl App {
         } else {
             g.pages.clear_pending_upload_keys();
         }
+        let cur_reader_chapter = self.state.reader.as_ref().map(|r| (r.manga.id, r.chapter_idx));
+        if cur_reader_chapter != self.last_reader_chapter {
+            if self.last_reader_chapter.is_some() {
+                self.host.clear_sharpen_pages();
+            }
+            self.last_reader_chapter = cur_reader_chapter;
+        } else if self.state.settings.npu_upscale
+            && let Some(cur) = self.state.reader.as_ref().map(|r| r.current_page as i32)
+        {
+            self.host.retain_sharpen_window(cur - 1, cur + 5);
+        }
+        if self.state.reader.is_none() && self.state.player.is_none() && !g.pages.is_empty() {
+            g.pages.clear_all(&g.gl);
+        }
         g.resize((w, h));
         self.state.top_ins = top;
         self.state.bot_ins = bottom;
@@ -1555,6 +1859,16 @@ impl App {
         self.state.vertical_bar_edge = self.geo.map_or(0, |g| g.vertical_bar_edge);
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
+        g.gl.begin_frame();
+        #[cfg(feature = "samples")]
+        if !self.covers_painted {
+            paint_sample_covers(&g.gl, &mut g.renderer, &self.state);
+            self.covers_painted = true;
+        }
+        draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
+        let drawn = Instant::now();
+        // Acquire CAMetalDrawable as late as possible (after CPU layout, glyph prep & UI encoding)
+        // per Apple Metal Best Practices so CoreAnimation drawable locks stay sub-millisecond.
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -1568,14 +1882,6 @@ impl App {
             }
         };
         let acquired = Instant::now();
-        g.gl.begin_frame();
-        #[cfg(feature = "samples")]
-        if !self.covers_painted {
-            paint_sample_covers(&g.gl, &mut g.renderer, &self.state);
-            self.covers_painted = true;
-        }
-        draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
-        let drawn = Instant::now();
         let view = frame.texture.create_view(&Default::default());
         g.gl.finish(&view, (w, h));
         let _ = g.pages.hdr_shown();
@@ -1584,6 +1890,8 @@ impl App {
         let frame_ms = self.last_present.replace(now_p).map(|p| now_p.duration_since(p).as_secs_f32() * 1000.0);
         if self.runner.is_none()
             && self.script.is_empty()
+            && !self.low_power_mode
+            && self.thermal_level < 2
             && self.state.settings.glass_quality == manga_core::model::GlassQuality::Auto
             && self.state.settings.frosted_glass
             && self.state.modern_look()
@@ -1598,9 +1906,9 @@ impl App {
         }
         let work = started.elapsed();
         if self.stats.on && work.as_secs_f64() > 1.0 / 120.0 {
-            log::info!("FRAME_OVER_BUDGET screen={:?} work_ms={:.3} acquire_ms={:.3} draw_ms={:.3} submit_ms={:.3} glyph_ms={:.3} font_ms={:.3}", self.state.screen,
-                work.as_secs_f64() * 1000.0, (acquired - started).as_secs_f64() * 1000.0,
-                (drawn - acquired).as_secs_f64() * 1000.0, drawn.elapsed().as_secs_f64() * 1000.0,
+            log::info!("FRAME_OVER_BUDGET screen={:?} work_ms={:.3} draw_ms={:.3} acquire_ms={:.3} submit_ms={:.3} glyph_ms={:.3} font_ms={:.3}", self.state.screen,
+                work.as_secs_f64() * 1000.0, (drawn - started).as_secs_f64() * 1000.0,
+                (acquired - drawn).as_secs_f64() * 1000.0, acquired.elapsed().as_secs_f64() * 1000.0,
                 g.renderer.spent_glyphs.as_secs_f64() * 1000.0, g.renderer.spent_fonts.as_secs_f64() * 1000.0);
         }
         self.frames += 1;
@@ -1644,6 +1952,9 @@ impl App {
     }
 
     fn write_result(&self, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.docs.join("script-result.txt")) {
             for l in lines {
@@ -1780,6 +2091,9 @@ impl App {
             return;
         }
         let tick_started = Instant::now();
+        if self.stats.on && frame_time.is_some() {
+            self.stats.ticks += 1;
+        }
         let frames_before = self.frames;
         for e in uikit::drain() {
             self.event(e);
@@ -1804,11 +2118,15 @@ impl App {
             ui.keep_awake(want_awake);
             log::info!("screen kept awake: {want_awake} (system flag now {})", ui.keeps_awake());
         }
+        if self.force_landscape {
+            self.force_landscape = false;
+            ui.turn_for_player(Some(true), false);
+        }
         if self.gfx.is_none() {
             match Gfx::new(ui.layer(), self.px()) {
                 Ok(g) => {
                     self.state.graphics_name = "Metal".to_string();
-                    let hz = 120.0f32;
+                    let hz = ui.max_refresh_hz();
                     self.gpu_key = format!("{}@{}Hz", g.adapter_name, hz as u32);
                     let static_q = draw_ui::tier_to_quality(g.gpu_tier);
                     let chosen_q = self.state.apply_gpu_auto_tier(&self.gpu_key, static_q);
@@ -1856,9 +2174,8 @@ impl App {
             eprintln!("END script finished");
             self.end_at = None;
         }
-        // A finger resting on a row becomes a hold here, without waiting for it to lift.
-        if self.state.pending_center_tap.is_some() || self.state.long_press_pending() {
-            self.state.tick_taps(now);
+        // A finger resting on a row becomes a hold here, without redrawing static frames while waiting.
+        if self.state.tick_taps(now) {
             self.dirty = true;
         }
         if let Some((target_ns, period)) = frame_time {
@@ -1901,7 +2218,7 @@ impl App {
         self.run_cmds(ui);
         self.follow_status_bar(ui);
         self.deliver();
-        self.poll_video();
+        self.poll_video(ui);
         if !self.pending_covers.is_empty() && !self.state.is_actively_scrolling() {
             let mut uploaded = false;
             manga_core::budget::drain_within(&mut self.pending_covers, Duration::from_micros(4000), |(key, w, h, rgba)| {
@@ -1917,7 +2234,7 @@ impl App {
                 self.dirty = true;
             }
         }
-        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending() || !self.pending_pages.is_empty() || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
+        let animating = self.state.spinner_drawn || !self.pending_pages.is_empty() || (!self.pending_covers.is_empty() && !self.state.is_actively_scrolling());
         if self.dirty || animating {
             self.draw();
             self.stepped = false;
@@ -1933,24 +2250,54 @@ impl App {
         if !self.state.needs_scroll_frame() {
             self.state.frame_clock.note_idle();
         }
-        // `holo-player` wakes UIKit via `uikit::wake()` on each decoded video frame (24/30/60 fps)
-        // and goes completely idle when paused; only legacy AVPlayer/mpv polling or an active finger
-        // hold for 2x boost needs CADisplayLink kept running between events.
+        // Keep `CADisplayLink` alive for a brief 150ms grace window while a finger is actively
+        // dragging so it doesn't pause/unpause 120x/sec between consecutive `touchesMoved` events.
+        let drag_grace = self.finger.is_some()
+            && self.last_drag_at.is_some_and(|t| t.elapsed() < Duration::from_millis(150));
+        // Keep `CADisplayLink` running steadily at exact native video cadence (24/30/48/60 Hz)
+        // ONLY when Metal is presenting video frames (`!video_direct_overlay`). When Apple's
+        // hardware `AVSampleBufferDisplayLayer` owns video presentation, `CADisplayLink` pauses
+        // completely (`0 Hz`, `0` Metal passes/sec) whenever OSD/subtitles are stationary!
+        let video_playing_steady = self.video.is_some()
+            && !self.video_direct_overlay
+            && self.state.player.as_ref().is_some_and(|p| p.playing && !p.buffering);
         let legacy_video_active = self.video.as_ref().is_some_and(|v| {
-            !v.is_holo() && self.state.player.as_ref().is_some_and(|p| p.playing || p.buffering)
+            !v.is_holo() && !v.is_direct_avplayer() && self.state.player.as_ref().is_some_and(|p| p.playing || p.buffering)
         });
         let player_hold_active = self.finger.is_some() && self.state.player_wants_tick();
+        let now_inst = Instant::now();
+        let runner_wait_ms = self.runner.as_ref().and_then(|r| r.wake_in_ms(now_inst));
+        let runner_active = self.runner.is_some() && runner_wait_ms.is_none();
+        let cue_wake_ms = if self.video.as_ref().is_some_and(|v| v.is_direct_avplayer())
+            && !self.video_said.cues.is_empty()
+            && self.state.player.as_ref().is_some_and(|p| p.playing && !p.buffering)
+        {
+            let speed = self.state.player.as_ref().map_or(1.0, |p| p.speed.max(0.25)) as f64;
+            let elapsed_ms = self
+                .video_said
+                .pos_sample_at
+                .map_or(0.0, |t| now_inst.duration_since(t).as_secs_f64() * 1000.0 * speed);
+            let est_pos = self.video_said.pos_sample_ms + elapsed_ms as i64;
+            crate::subs::next_change_ms(&self.video_said.cues, est_pos).map(|target_pos| {
+                let delta_wall_ms = ((target_pos - est_pos).max(1) as f64 / speed).ceil() as u64;
+                now.saturating_add(delta_wall_ms)
+            })
+        } else {
+            None
+        };
         let moving = self.dirty
             || animating
             || self.state.needs_scroll_frame()
+            || drag_grace
             || self.drag.is_some()
             || !self.script.is_empty()
-            || self.runner.is_some()
+            || runner_active
             || self.end_at.is_some()
+            || video_playing_steady
             || legacy_video_active
             || player_hold_active;
         let video_passive = self.state.screen == Screen::Player
-            && self.video.as_ref().is_some_and(|v| v.is_holo())
+            && self.video.is_some()
             && self
                 .state
                 .player
@@ -1962,12 +2309,32 @@ impl App {
             && !self.state.needs_scroll_frame()
             && !self.state.motion.moving()
             && !animating;
-        ui.set_video_pacing(video_passive);
+        let video_fps = if video_passive {
+            let speed = self.state.player.as_ref().map_or(1.0, |p| p.speed.max(0.25));
+            let base = self.video.as_ref().map_or(0.0, |v| v.fps());
+            Some(if base > 0.0 { base * speed } else { 0.0 })
+        } else {
+            None
+        };
+        let cap_max_hz = if self.low_power_mode || self.thermal_level >= 2 {
+            60.0
+        } else {
+            ui.max_refresh_hz()
+        };
+        ui.set_pacing(video_fps, cap_max_hz);
+        let next_deadline = [
+            self.state.tap_wake_ms(),
+            self.state.indicator_wake_ms(),
+            self.state.player_tick_wake_ms(),
+            cue_wake_ms,
+            runner_wait_ms.map(|d| now.saturating_add(d)),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        ui.schedule_deadline_ms(if moving { None } else { next_deadline }, now);
         let need_fast_idle = !moving
-            && (self.state.indicator_drawn
-                || self.state.ble_nearby.is_some()
-                || self.state.indicator_wake_ms().is_some_and(|at| at.saturating_sub(now) <= 5_000)
-                || self.state.player_tick_wake_ms().is_some_and(|at| at.saturating_sub(now) <= 5_000));
+            && (self.state.indicator_drawn || self.state.ble_nearby.is_some());
         ui.set_idle_timer(need_fast_idle);
         ui.set_running(moving);
         if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
@@ -2000,6 +2367,7 @@ fn start_headless_loop() {
         return;
     }
     let _ = std::thread::Builder::new().name("bg-loop".into()).spawn(|| {
+        holo_ext_js::stream::set_thread_qos(true);
         loop {
             while bg_active() {
                 crate::bg::main_async(headless_step);
@@ -2068,6 +2436,7 @@ pub fn hls_relaunch(done: *mut std::ffi::c_void) {
     ensure_app(2);
     crate::hls::handle_events(done);
     with_app(|a| {
+        a.host.watch_hls();
         a.bg_running = Some(HLS_EVENTS);
         a.sync_bg_pump();
     });
@@ -2487,12 +2856,16 @@ impl App {
             gpu_key: String::new(),
             last_present: None,
             pending_pages: VecDeque::new(),
+            last_reader_chapter: None,
             pending_covers: VecDeque::new(),
             last_system_poll: None,
             geo: None,
             batch: Batch::new(),
             dirty: true,
             finger: None,
+            last_drag_at: None,
+            low_power_mode: false,
+            thermal_level: 0,
             last_pos: (0.0, 0.0),
             vel: Velocity::default(),
             stepped: false,
@@ -2509,7 +2882,7 @@ impl App {
             frames: 0,
             log_next_draw: false,
             flick: None,
-            stats: FrameStats { measuring: false, on: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--frame-log" || a == "--bench"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
+            stats: FrameStats { measuring: false, on: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--frame-log" || a == "--bench"), window_start: None, last_start: None, ticks: 0, work_ms: Vec::new(), gap_ms: Vec::new() },
             script: if cfg!(feature = "appstore") { VecDeque::new() } else { arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default() },
             runner: if cfg!(feature = "appstore") {
                 None
@@ -2543,6 +2916,9 @@ impl App {
             play_pending: None,
             no_fallback: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--no-fallback"),
             force_fallback: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--force-fallback"),
+            force_landscape: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--landscape"),
+            test_bri: if cfg!(feature = "appstore") { None } else { arg("--test-bri=").and_then(|v| v.parse().ok()) },
+            test_vol: if cfg!(feature = "appstore") { None } else { arg("--test-vol=").and_then(|v| v.parse().ok()) },
             play_audio: Vec::new(),
             play_audio_names: Vec::new(),
             play_open: None,
@@ -2554,6 +2930,8 @@ impl App {
             shots: if cfg!(feature = "appstore") { Vec::new() } else { arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default() },
             shots_dir: paths.documents.join("shots"),
             video: None,
+            video_direct_overlay: false,
+            video_direct_allowed: true,
             video_said: VideoSaid::default(),
             housekeeping: crate::playback::Housekeeping::default(),
             bg_running: None,
@@ -2843,7 +3221,11 @@ pub fn start() {
         app.state.cmds.push(AppCmd::OpenWebView { url, title: "Test site".into() });
     }
     // Test aid: `--play-url=URL` opens the player on one video address (no extension involved).
-    if let Some(url) = arg("--play-url=") {
+    if let Some(raw_url) = arg("--play-url=") {
+        let url = match raw_url.strip_prefix("@docs/") {
+            Some(n) => format!("file://{}", paths.documents.join(n).display()),
+            None => raw_url,
+        };
         let manga = manga_core::model::MangaItem { title: "Test video".into(), ..Default::default() };
         // `--play-episodes=N` gives the title N episodes (each plays the same address), to reach "next episode".
         let count = arg("--play-episodes=").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);

@@ -19,6 +19,7 @@ class UpdateService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        pendingStart = false
         when (intent?.action) {
             ACTION_STOP -> {
                 // The notification's Stop button: the engine ends the check and answers with its result.
@@ -40,7 +41,7 @@ class UpdateService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!run.serviceShouldStay()) stopSelf()
+        if (!running || !run.serviceShouldStay()) stopSelf()
         return START_NOT_STICKY
     }
 
@@ -63,6 +64,7 @@ class UpdateService : Service() {
 
     override fun onDestroy() {
         foregroundStarted = false
+        pendingStart = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -77,6 +79,7 @@ class UpdateService : Service() {
         /** What ends the engine's check (set by whoever hosts the engine: the window or the background host). */
         @Volatile var stopEngine: (() -> Unit)? = null
         @Volatile private var foregroundStarted = false
+        @Volatile private var pendingStart = false
         @Volatile var running = false
             private set
 
@@ -84,18 +87,29 @@ class UpdateService : Service() {
         fun holdsNotification(): Boolean = foregroundStarted
 
         fun start(ctx: Context) {
+            running = true
+            pendingStart = true
             val ok = UpdateRun.tryStart {
                 val i = Intent(ctx, UpdateService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
             }
-            running = ok
+            if (!ok) {
+                running = false
+                pendingStart = false
+            }
             // Not allowed from where the app is now: the update goes on as before, inside its window or job.
             Log.i(TAG, if (ok) "service start requested" else "service start refused, the update runs without it")
         }
 
         fun stop(ctx: Context) {
             running = false
-            ctx.stopService(Intent(ctx, UpdateService::class.java))
+            // On Android 12+, calling stopService() before onStartCommand() runs cancels the
+            // pending startForegroundService() before startForeground() is called, triggering
+            // ForegroundServiceDidNotStartInTimeException. Let onStartCommand() call startForeground()
+            // and stopSelf() cleanly when a start is still in flight.
+            if (foregroundStarted || !pendingStart) {
+                ctx.stopService(Intent(ctx, UpdateService::class.java))
+            }
         }
     }
 }

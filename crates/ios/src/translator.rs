@@ -52,7 +52,10 @@ impl Translator {
         }
         self.worker.send(Job::Pack);
         let (data, send) = (self.data.clone(), self.send.clone());
-        std::thread::spawn(move || send(Msg::Addon(AddonNews::Disk(Addon::TranslationPack, tl_pack::dir_bytes(&pack_dir(&data))))));
+        let _ = std::thread::Builder::new().name("tl-disk".into()).spawn(move || {
+            holo_ext_js::stream::set_thread_qos(true);
+            send(Msg::Addon(AddonNews::Disk(Addon::TranslationPack, tl_pack::dir_bytes(&pack_dir(&data)))));
+        });
     }
 
     pub fn pack_changed(&self) {
@@ -88,7 +91,8 @@ impl Translator {
             AppCmd::DownloadTranslatePack { langs } => {
                 let (data, langs, send, stop) = (self.data.clone(), langs.clone(), self.send.clone(), self.stop.clone());
                 stop.clear();
-                std::thread::spawn(move || {
+                let _ = std::thread::Builder::new().name("tl-pack".into()).spawn(move || {
+                    holo_ext_js::stream::set_thread_qos(true);
                     let fetch = |name: &str| -> Result<Box<dyn std::io::Read>, String> {
                         let resp = ureq::get(&format!("{}{name}", tl_pack::BASE)).call().map_err(|e| e.to_string())?;
                         Ok(Box::new(resp.into_body().into_reader()))

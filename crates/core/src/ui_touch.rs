@@ -31,9 +31,19 @@ pub struct TouchTracker {
 /// Android, plus a little steady friction, so it comes to a clean stop instead of crawling a
 /// pixel at a time for a second or two at the end.
 pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
-    let decay = if v.abs() > 2400.0 * density { 1.35 } else { 1.65 };
+    let decay = if v.abs() > 1600.0 * density { 1.45 } else { 1.85 };
     let slowed = v * (-decay * dt).exp();
-    let friction = 90.0 * density * dt;
+    let friction = 280.0 * density * dt;
+    if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
+}
+
+/// Crisp reading glide for Webtoon / Long-strip chapters: settles in ~0.65–0.80 s on normal
+/// reading swipes (matching Android OverScroller / Mihon instead of drifting for 1.5 s), while
+/// still coming to a smooth sub-pixel stop across 60/90/120 Hz and letting the GPU & LTPO sleep.
+pub fn reader_glide_step(v: f32, dt: f32, density: f32) -> f32 {
+    let decay = if v.abs() > 2200.0 * density { 2.6 } else { 3.4 };
+    let slowed = v * (-decay * dt).exp();
+    let friction = 420.0 * density * dt;
     if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
 }
 
@@ -311,7 +321,7 @@ impl AppState {
             }
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 14.0 && !self.touch.active {
                 r.strip_scroll = (r.strip_scroll - glide_distance(r.strip_vel, dt)).clamp(0.0, r.strip_max_scroll.max(0.0));
-                r.strip_vel = glide_step(r.strip_vel, dt, self.density);
+                r.strip_vel = reader_glide_step(r.strip_vel, dt, self.density);
                 if r.strip_scroll <= 0.0 || r.strip_scroll >= r.strip_max_scroll {
                     r.strip_vel = 0.0;
                 }

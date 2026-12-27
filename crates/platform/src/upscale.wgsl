@@ -391,3 +391,36 @@ fn nis(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let corr = y - dot(op, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(clamp(op + corr, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
+
+// ---- Qualcomm Snapdragon GSR 1.0 (single-pass edge-adaptive mobile upscaler) ----
+// Hardware bilinear center + 4 cardinal texel-offset taps with contrast-adaptive sharpening
+// and anti-ringing clamp. Zero intermediate texture, single fragment pass.
+@fragment
+fn gsr(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let src_dim = vec2<f32>(textureDimensions(src));
+    let inv = 1.0 / src_dim;
+    let uv = pos.xy / P.out.xy;
+    let c = textureSampleLevel(src, samp, uv, 0.0).rgb;
+    let n = textureSampleLevel(src, samp, uv + vec2<f32>(0.0, -inv.y), 0.0).rgb;
+    let s = textureSampleLevel(src, samp, uv + vec2<f32>(0.0, inv.y), 0.0).rgb;
+    let w = textureSampleLevel(src, samp, uv + vec2<f32>(-inv.x, 0.0), 0.0).rgb;
+    let e = textureSampleLevel(src, samp, uv + vec2<f32>(inv.x, 0.0), 0.0).rgb;
+    let cl = fsr_luma(c);
+    let nl = fsr_luma(n);
+    let sl = fsr_luma(s);
+    let wl = fsr_luma(w);
+    let el = fsr_luma(e);
+    let mn_l = min(min(min(nl, sl), min(wl, el)), cl);
+    let mx_l = max(max(max(nl, sl), max(wl, el)), cl);
+    let edge = mx_l - mn_l;
+    // Directional gradient balance avoids amplifying stair-stepping on flat anime gradients.
+    let gx = abs(el - wl);
+    let gy = abs(sl - nl);
+    let base = 0.25 * (n + s + w + e);
+    let detail = c - base;
+    let strength = clamp(edge * 2.5, 0.0, 1.0) * 0.65 * (1.0 - 0.35 * clamp(abs(gx - gy) / max(edge, 1e-4), 0.0, 1.0));
+    let mn = min(min(min(n, s), min(w, e)), c);
+    let mx = max(max(max(n, s), max(w, e)), c);
+    let out_c = clamp(c + detail * strength, mn, mx);
+    return vec4<f32>(out_c, 1.0);
+}

@@ -49,19 +49,43 @@ pub(super) fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let (w, h) = (st.width, st.height);
     let now = st.clock_ms;
     let Some(p) = st.player.as_ref() else { return };
-    let title = p.manga.title.clone();
-    let ep = p.episode().name.clone();
     let busy = p.error.is_none() && (p.loading || p.buffering);
-    let error = p.error.clone();
     let osd = p.osd_visible && !p.locked;
     let locked = p.locked;
     let lock_hint = p.locked && now < p.lock_hint_until;
+    let hud = p.hud.map(|(h, _)| h);
+    let has_note = p.note.as_ref().is_some_and(|(_, until)| now < *until);
+    let modern = st.modern();
+    let form = st.bars_form();
+    let draw_controls = (modern && (osd || (form > 0.003 && !locked))) || (!modern && osd);
+    // Fast-path early exit on passive video frames (HUD hidden, no errors/spinners/panels/clips/toasts):
+    // avoids 5+ heap String clones per frame at 24–60 FPS.
+    if !draw_controls
+        && !lock_hint
+        && hud.is_none()
+        && !has_note
+        && !busy
+        && p.error.is_none()
+        && !p.drawer_open
+        && p.clip_start_ms.is_none()
+        && !p.clip_saving
+        && !st.jump_open
+        && st.active_toast().is_none()
+    {
+        return;
+    }
+    let title = if draw_controls { p.manga.title.clone() } else { String::new() };
+    let ep = if draw_controls { p.episode().name.clone() } else { String::new() };
+    let error = p.error.clone();
     let playing = p.playing;
     let (pos, dur) = (p.position_ms, p.duration_ms);
-    let hud = p.hud.map(|(h, _)| h);
     let note = p.note.as_ref().filter(|(_, until)| now < *until).map(|(t, _)| t.clone());
-    let mut quality = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
-    if st.player_narrow_bar() {
+    let mut quality = if !modern && osd {
+        p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into())
+    } else {
+        String::new()
+    };
+    if !modern && osd && st.player_narrow_bar() {
         quality = quality.split_whitespace().next().unwrap_or("Server").to_string();
     }
     let has_next = p.has_next_episode();
@@ -72,8 +96,6 @@ pub(super) fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, bat
         _ => None,
     };
 
-    let modern = st.modern();
-    let form = st.bars_form();
     if modern && (osd || (form > 0.003 && !locked)) {
         let shown = drag_target.unwrap_or(pos);
         st.refresh_player_clock(shown);

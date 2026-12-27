@@ -73,7 +73,10 @@ enum Msg {
     PlaybackError(String),
     PlaybackCompleted,
     VideoFrame,
-    HoloPlay { url: String, resume_ms: i64, audio_urls: Vec<String>, audio_names: Vec<String> },
+    DirectOverlay { active: bool, w: u32, h: u32, fps: f32 },
+    SubOverlay(Option<holo_rtx_player::engine::SubOverlayFrame>),
+    DirectActive(bool),
+    HoloPlay { url: String, resume_ms: i64, audio_urls: Vec<String>, audio_names: Vec<String>, start_paused: bool, speed: f32 },
     HosterLoaded { token: String, json: String, error: String },
     SubtitleLoaded { url: String, text: String, error: String },
     /// The subtitle and sound tracks inside the playing file (JSON), from the player.
@@ -122,8 +125,10 @@ enum Msg {
     DebugSampleErrors,
     DebugPlayUrl(String),
     HoloFocus { paused: Option<bool>, volume: Option<f32> },
-    SurfaceReady(usize),
+    SurfaceReady(usize, u64),
     SurfaceDestroyed,
+    VideoSurfaceReady(Global<JObject<'static>>),
+    VideoSurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
     /// The screen's fastest refresh rate at its current size, from the activity.
     DisplayRate(f32),
@@ -345,6 +350,9 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PlaybackError { .. } => "PlaybackError",
         Msg::PlaybackCompleted { .. } => "PlaybackCompleted",
         Msg::VideoFrame { .. } => "VideoFrame",
+        Msg::DirectOverlay { .. } => "DirectOverlay",
+        Msg::SubOverlay { .. } => "SubOverlay",
+        Msg::DirectActive(_) => "DirectActive",
         Msg::HosterLoaded { .. } => "HosterLoaded",
         Msg::SubtitleLoaded { .. } => "SubtitleLoaded",
         Msg::FileTracks { .. } => "FileTracks",
@@ -375,6 +383,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::HoloFocus { .. } => "HoloFocus",
         Msg::SurfaceReady { .. } => "SurfaceReady",
         Msg::SurfaceDestroyed { .. } => "SurfaceDestroyed",
+        Msg::VideoSurfaceReady { .. } => "VideoSurfaceReady",
+        Msg::VideoSurfaceDestroyed { .. } => "VideoSurfaceDestroyed",
         Msg::Insets { .. } => "Insets",
         Msg::DisplayRate { .. } => "DisplayRate",
         Msg::Vsync { .. } => "Vsync",
@@ -498,6 +508,7 @@ enum UpscaleJob {
         h: u32,
         rgba: Vec<u8>,
         use_realesrgan: bool,
+        epoch: u64,
     },
     Reload,
     /// A whole downloaded chapter, sharpened in place (queued behind pages being read).
@@ -520,9 +531,24 @@ fn enqueue_upscale(job: UpscaleJob, priority: bool) {
             if guard.iter().any(|j| matches!(j, UpscaleJob::Page { page_key: k, .. } if k == page_key)) {
                 return;
             }
-            // Drop the newest page jobs past 24; never a chapter job.
-            while guard.iter().filter(|j| matches!(j, UpscaleJob::Page { .. })).count() >= 24 {
-                let Some(i) = guard.iter().rposition(|j| matches!(j, UpscaleJob::Page { .. })) else { break };
+            // Hold up to 6 preloaded pages (cur - 1 ..= cur + 4) so preloads ahead of the
+            // reader wait patiently until cur catches up instead of being dropped forever.
+            let cur = upscale::reader_page();
+            while guard.iter().filter(|j| matches!(j, UpscaleJob::Page { .. })).count() >= 6 {
+                let victim = guard
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, j)| match j {
+                        UpscaleJob::Page { page_index, .. } => {
+                            let dist = (*page_index - cur).abs();
+                            let behind = if *page_index < cur { 1 } else { 0 };
+                            Some((i, (dist, behind)))
+                        }
+                        _ => None,
+                    })
+                    .max_by_key(|(_, score)| *score)
+                    .map(|(i, _)| i);
+                let Some(i) = victim else { break };
                 guard.remove(i);
             }
         }
@@ -535,8 +561,28 @@ fn enqueue_upscale(job: UpscaleJob, priority: bool) {
     }
 }
 
+#[cfg(feature = "upscale")]
+fn notify_upscale_queue() {
+    if let Some(q) = UPSCALE_QUEUE.get() {
+        q.1.notify_one();
+    }
+}
+
+#[cfg(feature = "upscale")]
+fn clear_upscale_pages() {
+    upscale::bump_reader_epoch();
+    if let Some(q) = UPSCALE_QUEUE.get() {
+        let (lock, _) = &**q;
+        let mut guard = lock.lock().unwrap();
+        guard.retain(|j| !matches!(j, UpscaleJob::Page { .. }));
+    }
+}
+
 #[cfg(not(feature = "upscale"))]
 fn enqueue_upscale(_job: UpscaleJob, _priority: bool) {}
+
+#[cfg(not(feature = "upscale"))]
+fn clear_upscale_pages() {}
 
 fn spawn_worker() {
     let queue = Arc::new((Mutex::new(VecDeque::<Msg>::new()), Condvar::new()));
@@ -552,29 +598,68 @@ fn spawn_worker() {
         thread::Builder::new()
             .name("holo-manga-upscale".into())
             .spawn(move || {
+                unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
                 let (lock, cvar) = &*up_clone;
                 loop {
                     let job = {
                         let mut q = lock.lock().unwrap();
-                        while q.is_empty() {
-                            q = cvar.wait(q).unwrap();
+                        loop {
+                            if let Some(pos) = q.iter().position(|j| !matches!(j, UpscaleJob::Page { .. })) {
+                                break q.remove(pos);
+                            }
+                            let epoch = upscale::reader_epoch();
+                            let cur = upscale::reader_page();
+                            q.retain(|j| match j {
+                                UpscaleJob::Page { page_index, epoch: je, .. } => {
+                                    *je == epoch && *page_index >= cur - 1 && *page_index <= cur + 6
+                                }
+                                _ => true,
+                            });
+                            if q.is_empty() {
+                                q = cvar.wait(q).unwrap();
+                                continue;
+                            }
+                            if upscale::is_fast_flinging() {
+                                q = cvar.wait_timeout(q, Duration::from_millis(40)).unwrap().0;
+                                continue;
+                            }
+                            let ready_win = if upscale::is_reader_scrolling() { 1 } else { 2 };
+                            let best_i = q
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, j)| match j {
+                                    UpscaleJob::Page { page_index, .. } if (*page_index - cur).abs() <= ready_win => {
+                                        let dist = (*page_index - cur).abs();
+                                        let behind = if *page_index >= cur { 0 } else { 1 };
+                                        Some((i, (dist, behind)))
+                                    }
+                                    _ => None,
+                                })
+                                .min_by_key(|(_, score)| *score)
+                                .map(|(i, _)| i);
+                            if let Some(i) = best_i {
+                                break q.remove(i);
+                            }
+                            // Only preloaded pages ahead of cur (cur+2..=cur+4) remain: hold them until cur catches up.
+                            q = cvar.wait_timeout(q, Duration::from_millis(60)).unwrap().0;
                         }
-                        q.pop_front()
                     };
                     match job {
                         Some(UpscaleJob::Reload) => {
                             let backend = upscale::reload_backend();
                             log::info!("XLSR 4x backend reloaded: {:?}", backend);
                         }
-                        Some(UpscaleJob::Page { page_key, page_index, w, h, rgba, use_realesrgan }) => {
-                            if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba, use_realesrgan) {
-                                send(Msg::PageUpscaled { page_key, page_index, w: ow, h: oh, rgba: up });
+                        Some(UpscaleJob::Page { page_key, page_index, w, h, rgba, use_realesrgan, epoch }) => {
+                            if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba, use_realesrgan, Some(epoch), Some(page_index)) {
+                                if upscale::reader_epoch() == epoch {
+                                    send(Msg::PageUpscaled { page_key, page_index, w: ow, h: oh, rgba: up });
+                                }
                             }
                         }
                         Some(UpscaleJob::Chapter { chapter_id, dir, realesrgan }) => {
                             let t0 = std::time::Instant::now();
                             let result = manga_core::sharpen::sharpen_folder(Path::new(&dir), &mut |w, h, rgba: &[u8]| {
-                                upscale::upscale_page_rgba(w, h, rgba, realesrgan)
+                                upscale::upscale_page_rgba(w, h, rgba, realesrgan, None, None)
                             });
                             log::info!("sharpened chapter {chapter_id}: {result:?} in {:.1}s", t0.elapsed().as_secs_f32());
                             match result {
@@ -643,16 +728,26 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Covers that arrived and wait for their turn into the graphics store.
     let mut pending_covers: std::collections::VecDeque<(String, u32, u32, Vec<u8>)> = std::collections::VecDeque::new();
     let mut pending_pages: std::collections::VecDeque<(String, i32, u32, u32, Vec<u8>)> = std::collections::VecDeque::new();
+    let mut last_reader_chapter: Option<(i64, usize)> = None;
     // Native holo-player (wgpu Vulkan + FFmpeg MediaCodec + rav1d AV1 + AAudio + libass).
     let mut holo_video: Option<HoloAndroidVideo> = None;
-    let mut pending_holo_play: Option<(String, i64, Vec<String>, Vec<String>)> = None;
+    let mut pending_holo_play: Option<(String, i64, Vec<String>, Vec<String>, bool, f32)> = None;
+    let mut pending_direct_play: Option<(String, i64, Vec<String>, Vec<String>, bool, f32)> = None;
+    let mut video_surface: Option<Global<JObject<'static>>> = None;
+    let mut direct_overlay_active = false;
+    let mut direct_mp_active = false;
+    let mut ui_layer_hidden = false;
+    let mut last_direct_osd: Option<bool> = None;
+    let mut last_direct_sub_gen: u64 = u64::MAX;
+    let mut last_sent_video_upscaler = String::new();
     // The refresh rate last asked of the screen (-1: not yet).
     let mut asked_hz = -1f32;
+    let mut asked_compat = -1i32;
     // What lists and pages ask the screen for: its fastest rate (0 until the activity says).
     let mut ui_hz = 0f32;
     // Last user/motion activity, used to drop LTPO refresh rate vote when the screen is static.
     let mut last_activity = std::time::Instant::now();
-    const IDLE_RATE_DROP: Duration = Duration::from_millis(1500);
+    const IDLE_RATE_DROP: Duration = Duration::from_millis(150);
     // Tracks whether the video player currently requests FLAG_KEEP_SCREEN_ON.
     let mut player_keep_awake = false;
     let clock = std::time::Instant::now();
@@ -662,6 +757,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut vsync_ns: Option<i64> = None;
     let mut vsync_requested = false;
     let mut vsync_ok = true;
+    let mut last_stepped_vsync_ns: i64 = 0;
     // Frame timing for measuring on a phone; off unless `debug.holo.perf` is 1.
     let mut perf = perf::Perf::new();
     let mut tier_guard: Option<manga_platform::AutoTierGuard> = None;
@@ -686,13 +782,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     q = cvar.wait(q).unwrap();
                 }
             } else {
-                // A finger resting on a chapter row is checked again soon: it may become a hold.
                 let animating = state.spinner_drawn
-                    || state.pending_center_tap.is_some()
-                    || state.long_press_pending()
                     || state.ble_nearby.is_some();
-                // Glides and springs are stepped once per screen refresh, by the display's own frame
-                // time (Choreographer, asked for here); without one the loop runs free as before.
                 let moving = state.needs_scroll_frame();
                 WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Release);
                 if moving && !vsync_requested {
@@ -700,9 +791,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         || activity.as_ref().is_some_and(request_vsync);
                 }
                 if moving && vsync_ok && vsync_ns.is_none() {
-                    // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover, a
-                    // touch) is handled together with it, so every frame is one refresh and nothing
-                    // draws a second picture inside the same refresh.
+                    // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover,
+                    // coalesced touch moves) is handled together with it, so every frame is one
+                    // refresh and nothing draws a second picture inside the same refresh.
                     let deadline = std::time::Instant::now() + Duration::from_millis(50);
                     loop {
                         if q.iter().any(|m| matches!(m, Msg::Vsync(_))) {
@@ -718,11 +809,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         q = cvar.wait_timeout(q, left).unwrap().0;
                     }
                 } else {
-                    // A shown indicator or player timer wakes the loop at its exact deadline instead of
-                    // forcing 30–120 FPS full-screen redraws while paused, locked, or checking library.
-                    let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms()].into_iter().flatten().min();
+                    // A shown indicator, tap/hold deadline, or player timer wakes the loop at its exact
+                    // deadline instead of forcing 30–120 FPS full-screen redraws while stationary.
+                    let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms(), state.tap_wake_ms()].into_iter().flatten().min();
                     while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() && pending_pages.is_empty() {
-                        if asked_hz > 0.0 {
+                        if asked_hz > 0.0 && asked_compat == 0 {
                             let rem = IDLE_RATE_DROP.saturating_sub(last_activity.elapsed());
                             if rem.is_zero() {
                                 break;
@@ -734,6 +825,82 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         } else {
                             q = cvar.wait(q).unwrap();
                         }
+                    }
+                    // When a continuous finger drag or pinch wakes us inside the current refresh
+                    // period (120–240 Hz touch digitizer), coalesce moves until the next display
+                    // VSync instead of over-rendering 2x faster than the screen or stalling in
+                    // vkAcquireNextImageKHR. Immediate edges (down/up/cancel/back) never wait.
+                    let is_drag_only = |q: &VecDeque<Msg>| {
+                        !q.is_empty()
+                            && q.iter().any(|m| matches!(m, Msg::Touch { kind: 1, .. } | Msg::Pinch { phase: 1, .. }))
+                            && !q.iter().any(|m| {
+                                matches!(
+                                    m,
+                                    Msg::Vsync(_)
+                                        | Msg::TouchUp { .. }
+                                        | Msg::Touch { kind: 0 | 2 | 3, .. }
+                                        | Msg::Pinch { phase: 0 | 2, .. }
+                                        | Msg::SurfaceDestroyed
+                                        | Msg::Back
+                                )
+                            })
+                    };
+                    let pace_legacy_gl_60 = gfx.as_ref().is_some_and(|g| g.has_surface() && g.wgpu_host().is_none()) && ui_hz > 90.0;
+                    if pace_legacy_gl_60
+                        && !moving
+                        && state.touch.active
+                        && let Some(lp) = last_present
+                        && lp.elapsed() < Duration::from_micros(14_500)
+                        && !q.is_empty()
+                        && !q.iter().any(|m| {
+                            matches!(
+                                m,
+                                Msg::TouchUp { .. }
+                                    | Msg::Touch { kind: 0 | 2 | 3, .. }
+                                    | Msg::Pinch { phase: 0 | 2, .. }
+                                    | Msg::SurfaceDestroyed
+                                    | Msg::Back
+                            )
+                        })
+                    {
+                        let deadline = lp + Duration::from_micros(15_000);
+                        while !q.iter().any(|m| {
+                            matches!(
+                                m,
+                                Msg::TouchUp { .. }
+                                    | Msg::Touch { kind: 0 | 2 | 3, .. }
+                                    | Msg::Pinch { phase: 0 | 2, .. }
+                                    | Msg::SurfaceDestroyed
+                                    | Msg::Back
+                            )
+                        }) {
+                            let left = deadline.saturating_duration_since(std::time::Instant::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            q = cvar.wait_timeout(q, left).unwrap().0;
+                        }
+                    } else if !moving
+                        && vsync_ok
+                        && vsync_ns.is_none()
+                        && state.touch.active
+                        && last_present.is_some_and(|p| p.elapsed() < Duration::from_millis(20))
+                        && is_drag_only(&q)
+                    {
+                        WANT_VSYNC.store(true, std::sync::atomic::Ordering::Release);
+                        if !vsync_requested {
+                            vsync_requested = (native_vsync && vsync::request())
+                                || activity.as_ref().is_some_and(request_vsync);
+                        }
+                        let deadline = std::time::Instant::now() + Duration::from_millis(20);
+                        while is_drag_only(&q) {
+                            let left = deadline.saturating_duration_since(std::time::Instant::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            q = cvar.wait_timeout(q, left).unwrap().0;
+                        }
+                        WANT_VSYNC.store(false, std::sync::atomic::Ordering::Release);
                     }
                     let has_pending_uploads = !pending_pages.is_empty() || (!pending_covers.is_empty() && !moving);
                     if q.is_empty() && !dirty && !moving {
@@ -778,8 +945,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         {
             dirty = true;
         }
-        if state.pending_center_tap.is_some() || state.long_press_pending() {
-            state.tick_taps(state.clock_ms);
+        if state.tick_taps(state.clock_ms) {
+            dirty = true;
         }
         if state.player_wants_tick() {
             let shown = state.player_osd_visible();
@@ -888,7 +1055,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let manga = MangaItem { title: "Test video".into(), ..Default::default() };
                     let eps = vec![ChapterItem { name: "Episode 1".into(), url: "test1".into(), chapter_number: 1.0, ..Default::default() }];
                     state.open_player(manga, eps, 0);
-                    state.cmds.clear();
+                    state.cmds.retain(|c| matches!(c, AppCmd::PlayerScreen { .. }));
                     let json = serde_json::json!([{
                         "name": "Test",
                         "lazy": false,
@@ -956,16 +1123,32 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
-                Msg::SurfaceReady(win_ptr) => {
+                Msg::SurfaceReady(win_ptr, surf_gen) => {
+                    if surf_gen != SURFACE_GEN.load(std::sync::atomic::Ordering::Acquire) {
+                        log::info!("skipping stale SurfaceReady (gen={surf_gen})");
+                        let stale = win_ptr as *mut ANativeWindow;
+                        if !stale.is_null() {
+                            unsafe { ndk_sys::ANativeWindow_release(stale) };
+                        }
+                        continue;
+                    }
                     state.touch_sync_progress(now_ms().max(0) as u64);
                     let ptr = win_ptr as *mut ANativeWindow;
                     asked_hz = -1.0;
+                    asked_compat = -1;
                     last_activity = std::time::Instant::now();
                     if !ptr.is_null() {
                         let res = unsafe {
                             match gfx.as_mut() {
                                 Some(g) => g.resume(ptr),
-                                None => WgpuSurface::new(ptr).map(|g| gfx = Some(g)),
+                                None => {
+                                    // Temporarily restore normal nice=0 while creating the Vulkan
+                                    // device so driver-internal worker threads do not inherit -8.
+                                    libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+                                    let r = WgpuSurface::new(ptr).map(|g| gfx = Some(g));
+                                    libc::setpriority(libc::PRIO_PROCESS, 0, -8);
+                                    r
+                                }
                             }
                         };
                         if let Err(e) = res {
@@ -977,6 +1160,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             // when native AChoreographer already paces frames to the display refresh.
                             let _ = g.set_swap_interval(if native_vsync { 0 } else { 1 });
                             state.graphics_name = g.graphics_label();
+                            if g.wgpu_host().is_none() {
+                                use manga_core::ui::Lacks;
+                                if !state.platform_lacks.contains(&Lacks::WgpuVideoShaders) {
+                                    state.platform_lacks.push(Lacks::WgpuVideoShaders);
+                                }
+                                if matches!(state.settings.player_upscaler.as_str(), "anime4k" | "nis") {
+                                    state.settings.player_upscaler = "gsr".into();
+                                }
+                            }
                             state.width = w.max(1) as f32;
                             state.height = h.max(1) as f32;
                             if state.window_width != state.width {
@@ -986,7 +1178,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             if renderer.is_none() {
                                 let max_tex = manga_platform::gpu::max_texture_size(g.gl()).max(2048);
                                 let cfg = RendererConfig {
-                                    image_atlas: (4096.min(max_tex), 4096.min(max_tex)),
+                                    // Start at 4096×1024 (16 MiB, ~105 covers) and grow vertically
+                                    // on demand up to 8192 so Reader VRAM doesn't carry 48 MiB of
+                                    // unused cover-atlas space.
+                                    image_atlas: (4096.min(max_tex), 1024.min(max_tex)),
                                     image_atlas_max_h: 8192.min(max_tex),
                                     ..RendererConfig::GALLERY
                                 };
@@ -1002,22 +1197,107 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             if let Some(lc) = LAN_CACHE.get() {
                                 lc.set_background(false);
                             }
-                            if let Some((url, resume_ms, audio_urls, audio_names)) = pending_holo_play.take() {
+                            if let Some((url, resume_ms, audio_urls, audio_names, start_paused, speed)) = pending_holo_play.take() {
+                                if let Some(act) = activity.as_ref()
+                                    && last_sent_video_upscaler != state.settings.player_upscaler
+                                {
+                                    last_sent_video_upscaler = state.settings.player_upscaler.clone();
+                                    set_video_upscaler(act, &last_sent_video_upscaler);
+                                }
                                 let anime4k = state.settings.player_upscaler == "anime4k";
                                 let smooth = state.settings.player_smooth > 0;
-                                holo_video = Some(HoloAndroidVideo::start(
-                                    g.wgpu_host(),
-                                    url,
-                                    resume_ms,
-                                    audio_urls,
-                                    audio_names,
-                                    (w.max(1) as u32, h.max(1) as u32),
-                                    app_data_dir.join("subtitles"),
-                                    anime4k,
-                                    smooth,
-                                    ui_hz,
-                                    forward_holo_note,
-                                ));
+                                let want_direct = wants_direct_video_surface(&state, g.wgpu_host().is_some());
+                                if want_direct {
+                                    if let Some(vs) = video_surface.as_ref().and_then(clone_jobject) {
+                                        let hv = HoloAndroidVideo::start(
+                                            g.wgpu_host(),
+                                            Some(vs),
+                                            url,
+                                            resume_ms,
+                                            audio_urls,
+                                            audio_names,
+                                            (w.max(1) as u32, h.max(1) as u32),
+                                            app_data_dir.join("subtitles"),
+                                            anime4k,
+                                            smooth,
+                                            ui_hz,
+                                            forward_holo_note,
+                                        );
+                                        if start_paused {
+                                            hv.pause(true);
+                                        }
+                                        if (speed - 1.0).abs() > 0.01 {
+                                            hv.speed(speed);
+                                        }
+                                        holo_video = Some(hv);
+                                    } else {
+                                        pending_direct_play = Some((url, resume_ms, audio_urls, audio_names, start_paused, speed));
+                                        if let Some(act) = activity.as_ref() {
+                                            set_video_overlay(act, true, 0, 0, 0.0);
+                                        }
+                                    }
+                                } else {
+                                    if let Some(act) = activity.as_ref() {
+                                        set_video_overlay(act, false, 0, 0, 0.0);
+                                    }
+                                    let hv = HoloAndroidVideo::start(
+                                        g.wgpu_host(),
+                                        None,
+                                        url,
+                                        resume_ms,
+                                        audio_urls,
+                                        audio_names,
+                                        (w.max(1) as u32, h.max(1) as u32),
+                                        app_data_dir.join("subtitles"),
+                                        anime4k,
+                                        smooth,
+                                        ui_hz,
+                                        forward_holo_note,
+                                    );
+                                    if start_paused {
+                                        hv.pause(true);
+                                    }
+                                    if (speed - 1.0).abs() > 0.01 {
+                                        hv.speed(speed);
+                                    }
+                                    holo_video = Some(hv);
+                                }
+                            } else if let Some((url, resume_ms, audio_urls, audio_names, start_paused, speed)) = pending_direct_play.take() {
+                                if let Some(vs) = video_surface.as_ref().and_then(clone_jobject) {
+                                    let anime4k = state.settings.player_upscaler == "anime4k";
+                                    let smooth = state.settings.player_smooth > 0;
+                                    let hv = HoloAndroidVideo::start(
+                                        g.wgpu_host(),
+                                        Some(vs),
+                                        url,
+                                        resume_ms,
+                                        audio_urls,
+                                        audio_names,
+                                        (w.max(1) as u32, h.max(1) as u32),
+                                        app_data_dir.join("subtitles"),
+                                        anime4k,
+                                        smooth,
+                                        ui_hz,
+                                        forward_holo_note,
+                                    );
+                                    if start_paused {
+                                        hv.pause(true);
+                                    }
+                                    let eff_speed = if (speed - 1.0).abs() > 0.01 {
+                                        speed
+                                    } else {
+                                        state.player.as_ref().map_or(1.0, |p| p.speed)
+                                    };
+                                    if (eff_speed - 1.0).abs() > 0.01 {
+                                        hv.speed(eff_speed);
+                                    }
+                                    holo_video = Some(hv);
+                                } else {
+                                    pending_direct_play = Some((url, resume_ms, audio_urls, audio_names, start_paused, speed));
+                                    if let Some(act) = activity.as_ref() {
+                                        set_video_overlay(act, true, 0, 0, 0.0);
+                                    }
+                                }
                             }
                             // Pages that arrived while there was no surface were dropped.
                             state.queue_reader_preloads();
@@ -1192,6 +1472,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             }
                             if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                                 let prio = (index - cur_pg).abs() <= 2;
+                                #[cfg(feature = "upscale")]
+                                let epoch = upscale::reader_epoch();
+                                #[cfg(not(feature = "upscale"))]
+                                let epoch = 0;
                                 enqueue_upscale(
                                     UpscaleJob::Page {
                                         page_key: key.clone(),
@@ -1200,6 +1484,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                         h,
                                         rgba: rgba.clone(),
                                         use_realesrgan: state.settings.npu_model_realesrgan,
+                                        epoch,
                                     },
                                     prio,
                                 );
@@ -1362,35 +1647,258 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::VideoFrame => {
                     dirty = true;
                 }
-                Msg::HoloPlay { url, resume_ms, audio_urls, audio_names } => {
+                Msg::DirectOverlay { active, w, h, fps } => {
+                    direct_overlay_active = active;
+                    if active {
+                        state.video_as_pictures = false;
+                        state.hw_video_size = (w, h);
+                        if let Some(g) = gfx.as_mut() {
+                            g.set_transparent(true);
+                            if let Some(pp) = page_pass.as_mut() {
+                                pp.remove(g.gl(), draw_ui::VIDEO_FRAME);
+                            }
+                        }
+                        if let Some(act) = activity.as_ref() {
+                            set_video_overlay(act, true, w as i32, h as i32, fps);
+                        }
+                    } else {
+                        ui_layer_hidden = false;
+                        state.video_as_pictures = true;
+                        state.hw_video_size = (0, 0);
+                        state.sub_overlay_rect = None;
+                        if let Some(g) = gfx.as_mut() {
+                            g.set_transparent(false);
+                            if let Some(pp) = page_pass.as_mut() {
+                                pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                            }
+                        }
+                        if let Some(act) = activity.as_ref() {
+                            set_ui_layer_visible(act, true);
+                            set_video_overlay(act, false, 0, 0, 0.0);
+                        }
+                    }
+                    dirty = true;
+                }
+                Msg::SubOverlay(opt_sub) => {
+                    if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                        match opt_sub {
+                            Some(sub) if sub.w > 0 && sub.h > 0 && !sub.rgba.is_empty() => {
+                                pp.video_frame(g.gl(), draw_ui::SUBTITLE_FRAME, sub.w, sub.h, &sub.rgba);
+                                state.sub_overlay_rect = Some(sub.norm_rect);
+                            }
+                            _ => {
+                                pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                                state.sub_overlay_rect = None;
+                            }
+                        }
+                    }
+                    dirty = true;
+                }
+                Msg::DirectActive(on) => {
+                    direct_mp_active = on;
+                    last_direct_osd = None;
+                    last_direct_sub_gen = u64::MAX;
+                    if on {
+                        holo_video = None;
+                        pending_holo_play = None;
+                        pending_direct_play = None;
+                    }
+                    dirty = true;
+                }
+                Msg::VideoSurfaceReady(surf) => {
+                    video_surface = Some(surf);
+                    let reopen_direct = if pending_direct_play.is_none()
+                        && state.screen == Screen::Player
+                        && holo_video.as_ref().is_some_and(|hv| hv.uses_direct_surface())
+                    {
+                        holo_video.take().map(|old_hv| {
+                            let pos_ms = state.player.as_ref().map_or(0, |p| p.position_ms);
+                            let paused = state.player.as_ref().is_some_and(|p| !p.playing);
+                            let speed = state.player.as_ref().map_or(1.0, |p| p.speed);
+                            (old_hv.source_url().to_string(), pos_ms, old_hv.audio_urls().to_vec(), old_hv.audio_names().to_vec(), paused, speed)
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((url, resume_ms, audio_urls, audio_names, start_paused, speed)) = pending_direct_play.take().or(reopen_direct) {
+                        if let (Some(g), Some(pp)) = (gfx.as_mut().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                            pp.remove(g.gl(), draw_ui::VIDEO_FRAME);
+                            pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                            let (w, h) = g.size();
+                            let anime4k = state.settings.player_upscaler == "anime4k";
+                            let smooth = state.settings.player_smooth > 0;
+                            let vs = video_surface.as_ref().and_then(clone_jobject);
+                            log::info!(
+                                "holo-player Android starting on direct SurfaceView (wgpu={}): {}",
+                                g.wgpu_host().is_some(),
+                                url.chars().take(120).collect::<String>()
+                            );
+                            let hv = HoloAndroidVideo::start(
+                                g.wgpu_host(),
+                                vs,
+                                url,
+                                resume_ms,
+                                audio_urls,
+                                audio_names,
+                                (w.max(1) as u32, h.max(1) as u32),
+                                app_data_dir.join("subtitles"),
+                                anime4k,
+                                smooth,
+                                ui_hz,
+                                forward_holo_note,
+                            );
+                            if start_paused {
+                                hv.pause(true);
+                            }
+                            let eff_speed = if (speed - 1.0).abs() > 0.01 {
+                                speed
+                            } else {
+                                state.player.as_ref().map_or(1.0, |p| p.speed)
+                            };
+                            if (eff_speed - 1.0).abs() > 0.01 {
+                                hv.speed(eff_speed);
+                            }
+                            holo_video = Some(hv);
+                            dirty = true;
+                        } else {
+                            pending_direct_play = Some((url, resume_ms, audio_urls, audio_names, start_paused, speed));
+                        }
+                    }
+                }
+                Msg::VideoSurfaceDestroyed => {
+                    video_surface = None;
+                    if let Some(hv) = holo_video.as_ref()
+                        && hv.uses_direct_surface()
+                    {
+                        if state.screen == Screen::Player {
+                            let pos_ms = state.player.as_ref().map_or(0, |p| p.position_ms);
+                            let paused = state.player.as_ref().is_none_or(|p| !p.playing);
+                            let speed = state.player.as_ref().map_or(1.0, |p| p.speed);
+                            pending_direct_play = Some((
+                                hv.source_url().to_string(),
+                                pos_ms,
+                                hv.audio_urls().to_vec(),
+                                hv.audio_names().to_vec(),
+                                paused,
+                                speed,
+                            ));
+                        }
+                        holo_video = None;
+                    }
+                    if direct_overlay_active {
+                        direct_overlay_active = false;
+                        state.video_as_pictures = true;
+                        state.hw_video_size = (0, 0);
+                        state.sub_overlay_rect = None;
+                        if let Some(g) = gfx.as_mut() {
+                            g.set_transparent(false);
+                            if let Some(pp) = page_pass.as_mut() {
+                                pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+                Msg::HoloPlay { url, resume_ms, audio_urls, audio_names, start_paused, speed } => {
+                    direct_mp_active = false;
+                    last_direct_osd = None;
+                    last_direct_sub_gen = u64::MAX;
                     holo_video = None;
+                    pending_direct_play = None;
+                    if direct_overlay_active {
+                        direct_overlay_active = false;
+                        state.video_as_pictures = true;
+                        state.hw_video_size = (0, 0);
+                        state.sub_overlay_rect = None;
+                        if let Some(g) = gfx.as_mut() {
+                            g.set_transparent(false);
+                        }
+                    }
                     if let (Some(g), Some(pp)) = (gfx.as_mut().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                        if let Some(act) = activity.as_ref()
+                            && last_sent_video_upscaler != state.settings.player_upscaler
+                        {
+                            last_sent_video_upscaler = state.settings.player_upscaler.clone();
+                            set_video_upscaler(act, &last_sent_video_upscaler);
+                        }
                         pp.remove(g.gl(), draw_ui::VIDEO_FRAME);
+                        pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
                         let (w, h) = g.size();
                         let anime4k = state.settings.player_upscaler == "anime4k";
                         let smooth = state.settings.player_smooth > 0;
-                        log::info!("holo-player Android starting (wgpu={}): {}", g.wgpu_host().is_some(), url.chars().take(120).collect::<String>());
-                        let hv = HoloAndroidVideo::start(
-                            g.wgpu_host(),
-                            url,
-                            resume_ms,
-                            audio_urls,
-                            audio_names,
-                            (w.max(1) as u32, h.max(1) as u32),
-                            app_data_dir.join("subtitles"),
-                            anime4k,
-                            smooth,
-                            ui_hz,
-                            forward_holo_note,
-                        );
-                        if let Some(p) = state.player.as_ref()
-                            && (p.speed - 1.0).abs() > 0.01
-                        {
-                            hv.speed(p.speed);
+                        let want_direct = wants_direct_video_surface(&state, g.wgpu_host().is_some());
+                        let eff_speed = if (speed - 1.0).abs() > 0.01 {
+                            speed
+                        } else {
+                            state.player.as_ref().map_or(1.0, |p| p.speed)
+                        };
+                        if want_direct {
+                            if let Some(vs) = video_surface.as_ref().and_then(clone_jobject) {
+                                log::info!(
+                                    "holo-player Android starting (wgpu={}, direct_surface=true): {}",
+                                    g.wgpu_host().is_some(),
+                                    url.chars().take(120).collect::<String>()
+                                );
+                                let hv = HoloAndroidVideo::start(
+                                    g.wgpu_host(),
+                                    Some(vs),
+                                    url,
+                                    resume_ms,
+                                    audio_urls,
+                                    audio_names,
+                                    (w.max(1) as u32, h.max(1) as u32),
+                                    app_data_dir.join("subtitles"),
+                                    anime4k,
+                                    smooth,
+                                    ui_hz,
+                                    forward_holo_note,
+                                );
+                                if start_paused {
+                                    hv.pause(true);
+                                }
+                                if (eff_speed - 1.0).abs() > 0.01 {
+                                    hv.speed(eff_speed);
+                                }
+                                holo_video = Some(hv);
+                            } else {
+                                pending_direct_play = Some((url, resume_ms, audio_urls, audio_names, start_paused, eff_speed));
+                                if let Some(act) = activity.as_ref() {
+                                    set_video_overlay(act, true, 0, 0, 0.0);
+                                }
+                            }
+                        } else {
+                            if let Some(act) = activity.as_ref() {
+                                set_video_overlay(act, false, 0, 0, 0.0);
+                            }
+                            log::info!(
+                                "holo-player Android starting (wgpu={}, direct_surface=false): {}",
+                                g.wgpu_host().is_some(),
+                                url.chars().take(120).collect::<String>()
+                            );
+                            let hv = HoloAndroidVideo::start(
+                                g.wgpu_host(),
+                                None,
+                                url,
+                                resume_ms,
+                                audio_urls,
+                                audio_names,
+                                (w.max(1) as u32, h.max(1) as u32),
+                                app_data_dir.join("subtitles"),
+                                anime4k,
+                                smooth,
+                                ui_hz,
+                                forward_holo_note,
+                            );
+                            if start_paused {
+                                hv.pause(true);
+                            }
+                            if (eff_speed - 1.0).abs() > 0.01 {
+                                hv.speed(eff_speed);
+                            }
+                            holo_video = Some(hv);
                         }
-                        holo_video = Some(hv);
                     } else {
-                        pending_holo_play = Some((url, resume_ms, audio_urls, audio_names));
+                        pending_holo_play = Some((url, resume_ms, audio_urls, audio_names, start_paused, speed));
                     }
                     dirty = true;
                 }
@@ -1402,6 +1910,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         if let Some(p) = paused {
                             hv.pause(p);
                         }
+                    } else if direct_mp_active
+                        && let Some(act) = activity.as_ref()
+                    {
+                        direct_call_focus(act, paused, volume);
                     }
                     dirty = true;
                 }
@@ -1409,7 +1921,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     WANT_VSYNC.store(false, std::sync::atomic::Ordering::Release);
                     vsync_requested = false;
                     vsync_ns = None;
+                    last_stepped_vsync_ns = 0;
                     asked_hz = -1.0;
+                    asked_compat = -1;
+                    ui_layer_hidden = false;
+                    if let Some(act) = activity.as_ref() {
+                        set_ui_layer_visible(act, true);
+                    }
                     if player_keep_awake {
                         player_keep_awake = false;
                         if let Some(act) = activity.as_ref() {
@@ -1431,14 +1949,32 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::Vsync(ns) => {
+                    let pace_legacy_gl_60 = gfx.as_ref().is_some_and(|g| g.has_surface() && g.wgpu_host().is_none()) && ui_hz > 90.0;
+                    if pace_legacy_gl_60
+                        && state.needs_scroll_frame()
+                        && last_stepped_vsync_ns > 0
+                        && ns > last_stepped_vsync_ns
+                        && (ns - last_stepped_vsync_ns) < 13_500_000
+                    {
+                        vsync_requested = (native_vsync && vsync::request())
+                            || activity.as_ref().is_some_and(request_vsync);
+                        continue;
+                    }
                     vsync_ns = Some(ns);
                     vsync_requested = false;
                     vsync_ok = true;
                 }
                 Msg::DisplayRate(hz) => {
+                    // Ignore duplicate notifications (e.g. LTPO refresh step-downs firing
+                    // DisplayListener.onDisplayChanged) so static idle screens never wake,
+                    // redraw, or re-vote 120 Hz.
+                    if (ui_hz - hz).abs() < 0.5 && asked_hz >= 0.0 {
+                        continue;
+                    }
                     // The next frame votes for it (a changed screen needs its vote again).
                     ui_hz = hz;
                     asked_hz = -1.0;
+                    asked_compat = -1;
                     last_activity = std::time::Instant::now();
                     if let Some(guard) = tier_guard.as_mut() {
                         guard.set_refresh_hz(hz);
@@ -1589,6 +2125,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                         let prio = (page_index - cur_pg).abs() <= 2;
+                        #[cfg(feature = "upscale")]
+                        let epoch = upscale::reader_epoch();
+                        #[cfg(not(feature = "upscale"))]
+                        let epoch = 0;
                         enqueue_upscale(
                             UpscaleJob::Page {
                                 page_key: page_key.clone(),
@@ -1597,6 +2137,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 h,
                                 rgba: rgba.clone(),
                                 use_realesrgan: state.settings.npu_model_realesrgan,
+                                epoch,
                             },
                             prio,
                         );
@@ -1902,10 +2443,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             .as_ref()
                             .is_some_and(|r| r.wants_page_key(&page_key));
                     if still_wanted {
-                        if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                            pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                            pp.upload_rgba(g.gl(), page_key.clone(), w, h, &rgba);
-                        }
+                        // Queue through `pending_pages` so sharpened textures respect the 1-page/frame
+                        // scroll upload budget and `set_reader_pages` multi-page protection.
+                        pending_pages.retain(|(k, _, _, _, _)| k != &page_key);
+                        pending_pages.push_back((page_key.clone(), page_index, w, h, rgba));
                         if let Some(r) = state.reader.as_mut() {
                             r.record_page_size(&page_key, page_index as usize, w, h);
                         }
@@ -1972,14 +2513,41 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             activity.as_ref(),
             &mut holo_video,
             &mut pending_holo_play,
+            &mut pending_direct_play,
+            &mut direct_overlay_active,
+            &mut direct_mp_active,
+            &mut ui_layer_hidden,
+            &mut last_direct_osd,
+            &mut last_direct_sub_gen,
+            &mut last_sent_video_upscaler,
             &mut player_keep_awake,
-            gfx.as_ref(),
+            gfx.as_mut(),
             page_pass.as_mut(),
             js_host.as_ref(),
             &js_source_ids,
             &js_pkgs,
         );
         perf.phase(perf::Phase::Cmds);
+
+        let cur_reader_chapter = state.reader.as_ref().map(|r| (r.manga.id, r.chapter_idx));
+        #[cfg(feature = "upscale")]
+        if let Some(r) = state.reader.as_ref() {
+            let new_pg = r.current_page as i32;
+            if new_pg != upscale::reader_page() {
+                upscale::set_reader_page(new_pg);
+                notify_upscale_queue();
+            }
+            let vel = r.strip_vel.abs().max(state.fling_vel.abs());
+            upscale::set_reader_scroll_state(state.is_actively_scrolling(), vel);
+        } else {
+            upscale::set_reader_scroll_state(false, 0.0);
+        }
+        if cur_reader_chapter != last_reader_chapter {
+            if last_reader_chapter.is_some() {
+                clear_upscale_pages();
+            }
+            last_reader_chapter = cur_reader_chapter;
+        }
 
         // Upload 1 reader page per frame while scrolling, or burst up to 5 ms while idle so DualPage
         // spreads and newly loaded Webtoon strips appear immediately without stalling 120 Hz scroll.
@@ -2052,6 +2620,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         if state.needs_scroll_frame() {
             if let Some(ns) = vsync_ns.take() {
                 glide_vsync = Some(ns);
+                last_stepped_vsync_ns = ns;
                 state.step_frame(ns);
                 WANT_VSYNC.store(state.needs_scroll_frame(), std::sync::atomic::Ordering::Release);
                 dirty = true;
@@ -2061,6 +2630,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
         } else {
             vsync_ns = None;
+            last_stepped_vsync_ns = 0;
             state.frame_clock.note_idle();
         }
         perf.phase(perf::Phase::Step);
@@ -2069,7 +2639,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         if state.needs_scroll_frame() || state.motion.moving() {
             last_activity = std::time::Instant::now();
         }
+        let passive_video = state.screen == Screen::Player
+            && state.settings.player_smooth == 0
+            && state
+                .player
+                .as_ref()
+                .is_some_and(|p| p.playing && !p.buffering && !p.osd_visible && !p.drawer_open)
+            && !state.jump_open
+            && !state.needs_scroll_frame()
+            && !state.motion.moving();
         if !dirty
+            && !passive_video
             && !state.needs_scroll_frame()
             && !state.motion.moving()
             && !state.spinner_drawn
@@ -2078,6 +2658,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         {
             if let Some(g) = gfx.as_mut().filter(|g| g.has_surface()) {
                 asked_hz = 0.0;
+                asked_compat = 0;
                 g.set_frame_rate_with(0.0, 0);
             }
         }
@@ -2096,43 +2677,157 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 state.fit_frame();
                 state.height = h.max(1) as f32;
-                let passive_video = state.screen == Screen::Player
-                    && state.settings.player_smooth == 0
-                    && state
-                        .player
-                        .as_ref()
-                        .is_some_and(|p| p.playing && !p.buffering && !p.osd_visible && !p.drawer_open)
-                    && !state.jump_open
-                    && !state.needs_scroll_frame()
-                    && !state.motion.moving();
                 let static_idle = !state.needs_scroll_frame()
                     && !state.motion.moving()
                     && !state.spinner_drawn
                     && last_activity.elapsed() >= IDLE_RATE_DROP;
-                let want_hz = if passive_video || static_idle {
-                    // Release the 120 Hz vote during passive video playback or static idle so
-                    // adaptive/LTPO screens can step down and save power.
-                    0.0
+                let (want_hz, want_compat) = if passive_video && !state.video_as_pictures {
+                    // Direct hardware SurfaceView overlay already carries the FIXED_SOURCE frame rate vote;
+                    // release uiSurfaceView's vote so SurfaceFlinger locks cleanly to videoSurfaceView.
+                    (0.0, 0)
+                } else if passive_video {
+                    // Vote exact source video frame rate with ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE (1)
+                    // so Android 11+ LTPO/ARR panels step cleanly down to 24/30/48/60 Hz without 3:2 pulldown judder.
+                    let speed = state.player.as_ref().map_or(1.0, |p| p.speed.max(0.25));
+                    let vfps = holo_video.as_ref().map_or(0.0, |hv| hv.fps());
+                    if vfps > 1.0 {
+                        ((vfps * speed).clamp(23.9, 60.0), 1)
+                    } else {
+                        (0.0, 0)
+                    }
+                } else if static_idle {
+                    // Release interactive high-Hz vote during static idle so adaptive/LTPO screens drop to minimum Hz.
+                    (0.0, 0)
                 } else {
-                    ui_hz
+                    (ui_hz, 0)
                 };
-                if asked_hz != want_hz {
+                if (asked_hz - want_hz).abs() > 0.05 || asked_compat != want_compat {
                     asked_hz = want_hz;
-                    g.set_frame_rate_with(want_hz, 0);
+                    asked_compat = want_compat;
+                    g.set_frame_rate_with(want_hz, want_compat);
                 }
                 if state.screen == Screen::Player {
+                    if let Some(act) = activity.as_ref()
+                        && last_sent_video_upscaler != state.settings.player_upscaler
+                    {
+                        last_sent_video_upscaler = state.settings.player_upscaler.clone();
+                        set_video_upscaler(act, &last_sent_video_upscaler);
+                    }
+                    let want_direct = wants_direct_video_surface(&state, g.wgpu_host().is_some());
+                    if direct_mp_active && !want_direct {
+                        direct_mp_active = false;
+                        last_direct_osd = None;
+                        last_direct_sub_gen = u64::MAX;
+                        if let Some(act) = activity.as_ref() {
+                            direct_call_failover(act);
+                        }
+                    } else if direct_mp_active
+                        && let Some(act) = activity.as_ref()
+                        && let Some(p) = state.player.as_ref()
+                    {
+                        let osd_live = p.osd_visible || p.clip_start_ms.is_some();
+                        if last_direct_osd != Some(osd_live) {
+                            last_direct_osd = Some(osd_live);
+                            direct_call_osd_visible(act, osd_live);
+                        }
+                        if p.sub_gen != last_direct_sub_gen {
+                            last_direct_sub_gen = p.sub_gen;
+                            direct_call_subtitle(act, p.sub_gen, p.sub_text.as_deref().unwrap_or(""));
+                        }
+                    }
+                    let need_reopen_mode = holo_video
+                        .as_ref()
+                        .is_some_and(|hv| hv.uses_direct_surface() != want_direct);
+                    if need_reopen_mode
+                        && let Some(old_hv) = holo_video.take()
+                    {
+                        let url = old_hv.source_url().to_string();
+                        let audio_urls = old_hv.audio_urls().to_vec();
+                        let audio_names = old_hv.audio_names().to_vec();
+                        let pos_ms = state.player.as_ref().map_or(0, |p| p.position_ms);
+                        let paused = state.player.as_ref().is_some_and(|p| !p.playing);
+                        let speed = state.player.as_ref().map_or(1.0, |p| p.speed);
+                        drop(old_hv);
+                        direct_overlay_active = false;
+                        state.video_as_pictures = true;
+                        state.hw_video_size = (0, 0);
+                        state.sub_overlay_rect = None;
+                        g.set_transparent(false);
+                        pp.remove(g.gl(), draw_ui::VIDEO_FRAME);
+                        pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                        if want_direct {
+                            if let Some(vs) = video_surface.as_ref().and_then(clone_jobject) {
+                                let hv = HoloAndroidVideo::start(
+                                    g.wgpu_host(),
+                                    Some(vs),
+                                    url,
+                                    pos_ms,
+                                    audio_urls,
+                                    audio_names,
+                                    (w.max(1) as u32, h.max(1) as u32),
+                                    app_data_dir.join("subtitles"),
+                                    false,
+                                    false,
+                                    ui_hz,
+                                    forward_holo_note,
+                                );
+                                if paused {
+                                    hv.pause(true);
+                                }
+                                if (speed - 1.0).abs() > 0.01 {
+                                    hv.speed(speed);
+                                }
+                                holo_video = Some(hv);
+                            } else {
+                                pending_direct_play = Some((url, pos_ms, audio_urls, audio_names, paused, speed));
+                                if let Some(act) = activity.as_ref() {
+                                    set_video_overlay(act, true, 0, 0, 0.0);
+                                }
+                            }
+                        } else {
+                            if let Some(act) = activity.as_ref() {
+                                set_video_overlay(act, false, 0, 0, 0.0);
+                            }
+                            let anime4k = state.settings.player_upscaler == "anime4k";
+                            let smooth = state.settings.player_smooth > 0;
+                            let hv = HoloAndroidVideo::start(
+                                g.wgpu_host(),
+                                None,
+                                url,
+                                pos_ms,
+                                audio_urls,
+                                audio_names,
+                                (w.max(1) as u32, h.max(1) as u32),
+                                app_data_dir.join("subtitles"),
+                                anime4k,
+                                smooth,
+                                ui_hz,
+                                forward_holo_note,
+                            );
+                            if paused {
+                                hv.pause(true);
+                            }
+                            if (speed - 1.0).abs() > 0.01 {
+                                hv.speed(speed);
+                            }
+                            holo_video = Some(hv);
+                        }
+                    }
                     pp.set_video_upscaler(
                         manga_platform::gpu::Upscaler::from_setting(&state.settings.player_upscaler)
-                            .filter(|u| matches!(u, manga_platform::gpu::Upscaler::Fsr | manga_platform::gpu::Upscaler::Nis)),
+                            .filter(|u| matches!(u, manga_platform::gpu::Upscaler::Fsr | manga_platform::gpu::Upscaler::Gsr | manga_platform::gpu::Upscaler::Nis)),
                     );
                     if let Some(hv) = holo_video.as_mut() {
                         let anime4k = state.settings.player_upscaler == "anime4k";
                         let smooth = state.settings.player_smooth > 0;
                         hv.sync_look(anime4k, smooth, ui_hz);
                         if let Some(p) = state.player.as_ref() {
+                            hv.set_osd_visible(p.osd_visible || p.clip_start_ms.is_some());
                             hv.sync_subtitle(p.sub_gen, p.sub_text.as_deref());
                         }
-                        if let Some(f) = hv.take_frame() {
+                        if state.video_as_pictures
+                            && let Some(f) = hv.take_frame()
+                        {
                             if let Some(tex) = f.texture {
                                 pp.video_texture(g.gl(), draw_ui::VIDEO_FRAME, f.w, f.h, tex);
                             } else if let Some(yuv) = f.yuv {
@@ -2161,7 +2856,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 perf.phase(perf::Phase::Step);
-                if let Some(token) = g.begin_frame() {
+                let want_hide_ui = wants_ui_layer_hidden(&state, direct_overlay_active);
+                if ui_layer_hidden && !want_hide_ui {
+                    ui_layer_hidden = false;
+                    if let Some(act) = activity.as_ref() {
+                        set_ui_layer_visible(act, true);
+                    }
+                }
+                if ui_layer_hidden && want_hide_ui {
+                    // Single-plane hardware video scanout active: never acquire a hidden swapchain image.
+                    want_more = false;
+                } else if let Some(token) = g.begin_frame() {
                     draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                     perf.phase(perf::Phase::Draw);
                     // Keep Choreographer armed before present blocks on vsync so the first animation frame
@@ -2202,6 +2907,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     drew = true;
                     want_more = rend.wants_redraw() || (moving_now && !vsync_ok);
+                    if !ui_layer_hidden && !want_more && !moving_now && wants_ui_layer_hidden(&state, direct_overlay_active) {
+                        ui_layer_hidden = true;
+                        if let Some(act) = activity.as_ref() {
+                            set_ui_layer_visible(act, false);
+                        }
+                    }
                 } else {
                     want_more = true;
                 }
@@ -2211,17 +2922,24 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
             // Dispatch any cover / reader page fetches queued during draw_app immediately!
             flush_cmds(
-            &mut state,
-            activity.as_ref(),
-            &mut holo_video,
-            &mut pending_holo_play,
-            &mut player_keep_awake,
-            gfx.as_ref(),
-            page_pass.as_mut(),
-            js_host.as_ref(),
-            &js_source_ids,
-            &js_pkgs,
-        );
+                &mut state,
+                activity.as_ref(),
+                &mut holo_video,
+                &mut pending_holo_play,
+                &mut pending_direct_play,
+                &mut direct_overlay_active,
+                &mut direct_mp_active,
+                &mut ui_layer_hidden,
+                &mut last_direct_osd,
+                &mut last_direct_sub_gen,
+                &mut last_sent_video_upscaler,
+                &mut player_keep_awake,
+                gfx.as_mut(),
+                page_pass.as_mut(),
+                js_host.as_ref(),
+                &js_source_ids,
+                &js_pkgs,
+            );
             perf.phase(perf::Phase::Cmds);
             dirty = want_more || !pending_pages.is_empty() || (!pending_covers.is_empty() && !state.is_actively_scrolling());
         }
@@ -2240,6 +2958,12 @@ fn forward_holo_note(note: holo_rtx_player::engine::Note, tracks_json: Option<St
         }
         Note::Frame => {
             send(Msg::VideoFrame);
+        }
+        Note::DirectOverlay { active, w, h, fps } => {
+            send(Msg::DirectOverlay { active, w, h, fps });
+        }
+        Note::SubOverlay(sub) => {
+            send(Msg::SubOverlay(sub));
         }
         Note::Tracks(_) => {
             if let Some(j) = tracks_json {
@@ -2265,13 +2989,21 @@ fn forward_holo_note(note: holo_rtx_player::engine::Note, tracks_json: Option<St
 /// How long one frame may spend putting arrived covers into the graphics store.
 const COVER_BUDGET: Duration = Duration::from_micros(4000);
 
+#[allow(clippy::too_many_arguments)]
 fn flush_cmds(
     state: &mut AppState,
     activity: Option<&Global<JObject<'static>>>,
     holo_video: &mut Option<HoloAndroidVideo>,
-    pending_holo_play: &mut Option<(String, i64, Vec<String>, Vec<String>)>,
+    pending_holo_play: &mut Option<(String, i64, Vec<String>, Vec<String>, bool, f32)>,
+    pending_direct_play: &mut Option<(String, i64, Vec<String>, Vec<String>, bool, f32)>,
+    direct_overlay_active: &mut bool,
+    direct_mp_active: &mut bool,
+    ui_layer_hidden: &mut bool,
+    last_direct_osd: &mut Option<bool>,
+    last_direct_sub_gen: &mut u64,
+    last_sent_video_upscaler: &mut String,
     player_keep_awake: &mut bool,
-    gfx: Option<&WgpuSurface>,
+    mut gfx: Option<&mut WgpuSurface>,
     mut page_pass: Option<&mut PagePass>,
     js_host: Option<&js_host::AndroidJsHost>,
     js_source_ids: &std::collections::HashSet<i64>,
@@ -2293,15 +3025,67 @@ fn flush_cmds(
             continue;
         };
         match &cmd {
+            AppCmd::PlayerScreen { on } => {
+                let has_wgpu = gfx.as_deref().is_some_and(|g| g.wgpu_host().is_some());
+                if *on {
+                    if wants_direct_video_surface(state, has_wgpu)
+                        && let Some(act) = activity
+                    {
+                        set_video_overlay(act, true, 0, 0, 0.0);
+                    }
+                } else {
+                    *direct_overlay_active = false;
+                    *direct_mp_active = false;
+                    *ui_layer_hidden = false;
+                    *last_direct_osd = None;
+                    *last_direct_sub_gen = u64::MAX;
+                    state.video_as_pictures = true;
+                    state.hw_video_size = (0, 0);
+                    state.sub_overlay_rect = None;
+                    if let Some(g) = gfx.as_deref_mut() {
+                        g.set_transparent(false);
+                        if let Some(pp) = page_pass.as_deref_mut() {
+                            pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                        }
+                    }
+                    if let Some(act) = activity {
+                        set_ui_layer_visible(act, true);
+                        set_video_overlay(act, false, 0, 0, 0.0);
+                    }
+                }
+            }
             AppCmd::PlayVideo { .. } => {
+                if let Some(act) = activity
+                    && *last_sent_video_upscaler != state.settings.player_upscaler
+                {
+                    *last_sent_video_upscaler = state.settings.player_upscaler.clone();
+                    set_video_upscaler(act, last_sent_video_upscaler);
+                }
                 *player_keep_awake = true;
             }
             AppCmd::StopPlayer => {
                 *player_keep_awake = false;
                 *holo_video = None;
                 *pending_holo_play = None;
-                if let (Some(g), Some(pp)) = (gfx, page_pass.as_deref_mut()) {
-                    pp.remove(g.gl(), draw_ui::VIDEO_FRAME);
+                *pending_direct_play = None;
+                *direct_overlay_active = false;
+                *direct_mp_active = false;
+                *ui_layer_hidden = false;
+                *last_direct_osd = None;
+                *last_direct_sub_gen = u64::MAX;
+                state.video_as_pictures = true;
+                state.hw_video_size = (0, 0);
+                state.sub_overlay_rect = None;
+                if let Some(g) = gfx.as_deref_mut() {
+                    g.set_transparent(false);
+                    if let Some(pp) = page_pass.as_deref_mut() {
+                        pp.remove(g.gl(), draw_ui::VIDEO_FRAME);
+                        pp.remove(g.gl(), draw_ui::SUBTITLE_FRAME);
+                    }
+                }
+                if let Some(act) = activity {
+                    set_ui_layer_visible(act, true);
+                    set_video_overlay(act, false, 0, 0, 0.0);
                 }
                 // Still forward StopPlayer to Kotlin so it clears FLAG_KEEP_SCREEN_ON & StreamProxy.
             }
@@ -2546,7 +3330,9 @@ fn flush_cmds(
             continue;
         }
         if let Some(act) = activity {
-            dispatch_jni_cmd(act, cmd);
+            let has_wgpu = gfx.as_deref().is_some_and(|g| g.wgpu_host().is_some());
+            let allow_direct = wants_direct_video_surface(state, has_wgpu);
+            dispatch_jni_cmd(act, cmd, allow_direct);
         } else if let Some(failure) = page_command_failure(&cmd) {
             send(failure);
         }
@@ -2712,6 +3498,15 @@ impl holo_ext_js::net::Net for AndroidOkHttpNet {
     }
 }
 
+/// Spawns a short-lived local/background I/O or decode task at utility QoS (`nice = 6`) so it
+/// never inherits the render thread's `URGENT_DISPLAY (-8)` priority and spikes big CPU clocks.
+fn spawn_bg(f: impl FnOnce() + Send + 'static) {
+    thread::spawn(move || {
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 6) };
+        f();
+    });
+}
+
 /// Executes Local Source (`source_id == 0`) commands on a background thread
 /// (direct Rust I/O for filesystem paths; Android SAF `ContentResolver` for `content://` URIs).
 fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JObject<'static>>>) -> bool {
@@ -2726,7 +3521,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             let dir = state.settings.local_dir.clone();
             let q = query.trim().to_string();
             let act = is_saf_uri(&dir).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let json = if let Some(act) = act {
                     saf_scan_manga(&act, &dir, &q).unwrap_or_else(|| "[]".into())
                 } else {
@@ -2753,7 +3548,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             let dir = state.settings.local_dir.clone();
             let q = query.clone();
             let act = is_saf_uri(&dir).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let json = if let Some(act) = act {
                     saf_scan_manga(&act, &dir, &q).unwrap_or_else(|| "[]".into())
                 } else {
@@ -2777,7 +3572,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
         AppCmd::FetchChapters { source_id, manga_url, .. } if *source_id == LOCAL_SOURCE_ID => {
             let url = manga_url.clone();
             let act = is_saf_uri(&url).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let chapters = if let Some(act) = act {
                     let raw = saf_scan_chapters(&act, &url).unwrap_or_else(|| "[]".into());
                     serde_json::from_str::<Vec<ChapterItem>>(&raw).unwrap_or_default()
@@ -2791,7 +3586,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
         AppCmd::FetchPageList { source_id, chapter_url } if *source_id == LOCAL_SOURCE_ID => {
             let url = chapter_url.clone();
             let act = is_saf_uri(&url).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let json = if let Some(act) = act {
                     saf_list_pages(&act, &url).unwrap_or_else(|| "[]".into())
                 } else {
@@ -2809,7 +3604,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
         }
         AppCmd::LoadDownloadedEpisode { path } => {
             let dir = path.clone();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let (json, error) = match std::fs::read_to_string(Path::new(&dir).join("episode.json")) {
                     Ok(desc) => match manga_core::player::downloaded_servers_json(&dir, &desc) {
                         Some(j) => (j, String::new()),
@@ -2823,7 +3618,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
         }
         AppCmd::FetchSubtitle { url, .. } if url.starts_with("file://") => {
             let u = url.clone();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let (text, error) = match std::fs::read(u.trim_start_matches("file://")) {
                     Ok(b) => (String::from_utf8_lossy(&b).into_owned(), String::new()),
                     Err(e) => (String::new(), e.to_string()),
@@ -2839,7 +3634,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             let idx = *page_index;
             let uri = image_url.clone();
             let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let decoded = if let Some(act) = act {
                     saf_read_bytes(&act, &uri).and_then(|b| local::decode_local_bytes(&b, 2400))
                 } else {
@@ -2875,7 +3670,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
                 downloaded_path.clone()
             };
             let act = is_saf_uri(&dl).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let json = if let Some(act) = act {
                     saf_list_pages(&act, &dl).unwrap_or_else(|| "[]".into())
                 } else {
@@ -2893,7 +3688,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
         }
         AppCmd::DeleteDownloadedChapter { downloaded_path } => {
             let dl = downloaded_path.clone();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let _ = std::fs::remove_dir_all(Path::new(&dl));
             });
             true
@@ -2902,7 +3697,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             let key = cover_key.clone();
             let uri = url.clone();
             let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
-            thread::spawn(move || {
+            spawn_bg(move || {
                 let decoded = if let Some(act) = act {
                     saf_read_bytes(&act, &uri).and_then(|b| local::decode_local_bytes(&b, 360))
                 } else {
@@ -2939,10 +3734,73 @@ fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
     .is_ok()
 }
 
+fn wants_direct_video_surface(state: &AppState, has_wgpu: bool) -> bool {
+    !has_wgpu
+        || (!matches!(state.settings.player_upscaler.as_str(), "anime4k" | "nis")
+            && state.settings.player_smooth == 0)
+}
+
+fn wants_ui_layer_hidden(state: &AppState, direct_overlay_active: bool) -> bool {
+    direct_overlay_active
+        && state.screen == Screen::Player
+        && state.sub_overlay_rect.is_none()
+        && state.toast_msg.is_empty()
+        && !state.jump_open
+        && state.choice_menu.is_none()
+        && state.player.as_ref().is_some_and(|p| {
+            p.playing
+                && !p.buffering
+                && !p.osd_visible
+                && !p.drawer_open
+                && p.clip_start_ms.is_none()
+                && p.error.is_none()
+        })
+}
+
+fn set_ui_layer_visible(activity: &Global<JObject<'static>>, visible: bool) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onSetUiLayerVisible"), jni_sig!("(Z)V"), &[JValue::Bool(visible)])?;
+        Ok(())
+    });
+}
+
+fn clone_jobject(obj: &Global<JObject<'static>>) -> Option<Global<JObject<'static>>> {
+    let vm = JVM.get()?;
+    vm.attach_current_thread(|env| env.new_global_ref(obj.as_obj())).ok()
+}
+
 fn set_player_keep_screen_on(activity: &Global<JObject<'static>>, on: bool) {
     let Some(vm) = JVM.get() else { return };
     let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         env.call_method(activity.as_obj(), jni_str!("onSetPlayerKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+        Ok(())
+    });
+}
+
+fn set_video_upscaler(activity: &Global<JObject<'static>>, mode: &str) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let jmode = env.new_string(mode)?;
+        env.call_method(
+            activity.as_obj(),
+            jni_str!("onSetVideoUpscaler"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&jmode)],
+        )?;
+        Ok(())
+    });
+}
+
+fn set_video_overlay(activity: &Global<JObject<'static>>, visible: bool, w: i32, h: i32, fps: f32) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(
+            activity.as_obj(),
+            jni_str!("onSetVideoOverlay"),
+            jni_sig!("(ZIIF)V"),
+            &[JValue::Bool(visible), JValue::Int(w), JValue::Int(h), JValue::Float(fps)],
+        )?;
         Ok(())
     });
 }
@@ -2974,7 +3832,51 @@ fn page_command_failure(cmd: &AppCmd) -> Option<Msg> {
     }
 }
 
-fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
+fn direct_call_focus(activity: &Global<JObject<'static>>, paused: Option<bool>, volume: Option<f32>) {
+    let Some(vm) = JVM.get() else { return };
+    let p = match paused {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => -1,
+    };
+    let v = volume.unwrap_or(-1.0);
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onDirectFocus"), jni_sig!("(IF)V"), &[JValue::Int(p), JValue::Float(v)])?;
+        Ok(())
+    });
+}
+
+fn direct_call_osd_visible(activity: &Global<JObject<'static>>, visible: bool) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onDirectOsdVisible"), jni_sig!("(Z)V"), &[JValue::Bool(visible)])?;
+        Ok(())
+    });
+}
+
+fn direct_call_subtitle(activity: &Global<JObject<'static>>, sub_gen: u64, text: &str) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let jt = env.new_string(text)?;
+        env.call_method(
+            activity.as_obj(),
+            jni_str!("onDirectSubtitle"),
+            jni_sig!("(JLjava/lang/String;)V"),
+            &[JValue::Long(sub_gen as i64), JValue::Object(&jt)],
+        )?;
+        Ok(())
+    });
+}
+
+fn direct_call_failover(activity: &Global<JObject<'static>>) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onDirectFailover"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_direct: bool) {
     let failure = page_command_failure(&cmd);
     let Some(vm) = JVM.get() else {
         if let Some(failure) = failure { send(failure); }
@@ -3018,8 +3920,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 env.call_method(
                     obj,
                     jni_str!("onPlayVideo"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)V"),
-                    &[JValue::Object(&ju), JValue::Object(&jh), JValue::Long(resume_ms), JValue::Object(&jt), JValue::Object(&ja)],
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Z)V"),
+                    &[
+                        JValue::Object(&ju),
+                        JValue::Object(&jh),
+                        JValue::Long(resume_ms),
+                        JValue::Object(&jt),
+                        JValue::Object(&ja),
+                        JValue::Bool(allow_direct),
+                    ],
                 )?;
             }
             AppCmd::PlayerScreen { on } => {
@@ -3043,11 +3952,27 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::StopPlayer => {
                 env.call_method(obj, jni_str!("onStopPlayer"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::PausePlayer
-            | AppCmd::ResumePlayer
-            | AppCmd::SeekPlayer { .. }
-            | AppCmd::SetFileTrack { .. }
-            | AppCmd::SetPlayerSpeed { .. } => {}
+            AppCmd::PausePlayer => {
+                env.call_method(obj, jni_str!("onDirectPause"), jni_sig!("(Z)V"), &[JValue::Bool(true)])?;
+            }
+            AppCmd::ResumePlayer => {
+                env.call_method(obj, jni_str!("onDirectPause"), jni_sig!("(Z)V"), &[JValue::Bool(false)])?;
+            }
+            AppCmd::SeekPlayer { ms } => {
+                env.call_method(obj, jni_str!("onDirectSeek"), jni_sig!("(J)V"), &[JValue::Long(ms)])?;
+            }
+            AppCmd::SetFileTrack { kind, id } => {
+                let is_sub = kind == manga_core::player::TrackKind::Sub;
+                env.call_method(
+                    obj,
+                    jni_str!("onDirectSelectTrack"),
+                    jni_sig!("(ZJ)V"),
+                    &[JValue::Bool(is_sub), JValue::Long(id.unwrap_or(-1))],
+                )?;
+            }
+            AppCmd::SetPlayerSpeed { speed } => {
+                env.call_method(obj, jni_str!("onDirectSpeed"), jni_sig!("(F)V"), &[JValue::Float(speed)])?;
+            }
             AppCmd::SetBrightness { frac } => {
                 env.call_method(obj, jni_str!("onSetBrightness"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
             }
@@ -3871,6 +4796,8 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDebugPlayUrl(
     });
 }
 
+static SURFACE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSurfaceReady(
     mut env: EnvUnowned<'_>,
@@ -3880,7 +4807,8 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSurfaceReady(
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let win = unsafe { ndk_sys::ANativeWindow_fromSurface(env.get_raw().cast(), surface.as_raw().cast()) };
         if !win.is_null() {
-            send(Msg::SurfaceReady(win as usize));
+            let surf_gen = SURFACE_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            send(Msg::SurfaceReady(win as usize, surf_gen));
         }
         Ok(())
     });
@@ -3891,7 +4819,30 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSurfaceDestro
     _env: EnvUnowned<'_>,
     _cls: JClass<'_>,
 ) {
+    SURFACE_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     send(Msg::SurfaceDestroyed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoSurfaceReady(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    surface: JObject<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        if let Ok(gref) = env.new_global_ref(surface) {
+            send(Msg::VideoSurfaceReady(gref));
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoSurfaceDestroyed(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::VideoSurfaceDestroyed);
 }
 
 #[unsafe(no_mangle)]
@@ -4726,6 +5677,8 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHoloPlay(
     url: JString<'_>,
     resume_ms: jlong,
     audio_json: JString<'_>,
+    start_paused: jboolean,
+    speed: jfloat,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let u = jstr(env, &url);
@@ -4742,9 +5695,99 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHoloPlay(
                 }
             }
         }
-        send(Msg::HoloPlay { url: u, resume_ms, audio_urls, audio_names });
+        send(Msg::HoloPlay {
+            url: u,
+            resume_ms,
+            audio_urls,
+            audio_names,
+            start_paused,
+            speed: if speed > 0.1 { speed } else { 1.0 },
+        });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDirectActive(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    active: jboolean,
+) {
+    send(Msg::DirectActive(active));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDirectOverlay(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    active: jboolean,
+    w: jint,
+    h: jint,
+    fps: jfloat,
+) {
+    send(Msg::DirectOverlay { active, w: w.max(0) as u32, h: h.max(0) as u32, fps });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDirectSubOverlay(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    w: jint,
+    h: jint,
+    rgba: jni::objects::JByteArray<'_>,
+    nx: jfloat,
+    ny: jfloat,
+    nw: jfloat,
+    nh: jfloat,
+) {
+    if w <= 0 || h <= 0 || rgba.is_null() {
+        send(Msg::SubOverlay(None));
+        return;
+    }
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let bytes = env.convert_byte_array(&rgba)?;
+        send(Msg::SubOverlay(Some(holo_rtx_player::engine::SubOverlayFrame {
+            w: w as u32,
+            h: h as u32,
+            rgba: bytes,
+            norm_rect: [nx, ny, nw, nh],
+        })));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDirectState(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    playing: jboolean,
+    buffering: jboolean,
+    pos_ms: jlong,
+    dur_ms: jlong,
+    w: jint,
+    h: jint,
+) {
+    send(Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDirectTracks(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::FileTracks(jstr(env, &json)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDirectEnded(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::PlaybackCompleted);
 }
 
 #[unsafe(no_mangle)]

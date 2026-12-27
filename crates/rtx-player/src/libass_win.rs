@@ -471,6 +471,7 @@ mod ffi {
         storage_h: u32,
         scale_pct: u32,
         has_content: bool,
+        last_crop: (u32, u32, u32, u32),
         force_redraw: bool,
         plain_chunk_seq: i64,
     }
@@ -556,6 +557,7 @@ mod ffi {
                     storage_h: 0,
                     scale_pct: 100,
                     has_content: false,
+                    last_crop: (0, 0, 0, 0),
                     force_redraw: true,
                     plain_chunk_seq: 0,
                 })
@@ -706,7 +708,8 @@ mod ffi {
                     );
                 }
             }
-            self.force_redraw = true;
+            // Do NOT set `force_redraw = true` here: packets are demuxed seconds ahead of playback
+            // and `ass_render_frame` natively sets `detect_change != 0` whenever a cue enters/leaves.
         }
 
         pub(crate) fn flush_events(&mut self) {
@@ -714,6 +717,85 @@ mod ffi {
                 unsafe { (self.api.flush_events)(self.track) };
                 self.force_redraw = true;
             }
+        }
+
+        pub(crate) fn needs_forced_redraw(&self) -> bool {
+            self.force_redraw
+        }
+
+        /// Renders `time_ms` at `(frame_w, frame_h)` with video storage size `(storage_w, storage_h)`,
+        /// returning a tightly cropped bounding box `(x, y, bw, bh, canvas_w, canvas_h, rgba, changed)`
+        /// so GPU uploads and shading only cover the ~5–10% of the screen containing active subtitle text.
+        pub(crate) fn render_cropped(
+            &mut self,
+            time_ms: i64,
+            frame_w: u32,
+            frame_h: u32,
+            storage_w: u32,
+            storage_h: u32,
+        ) -> Option<(u32, u32, u32, u32, u32, u32, &[u8], bool)> {
+            if self.track.is_null() || frame_w == 0 || frame_h == 0 {
+                return None;
+            }
+            let fw = frame_w.clamp(320, 3840);
+            let fh = frame_h.clamp(180, 2160);
+            let sw = storage_w.max(1);
+            let sh = storage_h.max(1);
+            if self.buf_w != fw || self.buf_h != fh {
+                self.buf_w = fw;
+                self.buf_h = fh;
+                unsafe { (self.api.set_frame_size)(self.renderer, fw as c_int, fh as c_int) };
+                self.force_redraw = true;
+            }
+            if self.storage_w != sw || self.storage_h != sh {
+                self.storage_w = sw;
+                self.storage_h = sh;
+                unsafe { (self.api.set_storage_size)(self.renderer, sw as c_int, sh as c_int) };
+                self.force_redraw = true;
+            }
+            let mut changed: c_int = 0;
+            let first_img = unsafe { (self.api.render_frame)(self.renderer, self.track, time_ms.max(0), &mut changed) };
+            if changed == 0 && !self.force_redraw {
+                let (cx, cy, cw, ch) = self.last_crop;
+                return Some((cx, cy, if self.has_content { cw } else { 0 }, ch, fw, fh, &self.buf, false));
+            }
+            self.force_redraw = false;
+            let mut min_x = fw as i32;
+            let mut min_y = fh as i32;
+            let mut max_x = 0i32;
+            let mut max_y = 0i32;
+            let mut img = first_img;
+            while !img.is_null() {
+                let im = unsafe { &*img };
+                if im.w > 0 && im.h > 0 && !im.bitmap.is_null() && (255 - (im.color & 0xFF)) > 0 {
+                    min_x = min_x.min(im.dst_x.max(0));
+                    min_y = min_y.min(im.dst_y.max(0));
+                    max_x = max_x.max((im.dst_x + im.w).min(fw as i32));
+                    max_y = max_y.max((im.dst_y + im.h).min(fh as i32));
+                }
+                img = im.next;
+            }
+            if max_x <= min_x || max_y <= min_y {
+                self.has_content = false;
+                self.last_crop = (0, 0, 0, 0);
+                return Some((0, 0, 0, 0, fw, fh, &[], true));
+            }
+            let bw = (max_x - min_x) as u32;
+            let bh = (max_y - min_y) as u32;
+            let need = (bw as usize) * (bh as usize) * 4;
+            self.buf.resize(need, 0);
+            self.buf.fill(0);
+            let mut img = first_img;
+            while !img.is_null() {
+                let im = unsafe { &*img };
+                if im.w > 0 && im.h > 0 && !im.bitmap.is_null() {
+                    blend_ass_image_offset(im, &mut self.buf, min_x, min_y, bw as i32, bh as i32);
+                }
+                img = im.next;
+            }
+            self.has_content = true;
+            self.last_crop = (min_x as u32, min_y as u32, bw, bh);
+            Some((min_x as u32, min_y as u32, bw, bh, fw, fh, &self.buf, true))
         }
 
         /// Renders `time_ms` at `(frame_w, frame_h)` with video storage size `(storage_w, storage_h)`.
@@ -752,6 +834,7 @@ mod ffi {
                 return Some((if self.has_content { fw } else { 0 }, fh, &self.buf, false));
             }
             self.force_redraw = false;
+            self.buf.resize((fw as usize) * (fh as usize) * 4, 0);
             self.buf.fill(0);
             let mut img = first_img;
             let mut any = false;
@@ -782,7 +865,14 @@ mod ffi {
         }
     }
 
-    fn blend_ass_image(im: &ASS_Image, dst: &mut [u8], canvas_w: i32, canvas_h: i32) {
+    fn blend_ass_image_offset(
+        im: &ASS_Image,
+        dst: &mut [u8],
+        origin_x: i32,
+        origin_y: i32,
+        box_w: i32,
+        box_h: i32,
+    ) {
         let r = ((im.color >> 24) & 0xFF) as u32;
         let g = ((im.color >> 16) & 0xFF) as u32;
         let b = ((im.color >> 8) & 0xFF) as u32;
@@ -790,21 +880,21 @@ mod ffi {
         if a == 0 {
             return;
         }
-        let x0 = im.dst_x.max(0);
-        let y0 = im.dst_y.max(0);
-        let x1 = (im.dst_x + im.w).min(canvas_w);
-        let y1 = (im.dst_y + im.h).min(canvas_h);
+        let x0 = (im.dst_x - origin_x).max(0);
+        let y0 = (im.dst_y - origin_y).max(0);
+        let x1 = (im.dst_x + im.w - origin_x).min(box_w);
+        let y1 = (im.dst_y + im.h - origin_y).min(box_h);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
         let stride = im.stride as isize;
-        let cw = canvas_w as usize;
+        let cw = box_w as usize;
         for y in y0..y1 {
-            let sy = (y - im.dst_y) as isize;
+            let sy = (y + origin_y - im.dst_y) as isize;
             let src_row = unsafe { im.bitmap.offset(sy * stride) };
             let dst_row = (y as usize) * cw * 4;
             for x in x0..x1 {
-                let sx = (x - im.dst_x) as isize;
+                let sx = (x + origin_x - im.dst_x) as isize;
                 let mask = unsafe { *src_row.offset(sx) } as u32;
                 if mask == 0 {
                     continue;
@@ -824,6 +914,10 @@ mod ffi {
                 dst[idx + 3] = (sa + (dst[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
             }
         }
+    }
+
+    fn blend_ass_image(im: &ASS_Image, dst: &mut [u8], canvas_w: i32, canvas_h: i32) {
+        blend_ass_image_offset(im, dst, 0, 0, canvas_w, canvas_h);
     }
 }
 
@@ -847,6 +941,19 @@ impl LibassWin {
     pub(crate) fn set_memory_script(&mut self, _text: &str) {}
     pub(crate) fn process_chunk(&mut self, _chunk: &[u8], _start_ms: i64, _duration_ms: i64, _is_ass: bool) {}
     pub(crate) fn flush_events(&mut self) {}
+    pub(crate) fn needs_forced_redraw(&self) -> bool {
+        false
+    }
+    pub(crate) fn render_cropped(
+        &mut self,
+        _time_ms: i64,
+        _frame_w: u32,
+        _frame_h: u32,
+        _storage_w: u32,
+        _storage_h: u32,
+    ) -> Option<(u32, u32, u32, u32, u32, u32, &[u8], bool)> {
+        None
+    }
     pub(crate) fn render(
         &mut self,
         _time_ms: i64,

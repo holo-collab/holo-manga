@@ -31,6 +31,25 @@ impl DbWorker {
         };
         let (tx, rx) = mpsc::channel::<AppCmd>();
         let spawned = std::thread::Builder::new().name("holo-db-worker".into()).spawn(move || {
+            // Keep background SQLite I/O on efficiency cores so check saves and library reads never
+            // inherit urgent-display priority or wake big/prime CPU clusters.
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            {
+                unsafe extern "C" {
+                    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+                }
+                unsafe { let _ = pthread_set_qos_class_self_np(0x09, 0); } // QOS_CLASS_BACKGROUND
+            }
+            #[cfg(target_os = "android")]
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10); }
+            #[cfg(windows)]
+            {
+                unsafe extern "system" {
+                    fn GetCurrentThread() -> isize;
+                    fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+                }
+                unsafe { let _ = SetThreadPriority(GetCurrentThread(), -1); }
+            }
             // Drain incoming commands so a pending ReadLibrary runs promptly after the current
             // SaveCheckAnswer instead of sitting behind a burst of 30+ queued check saves, while
             // still observing every save that was already processed before it.

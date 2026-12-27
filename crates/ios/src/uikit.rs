@@ -64,6 +64,8 @@ pub enum Ev {
 }
 
 static QUEUE: Mutex<VecDeque<Ev>> = Mutex::new(VecDeque::new());
+/// Coalesces cross-thread `wake()` calls so bursts of worker messages trigger one main-queue drain.
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 /// The scene is in the foreground and active: only then is anything drawn.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SYSTEM_DIRTY: AtomicBool = AtomicBool::new(true);
@@ -95,15 +97,31 @@ pub fn drain() -> Vec<Ev> {
     QUEUE.lock().unwrap().drain(..).collect()
 }
 
+pub fn has_queued_events() -> bool {
+    !QUEUE.lock().unwrap().is_empty()
+}
+
 pub fn post(e: Ev) {
     QUEUE.lock().unwrap().push_back(e);
     wake_main();
 }
 
-/// Asks for a frame from any thread.
+/// Asks the main thread to drain background-worker results, coalescing bursts and only
+/// unpausing `CADisplayLink` when an actual visual change or frame needs presenting.
 pub fn wake() {
+    if WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     extern "C" fn run(_: *mut c_void) {
-        with_ui(|ui| ui.kick());
+        WAKE_PENDING.store(false, Ordering::Release);
+        if !is_active() {
+            return;
+        }
+        with_ui(|ui| {
+            if ui.link.isPaused() {
+                crate::app::on_background_wake(ui);
+            }
+        });
     }
     // Safety: libdispatch's main queue; `run` ignores its argument.
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), run) };
@@ -122,6 +140,8 @@ unsafe extern "C" {
     fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
     fn _NSGetArgc() -> *mut c_int;
     fn _NSGetArgv() -> *mut *mut *mut c_char;
+    fn holo_ios_video_layer_attach(root_view: *mut c_void, metal_view: *mut c_void);
+    fn holo_ios_video_layer_set_active(active: c_int);
 }
 
 // --- the classes ---
@@ -145,16 +165,22 @@ define_class!(
 
         #[unsafe(method(touchesMoved:withEvent:))]
         fn touches_moved(&self, touches: &NSSet<UITouch>, e: Option<&UIEvent>) {
-            for touch in touches.iter() {
-                let id = Retained::as_ptr(&touch) as usize;
-                if let Some(samples) = e.and_then(|e| e.coalescedTouchesForTouch(&touch)).filter(|s| s.count() > 0) {
-                    for sample in samples.iter() {
-                        self.touch(&sample, Phase::Move, id);
+            let media_now = CACurrentMediaTime();
+            let epoch_now = crate::app::now_ms();
+            {
+                let mut q = QUEUE.lock().unwrap();
+                for touch in touches.iter() {
+                    let id = Retained::as_ptr(&touch) as usize;
+                    if let Some(samples) = e.and_then(|e| e.coalescedTouchesForTouch(&touch)).filter(|s| s.count() > 0) {
+                        for sample in samples.iter() {
+                            self.push_touch_into(&mut q, &sample, Phase::Move, id, media_now, epoch_now);
+                        }
+                    } else {
+                        self.push_touch_into(&mut q, &touch, Phase::Move, id, media_now, epoch_now);
                     }
-                } else {
-                    self.touch(&touch, Phase::Move, id);
                 }
             }
+            wake_main();
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
@@ -193,19 +219,25 @@ define_class!(
 );
 
 impl HoloView {
-    fn touches(&self, touches: &NSSet<UITouch>, phase: Phase) {
-        for t in touches.iter() {
-            self.touch(&t, phase, Retained::as_ptr(&t) as usize);
-        }
-    }
-
-    fn touch(&self, t: &UITouch, phase: Phase, id: usize) {
+    fn push_touch_into(&self, q: &mut VecDeque<Ev>, t: &UITouch, phase: Phase, id: usize, media_now: f64, epoch_now: u64) {
         let p = t.locationInView(Some(self));
         // UIKit stamps samples in uptime seconds. Preserve their spacing when queued events
         // are drained together; the core's timers use epoch milliseconds.
-        let age_ms = ((CACurrentMediaTime() - t.timestamp()).max(0.0) * 1000.0).round() as u64;
-        let ms = crate::app::now_ms().saturating_sub(age_ms);
-        post(Ev::Touch { phase, id, x: p.x as f32, y: p.y as f32, ms });
+        let age_ms = ((media_now - t.timestamp()).max(0.0) * 1000.0).round() as u64;
+        let ms = epoch_now.saturating_sub(age_ms);
+        q.push_back(Ev::Touch { phase, id, x: p.x as f32, y: p.y as f32, ms });
+    }
+
+    fn touches(&self, touches: &NSSet<UITouch>, phase: Phase) {
+        let media_now = CACurrentMediaTime();
+        let epoch_now = crate::app::now_ms();
+        {
+            let mut q = QUEUE.lock().unwrap();
+            for t in touches.iter() {
+                self.push_touch_into(&mut q, &t, phase, Retained::as_ptr(&t) as usize, media_now, epoch_now);
+            }
+        }
+        wake_main();
     }
 }
 
@@ -265,7 +297,9 @@ define_class!(
             with_ui(|ui| {
                 let hz = if period > 0.0 { (1.0 / period).round() as u32 } else { 0 };
                 if ui.link_hz.replace(hz) != hz {
-                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz=120", period * 1000.0);
+                    let (vid_hz, cap_hz) = ui.link_pacing.get();
+                    let pref = if vid_hz > 0 { vid_hz } else { cap_hz };
+                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz={pref}", period * 1000.0);
                 }
             });
             crate::app::tick_frame((target * 1e9) as i64, period as f32);
@@ -378,6 +412,7 @@ define_class!(
         fn did_become_active(&self, _scene: &UIScene) {
             ACTIVE.store(true, Ordering::Relaxed);
             SYSTEM_DIRTY.store(true, Ordering::Release);
+            with_ui(|ui| ui.resume_timers());
             crate::app::activity(true);
             post(Ev::Wake);
         }
@@ -386,14 +421,20 @@ define_class!(
         fn will_resign_active(&self, _scene: &UIScene) {
             ACTIVE.store(false, Ordering::Relaxed);
             crate::app::activity(false);
-            with_ui(|ui| ui.stop());
+            with_ui(|ui| {
+                ui.stop();
+                ui.pause_timers();
+            });
         }
 
         #[unsafe(method(sceneDidEnterBackground:))]
         fn did_enter_background(&self, _scene: &UIScene) {
             ACTIVE.store(false, Ordering::Relaxed);
             crate::app::background();
-            with_ui(|ui| ui.stop());
+            with_ui(|ui| {
+                ui.stop();
+                ui.pause_timers();
+            });
         }
 
         #[unsafe(method(sceneWillEnterForeground:))]
@@ -418,7 +459,10 @@ fn post_urls(contexts: &NSSet<UIOpenURLContext>) {
 
 /// What the app needs from the live UIKit objects, kept for the life of the process.
 pub struct Ui {
+    #[allow(dead_code)]
+    root_view: Retained<UIView>,
     view: Retained<HoloView>,
+    video_overlay_active: std::cell::Cell<bool>,
     vc: Retained<HoloViewController>,
     search: Retained<UITextField>,
     prompt: Retained<UITextField>,
@@ -428,11 +472,15 @@ pub struct Ui {
     ticker: Retained<Ticker>,
     link: Retained<CADisplayLink>,
     link_hz: std::cell::Cell<u32>,
-    link_video_mode: std::cell::Cell<bool>,
+    /// Current `(video_target_hz, max_cap_hz)` applied to `CADisplayLink` (`video_target_hz == 0` for interactive UI).
+    link_pacing: std::cell::Cell<(u32, u32)>,
     #[allow(dead_code)]
     window: Retained<UIWindow>,
-    timer: RefCell<Retained<NSTimer>>,
+    timer: RefCell<Option<Retained<NSTimer>>>,
     timer_fast: std::cell::Cell<bool>,
+    /// One-shot exact deadline timer for pending taps, long presses, and short HUD timeouts.
+    deadline_timer: RefCell<Option<Retained<NSTimer>>>,
+    deadline_target_ms: std::cell::Cell<u64>,
     #[allow(dead_code)]
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -501,12 +549,22 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     }
     let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
     let vc: Retained<HoloViewController> = unsafe { msg_send![HoloViewController::alloc(mtm), init] };
-    let view: Retained<HoloView> = unsafe { msg_send![HoloView::alloc(mtm), initWithFrame: window.bounds()] };
+    let root_view = UIView::initWithFrame(UIView::alloc(mtm), window.bounds());
+    root_view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+    root_view.setBackgroundColor(Some(&UIColor::blackColor()));
+    let view: Retained<HoloView> = unsafe { msg_send![HoloView::alloc(mtm), initWithFrame: root_view.bounds()] };
     view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
     // The app follows one finger; the pinch is read by its own recognizer.
     view.setMultipleTouchEnabled(true);
     view.setBackgroundColor(Some(&UIColor::blackColor()));
-    vc.setView(Some(&view));
+    root_view.addSubview(&view);
+    unsafe {
+        holo_ios_video_layer_attach(
+            Retained::as_ptr(&root_view) as *mut c_void,
+            Retained::as_ptr(&view) as *mut c_void,
+        );
+    }
+    vc.setView(Some(&root_view));
     let ticker: Retained<Ticker> = unsafe { msg_send![super(Ticker::alloc(mtm).set_ivars(())), init] };
     let search = make_field(mtm, SEARCH_TAG, &ticker);
     search.setReturnKeyType(UIReturnKeyType::Search);
@@ -538,24 +596,17 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     window.setRootViewController(Some(&vc));
     window.makeKeyAndVisible();
 
-    // The frame clock. It runs only while something moves; the timer looks in a few times a second.
+    // The frame clock. It runs only while something moves; the timer looks in while paused.
+    let screen = UIScreen::mainScreen(mtm);
+    let max_fps: isize = unsafe { msg_send![&*screen, maximumFramesPerSecond] };
+    let initial_max = if max_fps > 0 { (max_fps as f32).clamp(60.0, 120.0) } else { 60.0 };
     let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(&ticker, sel!(tick:)) };
-    link.setPreferredFrameRateRange(CAFrameRateRange::new(30.0, 120.0, 120.0));
+    link.setPreferredFrameRateRange(CAFrameRateRange::new(30.0, initial_max, initial_max));
     unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
     link.setPaused(true);
-    let make_idle_timer = |fast: bool| -> Retained<NSTimer> {
-        let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
-            // The display link owns active frames. This fallback only wakes idle work.
-            with_ui(|ui| { if ui.link.isPaused() { crate::app::tick(); } });
-        });
-        let (interval, tol) = if fast { (0.15f64, 0.05f64) } else { (5.0f64, 2.0f64) };
-        let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(interval, true, &block) };
-        let _: () = unsafe { msg_send![&*t, setTolerance: tol] };
-        t
-    };
     let timer = make_idle_timer(false);
 
-    // The keyboard rises and falls: tell the app how far.
+    // The keyboard rises and falls, memory warnings, and thermal / Low Power Mode changes.
     let center = NSNotificationCenter::defaultCenter();
     let on_keyboard = block2::RcBlock::new(|n: NonNull<NSNotification>| {
         let n = unsafe { n.as_ref() };
@@ -574,14 +625,58 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
         });
         post(Ev::Keyboard(overlap));
     });
+    let on_mem_warn = block2::RcBlock::new(|_n: NonNull<NSNotification>| {
+        crate::app::memory_warning();
+    });
+    let on_power_or_thermal = block2::RcBlock::new(|_n: NonNull<NSNotification>| {
+        SYSTEM_DIRTY.store(true, Ordering::Release);
+        post(Ev::Wake);
+    });
     let mut observers = Vec::new();
     observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
+    observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(ns_string!("UIApplicationDidReceiveMemoryWarningNotification")), None, None, &on_mem_warn) });
+    observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(ns_string!("NSProcessInfoPowerStateDidChangeNotification")), None, None, &on_power_or_thermal) });
+    observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(ns_string!("NSProcessInfoThermalStateDidChangeNotification")), None, None, &on_power_or_thermal) });
 
     // Light on dark until the app says otherwise (the first pages are dark).
-    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, link_hz: std::cell::Cell::new(0), link_video_mode: std::cell::Cell::new(false), window, timer: RefCell::new(timer), timer_fast: std::cell::Cell::new(false), observers });
+    let ui = Rc::new(Ui {
+        root_view,
+        view,
+        video_overlay_active: std::cell::Cell::new(false),
+        vc,
+        search,
+        prompt,
+        ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)),
+        hints: RefCell::default(),
+        ticker,
+        link,
+        link_hz: std::cell::Cell::new(0),
+        link_pacing: std::cell::Cell::new((0, initial_max.round() as u32)),
+        window,
+        timer: RefCell::new(Some(timer)),
+        timer_fast: std::cell::Cell::new(false),
+        deadline_timer: RefCell::new(None),
+        deadline_target_ms: std::cell::Cell::new(0),
+        observers,
+    });
     UI.with(|u| *u.borrow_mut() = Some(ui));
     crate::app::start();
-    log::info!("DISPLAY_LINK requested min_hz=30 max_hz=120 preferred_hz=120 idle=paused");
+    log::info!("DISPLAY_LINK requested min_hz=30 max_hz={} preferred_hz={} idle=paused", initial_max as u32, initial_max as u32);
+}
+
+fn make_idle_timer(fast: bool) -> Retained<NSTimer> {
+    let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
+        // The display link owns active frames. This fallback only wakes idle work.
+        with_ui(|ui| {
+            if ui.link.isPaused() {
+                crate::app::tick();
+            }
+        });
+    });
+    let (interval, tol) = if fast { (0.15f64, 0.05f64) } else { (5.0f64, 2.0f64) };
+    let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(interval, true, &block) };
+    let _: () = unsafe { msg_send![&*t, setTolerance: tol] };
+    t
 }
 
 impl Ui {
@@ -652,6 +747,14 @@ impl Ui {
         self.view.layer().setContentsScale(scale);
     }
 
+    /// Shows or hides the hardware `AVSampleBufferDisplayLayer` behind `HoloView`'s `CAMetalLayer`,
+    /// toggling Metal layer opacity only while direct hardware video overlay is active.
+    pub fn set_video_overlay_active(&self, active: bool) {
+        if self.video_overlay_active.replace(active) != active {
+            unsafe { holo_ios_video_layer_set_active(active as c_int) };
+        }
+    }
+
     pub fn dark(&self) -> bool {
         let style = unsafe { self.view.traitCollection().userInterfaceStyle() };
         style == UIUserInterfaceStyle::Dark
@@ -682,54 +785,125 @@ impl Ui {
         objc2_foundation::NSLocale::preferredLanguages().firstObject().map(|l| l.to_string()).unwrap_or_else(|| "en".into())
     }
 
+    /// Maximum panel refresh rate reported by `UIScreen.mainScreen.maximumFramesPerSecond` (60 or 120 Hz).
+    pub fn max_refresh_hz(&self) -> f32 {
+        let screen = UIScreen::mainScreen(MainThreadMarker::new().expect("main thread"));
+        let max_fps: isize = unsafe { msg_send![&*screen, maximumFramesPerSecond] };
+        if max_fps > 0 {
+            (max_fps as f32).clamp(60.0, 120.0)
+        } else {
+            60.0
+        }
+    }
+
     /// Frames at the screen's pace.
     pub fn kick(&self) {
-        if is_active() {
+        if is_active() && self.link.isPaused() {
             self.link.setPaused(false);
         }
     }
 
     pub fn stop(&self) {
-        self.link.setPaused(true);
+        if !self.link.isPaused() {
+            self.link.setPaused(true);
+        }
     }
 
     pub fn set_running(&self, on: bool) {
-        self.link.setPaused(!on || !is_active());
+        let want_paused = !on || !is_active();
+        if self.link.isPaused() != want_paused {
+            self.link.setPaused(want_paused);
+        }
+    }
+
+    /// Invalidates all main-thread UI timers on resign-active/background so iOS runs zero idle timers while suspended.
+    pub fn pause_timers(&self) {
+        if let Some(old) = self.timer.borrow_mut().take() {
+            old.invalidate();
+        }
+        self.deadline_target_ms.set(0);
+        if let Some(old) = self.deadline_timer.borrow_mut().take() {
+            old.invalidate();
+        }
+    }
+
+    /// Restores the idle timer when the scene becomes active again.
+    pub fn resume_timers(&self) {
+        if self.timer.borrow().is_none() {
+            *self.timer.borrow_mut() = Some(make_idle_timer(self.timer_fast.get()));
+        }
+    }
+
+    /// Schedules a single exact one-shot wakeup at `target_ms` (e.g. double-tap window, long-press
+    /// hold, or player OSD auto-hide) so static screens draw 0 frames while waiting.
+    pub fn schedule_deadline_ms(&self, target_ms: Option<u64>, now_ms: u64) {
+        let Some(at) = target_ms.filter(|_| is_active()) else {
+            self.deadline_target_ms.set(0);
+            if let Some(old) = self.deadline_timer.borrow_mut().take() {
+                old.invalidate();
+            }
+            return;
+        };
+        if self.deadline_target_ms.get() == at && self.deadline_timer.borrow().is_some() {
+            return;
+        }
+        let delay_s = (at.saturating_sub(now_ms).max(1) as f64) / 1000.0;
+        let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
+            with_ui(|ui| {
+                ui.deadline_target_ms.set(0);
+                *ui.deadline_timer.borrow_mut() = None;
+                if ui.link.isPaused() {
+                    crate::app::tick();
+                }
+            });
+        });
+        let next = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(delay_s, false, &block) };
+        let _: () = unsafe { msg_send![&*next, setTolerance: 0.01f64] };
+        self.deadline_target_ms.set(at);
+        if let Some(old) = self.deadline_timer.borrow_mut().replace(next) {
+            old.invalidate();
+        }
     }
 
     /// Adapts the idle fallback `NSTimer` so static reading/idle screens coalesce to 0.2 Hz
     /// (`5.0s` + `2.0s` tolerance) instead of waking the CPU 4x/sec forever, while active
-    /// spinners/toasts/deadlines step smoothly at `0.15s`.
+    /// indicators/BLE step smoothly at `0.15s`.
     pub fn set_idle_timer(&self, fast: bool) {
-        if self.timer_fast.replace(fast) == fast {
+        if self.timer_fast.replace(fast) == fast && self.timer.borrow().is_some() {
             return;
         }
-        let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
-            with_ui(|ui| { if ui.link.isPaused() { crate::app::tick(); } });
-        });
-        let (interval, tol) = if fast { (0.15f64, 0.05f64) } else { (5.0f64, 2.0f64) };
-        let next = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(interval, true, &block) };
-        let _: () = unsafe { msg_send![&*next, setTolerance: tol] };
-        let old = self.timer.replace(next);
-        old.invalidate();
+        if !is_active() {
+            return;
+        }
+        let next = make_idle_timer(fast);
+        if let Some(old) = self.timer.borrow_mut().replace(next) {
+            old.invalidate();
+        }
     }
 
-    /// Switches ProMotion pacing between passive video playback (allowing LTPO down to 24 Hz while
-    /// preserving 120 Hz slot precision so 23.976/24/30/60 fps frames avoid 3:2 pulldown judder)
-    /// and interactive 30–120 Hz UI/touch/scrolling.
-    pub fn set_video_pacing(&self, video_only: bool) {
-        if self.link_video_mode.replace(video_only) == video_only {
+    /// Switches ProMotion pacing between native-cadence passive video playback (locking LTPO cleanly
+    /// to exact 24/30/48/60 Hz without spiking the OLED to 120 Hz on every anime frame) and full
+    /// native-Hz interactive UI/touch/scrolling (120 Hz on ProMotion unless capped to 60 Hz by LPM/thermals).
+    pub fn set_pacing(&self, video_fps: Option<f32>, cap_max_hz: f32) {
+        let cap = cap_max_hz.clamp(60.0, self.max_refresh_hz());
+        let (min_hz, max_hz, pref_hz, key) = match video_fps {
+            Some(fps) if (23.0..=24.3).contains(&fps) => (24.0, 24.0, 24.0, (24u32, cap.round() as u32)),
+            Some(fps) if fps > 24.3 && fps <= 25.5 => (24.0, 48.0f32.min(cap), 25.0, (25, cap.round() as u32)),
+            Some(fps) if (29.0..=30.5).contains(&fps) => (30.0, 30.0, 30.0, (30, cap.round() as u32)),
+            Some(fps) if fps > 30.5 && fps <= 50.5 => (48.0f32.min(cap), 48.0f32.min(cap), 48.0f32.min(cap), (48, cap.round() as u32)),
+            Some(_) => (60.0f32.min(cap), 60.0f32.min(cap), 60.0f32.min(cap), (60, cap.round() as u32)),
+            None => (30.0, cap, cap, (0, cap.round() as u32)),
+        };
+        if self.link_pacing.replace(key) == key {
             return;
         }
-        let range = if video_only {
-            CAFrameRateRange::new(24.0, 120.0, 120.0)
-        } else {
-            CAFrameRateRange::new(30.0, 120.0, 120.0)
-        };
-        self.link.setPreferredFrameRateRange(range);
+        self.link.setPreferredFrameRateRange(CAFrameRateRange::new(min_hz, max_hz, pref_hz));
         log::info!(
-            "DISPLAY_LINK pacing={}",
-            if video_only { "video(24-120,pref=120)" } else { "ui(30-120,pref=120)" }
+            "DISPLAY_LINK pacing={}({:.0}-{:.0},pref={:.0})",
+            if key.0 > 0 { "video" } else { "ui" },
+            min_hz,
+            max_hz,
+            pref_hz
         );
     }
 

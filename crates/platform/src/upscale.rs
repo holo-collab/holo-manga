@@ -10,6 +10,8 @@ use super::{Gl, PageTile};
 pub enum Upscaler {
     /// AMD FidelityFX Super Resolution 1: enlarges up to 2x per side, then sharpens.
     Fsr,
+    /// Qualcomm Snapdragon Game Super Resolution 1.0: single-pass edge-adaptive mobile upscaler.
+    Gsr,
     /// NVIDIA Image Scaling: enlarges and sharpens in one step.
     Nis,
     /// Apple's MetalFX spatial upscaler, up to 4x per side (Macs); FSR elsewhere.
@@ -22,7 +24,8 @@ impl Upscaler {
     /// Maps a persisted `player_upscaler` setting string to a GPU upscaler mode.
     pub fn from_setting(key: &str) -> Option<Self> {
         match key {
-            "fsr" | "gsr" => Some(Self::Fsr),
+            "fsr" => Some(Self::Fsr),
+            "gsr" => Some(Self::Gsr),
             "nis" => Some(Self::Nis),
             "metalfx" => Some(Self::MetalFx),
             "apple_ai" => Some(Self::AppleAi),
@@ -61,6 +64,7 @@ pub struct VideoUpscale {
     layout: wgpu::BindGroupLayout,
     easu: wgpu::RenderPipeline,
     rcas: wgpu::RenderPipeline,
+    gsr: wgpu::RenderPipeline,
     nis: wgpu::RenderPipeline,
     nis_luma: wgpu::RenderPipeline,
     nis_edges: wgpu::RenderPipeline,
@@ -119,7 +123,7 @@ impl VideoUpscale {
                 cache: None,
             })
         };
-        let (easu, rcas, nis) = (pipe("easu", COLOUR), pipe("rcas", COLOUR), pipe("nis", COLOUR));
+        let (easu, rcas, gsr, nis) = (pipe("easu", COLOUR), pipe("rcas", COLOUR), pipe("gsr", COLOUR), pipe("nis", COLOUR));
         let (nis_luma, nis_edges) = (pipe("nis_luma", LUMA), pipe("nis_edges", EDGES));
         let params = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("upscale params"),
@@ -138,7 +142,7 @@ impl VideoUpscale {
             mapped_at_creation: false,
         });
         g.queue.write_buffer(&coef_buf, 0, bytemuck::cast_slice(&coef));
-        VideoUpscale { layout, easu, rcas, nis, nis_luma, nis_edges, params,
+        VideoUpscale { layout, easu, rcas, gsr, nis, nis_luma, nis_edges, params,
             coef: coef_buf,
             mid: None,
             luma: None,
@@ -165,7 +169,7 @@ impl VideoUpscale {
             Upscaler::MetalFx | Upscaler::AppleAi if cfg!(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))) => {
                 (to.0.min(size.0 * METALFX_MAX_SCALE).max(1), to.1.min(size.1 * METALFX_MAX_SCALE).max(1))
             }
-            Upscaler::Fsr | Upscaler::MetalFx | Upscaler::AppleAi => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
+            Upscaler::Fsr | Upscaler::Gsr | Upscaler::MetalFx | Upscaler::AppleAi => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
             Upscaler::Nis => (to.0.max(1), to.1.max(1)),
         };
         let nis = nis_strength(NIS_SHARPNESS);
@@ -227,6 +231,10 @@ impl VideoUpscale {
                 self.pass(gl, &mut enc, &self.nis_luma, [&src_view, &src_view, &src_view], &luma);
                 self.pass(gl, &mut enc, &self.nis_edges, [&src_view, &luma, &src_view], &edges);
                 self.pass(gl, &mut enc, &self.nis, [&src_view, &luma, &edges], &out_view);
+            }
+            Upscaler::Gsr => {
+                // Single-pass edge-adaptive mobile upscaler: zero intermediate texture.
+                self.pass(gl, &mut enc, &self.gsr, [&src_view, &src_view, &src_view], &out_view);
             }
             // MetalFX / AppleAi land here away from Apple hardware or when neither session could start.
             Upscaler::Fsr | Upscaler::MetalFx | Upscaler::AppleAi => {

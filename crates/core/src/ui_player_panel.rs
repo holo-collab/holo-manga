@@ -27,6 +27,8 @@ pub enum PanelAct {
     NeedsAddon(crate::addons::Addon),
     PrevEpisode,
     NextEpisode,
+    /// Toggle automatic playback of the next episode when the current one finishes.
+    AutoplayNext,
     /// Start or stop & save a lossless video clip of the playing episode.
     ToggleClip,
 }
@@ -109,6 +111,9 @@ impl AppState {
                 if p.has_next_episode() {
                     out.push((self.tr("Next episode").to_string(), false, Some(PanelAct::NextEpisode)));
                 }
+                if p.episodes.len() > 1 {
+                    out.push((self.tr("Autoplay next").to_string(), false, Some(PanelAct::AutoplayNext)));
+                }
                 if p.current_video().is_some_and(|v| !v.url.is_empty()) && !p.clip_saving {
                     let (lbl, active) = if p.clip_start_ms.is_some() {
                         (self.tr("Stop & save clip"), true)
@@ -185,6 +190,7 @@ impl AppState {
             }
             PanelAct::Open(PlayerPanel::OneHand) => Some(self.tr(self.settings.player_one_hand.short_label()).to_string()),
             PanelAct::RtxHdr => Some(if self.settings.player_rtx_hdr { self.tr("On") } else { self.tr("Off") }.to_string()),
+            PanelAct::AutoplayNext => Some(if self.settings.player_autoplay_next { self.tr("On") } else { self.tr("Off") }.to_string()),
             _ => None,
         }
     }
@@ -329,6 +335,16 @@ impl AppState {
             }
             Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
+            Some(PanelAct::AutoplayNext) => {
+                self.settings.player_autoplay_next = !self.settings.player_autoplay_next;
+                let _ = db.save_settings(&self.settings);
+                let msg = if self.settings.player_autoplay_next {
+                    self.tr("Autoplay next: On").to_string()
+                } else {
+                    self.tr("Autoplay next: Off").to_string()
+                };
+                self.on_player_note(&msg);
+            }
             Some(PanelAct::ToggleClip) => self.player_toggle_clip(now),
             Some(PanelAct::Open(_)) => {}
             Some(PanelAct::Pick(Choice::PlayerOneHand, i)) => {

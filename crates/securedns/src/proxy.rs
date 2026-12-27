@@ -45,6 +45,37 @@ pub fn start() -> io::Result<u16> {
     start_managed().map(|h| h.port())
 }
 
+fn set_proxy_qos() {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        unsafe {
+            let _ = pthread_set_qos_class_self_np(0x11, 0); // QOS_CLASS_UTILITY
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        unsafe {
+            let _ = setpriority(0, 0, 6);
+        }
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+        }
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), -1);
+        }
+    }
+}
+
 /// Serves on `listener` with `lookup`; returns a handle that reports liveness and supports clean shutdown.
 pub fn serve_managed(listener: TcpListener, lookup: &'static Fallback) -> io::Result<ProxyHandle> {
     let port = listener.local_addr()?.port();
@@ -53,6 +84,7 @@ pub fn serve_managed(listener: TcpListener, lookup: &'static Fallback) -> io::Re
     let alive_bg = alive.clone();
     let stop_bg = stop.clone();
     std::thread::Builder::new().name("web-proxy".into()).spawn(move || {
+        set_proxy_qos();
         let mut consec_err = 0u32;
         loop {
             if stop_bg.load(Ordering::Acquire) {
@@ -64,7 +96,10 @@ pub fn serve_managed(listener: TcpListener, lookup: &'static Fallback) -> io::Re
                     if stop_bg.load(Ordering::Acquire) {
                         break;
                     }
-                    let _ = std::thread::Builder::new().name("web-proxy-conn".into()).spawn(move || handle(c, lookup));
+                    let _ = std::thread::Builder::new().name("web-proxy-conn".into()).spawn(move || {
+                        set_proxy_qos();
+                        handle(c, lookup);
+                    });
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
@@ -180,9 +215,14 @@ fn connect(host: &str, port: u16, lookup: &Fallback) -> Option<TcpStream> {
 
 fn pipe(a: TcpStream, b: TcpStream) {
     let (Ok(a2), Ok(b2)) = (a.try_clone(), b.try_clone()) else { return };
-    let t = std::thread::spawn(move || copy(a2, b2));
+    let t = std::thread::Builder::new().name("web-proxy-pipe".into()).spawn(move || {
+        set_proxy_qos();
+        copy(a2, b2);
+    });
     copy(b, a);
-    let _ = t.join();
+    if let Ok(t) = t {
+        let _ = t.join();
+    }
 }
 
 fn copy(mut from: TcpStream, mut to: TcpStream) {

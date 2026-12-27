@@ -6,9 +6,10 @@
 //! into pooled RGBA8 buffers, alpha-composites active subtitles, and publishes `Frame { rgba, texture: None }`
 //! directly into `PagePass::video_frame` -> `gpu_gl::write_frame`.
 
-use crate::engine::{Ctl, Frame, In, Note, Options, OutputStage, Shared, init_rtx_only};
+use crate::engine::{Ctl, Frame, In, Note, Options, OutputStage, Shared, SubOverlayFrame, init_rtx_only};
 use crate::ff::{FfAttachment, FfEvent, FfLibrary};
 use crate::holo_session::{DecodedVideo, DemuxMeta, HoloSession, SubStore, fnv1a_bytes};
+use crate::holo_wgpu_backend::{clock_monotonic_ns, unpremultiply_rgba};
 use crate::libass_win::{LibassWin, composite_bitmap_cues};
 use holo_media::ass_render::AssCompositor;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ struct SwSubRenderer {
     sub_size: (u32, u32),
     libass_track_key: Option<(bool, i32, u64)>,
     libass_chunks_fed: usize,
+    last_libass_eval: Option<((bool, i32, u64), usize, (u32, u32), i64)>,
     last_sub_key: (u32, u32, u64),
     last_render: Instant,
 }
@@ -41,6 +43,7 @@ impl SwSubRenderer {
             sub_size: (0, 0),
             libass_track_key: None,
             libass_chunks_fed: 0,
+            last_libass_eval: None,
             last_sub_key: (0, 0, 0),
             last_render: Instant::now() - Duration::from_secs(1),
         }
@@ -125,6 +128,7 @@ impl SwSubRenderer {
             if active_key != self.libass_track_key {
                 self.libass_track_key = active_key;
                 self.libass_chunks_fed = 0;
+                self.last_libass_eval = None;
                 match active_key {
                     Some((true, _, _)) => {
                         if let Some((_, ref txt)) = store.ext_raw {
@@ -146,13 +150,25 @@ impl SwSubRenderer {
                 if self.libass_chunks_fed > chunks.len() {
                     la.flush_events();
                     self.libass_chunks_fed = 0;
+                    self.last_libass_eval = None;
                 }
                 for &(pts, dur, is_ass, ref data) in &chunks[self.libass_chunks_fed..] {
                     la.process_chunk(data, pts, dur, is_ass);
                 }
                 self.libass_chunks_fed = chunks.len();
             }
-            if active_key.is_some() {
+            if let Some(key) = active_key {
+                if !la.needs_forced_redraw()
+                    && let Some((lk, lf, lsz, prev_ms)) = self.last_libass_eval
+                    && lk == key
+                    && lf == self.libass_chunks_fed
+                    && lsz == video_size
+                    && store.can_skip_libass_eval(key, prev_ms, sub_time_ms)
+                {
+                    self.last_libass_eval = Some((key, self.libass_chunks_fed, video_size, sub_time_ms));
+                    return false;
+                }
+                self.last_libass_eval = Some((key, self.libass_chunks_fed, video_size, sub_time_ms));
                 let (fw, fh) = (video_size.0.clamp(320, 1920), video_size.1.clamp(180, 1080));
                 return match la.render(sub_time_ms, fw, fh, video_size.0, video_size.1) {
                     Some((sw, sh, rgba, changed)) if sw > 0 && sh > 0 => {
@@ -201,6 +217,177 @@ impl SwSubRenderer {
 
     fn has_active(&self) -> bool {
         self.sub_size.0 > 0 && self.sub_size.1 > 0 && !self.sub_rgba.is_empty()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_overlay(
+        &mut self,
+        subs_store: &Mutex<SubStore>,
+        sub_time_ms: i64,
+        video_size: (u32, u32),
+        has_ext_sub: bool,
+        subs_on: bool,
+        selected_sub_id: i32,
+        scale_pct: u32,
+        force: bool,
+    ) -> Option<Option<SubOverlayFrame>> {
+        if !force && self.last_render.elapsed() < Duration::from_millis(24) {
+            return None;
+        }
+        self.last_render = Instant::now();
+        let store = subs_store.lock().unwrap();
+        let clear_overlay = |last_key: &mut (u32, u32, u64)| -> Option<Option<SubOverlayFrame>> {
+            if *last_key != (0, 0, 0) {
+                *last_key = (0, 0, 0);
+                Some(None)
+            } else {
+                None
+            }
+        };
+
+        if !has_ext_sub && subs_on && selected_sub_id > 0 && store.is_bitmap_track.contains(&selected_sub_id) {
+            if let Some(cues) = store.bitmaps.get(&selected_sub_id) {
+                let mut active: Option<&crate::libass_win::BitmapSubCue> = None;
+                for c in cues {
+                    if c.start_ms <= sub_time_ms && sub_time_ms < c.end_ms {
+                        active = Some(c);
+                    }
+                }
+                if let Some(cue) = active
+                    && !cue.rgba.is_empty()
+                    && cue.w > 0
+                    && cue.h > 0
+                {
+                    let sig = (cue.start_ms as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ (cue.end_ms as u64).rotate_left(17)
+                        ^ ((cue.x as u64) << 32)
+                        ^ (cue.y as u64)
+                        ^ ((cue.rgba.len() as u64).rotate_left(7));
+                    let key = (cue.w, cue.h, sig.max(1));
+                    if key != self.last_sub_key {
+                        let cw = cue.canvas_w.max(cue.x.max(0) as u32 + cue.w).max(1) as f32;
+                        let ch = cue.canvas_h.max(cue.y.max(0) as u32 + cue.h).max(1) as f32;
+                        self.last_sub_key = key;
+                        return Some(Some(SubOverlayFrame {
+                            w: cue.w,
+                            h: cue.h,
+                            rgba: unpremultiply_rgba(&cue.rgba),
+                            norm_rect: [
+                                cue.x.max(0) as f32 / cw,
+                                cue.y.max(0) as f32 / ch,
+                                cue.w as f32 / cw,
+                                cue.h as f32 / ch,
+                            ],
+                        }));
+                    }
+                    return None;
+                }
+            }
+            return clear_overlay(&mut self.last_sub_key);
+        }
+
+        if let Some(la) = self.libass.as_mut() {
+            let active_key = if has_ext_sub {
+                store.ext_raw.as_ref().map(|(g, _)| (true, 0, *g))
+            } else if subs_on && selected_sub_id > 0 {
+                Some((false, selected_sub_id, 0))
+            } else {
+                None
+            };
+            if active_key != self.libass_track_key {
+                self.libass_track_key = active_key;
+                self.libass_chunks_fed = 0;
+                self.last_libass_eval = None;
+                match active_key {
+                    Some((true, _, _)) => {
+                        if let Some((_, ref txt)) = store.ext_raw {
+                            la.set_memory_script(txt);
+                        } else {
+                            la.clear_track();
+                        }
+                    }
+                    Some((false, sid, _)) => {
+                        let hdr = store.raw_headers.get(&sid).map(|v| v.as_slice()).unwrap_or(&[]);
+                        la.set_codec_private(hdr);
+                    }
+                    None => la.clear_track(),
+                }
+            }
+            if let Some((false, sid, _)) = active_key
+                && let Some(chunks) = store.raw_chunks.get(&sid)
+            {
+                if self.libass_chunks_fed > chunks.len() {
+                    la.flush_events();
+                    self.libass_chunks_fed = 0;
+                    self.last_libass_eval = None;
+                }
+                for &(pts, dur, is_ass, ref data) in &chunks[self.libass_chunks_fed..] {
+                    la.process_chunk(data, pts, dur, is_ass);
+                }
+                self.libass_chunks_fed = chunks.len();
+            }
+            if let Some(key) = active_key {
+                if !la.needs_forced_redraw()
+                    && let Some((lk, lf, lsz, prev_ms)) = self.last_libass_eval
+                    && lk == key
+                    && lf == self.libass_chunks_fed
+                    && lsz == video_size
+                    && store.can_skip_libass_eval(key, prev_ms, sub_time_ms)
+                {
+                    self.last_libass_eval = Some((key, self.libass_chunks_fed, video_size, sub_time_ms));
+                    return None;
+                }
+                self.last_libass_eval = Some((key, self.libass_chunks_fed, video_size, sub_time_ms));
+                let (fw, fh) = (video_size.0.clamp(320, 1920), video_size.1.clamp(180, 1080));
+                return match la.render_cropped(sub_time_ms, fw, fh, video_size.0, video_size.1) {
+                    Some((sx, sy, sw, sh, cw, ch, rgba, changed)) if sw > 0 && sh > 0 => {
+                        if changed || self.last_sub_key == (0, 0, 0) {
+                            self.last_sub_key = (sw, sh, self.last_sub_key.2.wrapping_add(1).max(1));
+                            let cw_f = cw.max(1) as f32;
+                            let ch_f = ch.max(1) as f32;
+                            Some(Some(SubOverlayFrame {
+                                w: sw,
+                                h: sh,
+                                rgba: unpremultiply_rgba(rgba),
+                                norm_rect: [sx as f32 / cw_f, sy as f32 / ch_f, sw as f32 / cw_f, sh as f32 / ch_f],
+                            }))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => clear_overlay(&mut self.last_sub_key),
+                };
+            }
+            return clear_overlay(&mut self.last_sub_key);
+        }
+
+        let doc_opt = if has_ext_sub {
+            store.ext.as_ref()
+        } else if subs_on && selected_sub_id > 0 {
+            store.docs.get(&selected_sub_id)
+        } else {
+            None
+        };
+        if let Some(doc) = doc_opt {
+            match self.compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, scale_pct) {
+                Some((sw, sh, rgba, changed)) if sw > 0 && sh > 0 => {
+                    if changed || self.last_sub_key == (0, 0, 0) {
+                        self.last_sub_key = (sw, sh, fnv1a_bytes(rgba));
+                        Some(Some(SubOverlayFrame {
+                            w: sw,
+                            h: sh,
+                            rgba: rgba.to_vec(),
+                            norm_rect: [0.0, 0.0, 1.0, 1.0],
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                _ => clear_overlay(&mut self.last_sub_key),
+            }
+        } else {
+            clear_overlay(&mut self.last_sub_key)
+        }
     }
 
     fn overlay_onto(&self, dst: &mut [u8], dw: u32, dh: u32) {
@@ -361,6 +548,10 @@ pub(crate) fn run(
     let mut frame_seq = 0u64;
     let mut drawn_frame_seq = u64::MAX;
     let mut empty_since: Option<Instant> = None;
+    let mut direct_overlay_active = false;
+    let mut direct_overlay_info: (u32, u32, u32) = (0, 0, 0);
+    let mut direct_sub_active = false;
+    let mut ended_notified = false;
     let can_gpu_yuv = cfg!(target_os = "android") && opts.wgpu.is_none();
 
     let take_yuv_buf = |shared: &Shared, need: usize| -> Vec<u8> {
@@ -389,11 +580,13 @@ pub(crate) fn run(
                 empty_since = None;
             }
             if eff.seeked {
+                ended_notified = false;
                 want_seek_preview = true;
                 empty_since = None;
                 sess.clock.set_buffering(!sess.paused);
             }
             if eff.audio_seeked {
+                ended_notified = false;
                 want_seek_preview = true;
                 sess.clock.set_buffering(!sess.paused);
             }
@@ -424,6 +617,7 @@ pub(crate) fn run(
                 } => {
                     session.dur_ms = info.dur_ms;
                     session.fps = info.fps;
+                    shared.fps_bits.store((info.fps as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
                     if info.w > 0 && info.h > 0 {
                         video_size = (info.w, info.h);
                     }
@@ -454,7 +648,7 @@ pub(crate) fn run(
             }
         }
 
-        let (demux_eof, demux_err, mut next_pts_ms, q_empty) = session.queue_status();
+        let (demux_eof, demux_err, mut next_pts_ms, q_empty, mut next_is_mc) = session.queue_status_ex();
         if let Some(err) = demux_err {
             break Err(err);
         }
@@ -474,11 +668,12 @@ pub(crate) fn run(
         session.clock.set_buffering(buffering);
 
         let now_ms = session.clock.clock_ms();
+        let pop_lead_ms = if next_is_mc { 12 } else { 4 };
         let should_pop = if backgrounded {
             false
         } else {
             match next_pts_ms {
-                Some(pts) => !has_first_frame || want_seek_preview || (!session.paused && pts <= now_ms + 4),
+                Some(pts) => !has_first_frame || want_seek_preview || (!session.paused && pts <= now_ms + pop_lead_ms),
                 None => false,
             }
         };
@@ -498,17 +693,59 @@ pub(crate) fn run(
                 }
             }
             next_pts_ms = q.frames.front().map(DecodedVideo::pts_ms);
+            next_is_mc = matches!(q.frames.front(), Some(DecodedVideo::MediaCodec { .. }));
+            let rem_frames = q.frames.len();
             drop(q);
-            session.pipe.cv.notify_all();
+            if rem_frames <= 2 {
+                session.pipe.cv.notify_all();
+            }
             chosen
         } else {
             None
         };
 
         let mut fresh_frame = false;
+        let mut frame_was_direct = false;
         if let Some(frame) = popped {
             let pts_ms = frame.pts_ms();
             let converted = match frame {
+                DecodedVideo::MediaCodec { w, h, frame: hw_frame, .. } => {
+                    if !has_first_frame || want_seek_preview || session.paused {
+                        let _ = hw_frame.mediacodec_render(0);
+                    } else {
+                        let delta_media_ms = pts_ms - session.clock.clock_ms();
+                        let delta_wall_ns =
+                            ((delta_media_ms as f64 / f64::from(session.speed.max(0.25))) * 1_000_000.0).round() as i64;
+                        if delta_wall_ns < -45_000_000 {
+                            let _ = hw_frame.mediacodec_render(-1);
+                        } else {
+                            let offset_ns = delta_wall_ns.clamp(0, 120_000_000);
+                            let render_ns = clock_monotonic_ns().saturating_add(offset_ns);
+                            let _ = hw_frame.mediacodec_render(render_ns);
+                        }
+                    }
+                    drop(hw_frame);
+                    if w > 0 && h > 0 {
+                        video_size = (w, h);
+                    }
+                    let eff_fps = if session.fps > 1.0 {
+                        (session.fps * f64::from(session.speed.max(0.25))) as f32
+                    } else {
+                        0.0
+                    };
+                    let info_key = (video_size.0, video_size.1, eff_fps.to_bits());
+                    if !direct_overlay_active || direct_overlay_info != info_key {
+                        if !direct_overlay_active {
+                            crate::engine::set_thread_qos(crate::engine::ThreadQos::DirectPacing);
+                        }
+                        direct_overlay_active = true;
+                        direct_overlay_info = info_key;
+                        note(Note::Said("SW backend zero-copy active: mediacodec-surface-zerocopy".into()));
+                        note(Note::DirectOverlay { active: true, w: video_size.0, h: video_size.1, fps: eff_fps });
+                    }
+                    frame_was_direct = true;
+                    true
+                }
                 DecodedVideo::Yuv {
                     w, h, uv_w, uv_h, bpc, color_space, full_range, semiplanar, y_stride_px, uv_stride_px, y, u, v, ..
                 } => {
@@ -610,6 +847,16 @@ pub(crate) fn run(
                 },
             };
             if converted {
+                if !frame_was_direct && direct_overlay_active {
+                    if direct_sub_active {
+                        direct_sub_active = false;
+                        note(Note::SubOverlay(None));
+                    }
+                    direct_overlay_active = false;
+                    direct_overlay_info = (0, 0, 0);
+                    crate::engine::set_thread_qos(crate::engine::ThreadQos::Pacing);
+                    note(Note::DirectOverlay { active: false, w: 0, h: 0, fps: 0.0 });
+                }
                 if !has_first_frame || want_seek_preview {
                     has_first_frame = true;
                     want_seek_preview = false;
@@ -622,7 +869,25 @@ pub(crate) fn run(
         }
 
         let sub_time_ms = session.clock.clock_ms() - session.parsed.sub_delay_ms;
-        let sub_changed = base_size.0 > 0
+        if direct_overlay_active && !backgrounded && has_first_frame && !want_seek_preview {
+            if let Some(opt_sub) = sub_renderer.update_overlay(
+                &session.subs_store,
+                sub_time_ms,
+                video_size,
+                session.has_ext_sub,
+                session.parsed.subs_on,
+                session.selected_sub_id,
+                session.parsed.sub_scale_pct,
+                fresh_frame || session.needs_redraw,
+            ) {
+                direct_sub_active = opt_sub.is_some();
+                note(Note::SubOverlay(opt_sub));
+            }
+            session.needs_redraw = false;
+            drawn_frame_seq = frame_seq;
+        }
+        let sub_changed = !direct_overlay_active
+            && base_size.0 > 0
             && !want_seek_preview
             && sub_renderer.update(
                 &session.subs_store,
@@ -635,7 +900,7 @@ pub(crate) fn run(
                 fresh_frame || session.needs_redraw,
             );
 
-        if !backgrounded && base_size.0 > 0 && (fresh_frame || session.needs_redraw || sub_changed || drawn_frame_seq != frame_seq) {
+        if !direct_overlay_active && !backgrounded && base_size.0 > 0 && (fresh_frame || session.needs_redraw || sub_changed || drawn_frame_seq != frame_seq) {
             if !sub_renderer.has_active() && can_gpu_yuv {
                 if let Some(yuv) = base_yuv.as_ref().map(Arc::clone) {
                     stage.publish(
@@ -686,8 +951,14 @@ pub(crate) fn run(
         session.notify_state(buffering, video_size, note);
 
         if session.is_eof_drained(demux_eof, q_empty) {
-            note(Note::Ended);
-            break Ok(());
+            if !ended_notified {
+                ended_notified = true;
+                session.paused = true;
+                session.clock.set_paused(true);
+                note(Note::Ended);
+            }
+        } else {
+            ended_notified = false;
         }
 
         if backgrounded || (session.paused && !session.needs_redraw && !want_seek_preview && has_first_frame) {
@@ -700,7 +971,21 @@ pub(crate) fn run(
             continue;
         }
         let wait_ms = if let Some(pts) = next_pts_ms && !session.paused && !buffering {
-            (pts - session.clock.clock_ms()).clamp(2, 40) as u64
+            let lead_ms = if next_is_mc { 12 } else { 3 };
+            let media_delta = pts - session.clock.clock_ms() - lead_ms;
+            let wall_ms = (media_delta as f64 / f64::from(session.speed.max(0.25))).round() as i64;
+            wall_ms.clamp(1, 100) as u64
+        } else if q_empty && !demux_eof && !session.paused {
+            if has_first_frame && (direct_overlay_active || opts.android_surface.is_some()) {
+                let eff_fps = if session.fps > 1.0 {
+                    (session.fps * f64::from(session.speed.max(0.25))).max(1.0)
+                } else {
+                    24.0
+                };
+                ((1000.0 / eff_fps) * 0.4).round().clamp(8.0, 20.0) as u64
+            } else {
+                3
+            }
         } else {
             25
         };
@@ -712,6 +997,12 @@ pub(crate) fn run(
         }
     };
 
+    if direct_overlay_active {
+        if direct_sub_active {
+            note(Note::SubOverlay(None));
+        }
+        note(Note::DirectOverlay { active: false, w: 0, h: 0, fps: 0.0 });
+    }
     session.pipe.abort_all();
     session.finish_shutdown();
     stage.release_rtx();

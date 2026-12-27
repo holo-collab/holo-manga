@@ -206,9 +206,43 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Release);
+        // Unblock the blocking `TcpListener::accept()` loop immediately via a loopback poke.
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
         if let Some(j) = self.tcp_join.take() {
             let _ = j.join();
+        }
+    }
+}
+
+fn set_lan_bg_qos() {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        unsafe {
+            let _ = pthread_set_qos_class_self_np(0x09, 0); // QOS_CLASS_BACKGROUND
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        unsafe {
+            let _ = setpriority(0, 0, 10);
+        }
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+        }
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), -1);
         }
     }
 }
@@ -686,6 +720,7 @@ impl LanCacheService {
         let _ = std::thread::Builder::new()
             .name("holo-lan-cache-udp".into())
             .spawn(move || {
+                set_lan_bg_qos();
                 let sock = UdpSocket::bind(("0.0.0.0", udp_port))
                     .or_else(|_| UdpSocket::bind("0.0.0.0:0"));
                 let Ok(sock) = sock else { return };
@@ -864,11 +899,10 @@ fn start_server(
         .or_else(|_| TcpListener::bind("0.0.0.0:0"))
         .map_err(|e| format!("bind tcp: {e}"))?;
     let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
-    let _ = tcp.set_nonblocking(true);
 
     let cancel = Arc::new(AtomicBool::new(false));
 
-    // Bounded multi-threaded HTTP/1.1 accept loop.
+    // Bounded multi-threaded HTTP/1.1 blocking accept loop (zero idle wakeups).
     let cancel_tcp = cancel.clone();
     let active_conns = Arc::new(AtomicUsize::new(0));
     let shared_paths = Arc::new(paths);
@@ -877,9 +911,13 @@ fn start_server(
     let tcp_join = std::thread::Builder::new()
         .name("holo-lan-cache-srv".into())
         .spawn(move || {
-            while !cancel_tcp.load(Ordering::Relaxed) {
+            set_lan_bg_qos();
+            while !cancel_tcp.load(Ordering::Acquire) {
                 match tcp.accept() {
                     Ok((stream, peer)) => {
+                        if cancel_tcp.load(Ordering::Acquire) {
+                            break;
+                        }
                         if !is_private_lan_ip(peer.ip()) {
                             continue;
                         }
@@ -896,14 +934,16 @@ fn start_server(
                         let _ = std::thread::Builder::new()
                             .name("holo-lan-cache-req".into())
                             .spawn(move || {
+                                set_lan_bg_qos();
                                 handle_http_conn(stream, &paths, &token, &name, &hits, &bytes);
                                 active.fetch_sub(1, Ordering::AcqRel);
                             });
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => {
+                        if cancel_tcp.load(Ordering::Acquire) {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 }

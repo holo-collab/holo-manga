@@ -636,7 +636,13 @@ pub fn parse_servers(json: &str) -> Vec<Server> {
 /// `FetchVideos` would give: one server, "Downloaded", with the saved file and subtitles.
 pub fn downloaded_servers_json(dir: &str, episode_json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(episode_json).ok()?;
-    let file = |name: &str| format!("file://{}/{}", dir.trim_end_matches('/'), name);
+    let file = |name: &str| {
+        if name.starts_with("http://") || name.starts_with("https://") || name.starts_with("file://") {
+            name.to_string()
+        } else {
+            format!("file://{}/{}", dir.trim_end_matches('/'), name)
+        }
+    };
     let video = v.get("video")?.as_str().filter(|s| !s.is_empty())?;
     let subs: Vec<serde_json::Value> = v
         .get("subtitles")

@@ -13,6 +13,8 @@ pub struct ImportedYuv {
     pub y_view: wgpu::TextureView,
     pub _uv_tex: wgpu::Texture,
     pub uv_view: wgpu::TextureView,
+    /// Stable non-zero key when backed by a cached pooled surface (`IoSurfaceTexCache`), or `0` if uncached.
+    pub surface_key: u64,
     pub w: u32,
     pub h: u32,
     pub surf_w: u32,
@@ -20,6 +22,8 @@ pub struct ImportedYuv {
     pub uv_w: u32,
     pub uv_h: u32,
     pub bpc: u8,
+    /// True when 10-bit P010 planes were imported as `R16Unorm`/`Rg16Unorm` (single-tap HW bilinear TMU).
+    pub unorm_16: bool,
     pub _hw_keepalive: FfHwFrame,
 }
 
@@ -41,28 +45,184 @@ pub fn is_supported(device: &wgpu::Device) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IoSurfaceKey {
+    id: u32,
+    ptr: usize,
+    surf_w: u32,
+    surf_h: u32,
+    uv_w: u32,
+    uv_h: u32,
+    bpc: u8,
+    unorm_16: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+struct CachedIoSurface {
+    key: IoSurfaceKey,
+    surface_key: u64,
+    y_tex: wgpu::Texture,
+    y_view: wgpu::TextureView,
+    uv_tex: wgpu::Texture,
+    uv_view: wgpu::TextureView,
+}
+
+/// Small bounded LRU cache (`<= 16` surfaces) of Metal `wgpu::Texture` wrappers around
+/// VideoToolbox's recycled `CVPixelBufferPool` `IOSurface`s. Eliminates 48–120 per-second
+/// `IOGPUResourceCreate` / `AGXTexture dealloc` kernel calls during steady 24p/60p playback
+/// on iOS & macOS. Must be cleared on seek, background, and shutdown.
+pub struct IoSurfaceTexCache {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    entries: Vec<CachedIoSurface>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    next_surface_key: u64,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    hits: u64,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    misses: u64,
+}
+
+impl IoSurfaceTexCache {
+    pub fn new() -> Self {
+        Self {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            entries: Vec::with_capacity(16),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            next_surface_key: 1,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            hits: 0,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            misses: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            self.entries.clear();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn stats(&self) -> (u64, u64) {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            (self.hits, self.misses)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        {
+            (0, 0)
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn import(&mut self, device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
+        use std::ffi::c_void;
+        #[link(name = "IOSurface", kind = "framework")]
+        unsafe extern "C" {
+            fn IOSurfaceGetID(buffer: *mut c_void) -> u32;
+        }
+        let surf = match hw_frame.export_iosurface() {
+            Ok(s) => s,
+            Err(e) => return Err((hw_frame, e)),
+        };
+        if surf.iosurface.is_null() || surf.surf_w == 0 || surf.surf_h == 0 || surf.uv_w == 0 || surf.uv_h == 0 {
+            return Err((hw_frame, "invalid IOSurface dimensions".into()));
+        }
+        let use_unorm16 = surf.bpc > 8 && device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
+        let io_id = unsafe { IOSurfaceGetID(surf.iosurface as *mut c_void) };
+        let key = IoSurfaceKey {
+            id: io_id,
+            ptr: surf.iosurface as usize,
+            surf_w: surf.surf_w,
+            surf_h: surf.surf_h,
+            uv_w: surf.uv_w,
+            uv_h: surf.uv_h,
+            bpc: surf.bpc,
+            unorm_16: use_unorm16,
+        };
+        if io_id != 0
+            && let Some(pos) = self.entries.iter().position(|e| e.key == key)
+        {
+            self.hits = self.hits.saturating_add(1);
+            let entry = self.entries.remove(pos);
+            let out = ImportedYuv {
+                _y_tex: entry.y_tex.clone(),
+                y_view: entry.y_view.clone(),
+                _uv_tex: entry.uv_tex.clone(),
+                uv_view: entry.uv_view.clone(),
+                surface_key: entry.surface_key,
+                w: surf.w,
+                h: surf.h,
+                surf_w: surf.surf_w,
+                surf_h: surf.surf_h,
+                uv_w: surf.uv_w,
+                uv_h: surf.uv_h,
+                bpc: surf.bpc,
+                unorm_16: use_unorm16,
+                _hw_keepalive: hw_frame,
+            };
+            self.entries.push(entry);
+            return Ok(out);
+        }
+        let mut imported = import_iosurface_uncached(device, surf, use_unorm16, hw_frame)?;
+        self.misses = self.misses.saturating_add(1);
+        if io_id != 0 {
+            let sk = self.next_surface_key;
+            self.next_surface_key = self.next_surface_key.wrapping_add(1).max(1);
+            imported.surface_key = sk;
+            if self.entries.len() >= 16 {
+                self.entries.remove(0);
+            }
+            self.entries.push(CachedIoSurface {
+                key,
+                surface_key: sk,
+                y_tex: imported._y_tex.clone(),
+                y_view: imported.y_view.clone(),
+                uv_tex: imported._uv_tex.clone(),
+                uv_view: imported.uv_view.clone(),
+            });
+        }
+        Ok(imported)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub fn import(&mut self, _device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
+        Err((hw_frame, "IOSurface->Metal interop is macOS/iOS-only".into()))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn import_iosurface_uncached(
+    device: &wgpu::Device,
+    surf: crate::ff::VtSurface,
+    use_unorm16: bool,
+    hw_frame: FfHwFrame,
+) -> Result<ImportedYuv, (FfHwFrame, String)> {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
-    use objc2_metal::{MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage};
+    #[cfg(target_os = "macos")]
+    use objc2_metal::MTLDevice;
+    use objc2_metal::{MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage};
     use std::ffi::c_void;
 
-    let surf = match hw_frame.export_iosurface() {
-        Ok(s) => s,
-        Err(e) => return Err((hw_frame, e)),
-    };
-    if surf.iosurface.is_null() || surf.surf_w == 0 || surf.surf_h == 0 || surf.uv_w == 0 || surf.uv_h == 0 {
-        return Err((hw_frame, "invalid IOSurface dimensions".into()));
-    }
-
     let (y_mtl_fmt, uv_mtl_fmt, y_wgpu_fmt, uv_wgpu_fmt) = if surf.bpc > 8 {
-        (
-            MTLPixelFormat::R16Uint,
-            MTLPixelFormat::RG16Uint,
-            wgpu::TextureFormat::R16Uint,
-            wgpu::TextureFormat::Rg16Uint,
-        )
+        if use_unorm16 {
+            (
+                MTLPixelFormat::R16Unorm,
+                MTLPixelFormat::RG16Unorm,
+                wgpu::TextureFormat::R16Unorm,
+                wgpu::TextureFormat::Rg16Unorm,
+            )
+        } else {
+            (
+                MTLPixelFormat::R16Uint,
+                MTLPixelFormat::RG16Uint,
+                wgpu::TextureFormat::R16Uint,
+                wgpu::TextureFormat::Rg16Uint,
+            )
+        }
     } else {
         (
             MTLPixelFormat::R8Unorm,
@@ -153,6 +313,7 @@ pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Im
         y_view,
         _uv_tex: uv_tex,
         uv_view,
+        surface_key: 0,
         w: surf.w,
         h: surf.h,
         surf_w: surf.surf_w,
@@ -160,11 +321,27 @@ pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Im
         uv_w: surf.uv_w,
         uv_h: surf.uv_h,
         bpc: surf.bpc,
+        unorm_16: use_unorm16,
         _hw_keepalive: hw_frame,
     })
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[allow(dead_code)]
+pub fn import_iosurface(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
+    let surf = match hw_frame.export_iosurface() {
+        Ok(s) => s,
+        Err(e) => return Err((hw_frame, e)),
+    };
+    if surf.iosurface.is_null() || surf.surf_w == 0 || surf.surf_h == 0 || surf.uv_w == 0 || surf.uv_h == 0 {
+        return Err((hw_frame, "invalid IOSurface dimensions".into()));
+    }
+    let use_unorm16 = surf.bpc > 8 && device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
+    import_iosurface_uncached(device, surf, use_unorm16, hw_frame)
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[allow(dead_code)]
 pub fn import_iosurface(_device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<ImportedYuv, (FfHwFrame, String)> {
     Err((hw_frame, "IOSurface->Metal interop is macOS-only".into()))
 }
@@ -189,8 +366,13 @@ pub fn import_dmabuf(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Impor
     }
     let uv_w = dmabuf.surf_w.div_ceil(2);
     let uv_h = dmabuf.surf_h.div_ceil(2);
+    let use_unorm16 = dmabuf.bpc > 8 && device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
     let (y_fmt, uv_fmt) = if dmabuf.bpc > 8 {
-        (wgpu::TextureFormat::R16Uint, wgpu::TextureFormat::Rg16Uint)
+        if use_unorm16 {
+            (wgpu::TextureFormat::R16Unorm, wgpu::TextureFormat::Rg16Unorm)
+        } else {
+            (wgpu::TextureFormat::R16Uint, wgpu::TextureFormat::Rg16Uint)
+        }
     } else {
         (wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rg8Unorm)
     };
@@ -269,6 +451,7 @@ pub fn import_dmabuf(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Impor
         y_view,
         _uv_tex: uv_tex,
         uv_view,
+        surface_key: 0,
         w: dmabuf.w,
         h: dmabuf.h,
         surf_w: dmabuf.surf_w,
@@ -276,6 +459,7 @@ pub fn import_dmabuf(device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Impor
         uv_w,
         uv_h,
         bpc: dmabuf.bpc,
+        unorm_16: use_unorm16,
         _hw_keepalive: hw_frame,
     })
 }

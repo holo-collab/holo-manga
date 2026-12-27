@@ -244,6 +244,16 @@ pub enum DecodedVideo {
         full_range: bool,
         frame: FfHwFrame,
     },
+    MediaCodec {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
 }
 
 impl DecodedVideo {
@@ -254,7 +264,8 @@ impl DecodedVideo {
             | DecodedVideo::D3D11 { pts_ms, .. }
             | DecodedVideo::Cuda { pts_ms, .. }
             | DecodedVideo::DmaBuf { pts_ms, .. }
-            | DecodedVideo::IoSurface { pts_ms, .. } => *pts_ms,
+            | DecodedVideo::IoSurface { pts_ms, .. }
+            | DecodedVideo::MediaCodec { pts_ms, .. } => *pts_ms,
         }
     }
 
@@ -264,7 +275,8 @@ impl DecodedVideo {
             | DecodedVideo::D3D11 { w, h, .. }
             | DecodedVideo::Cuda { w, h, .. }
             | DecodedVideo::DmaBuf { w, h, .. }
-            | DecodedVideo::IoSurface { w, h, .. } => (*w, *h),
+            | DecodedVideo::IoSurface { w, h, .. }
+            | DecodedVideo::MediaCodec { w, h, .. } => (*w, *h),
             DecodedVideo::Av1 { frame, .. } => (frame.width(), frame.height()),
         }
     }
@@ -359,12 +371,75 @@ pub(crate) struct SubStore {
     pub(crate) seen: HashSet<(i32, i64, u64)>,
     pub(crate) ext: Option<SubtitleDoc>,
     pub(crate) ext_raw: Option<(u64, String)>,
+    pub(crate) ext_ass_spans: Option<(u64, Vec<(i64, i64, bool)>)>,
     pub(crate) ext_gen: u64,
     pub(crate) raw_headers: HashMap<i32, Vec<u8>>,
     pub(crate) raw_chunks: HashMap<i32, Vec<(i64, i64, bool, Vec<u8>)>>,
+    pub(crate) ass_spans: HashMap<i32, Vec<(i64, i64, bool)>>,
     pub(crate) bitmaps: HashMap<i32, Vec<BitmapSubCue>>,
     pub(crate) is_bitmap_track: HashSet<i32>,
     pub(crate) read_order_seq: u64,
+}
+
+fn ass_has_animation_tag(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 1 < data.len() {
+        if data[i] == b'\\' {
+            let rest = &data[i + 1..];
+            if rest.starts_with(b"t(")
+                || rest.starts_with(b"move")
+                || rest.starts_with(b"fad")
+                || rest.starts_with(b"org")
+                || rest.starts_with(b"k")
+                || rest.starts_with(b"K")
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn parse_ass_time_ms(s: &str) -> Option<i64> {
+    let mut it = s.trim().split(':');
+    let h: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let sec_cs = it.next()?;
+    let (sec_s, cs_s) = sec_cs.split_once('.')?;
+    let sec: i64 = sec_s.parse().ok()?;
+    let cs_trimmed = &cs_s[..cs_s.len().min(3)];
+    let frac: i64 = cs_trimmed.parse().ok()?;
+    let ms = match cs_trimmed.len() {
+        1 => frac * 100,
+        2 => frac * 10,
+        3 => frac,
+        _ => return None,
+    };
+    Some(((h * 3600) + (m * 60) + sec) * 1000 + ms)
+}
+
+fn parse_ext_ass_spans(script: &str) -> Option<Vec<(i64, i64, bool)>> {
+    if !script.contains("[Events]") {
+        return None;
+    }
+    let mut spans = Vec::new();
+    for line in script.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("Dialogue:") {
+            let mut fields = rest.splitn(10, ',');
+            let _layer = fields.next();
+            let start = fields.next().and_then(parse_ass_time_ms);
+            let end = fields.next().and_then(parse_ass_time_ms);
+            let text = fields.nth(6).unwrap_or("");
+            if let (Some(s), Some(e)) = (start, end)
+                && e > s
+            {
+                spans.push((s, e, ass_has_animation_tag(text.as_bytes())));
+            }
+        }
+    }
+    Some(spans)
 }
 
 impl SubStore {
@@ -374,9 +449,11 @@ impl SubStore {
             seen: HashSet::new(),
             ext: None,
             ext_raw: None,
+            ext_ass_spans: None,
             ext_gen: 0,
             raw_headers: HashMap::new(),
             raw_chunks: HashMap::new(),
+            ass_spans: HashMap::new(),
             bitmaps: HashMap::new(),
             is_bitmap_track: HashSet::new(),
             read_order_seq: 0,
@@ -388,13 +465,59 @@ impl SubStore {
         match txt {
             Some(s) => {
                 self.ext = Some(SubtitleDoc::parse_auto(&s));
+                self.ext_ass_spans = parse_ext_ass_spans(&s).map(|v| (self.ext_gen, v));
                 self.ext_raw = Some((self.ext_gen, s));
             }
             None => {
                 self.ext = None;
                 self.ext_raw = None;
+                self.ext_ass_spans = None;
             }
         }
+    }
+
+    /// Returns `true` when `ass_render_frame` output at `now_ms` is guaranteed identical to
+    /// `prev_ms` (no cue entered, left, flashed through, or contains time-varying ASS tags).
+    pub(crate) fn can_skip_libass_eval(
+        &self,
+        active_key: (bool, i32, u64),
+        prev_ms: i64,
+        now_ms: i64,
+    ) -> bool {
+        if now_ms < prev_ms || (now_ms - prev_ms) > 2000 {
+            return false;
+        }
+        let spans = if active_key.0 {
+            match self.ext_ass_spans.as_ref() {
+                Some((g, v)) if *g == active_key.2 => v.as_slice(),
+                _ => return false,
+            }
+        } else {
+            match self.ass_spans.get(&active_key.1) {
+                Some(v) => v.as_slice(),
+                None => return false,
+            }
+        };
+        let lo = prev_ms - 20;
+        let hi = now_ms + 20;
+        for &(s, e, anim) in spans {
+            if e < lo || s > hi {
+                continue;
+            }
+            if anim {
+                return false;
+            }
+            let was_active = s <= prev_ms && prev_ms < e;
+            let is_active = s <= now_ms && now_ms < e;
+            if was_active != is_active {
+                return false;
+            }
+            // Reject short cues that both start and end strictly between prev_ms and now_ms.
+            if s > prev_ms && e <= now_ms {
+                return false;
+            }
+        }
+        true
     }
 
     fn init_tracks(&mut self, tracks: &[FfTrack]) {
@@ -402,6 +525,7 @@ impl SubStore {
         self.seen.clear();
         self.raw_headers.clear();
         self.raw_chunks.clear();
+        self.ass_spans.clear();
         self.bitmaps.clear();
         self.is_bitmap_track.clear();
         for t in tracks {
@@ -418,6 +542,7 @@ impl SubStore {
                 self.docs.insert(t.id, doc);
                 self.raw_headers.insert(t.id, t.extradata.clone());
                 self.raw_chunks.insert(t.id, Vec::new());
+                self.ass_spans.insert(t.id, Vec::new());
             }
         }
     }
@@ -454,9 +579,13 @@ impl SubStore {
             .or_default()
             .push((pts_ms, chunk_dur, is_ass, chunk_bytes.clone()));
 
+        let end_ms = pts_ms + chunk_dur;
+        self.ass_spans
+            .entry(track_id)
+            .or_default()
+            .push((pts_ms, end_ms, is_ass && ass_has_animation_tag(&chunk_bytes)));
         let doc = self.docs.entry(track_id).or_default();
         let text = String::from_utf8_lossy(&chunk_bytes);
-        let end_ms = pts_ms + chunk_dur;
         if is_ass {
             doc.push_mkv_ass_packet(pts_ms, end_ms, &text);
         } else {
@@ -598,6 +727,7 @@ impl HoloSession {
         let d_ref = parsed.referer.clone();
         let d_audio_files = parsed.audio_files.clone();
         let d_start = opts.start_ms;
+        let d_android_surface = opts.android_surface;
         let d_pipe = pipe.clone();
         let d_clock = clock.clone();
         let d_subs = subs_store.clone();
@@ -607,6 +737,7 @@ impl HoloSession {
         let demux_thread = std::thread::Builder::new()
             .name(thread_name.into())
             .spawn(move || {
+                crate::engine::set_thread_qos(crate::engine::ThreadQos::Worker);
                 demux_main(
                     d_lib,
                     d_url,
@@ -615,6 +746,7 @@ impl HoloSession {
                     d_ref,
                     d_audio_files,
                     d_start,
+                    d_android_surface,
                     d_pipe,
                     d_clock,
                     d_subs,
@@ -856,6 +988,18 @@ impl HoloSession {
         )
     }
 
+    pub(crate) fn queue_status_ex(&self) -> (bool, Option<String>, Option<i64>, bool, bool) {
+        let q = self.pipe.queue.lock().unwrap();
+        let next_is_mc = matches!(q.frames.front(), Some(DecodedVideo::MediaCodec { .. }));
+        (
+            q.eof,
+            q.error.clone(),
+            q.frames.front().map(DecodedVideo::pts_ms),
+            q.frames.is_empty(),
+            next_is_mc,
+        )
+    }
+
     pub(crate) fn notify_state(&mut self, buffering: bool, video_size: (u32, u32), note: &dyn Fn(Note)) {
         let pos_ms = if self.dur_ms > 0 {
             self.clock.clock_ms().clamp(0, self.dur_ms)
@@ -981,8 +1125,20 @@ impl ExtAudioWorker {
             if stop || self.pipe.stop.load(Ordering::Acquire) {
                 break;
             }
-            if self.stream.is_none() || self.eof || self.clock.queued_ms() >= MAX_AUDIO_QUEUE_MS {
-                if let Ok(cmd) = ext_rx.recv_timeout(Duration::from_millis(16))
+            if self.stream.is_none() || self.eof {
+                // Zero polling wakeups when detached or at EOF — block until Seek/Switch/Stop.
+                match ext_rx.recv() {
+                    Ok(cmd) => {
+                        if self.handle_cmd(cmd) {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if self.clock.queued_ms() >= MAX_AUDIO_QUEUE_MS {
+                if let Ok(cmd) = ext_rx.recv_timeout(Duration::from_millis(50))
                     && self.handle_cmd(cmd)
                 {
                     break;
@@ -1062,7 +1218,10 @@ impl DemuxState {
         };
         std::thread::Builder::new()
             .name("holo-ext-audio".into())
-            .spawn(move || worker.run(ext_rx))
+            .spawn(move || {
+                crate::engine::set_thread_qos(crate::engine::ThreadQos::Worker);
+                worker.run(ext_rx);
+            })
             .ok()
     }
 
@@ -1148,7 +1307,10 @@ impl DemuxState {
 
 fn detach_join(h: Option<std::thread::JoinHandle<Result<FfStream, String>>>) {
     if let Some(h) = h {
-        std::thread::spawn(move || drop(h.join()));
+        let _ = std::thread::Builder::new().name("holo-ext-reap".into()).spawn(move || {
+            crate::engine::set_thread_qos(crate::engine::ThreadQos::Background);
+            drop(h.join());
+        });
     }
 }
 
@@ -1161,6 +1323,7 @@ pub(crate) fn demux_main(
     referer: String,
     audio_files: Vec<String>,
     start_ms: i64,
+    android_surface: Option<usize>,
     pipe: Arc<DemuxPipe>,
     clock: AudioClock,
     subs_store: Arc<Mutex<SubStore>>,
@@ -1185,12 +1348,24 @@ pub(crate) fn demux_main(
             let ref_c = referer.clone();
             std::thread::Builder::new()
                 .name("holo-ext-audio-open".into())
-                .spawn(move || FfStream::open(&lib_c, &url_c, &hdr_c, &ua_c, &ref_c, start_ms, true))
+                .spawn(move || {
+                    crate::engine::set_thread_qos(crate::engine::ThreadQos::Worker);
+                    FfStream::open(&lib_c, &url_c, &hdr_c, &ua_c, &ref_c, start_ms, true)
+                })
                 .ok()
         })
         .flatten();
 
-    let ff = match FfStream::open(&lib, &url, &headers_crlf, &user_agent, &referer, start_ms, false) {
+    let ff = match FfStream::open_with_surface(
+        &lib,
+        &url,
+        &headers_crlf,
+        &user_agent,
+        &referer,
+        start_ms,
+        false,
+        android_surface,
+    ) {
         Ok(s) => s,
         Err(e) => {
             detach_join(ext_open_thread);
@@ -1282,12 +1457,23 @@ pub(crate) fn demux_main(
         None
     };
 
+    // On mobile TBDR GPUs (Adreno/Mali/Apple), running 20-tap GPU CDEF fragment filtering burns
+    // +25–30% GPU busy (and is skipped on SW backends like SH-04H). Let rav1d's ARM64 NEON SIMD
+    // apply CDEF in L1 cache instead.
+    let hybrid_gpu_cdef = !cfg!(any(target_os = "android", target_os = "ios"));
     let av1_dec = if info.video_is_av1 && info.w > 0 && info.h > 0 {
-        Av1Decoder::open(info.w, info.h, true, 7, 4).ok()
+        Av1Decoder::open(info.w, info.h, hybrid_gpu_cdef, 7, 4).ok()
     } else {
         None
     };
-    let (max_q, max_q_hard) = video_queue_limits(info.w, info.h);
+    let is_mc_surface = android_surface.is_some() && info.hwaccel && !info.video_is_av1;
+    let (max_q, max_q_hard) = if is_mc_surface {
+        // Keep Android MediaCodec Surface output buffer occupancy strictly <= 4 frames via
+        // `set_video_paused` while allowing audio packets to stream freely up to `AUDIO_FLOOR_MS`.
+        (4, 24)
+    } else {
+        video_queue_limits(info.w, info.h)
+    };
 
     let mut state = DemuxState {
         ff,
@@ -1332,7 +1518,7 @@ pub(crate) fn demux_main(
                     state.has_ext_audio,
                 )
             {
-                let (guard, _) = state.pipe.cv.wait_timeout(q, Duration::from_millis(100)).unwrap();
+                let (guard, _) = state.pipe.cv.wait_timeout(q, Duration::from_millis(250)).unwrap();
                 q = guard;
                 if let Ok(cmd) = cmd_rx.try_recv() {
                     drop(q);
@@ -1352,8 +1538,15 @@ pub(crate) fn demux_main(
 
         {
             let q = state.pipe.queue.lock().unwrap();
-            if !should_read_primary_video(q.frames.len(), max_q, max_q_hard, state.has_ext_audio) {
-                let _ = state.pipe.cv.wait_timeout(q, Duration::from_millis(100));
+            let q_len = q.frames.len();
+            if is_mc_surface {
+                // When MediaCodec Surface queue has >= max_q frames, pause video decoding inside
+                // `holo_ff_read` (buffering compressed packets only) so interleaved audio keeps
+                // feeding smoothly without starving MediaCodec's hardware Surface buffer pool.
+                state.ff.set_video_paused(q_len >= max_q);
+            }
+            if !should_read_primary_video(q_len, max_q, max_q_hard, state.has_ext_audio) {
+                let _ = state.pipe.cv.wait_timeout(q, Duration::from_millis(250));
                 continue;
             }
         }
@@ -1481,6 +1674,27 @@ pub(crate) fn demux_main(
                     frame,
                 });
             }
+            Ok(FfEvent::VideoMediaCodec {
+                pts_ms,
+                w,
+                h,
+                bpc,
+                color_space,
+                color_trc,
+                full_range,
+                frame,
+            }) => {
+                state.push_frame(DecodedVideo::MediaCodec {
+                    pts_ms,
+                    w,
+                    h,
+                    bpc,
+                    color_space,
+                    color_trc,
+                    full_range,
+                    frame,
+                });
+            }
             Ok(FfEvent::VideoAv1 { pts_ms, color_trc, data }) => {
                 if color_trc > 0 {
                     av1_color_trc = color_trc;
@@ -1488,7 +1702,8 @@ pub(crate) fn demux_main(
                 if state.av1_dec.is_none() {
                     let w = state.info.w.max(1280);
                     let h = state.info.h.max(720);
-                    match Av1Decoder::open(w, h, true, 7, 4) {
+                    let hybrid_gpu_cdef = !cfg!(any(target_os = "android", target_os = "ios"));
+                    match Av1Decoder::open(w, h, hybrid_gpu_cdef, 7, 4) {
                         Ok(d) => state.av1_dec = Some(d),
                         Err(e) => {
                             fail(format!("AV1 decoder failed: {e}"));
@@ -1572,7 +1787,7 @@ pub(crate) fn demux_main(
                 // during the final seconds and external audio finishes draining cleanly!
                 let mut resumed = false;
                 while !state.pipe.stop.load(Ordering::Acquire) {
-                    match cmd_rx.recv_timeout(Duration::from_millis(20)) {
+                    match cmd_rx.recv_timeout(Duration::from_millis(250)) {
                         Ok(cmd) => {
                             state.apply_cmd(cmd);
                             resumed = true;
@@ -1774,5 +1989,47 @@ mod tests {
             subs_on = selected_sub_id > 0;
         }
         assert!(!has_ext_sub && subs_on, "clearing ext sub restores embedded track when selected_sub_id > 0");
+    }
+
+    #[test]
+    fn static_ass_event_boundary_skipping() {
+        let store = SubStore::new();
+        {
+            let mut s = store.lock().unwrap();
+            s.init_tracks(&[FfTrack {
+                id: 1,
+                is_default: true,
+                is_ass: true,
+                is_bitmap: false,
+                extradata: b"[Script Info]\nPlayResX: 1280\nPlayResY: 720\n".to_vec(),
+                lang: "eng".into(),
+                title: "Main".into(),
+                codec: "ass".into(),
+            }]);
+            s.push_pkt(1, 1000, 3000, true, b"0,0,Default,,0,0,0,,Static dialogue");
+            s.push_pkt(1, 2500, 1000, true, b"0,0,Default,,0,0,0,,Second speaker");
+            s.push_pkt(1, 6000, 2000, true, b"0,0,Default,,0,0,0,,{\\fad(200,200)}Fading");
+            s.push_pkt(1, 9000, 2000, true, b"0,0,Default,,0,0,0,,{\\move(0,0,100,100)}Moving");
+            s.push_pkt(1, 12000, 2000, true, b"0,0,Default,,0,0,0,,{\\t(0,500,\\fscx120)}Grow");
+            s.push_pkt(1, 15000, 2000, true, b"0,0,Default,,0,0,0,,{\\k50}Karaoke");
+        }
+        let s = store.lock().unwrap();
+        let k = (false, 1, 0);
+        // Silent gap -> skip
+        assert!(s.can_skip_libass_eval(k, 100, 500));
+        // Inside static cue -> skip
+        assert!(s.can_skip_libass_eval(k, 1200, 1600));
+        // Cue entry & exit boundaries -> do NOT skip
+        assert!(!s.can_skip_libass_eval(k, 900, 1050));
+        assert!(!s.can_skip_libass_eval(k, 3950, 4050));
+        // Overlapping second speaker entering mid-line -> do NOT skip
+        assert!(!s.can_skip_libass_eval(k, 2400, 2600));
+        // Animated tags -> do NOT skip
+        assert!(!s.can_skip_libass_eval(k, 6100, 6200));
+        assert!(!s.can_skip_libass_eval(k, 9100, 9200));
+        assert!(!s.can_skip_libass_eval(k, 12100, 12200));
+        assert!(!s.can_skip_libass_eval(k, 15100, 15200));
+        // Backward seek -> do NOT skip
+        assert!(!s.can_skip_libass_eval(k, 1600, 1200));
     }
 }

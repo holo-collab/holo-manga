@@ -43,6 +43,15 @@ impl Runner {
         Runner { steps: steps.into_iter().enumerate().map(|(i, s)| (i + 1, s)).collect(), out: Vec::new(), pass: 0, fail: 0, finished: false, ready_at: now + Duration::from_millis(1500), wait_since: None, last_shown: Vec::new(), still_since: now }
     }
 
+    /// Milliseconds remaining until the script's current `wait` expires (`None` when ready to act
+    /// or waiting on screen content), allowing `CADisplayLink` to pause cleanly during script waits.
+    pub fn wake_in_ms(&self, now: Instant) -> Option<u64> {
+        if self.finished {
+            return None;
+        }
+        (now < self.ready_at).then(|| self.ready_at.duration_since(now).as_millis().max(1) as u64)
+    }
+
     fn ok(&mut self, n: usize, what: &str) {
         self.pass += 1;
         self.out.push(format!("PASS step {n}: {what}"));

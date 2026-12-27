@@ -736,7 +736,7 @@ impl AppState {
             SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
-            SettingsSection::Player => 6 + usize::from(self.desktop && self.rtx_hdr) - self.hidden_settings_rows(sec).len(),
+            SettingsSection::Player => self.player_autoplay_row() + 1 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Browse => 7,
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => self.translation_rows().len(),

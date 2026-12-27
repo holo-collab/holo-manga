@@ -538,11 +538,73 @@ fn next_episode_button_opens_following_episode() {
 #[test]
 fn finished_episode_moves_on_to_the_next() {
     let (db, mut st, m) = anime_state();
+    assert!(st.settings.player_autoplay_next, "autoplay defaults to on");
     play_episode1(&db, &mut st, &m);
     st.on_playback_state(true, false, 1_439_000, 1_440_000, 1920, 1080, &db);
     st.on_playback_completed(&db);
     assert!(saved(&db, m.id, "Episode 1").read);
     assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
+}
+
+#[test]
+fn autoplay_next_setting_persists_gates_completion_and_replays() {
+    let (db, mut st, m) = anime_state();
+    assert!(st.settings.player_autoplay_next);
+    st.settings.player_autoplay_next = false;
+    db.save_settings(&st.settings).unwrap();
+    assert!(!db.load_settings().player_autoplay_next);
+
+    // Turning off via Settings -> Player row works on phone and desktop without shifting prior rows.
+    for desktop in [false, true] {
+        for (smooth, rtx_hdr, rtx_frames) in [(0, false, false), (2, true, true)] {
+            let mut s = AppState::new(3.0);
+            s.desktop = desktop;
+            s.settings.player_smooth = smooth;
+            s.rtx_hdr = rtx_hdr;
+            s.rtx_frames = rtx_frames;
+            s.settings.player_autoplay_next = true;
+            s.screen = Screen::SettingsSub(SettingsSection::Player);
+            let row = s.player_autoplay_row();
+            let rows = s.settings_rows(SettingsSection::Player);
+            assert_eq!(rows[row].0, "Autoplay next episode");
+            assert_eq!(rows.len(), row + 1);
+            s.player_settings_tap(row, &db);
+            assert!(!s.settings.player_autoplay_next);
+            assert!(!db.load_settings().player_autoplay_next);
+            s.player_settings_tap(row, &db);
+            assert!(s.settings.player_autoplay_next);
+        }
+    }
+
+    // With autoplay disabled, completion marks Episode 1 watched, stays on Ep 1 with OSD visible,
+    // and tapping Play rewinds to 0 and resumes.
+    st.settings.player_autoplay_next = false;
+    db.save_settings(&st.settings).unwrap();
+    play_episode1(&db, &mut st, &m);
+    st.on_playback_state(true, false, 1_439_000, 1_440_000, 1920, 1080, &db);
+    st.cmds.clear();
+    st.on_playback_completed(&db);
+    assert!(saved(&db, m.id, "Episode 1").read);
+    assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 1");
+    assert!(st.player.as_ref().unwrap().osd_visible);
+    assert!(!st.player.as_ref().unwrap().playing);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { .. } | AppCmd::LoadDownloadedEpisode { .. })));
+
+    st.cmds.clear();
+    st.player_toggle_play();
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms: 0 })));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResumePlayer)));
+    assert!(st.player.as_ref().unwrap().playing);
+
+    // Quick toggle inside in-player PlayerPanel::Menu flips, saves, and shows HUD note.
+    st.settings.look = crate::model::Look::Modern;
+    tap_menu_line(&mut st, &db, "Autoplay next", 12_000);
+    assert!(st.settings.player_autoplay_next);
+    assert!(db.load_settings().player_autoplay_next);
+    assert!(st.player.as_ref().unwrap().note.as_ref().is_some_and(|(t, _)| t == "Autoplay next: On"));
+    tap_menu_line(&mut st, &db, "Autoplay next", 13_000);
+    assert!(!st.settings.player_autoplay_next);
+    assert!(st.player.as_ref().unwrap().note.as_ref().is_some_and(|(t, _)| t == "Autoplay next: Off"));
 }
 
 #[test]

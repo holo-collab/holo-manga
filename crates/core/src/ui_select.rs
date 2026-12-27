@@ -160,7 +160,8 @@ impl AppState {
     }
 
     /// Called from [AppState::tick_taps] (and on touch release): a hold long enough fires its action.
-    pub(crate) fn check_long_press(&mut self, now_ms: u64) {
+    /// Returns true if a hold actually fired so hosts only redraw when state changes.
+    pub(crate) fn check_long_press(&mut self, now_ms: u64) -> bool {
         if self.long_press_pending() && now_ms.saturating_sub(self.touch.down_ms) >= LONG_PRESS_MS {
             let on_source = self.source_hold_pending();
             let on_migrate_search = self.migrate_search_hold_pending();
@@ -177,7 +178,9 @@ impl AppState {
             } else {
                 self.library_hold();
             }
+            return true;
         }
+        false
     }
 
     /// Starts picking with the row at (x, y), or ticks / unticks it if picking already.

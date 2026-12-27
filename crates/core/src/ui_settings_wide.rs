@@ -541,6 +541,11 @@ impl AppState {
                         SetRowKind::Value(self.tr(self.settings.player_one_hand.label()).into()),
                     ));
                 }
+                rows.push((
+                    "Autoplay next episode",
+                    String::new(),
+                    SetRowKind::Toggle(self.settings.player_autoplay_next),
+                ));
                 rows
             }
             SettingsSection::Browse => vec![
@@ -736,7 +741,7 @@ impl AppState {
             SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
-            SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr) - self.hidden_settings_rows(sec).len(),
+            SettingsSection::Player => self.player_autoplay_row() + 1 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Browse => 7,
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,

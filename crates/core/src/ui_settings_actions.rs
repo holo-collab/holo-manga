@@ -36,6 +36,9 @@ impl AppState {
             i if Some(i) == self.player_one_hand_row() => {
                 self.settings.player_one_hand = self.settings.player_one_hand.next();
             }
+            i if i == self.player_autoplay_row() => {
+                self.settings.player_autoplay_next = !self.settings.player_autoplay_next;
+            }
             _ => return,
         }
         let _ = db.save_settings(&self.settings);
@@ -140,8 +143,10 @@ impl AppState {
     /// Whether this device has the video upscaler `key`.
     pub(crate) fn upscaler_offered(&self, key: &str) -> bool {
         let phone_shaders = !self.platform_lacks.contains(&Lacks::PhoneVideoShaders);
+        let wgpu_shaders = !self.platform_lacks.contains(&Lacks::WgpuVideoShaders);
         match key {
-            "anime4k" => phone_shaders,
+            "anime4k" => phone_shaders && wgpu_shaders,
+            "nis" => wgpu_shaders,
             "gsr" => !self.desktop && phone_shaders,
             "rtx" => self.desktop && self.rtx_video,
             "metalfx" => self.metalfx,

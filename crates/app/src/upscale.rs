@@ -12,17 +12,63 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+static READER_EPOCH: AtomicU64 = AtomicU64::new(0);
+static READER_CUR_PAGE: AtomicI32 = AtomicI32::new(0);
+static READER_SCROLLING: AtomicBool = AtomicBool::new(false);
+static READER_SCROLL_VEL_PX: AtomicU32 = AtomicU32::new(0);
+
+/// Monotonic generation bumped on reader exit or chapter switch so queued/in-flight
+/// mobile page-upscale jobs abort immediately instead of burning NPU/GPU/CPU battery.
+pub fn reader_epoch() -> u64 {
+    READER_EPOCH.load(Ordering::Acquire)
+}
+
+pub fn bump_reader_epoch() -> u64 {
+    READER_EPOCH.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Tracks the currently visible reader page so stale queued/in-flight pages already
+/// scrolled past are skipped immediately instead of burning GPU/NPU battery.
+pub fn set_reader_page(idx: i32) {
+    READER_CUR_PAGE.store(idx, Ordering::Release);
+}
+
+pub fn reader_page() -> i32 {
+    READER_CUR_PAGE.load(Ordering::Acquire)
+}
+
+/// Tracks active scrolling and fling velocity so live Reader upscaling pauses during fast
+/// flings and yields between GPU tiles to avoid spiking Adreno frequency bins.
+pub fn set_reader_scroll_state(scrolling: bool, vel_px_s: f32) {
+    READER_SCROLLING.store(scrolling, Ordering::Release);
+    READER_SCROLL_VEL_PX.store(vel_px_s.abs().round().min(u32::MAX as f32) as u32, Ordering::Release);
+}
+
+pub fn is_reader_scrolling() -> bool {
+    READER_SCROLLING.load(Ordering::Acquire)
+}
+
+pub fn is_fast_flinging() -> bool {
+    READER_SCROLL_VEL_PX.load(Ordering::Relaxed) > 1800
+}
+
+/// Mobile VRAM safety cap for upscaled pages (`<= 2240 px` long side and `<= 4 Mpx`,
+/// i.e. `<= 15.3 MiB` RGBA, `~10.9 MiB` for `1280×2240` webtoon strips) so `8–9` upscaled
+/// pages fit inside the `96 MiB` PagePass cache without back-scroll eviction thrash.
+const MAX_MOBILE_OUT_DIM: u32 = 2240;
+const MAX_MOBILE_OUT_PIXELS: u64 = 4_000_000;
 
 static REAL_ESRGAN_W8A8_MODEL: &[u8] = include_bytes!("../assets/real_esrgan_general_x4v3_w8a8.tflite");
 static XLSR_W8A8_MODEL: &[u8] = include_bytes!("../assets/xlsr_w8a8.tflite");
 
 const TILE: usize = 128;
+const TILE_XLSR_GPU: usize = 256;
 const OVERLAP: usize = 8;
-const STRIDE: usize = TILE - 2 * OVERLAP; // 112
 const SCALE: usize = 4;
-const OUT_TILE: usize = TILE * SCALE; // 512
 
 const K_TFLITE_OK: c_int = 0;
 const K_TFLITE_UINT8: c_int = 3;
@@ -175,6 +221,8 @@ struct LiteRtFns {
     options_add_delegate: unsafe extern "C" fn(*mut c_void, *mut c_void),
     interpreter_create: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void,
     interpreter_delete: unsafe extern "C" fn(*mut c_void),
+    resize_input_tensor: Option<unsafe extern "C" fn(*mut c_void, i32, *const c_int, i32) -> c_int>,
+    modify_graph_with_delegate: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>,
     allocate_tensors: unsafe extern "C" fn(*mut c_void) -> c_int,
     invoke: unsafe extern "C" fn(*mut c_void) -> c_int,
     get_input_tensor: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void,
@@ -196,6 +244,7 @@ struct Engine {
     backend: UpscaleBackend,
     desired_realesrgan: bool,
     loaded_realesrgan: bool,
+    tile: usize,
     // Keep C strings alive while a delegate is active
     _keep_alive: Vec<CString>,
     in_buf: Vec<u8>,
@@ -223,9 +272,10 @@ impl Engine {
             backend: UpscaleBackend::Unavailable,
             desired_realesrgan: true,
             loaded_realesrgan: true,
+            tile: TILE,
             _keep_alive: Vec::new(),
             in_buf: vec![0u8; TILE * TILE * 3],
-            out_buf: vec![0u8; OUT_TILE * OUT_TILE * 3],
+            out_buf: vec![0u8; (TILE * SCALE) * (TILE * SCALE) * 3],
             out_lut: lut,
             in_is_f32: false,
             status_detail: "Not initialized".into(),
@@ -253,6 +303,7 @@ impl Engine {
         }
         self._keep_alive.clear();
         self.backend = UpscaleBackend::Unavailable;
+        self.tile = TILE;
     }
 
     fn ensure_loaded(&mut self) -> Result<(), String> {
@@ -285,6 +336,47 @@ impl Engine {
             && ["libQnnHtp.so", "libQnnTFLiteDelegate.so"].iter().all(|f| Path::new(&self.cfg.npu_lib_dir).join(f).is_file());
         let order = backend_order(npu_downloaded);
         for backend in order {
+            // Try dynamic 256×256 tile sizing on LiteRtGpu for XLSR to cut OpenCL kernel launches by ~4.3×.
+            if backend == UpscaleBackend::LiteRtGpu
+                && !use_realesrgan
+                && let (Some(resize_fn), Some(modify_fn)) = (fns.resize_input_tensor, fns.modify_graph_with_delegate)
+                && let Some((del, del_fn, keep)) = try_create_gpu_delegate(&self.cfg, "xlsr_w8a8_t256_v068")
+            {
+                let opts = unsafe { (fns.options_create)() };
+                let interp = unsafe { (fns.interpreter_create)(self.model, opts) };
+                unsafe { (fns.options_delete)(opts) };
+                let dims: [c_int; 4] = [1, TILE_XLSR_GPU as c_int, TILE_XLSR_GPU as c_int, 3];
+                let ok_256 = !interp.is_null()
+                    && unsafe { resize_fn(interp, 0, dims.as_ptr(), 4) } == K_TFLITE_OK
+                    && unsafe { modify_fn(interp, del) } == K_TFLITE_OK
+                    && unsafe { (fns.allocate_tensors)(interp) } == K_TFLITE_OK
+                    && {
+                        let in_t = unsafe { (fns.get_input_tensor)(interp, 0) };
+                        let out_t = unsafe { (fns.get_output_tensor)(interp, 0) };
+                        let in_b = if in_t.is_null() { 0 } else { unsafe { (fns.tensor_byte_size)(in_t) } };
+                        let out_b = if out_t.is_null() { 0 } else { unsafe { (fns.tensor_byte_size)(out_t) } };
+                        let want_in = TILE_XLSR_GPU * TILE_XLSR_GPU * 3;
+                        let want_out = (TILE_XLSR_GPU * SCALE) * (TILE_XLSR_GPU * SCALE) * 3;
+                        (in_b == want_in || in_b == want_in * 4) && out_b == want_out
+                    };
+                if ok_256 {
+                    self.interpreter = interp;
+                    self.delegate = del;
+                    self.delegate_delete = Some(del_fn);
+                    self._keep_alive = keep;
+                    self.backend = backend;
+                    self.tile = TILE_XLSR_GPU;
+                    self.configure_tensor_buffers();
+                    self.status_detail = format!("LiteRT GPU ({model_name} 256px) active");
+                    log::info!("{model_name} 4x Upscaler initialized on LiteRT GPU (tile={}px)", TILE_XLSR_GPU);
+                    return Ok(());
+                }
+                if !interp.is_null() {
+                    unsafe { (fns.interpreter_delete)(interp) };
+                }
+                unsafe { del_fn(del) };
+                log::warn!("XLSR 256px dynamic resize failed on LiteRT GPU — falling back to 128px");
+            }
             let made = match backend {
                 UpscaleBackend::QualcommQnnNpu => try_create_qnn_delegate(&self.cfg, token_str),
                 UpscaleBackend::LiteRtGpu => try_create_gpu_delegate(&self.cfg, token_str),
@@ -302,6 +394,7 @@ impl Engine {
                 self.delegate_delete = Some(del_fn);
                 self._keep_alive = keep;
                 self.backend = backend;
+                self.tile = TILE;
                 self.configure_tensor_buffers();
                 self.status_detail = format!("{chip} ({model_name}) active");
                 log::info!("{model_name} 4x Upscaler initialized on {chip}");
@@ -314,9 +407,10 @@ impl Engine {
             log::warn!("{backend:?} init failed — trying the next one");
         }
 
-        // Universal fallback: LiteRT 4-thread CPU XNNPACK
+        // Universal fallback: LiteRT 2-thread CPU XNNPACK (capped so 4-core devices
+        // like Snapdragon 820 never peg 100% of CPU while reading/scrolling).
         let opts = unsafe { (fns.options_create)() };
-        unsafe { (fns.options_set_num_threads)(opts, 4) };
+        unsafe { (fns.options_set_num_threads)(opts, 2) };
         let interp = unsafe { (fns.interpreter_create)(self.model, opts) };
         unsafe { (fns.options_delete)(opts) };
         if interp.is_null() || unsafe { (fns.allocate_tensors)(interp) } != K_TFLITE_OK {
@@ -373,12 +467,43 @@ impl Engine {
         }
     }
 
-    fn upscale_rgba(&mut self, w: u32, h: u32, rgba: &[u8], use_realesrgan: bool) -> Option<(u32, u32, Vec<u8>)> {
+    fn upscale_rgba(
+        &mut self,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+        use_realesrgan: bool,
+        expected_epoch: Option<u64>,
+        page_index: Option<i32>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
             return None;
         }
         if w.max(h) >= 2600 {
             return None;
+        }
+        if let Some(ep) = expected_epoch {
+            if reader_epoch() != ep {
+                return None;
+            }
+            while READER_SCROLL_VEL_PX.load(Ordering::Relaxed) > 1800 {
+                std::thread::sleep(Duration::from_millis(25));
+                if reader_epoch() != ep {
+                    return None;
+                }
+                if let Some(pi) = page_index {
+                    let cur = reader_page();
+                    if pi < cur - 1 || pi > cur + 3 {
+                        return None;
+                    }
+                }
+            }
+        }
+        if let Some(pi) = page_index {
+            let cur = reader_page();
+            if pi < cur - 1 || pi > cur + 3 {
+                return None;
+            }
         }
         self.desired_realesrgan = use_realesrgan;
         if let Err(e) = self.ensure_loaded() {
@@ -386,11 +511,12 @@ impl Engine {
             return None;
         }
 
-        // Preserve full native pixels up to 1536px (so 836x1200/1080x1536 manga pages are NEVER blurred first!);
-        // only fit giant >1536px inputs so 4x output stays within <= 6144px OpenGL texture limits.
+        // Align XLSR mobile input pre-fit to 1104px (15 tiles of 256px instead of 24, -38% GPU work)
+        // while 4x XLSR output remains >= 2.0x supersampled over MAX_MOBILE_OUT_DIM (2240px).
+        let max_src_dim: u32 = if use_realesrgan { 1536 } else { 1104 };
         let (src_w, src_h, owned_src);
-        let src: &[u8] = if w.max(h) > 1536 {
-            let s = 1536.0 / w.max(h) as f32;
+        let src: &[u8] = if w.max(h) > max_src_dim {
+            let s = max_src_dim as f32 / w.max(h) as f32;
             let nw = ((w as f32 * s).round() as u32).max(1);
             let nh = ((h as f32 * s).round() as u32).max(1);
             owned_src = resize_rgba_bilinear(rgba, w, h, nw, nh);
@@ -403,13 +529,23 @@ impl Engine {
             rgba
         };
 
-        let tx_starts = tile_starts(src_w as usize);
-        let ty_starts = tile_starts(src_h as usize);
+        let tile = self.tile;
+        let out_tile = tile * SCALE;
+        let in_tile_bytes = tile * tile * 3;
+        let out_tile_bytes = out_tile * out_tile * 3;
+        let tx_starts = tile_starts(src_w as usize, tile);
+        let ty_starts = tile_starts(src_h as usize, tile);
         let tile_count = tx_starts.len() * ty_starts.len();
 
         let ow = src_w as usize * SCALE;
         let oh = src_h as usize * SCALE;
-        let mut out_rgba = vec![255u8; ow * oh * 4];
+        // Allocate directly at the capped mobile output dimensions (<= 2240 px, <= 4 Mpx = <= 15.3 MiB)
+        // instead of allocating a 78+ MiB 4x intermediate buffer and running a scalar full-page resize.
+        let (final_w_u32, final_h_u32) = compute_mobile_out_size(ow as u32, oh as u32);
+        let final_w = final_w_u32 as usize;
+        let final_h = final_h_u32 as usize;
+        let fused_scale = final_w != ow || final_h != oh;
+        let mut out_rgba = vec![255u8; final_w * final_h * 4];
         let t0 = Instant::now();
 
         let fns = self.fns.as_ref()?;
@@ -418,16 +554,53 @@ impl Engine {
         if in_t.is_null() || out_t.is_null() {
             return None;
         }
+        if self.in_buf.len() < in_tile_bytes {
+            self.in_buf.resize(in_tile_bytes, 0);
+        }
+        if self.out_buf.len() < out_tile_bytes {
+            self.out_buf.resize(out_tile_bytes, 0);
+        }
+
+        let ow_u64 = ow as u64;
+        let oh_u64 = oh as u64;
+        let fw_u64 = final_w as u64;
+        let fh_u64 = final_h as u64;
+        let mut done_tiles = 0usize;
 
         for &ty in &ty_starts {
             for &tx in &tx_starts {
-                for y in 0..TILE {
+                if let Some(ep) = expected_epoch {
+                    if reader_epoch() != ep {
+                        log::debug!("upscale aborted mid-page (stale epoch {ep})");
+                        return None;
+                    }
+                    while READER_SCROLL_VEL_PX.load(Ordering::Relaxed) > 1800 {
+                        std::thread::sleep(Duration::from_millis(25));
+                        if reader_epoch() != ep {
+                            return None;
+                        }
+                        if let Some(pi) = page_index {
+                            let cur = reader_page();
+                            if pi < cur - 1 || pi > cur + 3 {
+                                return None;
+                            }
+                        }
+                    }
+                }
+                if let Some(pi) = page_index {
+                    let cur = reader_page();
+                    if pi < cur - 1 || pi > cur + 3 {
+                        log::debug!("upscale aborted mid-page (page {pi} drifted from {cur})");
+                        return None;
+                    }
+                }
+                for y in 0..tile {
                     let sy = (ty + y).min(src_h as usize - 1);
                     let row_off = sy * src_w as usize;
-                    for x in 0..TILE {
+                    for x in 0..tile {
                         let sx = (tx + x).min(src_w as usize - 1);
                         let si = (row_off + sx) * 4;
-                        let di = (y * TILE + x) * 3;
+                        let di = (y * tile + x) * 3;
                         self.in_buf[di] = src[si];
                         self.in_buf[di + 1] = src[si + 1];
                         self.in_buf[di + 2] = src[si + 2];
@@ -438,7 +611,7 @@ impl Engine {
                     (fns.tensor_copy_from)(
                         in_t,
                         self.in_buf.as_ptr().cast(),
-                        TILE * TILE * 3,
+                        in_tile_bytes,
                     )
                 };
                 if rc_in != K_TFLITE_OK {
@@ -451,7 +624,7 @@ impl Engine {
                     (fns.tensor_copy_to)(
                         out_t,
                         self.out_buf.as_mut_ptr().cast(),
-                        OUT_TILE * OUT_TILE * 3,
+                        out_tile_bytes,
                     )
                 };
                 if rc_out != K_TFLITE_OK {
@@ -460,22 +633,68 @@ impl Engine {
 
                 let x0 = if tx > 0 { tx + OVERLAP } else { 0 };
                 let y0 = if ty > 0 { ty + OVERLAP } else { 0 };
-                let x1 = (tx + TILE).min(src_w as usize);
-                let y1 = (ty + TILE).min(src_h as usize);
+                let x1 = (tx + tile).min(src_w as usize);
+                let y1 = (ty + tile).min(src_h as usize);
 
-                for oy in (y0 * SCALE)..(y1 * SCALE) {
-                    let tile_y = oy - ty * SCALE;
-                    let src_row = tile_y * OUT_TILE;
-                    let dst_row = oy * ow;
-                    for ox in (x0 * SCALE)..(x1 * SCALE) {
-                        let tile_x = ox - tx * SCALE;
-                        let si = (src_row + tile_x) * 3;
-                        let di = (dst_row + ox) * 4;
-                        out_rgba[di] = self.out_lut[self.out_buf[si] as usize];
-                        out_rgba[di + 1] = self.out_lut[self.out_buf[si + 1] as usize];
-                        out_rgba[di + 2] = self.out_lut[self.out_buf[si + 2] as usize];
-                        out_rgba[di + 3] = 255;
+                if !fused_scale {
+                    for oy in (y0 * SCALE)..(y1 * SCALE) {
+                        let tile_y = oy - ty * SCALE;
+                        let src_row = tile_y * out_tile;
+                        let dst_row = oy * ow;
+                        for ox in (x0 * SCALE)..(x1 * SCALE) {
+                            let tile_x = ox - tx * SCALE;
+                            let si = (src_row + tile_x) * 3;
+                            let di = (dst_row + ox) * 4;
+                            out_rgba[di] = self.out_lut[self.out_buf[si] as usize];
+                            out_rgba[di + 1] = self.out_lut[self.out_buf[si + 1] as usize];
+                            out_rgba[di + 2] = self.out_lut[self.out_buf[si + 2] as usize];
+                            out_rgba[di + 3] = 255;
+                        }
                     }
+                } else {
+                    // Exact half-open destination partition with zero-alloc integer 2x2 box averaging.
+                    let dy0 = (((y0 * SCALE) as u64 * fh_u64) / oh_u64) as usize;
+                    let dy1 = ((((y1 * SCALE) as u64 * fh_u64) / oh_u64) as usize).min(final_h);
+                    let dx0 = (((x0 * SCALE) as u64 * fw_u64) / ow_u64) as usize;
+                    let dx1 = ((((x1 * SCALE) as u64 * fw_u64) / ow_u64) as usize).min(final_w);
+                    let ty_base = ty * SCALE;
+                    let tx_base = tx * SCALE;
+                    let max_tile_y = out_tile - 1;
+                    let max_tile_x = out_tile - 1;
+                    for dy in dy0..dy1 {
+                        let oy = ((((dy as u64) * 2 + 1) * oh_u64) / (2 * fh_u64)) as usize;
+                        let sy0 = oy.saturating_sub(ty_base).min(max_tile_y);
+                        let sy1 = (sy0 + 1).min(max_tile_y);
+                        let r0 = sy0 * out_tile;
+                        let r1 = sy1 * out_tile;
+                        let dst_row = dy * final_w;
+                        for dx in dx0..dx1 {
+                            let ox = ((((dx as u64) * 2 + 1) * ow_u64) / (2 * fw_u64)) as usize;
+                            let sx0 = ox.saturating_sub(tx_base).min(max_tile_x);
+                            let sx1 = (sx0 + 1).min(max_tile_x);
+                            let i00 = (r0 + sx0) * 3;
+                            let i10 = (r0 + sx1) * 3;
+                            let i01 = (r1 + sx0) * 3;
+                            let i11 = (r1 + sx1) * 3;
+                            let di = (dst_row + dx) * 4;
+                            out_rgba[di] = self.out_lut[((self.out_buf[i00] as u16 + self.out_buf[i10] as u16 + self.out_buf[i01] as u16 + self.out_buf[i11] as u16 + 2) >> 2) as usize];
+                            out_rgba[di + 1] = self.out_lut[((self.out_buf[i00 + 1] as u16 + self.out_buf[i10 + 1] as u16 + self.out_buf[i01 + 1] as u16 + self.out_buf[i11 + 1] as u16 + 2) >> 2) as usize];
+                            out_rgba[di + 2] = self.out_lut[((self.out_buf[i00 + 2] as u16 + self.out_buf[i10 + 2] as u16 + self.out_buf[i01 + 2] as u16 + self.out_buf[i11 + 2] as u16 + 2) >> 2) as usize];
+                            out_rgba[di + 3] = 255;
+                        }
+                    }
+                }
+                done_tiles += 1;
+                if done_tiles < tile_count && expected_epoch.is_some() && self.backend == UpscaleBackend::LiteRtGpu {
+                    let scrolling = READER_SCROLLING.load(Ordering::Acquire);
+                    let yield_ms = if tile >= TILE_XLSR_GPU {
+                        if scrolling { 8 } else { 3 }
+                    } else if scrolling {
+                        2
+                    } else {
+                        1
+                    };
+                    std::thread::sleep(Duration::from_millis(yield_ms));
                 }
             }
         }
@@ -483,19 +702,35 @@ impl Engine {
         let elapsed = t0.elapsed().as_secs_f32() * 1000.0;
         let model_tag = if self.loaded_realesrgan { "RealESRGAN" } else { "XLSR" };
         log::info!(
-            "{} {:?}: {}x{} -> {}x{} in {:.1}ms ({} tiles, {:.2}ms/tile)",
+            "{} {:?}: {}x{} -> {}x{} (capped {}x{}) in {:.1}ms ({} tiles, {:.2}ms/tile)",
             model_tag,
             self.backend,
             w,
             h,
             ow,
             oh,
+            final_w_u32,
+            final_h_u32,
             elapsed,
             tile_count,
             elapsed / tile_count.max(1) as f32
         );
-        Some((ow as u32, oh as u32, out_rgba))
+        Some((final_w_u32, final_h_u32, out_rgba))
     }
+}
+
+fn compute_mobile_out_size(ow: u32, oh: u32) -> (u32, u32) {
+    let max_dim = ow.max(oh);
+    let px = ow as u64 * oh as u64;
+    if max_dim <= MAX_MOBILE_OUT_DIM && px <= MAX_MOBILE_OUT_PIXELS {
+        return (ow, oh);
+    }
+    let s_dim = MAX_MOBILE_OUT_DIM as f64 / max_dim.max(1) as f64;
+    let s_px = (MAX_MOBILE_OUT_PIXELS as f64 / px.max(1) as f64).sqrt();
+    let s = s_dim.min(s_px).min(1.0);
+    let nw = ((ow as f64 * s).round() as u32).max(1);
+    let nh = ((oh as f64 * s).round() as u32).max(1);
+    (nw, nh)
 }
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
@@ -565,25 +800,33 @@ pub fn active_backend() -> UpscaleBackend {
     eng.backend
 }
 
-pub fn upscale_page_rgba(w: u32, h: u32, rgba: &[u8], use_realesrgan: bool) -> Option<(u32, u32, Vec<u8>)> {
+pub fn upscale_page_rgba(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    use_realesrgan: bool,
+    expected_epoch: Option<u64>,
+    page_index: Option<i32>,
+) -> Option<(u32, u32, Vec<u8>)> {
     let m = ENGINE.get()?;
     let mut eng = m.lock().ok()?;
-    eng.upscale_rgba(w, h, rgba, use_realesrgan)
+    eng.upscale_rgba(w, h, rgba, use_realesrgan, expected_epoch, page_index)
 }
 
-fn tile_starts(n: usize) -> Vec<usize> {
-    if n <= TILE {
+fn tile_starts(n: usize, tile: usize) -> Vec<usize> {
+    if n <= tile {
         return vec![0];
     }
+    let stride = tile.saturating_sub(2 * OVERLAP).max(1);
     let mut out = Vec::new();
     let mut x = 0usize;
     loop {
-        if x + TILE >= n {
-            out.push(n - TILE);
+        if x + tile >= n {
+            out.push(n - tile);
             break;
         }
         out.push(x);
-        x += STRIDE;
+        x += stride;
     }
     out
 }
@@ -670,6 +913,8 @@ fn load_litert_fns(native_lib_dir: &str) -> Result<LiteRtFns, String> {
             options_add_delegate: dlsym_fn(lib, "TfLiteInterpreterOptionsAddDelegate")?,
             interpreter_create: dlsym_fn(lib, "TfLiteInterpreterCreate")?,
             interpreter_delete: dlsym_fn(lib, "TfLiteInterpreterDelete")?,
+            resize_input_tensor: dlsym_fn(lib, "TfLiteInterpreterResizeInputTensor").ok(),
+            modify_graph_with_delegate: dlsym_fn(lib, "TfLiteInterpreterModifyGraphWithDelegate").ok(),
             allocate_tensors: dlsym_fn(lib, "TfLiteInterpreterAllocateTensors")?,
             invoke: dlsym_fn(lib, "TfLiteInterpreterInvoke")?,
             get_input_tensor: dlsym_fn(lib, "TfLiteInterpreterGetInputTensor")?,
@@ -898,11 +1143,15 @@ mod tests {
 
     #[test]
     fn xlsr_tile_starts_cover_edges_with_overlap() {
-        assert_eq!(tile_starts(100), vec![0]);
-        assert_eq!(tile_starts(128), vec![0]);
-        let s = tile_starts(300);
+        assert_eq!(tile_starts(100, 128), vec![0]);
+        assert_eq!(tile_starts(128, 128), vec![0]);
+        let s = tile_starts(300, 128);
         assert_eq!(*s.first().unwrap(), 0);
         assert_eq!(*s.last().unwrap(), 300 - 128);
+        let s256 = tile_starts(1400, 256);
+        assert_eq!(s256.len(), 6);
+        assert_eq!(*s256.first().unwrap(), 0);
+        assert_eq!(*s256.last().unwrap(), 1400 - 256);
         assert_eq!(XLSR_W8A8_MODEL.len(), 43912);
     }
 }

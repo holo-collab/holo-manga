@@ -243,8 +243,11 @@ impl Host {
             documents: paths.documents.clone(),
             local: paths.local(),
         });
-        // Stream downloads that went on while the app was closed are picked up (and finished).
-        extra.watch_hls();
+        // Only spin up `AVAssetDownloadURLSession` and the HLS watcher on launch when an
+        // unfinished HLS stream marker exists on disk (or when iOS relaunches for HLS events).
+        if has_pending_hls_downloads(&paths.downloads()) {
+            extra.watch_hls();
+        }
         let tx_say = Mutex::new(send);
         let say: crate::translator::Say = Arc::new(move |m| {
             let _ = tx_say.lock().unwrap().send(m);
@@ -277,6 +280,7 @@ impl Host {
         let s = self.extra.clone();
         let url = url.to_string();
         let _ = std::thread::Builder::new().name("plain-test".into()).spawn(move || {
+            holo_ext_js::stream::set_thread_qos(true);
             use crate::episodes as ep;
             let (done, part) = ep::dir_for(&s.downloads, 0, 0, 1);
             let (done, part) = (done.with_file_name("plain1"), part.with_file_name("plain1.part"));
@@ -324,6 +328,10 @@ impl Host {
         self.core.shared.lan_cache.set_background(background);
     }
 
+    pub fn watch_hls(&self) {
+        self.extra.watch_hls();
+    }
+
     /// The cookies from the app's web view.
     pub fn site_cookies(&self) -> Arc<holo_ext_js::jar::Jar> {
         self.core.site_cookies()
@@ -332,6 +340,16 @@ impl Host {
     /// Hands a page or a chapter to the sharpener (`first` puts it ahead of the others).
     pub fn sharpen(&self, job: holo_sharpen::Job, first: bool) {
         self.sharpen.add(job, first);
+    }
+
+    /// Cancels queued and in-flight page-sharpening jobs (on reader exit or chapter switch).
+    pub fn clear_sharpen_pages(&self) {
+        self.sharpen.clear_pages();
+    }
+
+    /// Drops queued page-sharpening jobs outside `min_idx..=max_idx` as the reader scrolls.
+    pub fn retain_sharpen_window(&self, min_idx: i32, max_idx: i32) {
+        self.sharpen.retain_page_window(min_idx, max_idx);
     }
 
     /// The pack changed: the worker looks at it again.
@@ -405,6 +423,7 @@ impl Host {
             }
             AppCmd::ExportVideoClip { url, audio_url, headers, start_ms, end_ms, suggested_name } => {
                 let _ = std::thread::Builder::new().name("ios-clip".into()).spawn(move || {
+                    holo_ext_js::stream::set_thread_qos(true);
                     s.export_video_clip(url, audio_url, headers, start_ms, end_ms, suggested_name);
                 });
             }
@@ -670,6 +689,7 @@ impl IosExtra {
         }
         let s = self.clone();
         let _ = std::thread::Builder::new().name("hls-watch".into()).spawn(move || {
+            holo_ext_js::stream::set_thread_qos(true);
             let mut quiet = 0;
             let mut ticks = 0u32;
             loop {
@@ -743,6 +763,27 @@ impl IosExtra {
 }
 
 pub use holo_ext_js::stream::fetch_through;
+
+/// Shallow check for any in-progress HLS download (`downloads/s*/m*/c*.part/stream`) so cold
+/// launches with zero active HLS downloads never construct `AVAssetDownloadURLSession` or
+/// spin `hls-watch` for 5 seconds on startup.
+fn has_pending_hls_downloads(downloads_dir: &Path) -> bool {
+    let Ok(sources) = std::fs::read_dir(downloads_dir) else { return false };
+    for src in sources.flatten() {
+        let Ok(mangas) = std::fs::read_dir(src.path()) else { continue };
+        for manga in mangas.flatten() {
+            let Ok(chapters) = std::fs::read_dir(manga.path()) else { continue };
+            for ch in chapters.flatten() {
+                if ch.file_name().to_str().is_some_and(|n| n.ends_with(".part"))
+                    && ch.path().join("stream").exists()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 #[cfg(test)]
 use holo_ext_js::stream::resolve_url as resolve_location;
 

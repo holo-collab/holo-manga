@@ -18,4 +18,24 @@ object DisplayModes {
         }
         return best
     }
+
+    /**
+     * Picks the lowest exact integer multiple (1x..4x) of [fps] present in [supportedRates]
+     * so 23.976/24 fps anime selects 24 Hz when available, or 48 Hz (2x24) on LTPO panels
+     * that omit 24 Hz from their divider table (e.g. OPPO Find X9 Ultra).
+     * Returns [fps] unchanged when [supportedRates] is empty, or 0f when [fps] <= 1f.
+     */
+    fun videoRefreshRate(fps: Float, supportedRates: List<Float>): Float {
+        if (fps <= 1f) return 0f
+        if (supportedRates.isEmpty()) return fps
+        val sorted = supportedRates.filter { it >= 23.5f }.sorted()
+        if (sorted.isEmpty()) return fps
+        for (mult in 1..4) {
+            val target = fps * mult
+            val tol = 0.6f * mult
+            val match = sorted.firstOrNull { kotlin.math.abs(it - target) <= tol }
+            if (match != null) return match
+        }
+        return sorted.firstOrNull { it >= fps - 0.5f } ?: fps
+    }
 }

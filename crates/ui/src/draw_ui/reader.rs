@@ -1,7 +1,45 @@
 //! 120Hz full-resolution GPU manga reader: single/dual/webtoon page renderers, chapter
 //! transition card & webtoon footer, classic HUD, tap-zone hints, and reader settings sheet.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReaderPillKey {
+    w_bits: u32,
+    h_bits: u32,
+    d_bits: u32,
+    bot_ins_bits: u32,
+    right_ins_bits: u32,
+    modern: bool,
+    glass_hex: u32,
+    atlas_epoch: u64,
+    label_hash: u64,
+}
+
+thread_local! {
+    static READER_PILL_CACHE: RefCell<Option<ReaderPillKey>> = const { RefCell::new(None) };
+    static LAST_RECONCILE_KEY: RefCell<Option<(i64, usize, usize, bool, usize)>> = const { RefCell::new(None) };
+    static LAST_PAGE_MISSING: RefCell<bool> = const { RefCell::new(true) };
+}
+
+fn label_hash(s: &str) -> u64 {
+    struct Fnv(u64);
+    impl Hasher for Fnv {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for &b in bytes {
+                self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x1000_0000_01b3);
+            }
+        }
+    }
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    s.hash(&mut h);
+    h.finish()
+}
 
 use manga_core::i18n::interpolate;
 use manga_core::model::ReaderMode;
@@ -303,7 +341,7 @@ fn draw_webtoon_strip(
         } else {
             None
         };
-        (chapter_end_y, pull_top, cur_changed || next_changed || (reader.next_chapter.is_none() && reader.chapter_idx > 0), prev_name)
+        (chapter_end_y, pull_top, cur_changed || next_changed || (near_end && reader.next_chapter.is_none() && reader.chapter_idx > 0), prev_name)
     };
 
     if let Some(footer) = footer.as_ref() {
@@ -361,8 +399,14 @@ pub(super) fn draw_reader_screen(
     let (w, h) = (st.width, st.height);
 
     let dual_active = st.is_dual_page_active();
-    page_pass.set_reader_pages(st.reader.as_ref().map(|r| r.protected_page_keys(dual_active)).unwrap_or_default());
-    st.reconcile_reader_pictures(|key| page_pass.has_or_pending(key));
+    let reconcile_key = st.reader.as_ref().map(|rd| (rd.manga.id, rd.chapter_idx, rd.current_page, dual_active, rd.pages.len()));
+    let need_reconcile = LAST_PAGE_MISSING.with(|m| *m.borrow())
+        || LAST_RECONCILE_KEY.with(|k| *k.borrow() != reconcile_key);
+    if need_reconcile {
+        page_pass.set_reader_pages(st.reader.as_ref().map(|r| r.protected_page_keys(dual_active)).unwrap_or_default());
+        st.reconcile_reader_pictures(|key| page_pass.has_or_pending(key));
+        LAST_RECONCILE_KEY.with(|k| *k.borrow_mut() = reconcile_key);
+    }
     st.refresh_reader_texts();
     let retry_rect = st.reader_retry_rect();
     let bar = st.reader_bar();
@@ -397,11 +441,68 @@ pub(super) fn draw_reader_screen(
         draw_reader_chapter_error(gl, r, batch, st, wait_pal, fail);
     }
 
+    let page_batch_empty = batch.is_empty();
+    LAST_PAGE_MISSING.with(|m| *m.borrow_mut() = !page_batch_empty);
+
     if st.chapter_card().is_some() {
         draw_chapter_card(gl, r, batch, st);
     }
 
     let modern = st.modern();
+    let can_retain_pill = page_batch_empty
+        && has_pages
+        && st.chapter_card().is_none()
+        && st.reader_crop.is_none()
+        && !manga_platform::render::text_log_active()
+        && !st.reader_sheet_open
+        && !st.pop_glass()
+        && !st.jump_open
+        && st.hover.is_none()
+        && st.toast_msg.is_empty()
+        && st.browser_check.is_none()
+        && !st.indicator_drawn
+        && !st.big_on()
+        && st.reader.as_ref().is_some_and(|rd| !rd.hud_visible && st.bars_form() <= 0.003 && !rd.hint);
+    if can_retain_pill {
+        let pal_glass = crate::palette::palette(st).glass;
+        let key = ReaderPillKey {
+            w_bits: st.width.to_bits(),
+            h_bits: st.height.to_bits(),
+            d_bits: st.density.to_bits(),
+            bot_ins_bits: st.bot_ins.to_bits(),
+            right_ins_bits: st.right_ins.to_bits(),
+            modern,
+            glass_hex: pal_glass,
+            atlas_epoch: r.atlas_epoch(),
+            label_hash: label_hash(&st.reader_texts.1),
+        };
+        if READER_PILL_CACHE.with(|c| *c.borrow() == Some(key)) {
+            super::scroll_cache::record_retained_hit();
+            r.retained_draw(gl, 1, screen, (0.0, 0.0), None, None);
+            return;
+        }
+        if let Some(reader) = st.reader.as_ref() {
+            if !reader.pages.is_empty() && !reader.hint && modern {
+                crate::media_draw::draw_reader_corner_count(gl, r, batch, st);
+            } else if !reader.pages.is_empty() && !reader.hint && !st.reader_texts.1.is_empty() {
+                let lbl = &st.reader_texts.1;
+                let lw = r.measure(lbl, 12.5 * d, w, Weight::Bold);
+                let (bw, bh) = (lw + 16.0 * d, 24.0 * d);
+                let bx = w - bw - 10.0 * d;
+                let by = h - st.bot_ins - bh - 8.0 * d;
+                batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
+                r.text(gl, batch, lbl, bx + 8.0 * d, by + 17.0 * d, 12.5 * d, bw, Rgba::hex(0xF5F5F5).with_alpha(0.85), Weight::Bold);
+            }
+        }
+        if !r.wants_redraw() {
+            r.retained_upload(gl, 1, batch);
+            READER_PILL_CACHE.with(|c| *c.borrow_mut() = Some(key));
+            super::scroll_cache::record_retained_build();
+        }
+        r.draw_layer(gl, batch, screen, false);
+        return;
+    }
+
     if st.reader_crop.is_some() {
         draw_reader_crop_overlay(gl, r, batch, st);
     } else if let Some(reader) = st.reader.as_ref() {

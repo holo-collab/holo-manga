@@ -92,46 +92,106 @@ if [ ! -f "$PREFIX/lib/libmbedtls.a" ]; then
 fi
 
 # 2. FFmpeg 7.1.1 (LGPL, Android arm64-v8a, MediaCodec HW + mbedTLS; SW AV1 handled by Rust rav1d)
-if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
+# Patch MediaCodec to (a) support 10-bit P010 hardware output (`COLOR_FormatYUVP010 = 0x36`), and
+# (b) reject software Binder codecs (e.g. `c2.android.av1-dav1d.decoder`) when JavaVM MediaCodecList
+# confirmed no hardware decoder exists, so holo_ff falls back to zero-IPC in-process Rust `rav1d`.
+MC_PATCH_STAMP="$PREFIX/.holo-mc-p010-hwonly-v1"
+if [ ! -f "$PREFIX/lib/libavcodec.a" ] || [ ! -f "$MC_PATCH_STAMP" ]; then
     echo "== Building slim LGPL FFmpeg 7.1.1 for Android $ABI"
     fetch_tar "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.1.tar.gz" "FFmpeg-n7.1.1" "ffmpeg-n7.1.1.tar.gz"
-    rm -rf "$WORK/build-ffmpeg" && mkdir -p "$WORK/build-ffmpeg"
+    python3 - "$SRC/FFmpeg-n7.1.1/libavcodec/mediacodecdec_common.c" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text()
+# 1. Include jni.h so av_jni_get_java_vm() is declared
+if '#include "jni.h"' not in txt:
+    txt = txt.replace('#include "mediacodec_wrapper.h"', '#include "jni.h"\n#include "mediacodec_wrapper.h"', 1)
+# 2. Add COLOR_FormatYUVP010 (0x36) enum & pixel format mapping
+if 'COLOR_FormatYUVP010' not in txt:
+    txt = txt.replace(
+        '    COLOR_FormatYUV420SemiPlanar                          = 0x15,',
+        '    COLOR_FormatYUV420SemiPlanar                          = 0x15,\n    COLOR_FormatYUVP010                                   = 0x36,',
+        1,
+    )
+    txt = txt.replace(
+        '    { COLOR_FormatYUV420SemiPlanar,                          AV_PIX_FMT_NV12    },',
+        '    { COLOR_FormatYUV420SemiPlanar,                          AV_PIX_FMT_NV12    },\n    { COLOR_FormatYUVP010,                                   AV_PIX_FMT_P010LE  },',
+        1,
+    )
+    p010_case = '''    case COLOR_FormatYUVP010: {
+        int bs = (s->stride >= avctx->width * 2) ? s->stride : (s->stride * 2);
+        int sh = s->slice_height > 0 ? s->slice_height : s->height;
+        int y_row = avctx->width * 2;
+        int uv_row = FFALIGN(avctx->width, 2) * 2;
+        const uint8_t *ysrc = data + info->offset + (size_t)s->crop_top * bs + (size_t)s->crop_left * 2;
+        for (int r = 0; r < avctx->height; r++) {
+            memcpy(frame->data[0] + (size_t)r * frame->linesize[0], ysrc + (size_t)r * bs, FFMIN(frame->linesize[0], y_row));
+        }
+        const uint8_t *uvsrc = data + info->offset + (size_t)sh * bs + (size_t)(s->crop_top / 2) * bs + (size_t)(s->crop_left & ~1) * 2;
+        for (int r = 0; r < avctx->height / 2; r++) {
+            memcpy(frame->data[1] + (size_t)r * frame->linesize[1], uvsrc + (size_t)r * bs, FFMIN(frame->linesize[1], uv_row));
+        }
+        break;
+    }
+    default:'''
+    assert '    default:\n        av_log(avctx, AV_LOG_ERROR, "Unsupported color format' in txt, "switch default not found"
+    txt = txt.replace('    default:\n        av_log(avctx, AV_LOG_ERROR, "Unsupported color format', p010_case + '\n        av_log(avctx, AV_LOG_ERROR, "Unsupported color format', 1)
+# 3. Refuse NDK software fallback when JavaVM is present and getCodecNameByType found no HW codec
+old_ndk = '''        if (!s->use_ndk_codec) {
+            return AVERROR_EXTERNAL;
+        }'''
+new_ndk = '''        if (!s->use_ndk_codec || av_jni_get_java_vm(avctx) != NULL) {
+            return AVERROR_EXTERNAL;
+        }'''
+if new_ndk not in txt:
+    assert old_ndk in txt, "use_ndk_codec guard not found"
+    txt = txt.replace(old_ndk, new_ndk, 1)
+p.write_text(txt)
+print("Patched mediacodecdec_common.c cleanly (P010 + HW-only NDK guard)")
+PYEOF
+    if [ ! -f "$WORK/build-ffmpeg/config.mak" ]; then
+        rm -rf "$WORK/build-ffmpeg" && mkdir -p "$WORK/build-ffmpeg"
+        (
+            cd "$WORK/build-ffmpeg"
+            PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" \
+            PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
+            "$SRC/FFmpeg-n7.1.1/configure" \
+                --prefix="$PREFIX" \
+                --enable-cross-compile \
+                --target-os=android \
+                --arch="$FF_ARCH" \
+                "${FF_CPU_FLAGS[@]}" \
+                --cc="$CC" \
+                --cxx="$CXX" \
+                --ar="$AR" \
+                --nm="$NM" \
+                --ranlib="$RANLIB" \
+                --strip="$STRIP" \
+                --sysroot="$SYSROOT" \
+                --extra-cflags="-Os -fPIC -I$PREFIX/include" \
+                --extra-ldflags="-L$PREFIX/lib -Wl,--build-id=sha1" \
+                --extra-libs="-lm -lz" \
+                --enable-static --disable-shared \
+                --enable-pic --enable-small \
+                --disable-programs --disable-doc --disable-debug --disable-symver \
+                --disable-avdevice --disable-postproc --disable-avfilter --disable-vulkan --disable-v4l2-m2m \
+                --disable-everything \
+                --enable-network --enable-zlib \
+                --enable-jni --enable-mediacodec --enable-mbedtls --enable-version3 \
+                --enable-protocol=http,https,tls,tcp,udp,file,crypto,data,hls,pipe,httpproxy,async,cache,subfile \
+                --enable-demuxer=matroska,mov,mpegts,hls,flv,ogg,webm_dash_manifest,mp3,flac,wav,srt,ass,webvtt,concat,image2,avi,asf,m4v,hevc,h264,aac,ac3,eac3,dts,mpegvideo,mpegps \
+                --enable-muxer=mp4,matroska \
+                --enable-decoder=h264,h264_mediacodec,hevc,hevc_mediacodec,vp8,vp8_mediacodec,vp9,vp9_mediacodec,av1,av1_mediacodec,mpeg4,mpeg4_mediacodec,mpeg2video,mjpeg,png,webp,aac,aac_latm,opus,vorbis,flac,mp3,mp3float,mp2,ac3,eac3,dca,truehd,mlp,alac,wmav2,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,ass,ssa,subrip,srt,webvtt,movtext,pgssub,dvdsub,dvbsub,text \
+                --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,opus,vorbis,flac,mpegaudio,ac3,dca,mlp,mpeg4video,mpegvideo,mjpeg \
+                --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,null,vp9_superframe,av1_frame_split,av1_metadata
+        )
+    fi
     (
         cd "$WORK/build-ffmpeg"
-        PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" \
-        PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
-        "$SRC/FFmpeg-n7.1.1/configure" \
-            --prefix="$PREFIX" \
-            --enable-cross-compile \
-            --target-os=android \
-            --arch="$FF_ARCH" \
-            "${FF_CPU_FLAGS[@]}" \
-            --cc="$CC" \
-            --cxx="$CXX" \
-            --ar="$AR" \
-            --nm="$NM" \
-            --ranlib="$RANLIB" \
-            --strip="$STRIP" \
-            --sysroot="$SYSROOT" \
-            --extra-cflags="-Os -fPIC -I$PREFIX/include" \
-            --extra-ldflags="-L$PREFIX/lib -Wl,--build-id=sha1" \
-            --extra-libs="-lm -lz" \
-            --enable-static --disable-shared \
-            --enable-pic --enable-small \
-            --disable-programs --disable-doc --disable-debug --disable-symver \
-            --disable-avdevice --disable-postproc --disable-avfilter --disable-vulkan --disable-v4l2-m2m \
-            --disable-everything \
-            --enable-network --enable-zlib \
-            --enable-jni --enable-mediacodec --enable-mbedtls --enable-version3 \
-            --enable-protocol=http,https,tls,tcp,udp,file,crypto,data,hls,pipe,httpproxy,async,cache,subfile \
-            --enable-demuxer=matroska,mov,mpegts,hls,flv,ogg,webm_dash_manifest,mp3,flac,wav,srt,ass,webvtt,concat,image2,avi,asf,m4v,hevc,h264,aac,ac3,eac3,dts,mpegvideo,mpegps \
-            --enable-muxer=mp4,matroska \
-            --enable-decoder=h264,h264_mediacodec,hevc,hevc_mediacodec,vp8,vp8_mediacodec,vp9,vp9_mediacodec,av1,av1_mediacodec,mpeg4,mpeg4_mediacodec,mpeg2video,mjpeg,png,webp,aac,aac_latm,opus,vorbis,flac,mp3,mp3float,mp2,ac3,eac3,dca,truehd,mlp,alac,wmav2,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,ass,ssa,subrip,srt,webvtt,movtext,pgssub,dvdsub,dvbsub,text \
-            --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,opus,vorbis,flac,mpegaudio,ac3,dca,mlp,mpeg4video,mpegvideo,mjpeg \
-            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,null,vp9_superframe,av1_frame_split,av1_metadata
         make -j"$JOBS"
         make install
     )
+    touch "$MC_PATCH_STAMP"
 fi
 
 echo "== Linking libholo_ffmpeg.so for Android $ABI"

@@ -4,4 +4,4 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-holo-glass-draw = { git = "https://github.com/holo-collab/holo-glass", rev = "51b10328c97d8d5a35521fe1dc29918b06fff552" }
+holo-glass-draw = { git = "https://github.com/holo-collab/holo-glass", rev = "b8c01f6a4c1ca3955e7e3e218b7bb772f21afbe2" }

@@ -10,6 +10,10 @@
 #include <string.h>
 
 static UIView *caption_box = nil;
+static int kHoloVideoKvoCtx = 0;
+
+extern void holo_ios_avplayer_layer_set_player(void *avplayer_ptr);
+extern void holo_ios_avplayer_layer_clear(void *avplayer_ptr);
 
 #include "hv_common.h"
 
@@ -18,6 +22,12 @@ static UIView *caption_box = nil;
 @property(strong) AVPlayer *player;
 @property(strong) AVPlayerItem *item;
 @property(strong) AVPlayerItemVideoOutput *out;
+@property(assign) int directLayer;
+@property(assign) int dirty;
+@property(assign) int tracksDirty;
+@property(assign) int kvoAttached;
+@property(assign) void (*wakeCb)(void);
+@property(strong) id timeObs;
 @property(assign) int ended;
 @property(assign) int paused;
 @property(strong) id endObs;
@@ -27,6 +37,31 @@ static UIView *caption_box = nil;
 @end
 
 @implementation HoloVideo
+- (void)notifyWake {
+    void (*cb)(void) = self.wakeCb;
+    if (!cb) return;
+    if ([NSThread isMainThread]) {
+        cb();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ cb(); });
+    }
+}
+
+- (void)markDirty:(int)tracks {
+    self.dirty = 1;
+    if (tracks) self.tracksDirty = 1;
+    [self notifyWake];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if (context != &kHoloVideoKvoCtx) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    int tracks = (object == self.item && [keyPath isEqualToString:@"status"] && self.item.status == AVPlayerItemStatusReadyToPlay);
+    [self markDirty:tracks];
+}
+
 // The app's own master playlist (picture and separate sound named together), handed to the player in place of a download.
 - (BOOL)resourceLoader:(AVAssetResourceLoader *)loader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)req {
     if (![req.request.URL.scheme isEqualToString:@"holo-master"] || !self.masterData) return NO;
@@ -54,11 +89,12 @@ static UIView *caption_box = nil;
     if (![now isEqualToString:self.cue ?: @""]) {
         self.cue = now;
         self.cueChanged = 1;
+        if (self.directLayer) [self markDirty:0];
     }
 }
 @end
 
-void *hv_open(const char *url, const char *headers, int64_t resume_ms, const char *master) {
+void *hv_open_ex(const char *url, const char *headers, int64_t resume_ms, const char *master, int direct_layer, void (*wake_cb)(void)) {
     @autoreleasepool {
         (void)headers;
         NSString *u = [NSString stringWithUTF8String:url];
@@ -68,14 +104,19 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms, const cha
         // so AVPlayer uses only public AVFoundation APIs (no undocumented option keys).
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:nsurl options:nil];
         HoloVideo *v = [HoloVideo new];
+        v.directLayer = direct_layer != 0;
+        v.wakeCb = wake_cb;
+        v.dirty = 1;
         if (master && master[0]) {
             v.masterData = [NSData dataWithBytes:master length:strlen(master)];
             [asset.resourceLoader setDelegate:v queue:dispatch_get_main_queue()];
         }
         v.item = [AVPlayerItem playerItemWithAsset:asset];
-        NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)};
-        v.out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:attrs];
-        [v.item addOutput:v.out];
+        if (!v.directLayer) {
+            NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)};
+            v.out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:attrs];
+            [v.item addOutput:v.out];
+        }
         // Subtitle lines come out as text for the app to draw itself (the player draws none).
         v.legible = [[AVPlayerItemLegibleOutput alloc] init];
         v.legible.suppressesPlayerRendering = YES;
@@ -83,9 +124,22 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms, const cha
         [v.item addOutput:v.legible];
         v.player = [AVPlayer playerWithPlayerItem:v.item];
         v.player.automaticallyWaitsToMinimizeStalling = YES;
+        if (v.directLayer) {
+            v.player.preventsDisplaySleepDuringVideoPlayback = NO;
+            [v.item addObserver:v forKeyPath:@"status" options:0 context:&kHoloVideoKvoCtx];
+            [v.item addObserver:v forKeyPath:@"presentationSize" options:0 context:&kHoloVideoKvoCtx];
+            [v.item addObserver:v forKeyPath:@"playbackLikelyToKeepUp" options:0 context:&kHoloVideoKvoCtx];
+            [v.item addObserver:v forKeyPath:@"playbackBufferEmpty" options:0 context:&kHoloVideoKvoCtx];
+            [v.player addObserver:v forKeyPath:@"timeControlStatus" options:0 context:&kHoloVideoKvoCtx];
+            v.kvoAttached = 1;
+            holo_ios_avplayer_layer_set_player((__bridge void *)v.player);
+        }
         __weak HoloVideo *weak = v;
         v.endObs = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:v.item queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
-            weak.ended = 1;
+            HoloVideo *strong = weak;
+            if (!strong) return;
+            strong.ended = 1;
+            if (strong.directLayer) [strong markDirty:0];
         }];
         // Sound plays with the silent switch on, as a video app's does.
         NSError *err = nil;
@@ -95,8 +149,19 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms, const cha
             [v.player seekToTime:CMTimeMake(resume_ms, 1000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
         }
         [v.player play];
+        if (v.directLayer) {
+            // One-shot check after 3.2s so `sound` (present/absent) logs once without any repeating timer.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                HoloVideo *strong = weak;
+                if (strong) [strong markDirty:0];
+            });
+        }
         return (void *)CFBridgingRetain(v);
     }
+}
+
+void *hv_open(const char *url, const char *headers, int64_t resume_ms, const char *master) {
+    return hv_open_ex(url, headers, resume_ms, master, 0, NULL);
 }
 
 void hv_close(void *h) {
@@ -104,12 +169,60 @@ void hv_close(void *h) {
     caption_box.hidden = YES;
     if (hm_is(h)) return hm_close(h);
     HoloVideo *v = (HoloVideo *)CFBridgingRelease(h);
+    v.wakeCb = NULL;
+    if (v.timeObs) {
+        [v.player removeTimeObserver:v.timeObs];
+        v.timeObs = nil;
+    }
+    if (v.kvoAttached) {
+        [v.item removeObserver:v forKeyPath:@"status" context:&kHoloVideoKvoCtx];
+        [v.item removeObserver:v forKeyPath:@"presentationSize" context:&kHoloVideoKvoCtx];
+        [v.item removeObserver:v forKeyPath:@"playbackLikelyToKeepUp" context:&kHoloVideoKvoCtx];
+        [v.item removeObserver:v forKeyPath:@"playbackBufferEmpty" context:&kHoloVideoKvoCtx];
+        [v.player removeObserver:v forKeyPath:@"timeControlStatus" context:&kHoloVideoKvoCtx];
+        v.kvoAttached = 0;
+    }
     [v.player pause];
+    if (v.directLayer) {
+        holo_ios_avplayer_layer_clear((__bridge void *)v.player);
+    }
     if (v.endObs) [[NSNotificationCenter defaultCenter] removeObserver:v.endObs];
-    [v.item removeOutput:v.out];
+    if (v.out) [v.item removeOutput:v.out];
     if (v.legible) [v.item removeOutput:v.legible];
     [v.player replaceCurrentItemWithPlayerItem:nil];
     [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+}
+
+int hv_is_direct(void *h) {
+    if (!h || hm_is(h)) return 0;
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    return v.directLayer;
+}
+
+int hv_peek_dirty(void *h) {
+    if (!h || hm_is(h)) return 1;
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    if (!v.directLayer) return 1;
+    return (v.dirty || v.cueChanged || v.tracksDirty) ? 1 : 0;
+}
+
+void hv_set_osd_visible(void *h, int visible) {
+    if (!h || hm_is(h)) return;
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    if (!v.directLayer) return;
+    if (visible && !v.timeObs) {
+        __weak HoloVideo *weak = v;
+        v.timeObs = [v.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 1) queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
+            (void)time;
+            HoloVideo *strong = weak;
+            if (strong && !strong.paused && !strong.ended) {
+                [strong markDirty:0];
+            }
+        }];
+    } else if (!visible && v.timeObs) {
+        [v.player removeTimeObserver:v.timeObs];
+        v.timeObs = nil;
+    }
 }
 
 void hv_play(void *h, int play) {
@@ -128,6 +241,7 @@ void hv_play(void *h, int play) {
     } else {
         [v.player pause];
     }
+    if (v.directLayer) [v markDirty:0];
 }
 
 void hv_audio_session(int active) {
@@ -184,6 +298,7 @@ void hv_seek(void *h, int64_t ms) {
     HoloVideo *v = (__bridge HoloVideo *)h;
     v.ended = 0;
     [v.player seekToTime:CMTimeMake(ms < 0 ? 0 : ms, 1000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    if (v.directLayer) [v markDirty:0];
 }
 
 void hv_speed(void *h, float speed) {
@@ -196,7 +311,10 @@ void hv_speed(void *h, float speed) {
 void hv_volume(void *h, float vol) {
     if (hm_is(h)) return hm_volume(h, vol);
     HoloVideo *v = (__bridge HoloVideo *)h;
-    v.player.volume = vol;
+    // Match holo-player (wasapi.rs) and libmpv cubic perceptual volume taper so engine
+    // failover never causes a loudness jump (e.g. 0.25 -> 0.0156 = -36 dB, not -12 dB).
+    float c = vol < 0.0f ? 0.0f : (vol > 1.0f ? 1.0f : vol);
+    v.player.volume = c * c * c;
 }
 
 static void describe(NSError *e, char *dst, size_t cap) {
@@ -259,12 +377,14 @@ void hv_state(void *h, HvState *o) {
     o->ended = v.ended;
     o->playing = !v.paused && !v.ended && !o->failed;
     o->buffering = !v.paused && !v.ended && !o->failed && (v.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate || it.status == AVPlayerItemStatusUnknown);
+    if (v.directLayer) v.dirty = 0;
 }
 
 // Copies the newest picture, as RGBA, if there is a new one; 1 when it did. `cap` is the room in bytes.
 int hv_frame(void *h, uint8_t *dst, size_t cap, int *w, int *hh) {
     if (hm_is(h)) return hm_frame(h, dst, cap, w, hh);
     HoloVideo *v = (__bridge HoloVideo *)h;
+    if (!v.out) return 0;
     CMTime t = [v.out itemTimeForHostTime:CACurrentMediaTime()];
     if (![v.out hasNewPixelBufferForItemTime:t]) return 0;
     CVPixelBufferRef pb = [v.out copyPixelBufferForItemTime:t itemTimeForDisplay:NULL];
@@ -311,6 +431,7 @@ static NSArray<AVMediaSelectionOption *> *options_of(AVMediaSelectionGroup *g, i
 int hv_tracks(void *h, char *dst, size_t cap) {
     HoloVideo *v = (__bridge HoloVideo *)h;
     if (v.item.status != AVPlayerItemStatusReadyToPlay) return 0;
+    v.tracksDirty = 0;
     AVMediaSelectionGroup *ga = group_for(v, AVMediaCharacteristicAudible);
     AVMediaSelectionGroup *gs = group_for(v, AVMediaCharacteristicLegible);
     AVMediaSelection *cur = v.item.currentMediaSelection;
@@ -351,6 +472,7 @@ void hv_select(void *h, int kind, int id) {
         v.cue = @"";
         v.cueChanged = 1;
     }
+    if (v.directLayer) [v markDirty:1];
 }
 #pragma clang diagnostic pop
 
@@ -364,7 +486,11 @@ int hv_cue(void *h, char *dst, size_t cap) {
     return 1;
 }
 
-// ---- The subtitle line, drawn by the phone over the picture ----
+int hv_take_tracks_dirty(void *h) {
+    if (!h || hm_is(h)) return 0;
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    return v.tracksDirty;
+}
 static UILabel *caption_label = nil;
 
 static UIView *root_view(void) {

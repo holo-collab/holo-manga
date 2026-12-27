@@ -180,6 +180,30 @@ impl Worker {
         std::thread::Builder::new()
             .name("holo-manga-translate".into())
             .spawn(move || {
+                // Keep translation inference/I/O on efficiency cores and prevent inheriting
+                // urgent-display priority (`nice = -8`) from the Android render thread.
+                #[cfg(any(target_os = "ios", target_os = "macos"))]
+                {
+                    unsafe extern "C" {
+                        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+                    }
+                    unsafe { let _ = pthread_set_qos_class_self_np(0x09, 0); } // QOS_CLASS_BACKGROUND
+                }
+                #[cfg(target_os = "android")]
+                {
+                    unsafe extern "C" {
+                        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                    }
+                    unsafe { let _ = setpriority(0 /* PRIO_PROCESS */, 0, 10); }
+                }
+                #[cfg(windows)]
+                {
+                    unsafe extern "system" {
+                        fn GetCurrentThread() -> isize;
+                        fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
+                    }
+                    unsafe { let _ = SetThreadPriority(GetCurrentThread(), -1); }
+                }
                 loop {
                     let job = match rx.recv_timeout(idle) {
                         Ok(j) => j,

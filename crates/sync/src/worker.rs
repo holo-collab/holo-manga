@@ -51,7 +51,24 @@ impl Lazy {
         let lan_cancel = Arc::clone(&self.lan_cancel);
         if std::thread::Builder::new()
             .name("holo-sync".into())
-            .spawn(move || run_worker(data_dir, rx, emit, Arc::new(UreqTransport::new()), lan_cancel))
+            .spawn(move || {
+                #[cfg(any(target_os = "ios", target_os = "macos"))]
+                {
+                    unsafe extern "C" { fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32; }
+                    unsafe { let _ = pthread_set_qos_class_self_np(0x09, 0); }
+                }
+                #[cfg(target_os = "android")]
+                {
+                    unsafe extern "C" { fn setpriority(which: i32, who: u32, prio: i32) -> i32; }
+                    unsafe { let _ = setpriority(0, 0, 10); }
+                }
+                #[cfg(windows)]
+                {
+                    unsafe extern "system" { fn GetCurrentThread() -> isize; fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32; }
+                    unsafe { let _ = SetThreadPriority(GetCurrentThread(), -1); }
+                }
+                run_worker(data_dir, rx, emit, Arc::new(UreqTransport::new()), lan_cancel)
+            })
             .is_ok()
         {
             let _ = tx.send(job);

@@ -95,6 +95,7 @@ impl Relay {
         });
         let accept = inner.clone();
         std::thread::Builder::new().name("video-relay".into()).spawn(move || {
+            holo_ext_js::stream::set_thread_qos(false);
             let mut consec_err = 0u32;
             loop {
                 if accept.stop.load(Ordering::Acquire) {
@@ -107,7 +108,8 @@ impl Relay {
                             break;
                         }
                         let inner = accept.clone();
-                        std::thread::spawn(move || {
+                        let _ = std::thread::Builder::new().name("video-relay-conn".into()).spawn(move || {
+                            holo_ext_js::stream::set_thread_qos(false);
                             let _ = serve(&inner, stream);
                         });
                     }

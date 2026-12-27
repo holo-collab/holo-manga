@@ -3,7 +3,7 @@
 //! with Apple's AVPlayer (`csrc/video.m`) kept as an optional fallback (`--no-fallback` or builds
 //! without static FFmpeg).
 
-use holo_rtx_player::engine::{Ctl, Engine as HoloEngine, GiveWay, GlHost, Note, Options, TrackInfo, TrackKind, WgpuHost};
+use holo_rtx_player::engine::{Ctl, DirectVideoPresenter, Engine as HoloEngine, GiveWay, GlHost, Note, Options, SubOverlayFrame, TrackInfo, TrackKind, WgpuHost};
 use serde_json::{Value, json};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::path::PathBuf;
@@ -27,7 +27,19 @@ struct HvState {
 
 unsafe extern "C" {
     fn hv_open(url: *const c_char, headers: *const c_char, resume_ms: i64, master: *const c_char) -> *mut c_void;
+    fn hv_open_ex(
+        url: *const c_char,
+        headers: *const c_char,
+        resume_ms: i64,
+        master: *const c_char,
+        direct_layer: c_int,
+        wake_cb: Option<extern "C" fn()>,
+    ) -> *mut c_void;
     fn hv_close(h: *mut c_void);
+    fn hv_is_direct(h: *mut c_void) -> c_int;
+    fn hv_peek_dirty(h: *mut c_void) -> c_int;
+    fn hv_take_tracks_dirty(h: *mut c_void) -> c_int;
+    fn hv_set_osd_visible(h: *mut c_void, visible: c_int);
     fn hv_play(h: *mut c_void, play: c_int);
     fn hv_seek(h: *mut c_void, ms: i64);
     fn hv_speed(h: *mut c_void, speed: f32);
@@ -47,6 +59,25 @@ unsafe extern "C" {
     fn hv_frame(h: *mut c_void, dst: *mut u8, cap: usize, w: *mut c_int, h: *mut c_int) -> c_int;
     fn hv_set_background(h: *mut c_void, bg: c_int);
     fn hv_register_interruptions(cb: extern "C" fn(c_int, c_int));
+    fn holo_ios_video_layer_set_active(active: c_int);
+    fn holo_ios_video_layer_flush(remove_image: c_int);
+    fn holo_ios_video_layer_enqueue(cv_pixel_buffer: *mut c_void, pts_ms: i64, dur_ms: i64) -> c_int;
+}
+
+struct AppleDisplayLayerPresenter;
+
+impl DirectVideoPresenter for AppleDisplayLayerPresenter {
+    fn enqueue_cv_pixel_buffer(&self, pixbuf: *mut c_void, pts_ms: i64, dur_ms: i64) -> bool {
+        unsafe { holo_ios_video_layer_enqueue(pixbuf, pts_ms, dur_ms) != 0 }
+    }
+
+    fn flush(&self, remove_image: bool) {
+        unsafe { holo_ios_video_layer_flush(remove_image as c_int) };
+    }
+
+    fn set_active(&self, active: bool, _w: u32, _h: u32, _fps: f32) {
+        unsafe { holo_ios_video_layer_set_active(active as c_int) };
+    }
 }
 
 pub use crate::playback::State;
@@ -66,8 +97,15 @@ pub enum VideoOutput {
 
 struct HoloShared {
     state: State,
+    state_dirty: bool,
     tracks: Vec<TrackInfo>,
     tracks_ready: bool,
+    tracks_dirty: bool,
+    pending_output: bool,
+    direct_overlay: bool,
+    pending_direct_overlay: Option<(bool, u32, u32, f32)>,
+    pending_sub_overlay: Option<Option<SubOverlayFrame>>,
+    osd_visible: bool,
     frames_shown: u64,
     backend_note: String,
 }
@@ -88,8 +126,13 @@ impl Drop for HoloVideo {
 struct LegacyVideo {
     h: *mut c_void,
     mpv: bool,
+    direct: bool,
     audio_names: Vec<String>,
     buf: Vec<u8>,
+}
+
+extern "C" fn avplayer_wake_trampoline() {
+    crate::uikit::wake();
 }
 
 impl Drop for LegacyVideo {
@@ -215,6 +258,7 @@ impl Video {
         audio: &[String],
         audio_names: &[String],
         size: (u32, u32),
+        allow_direct_overlay: bool,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Video> {
         if url.trim().is_empty() {
@@ -249,8 +293,15 @@ impl Video {
                 pos_ms: resume_ms.max(0),
                 ..State::default()
             },
+            state_dirty: false,
             tracks: Vec::new(),
             tracks_ready: false,
+            tracks_dirty: false,
+            pending_output: false,
+            direct_overlay: false,
+            pending_direct_overlay: None,
+            pending_sub_overlay: None,
+            osd_visible: true,
             frames_shown: 0,
             backend_note: String::new(),
         }));
@@ -274,6 +325,9 @@ impl Video {
             give_way: GiveWay::default(),
             host: GlHost {},
             wgpu: Some(wgpu),
+            android_surface: None,
+            direct_presenter: allow_direct_overlay
+                .then(|| Arc::new(AppleDisplayLayerPresenter) as Arc<dyn DirectVideoPresenter>),
         };
 
         let engine = HoloEngine::start(opts, move |note| match note {
@@ -285,16 +339,26 @@ impl Video {
                         || g.state.dur_ms != dur_ms
                         || g.state.w != w as i32
                         || g.state.h != h as i32;
-                    // While actively playing, `Note::Frame` already wakes UIKit at native video FPS;
-                    // waking separately for 2 Hz `pos_ms` ticks would cause spurious double-presents.
-                    let pos_wake = (!playing || buffering) && (g.state.pos_ms / 500 != pos_ms / 500);
+                    // While actively playing in GPU mode, `Note::Frame` already wakes UIKit at native video FPS.
+                    // In DirectOverlay mode, keep `CADisplayLink` completely paused (0 Hz / 0 Metal draws)
+                    // unless paused/buffering or OSD is visible (updating the seekbar every 1s).
+                    let pos_wake = if g.direct_overlay {
+                        (!playing || buffering || g.osd_visible) && (g.state.pos_ms / 1000 != pos_ms / 1000)
+                    } else {
+                        (!playing || buffering) && (g.state.pos_ms / 500 != pos_ms / 500)
+                    };
                     g.state.playing = playing;
                     g.state.buffering = buffering;
                     g.state.pos_ms = pos_ms;
                     g.state.dur_ms = dur_ms;
                     g.state.w = w as i32;
                     g.state.h = h as i32;
-                    status_changed || pos_wake
+                    if status_changed || pos_wake {
+                        g.state_dirty = true;
+                        true
+                    } else {
+                        false
+                    }
                 };
                 if should_wake {
                     wake();
@@ -304,6 +368,25 @@ impl Video {
                 {
                     let mut g = shared_cb.lock().unwrap();
                     g.frames_shown = g.frames_shown.saturating_add(1);
+                    g.pending_output = true;
+                }
+                wake();
+            }
+            Note::DirectOverlay { active, w, h, fps } => {
+                {
+                    let mut g = shared_cb.lock().unwrap();
+                    g.direct_overlay = active;
+                    g.pending_direct_overlay = Some((active, w, h, fps));
+                    if !active {
+                        g.pending_sub_overlay = Some(None);
+                    }
+                }
+                wake();
+            }
+            Note::SubOverlay(sub) => {
+                {
+                    let mut g = shared_cb.lock().unwrap();
+                    g.pending_sub_overlay = Some(sub);
                 }
                 wake();
             }
@@ -314,6 +397,7 @@ impl Video {
                     g.state.sound = Some(has_audio);
                     g.tracks = t;
                     g.tracks_ready = true;
+                    g.tracks_dirty = true;
                 }
                 wake();
             }
@@ -323,6 +407,7 @@ impl Video {
                     g.state.ended = true;
                     g.state.playing = false;
                     g.state.buffering = false;
+                    g.state_dirty = true;
                 }
                 wake();
             }
@@ -333,6 +418,7 @@ impl Video {
                     g.state.failed = Some(msg);
                     g.state.playing = false;
                     g.state.buffering = false;
+                    g.state_dirty = true;
                 }
                 wake();
             }
@@ -359,25 +445,42 @@ impl Video {
         })
     }
 
-    /// Starts Apple's AVPlayer on `url` with request headers.
+    /// Starts Apple's AVPlayer on `url` with request headers (CPU frame-copy path).
+    #[allow(dead_code)]
     pub fn open(url: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
-        Self::open_with(url, headers, resume_ms, None)
+        Self::open_with(url, headers, resume_ms, None, false)
     }
 
-    /// Starts Apple's AVPlayer on a synthesized HLS master playlist.
+    /// Starts Apple's AVPlayer rendered directly into hardware `AVPlayerLayer` (zero-copy, Audio DSP offload).
+    pub fn open_direct(url: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
+        Self::open_with(url, headers, resume_ms, None, true)
+    }
+
+    /// Starts Apple's AVPlayer on a synthesized HLS master playlist (CPU frame-copy path).
+    #[allow(dead_code)]
     pub fn open_master(master: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
-        Self::open_with("holo-master://stream/master.m3u8", headers, resume_ms, Some(master))
+        Self::open_with("holo-master://stream/master.m3u8", headers, resume_ms, Some(master), false)
     }
 
-    fn open_with(url: &str, headers: &[(String, String)], resume_ms: i64, master: Option<&str>) -> Option<Video> {
+    /// Starts Apple's AVPlayer on a synthesized HLS master playlist via direct hardware `AVPlayerLayer`.
+    pub fn open_master_direct(master: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
+        Self::open_with("holo-master://stream/master.m3u8", headers, resume_ms, Some(master), true)
+    }
+
+    fn open_with(url: &str, headers: &[(String, String)], resume_ms: i64, master: Option<&str>, direct: bool) -> Option<Video> {
         let m = CString::new(master.unwrap_or("").replace('\0', "")).ok()?;
         let u = CString::new(url.replace('\0', "")).ok()?;
         let hs = CString::new(crate::playback::header_lines(headers)).ok()?;
-        let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) };
+        let h = if direct {
+            unsafe { hv_open_ex(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr(), 1, Some(avplayer_wake_trampoline)) }
+        } else {
+            unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) }
+        };
         (!h.is_null()).then_some(Video {
             inner: Inner::Legacy(LegacyVideo {
                 h,
                 mpv: false,
+                direct: direct && unsafe { hv_is_direct(h) != 0 },
                 buf: Vec::new(),
                 audio_names: Vec::new(),
             }),
@@ -399,6 +502,7 @@ impl Video {
             inner: Inner::Legacy(LegacyVideo {
                 h,
                 mpv: true,
+                direct: false,
                 buf: Vec::new(),
                 audio_names: Vec::new(),
             }),
@@ -412,9 +516,22 @@ impl Video {
         }
     }
 
-    /// True when backed by `holo-player` (`wgpu` Metal zero-copy).
+    /// True when backed by `holo-player` (`wgpu` Metal zero-copy / `AVSampleBufferDisplayLayer`).
     pub fn is_holo(&self) -> bool {
         matches!(self.inner, Inner::Holo(_))
+    }
+
+    /// True when backed by Apple's direct hardware `AVPlayerLayer` (zero-copy, Audio DSP offload).
+    pub fn is_direct_avplayer(&self) -> bool {
+        matches!(&self.inner, Inner::Legacy(l) if l.direct)
+    }
+
+    /// Source video frame rate in Hz (e.g. 23.976, 30.0, 60.0), or 0.0 when unknown.
+    pub fn fps(&self) -> f32 {
+        match &self.inner {
+            Inner::Holo(h) => h.engine.fps(),
+            Inner::Legacy(_) => 0.0,
+        }
     }
 
     /// True when the engine renders ASS/SRT/VTT subtitles natively (either `holo-player` or legacy `libmpv`).
@@ -429,6 +546,7 @@ impl Video {
         match &self.inner {
             Inner::Holo(_) => "holo-player Metal zero-copy",
             Inner::Legacy(l) if l.mpv => "fallback player (libmpv)",
+            Inner::Legacy(l) if l.direct => "Apple AVPlayerLayer zero-copy",
             Inner::Legacy(_) => "Apple's player",
         }
     }
@@ -438,7 +556,7 @@ impl Video {
             Inner::Holo(h) => {
                 let g = h.shared.lock().unwrap();
                 let info = if g.backend_note.is_empty() { "holo-player Metal" } else { g.backend_note.as_str() };
-                Some(format!("{info}, frames={}", g.frames_shown))
+                Some(format!("{info}, frames={}, overwrites={}", g.frames_shown, h.engine.overwritten_frames()))
             }
             Inner::Legacy(l) => {
                 if !l.mpv {
@@ -506,7 +624,11 @@ impl Video {
 
     pub fn state(&self) -> State {
         match &self.inner {
-            Inner::Holo(h) => h.shared.lock().unwrap().state.clone(),
+            Inner::Holo(h) => {
+                let mut g = h.shared.lock().unwrap();
+                g.state_dirty = false;
+                g.state.clone()
+            }
             Inner::Legacy(l) => {
                 let mut o = std::mem::MaybeUninit::<HvState>::zeroed();
                 let o = unsafe {
@@ -531,6 +653,74 @@ impl Video {
                     },
                 }
             }
+        }
+    }
+
+    /// True when a newly decoded frame, direct-overlay state change, subtitle bitmap, or track update is waiting.
+    pub fn has_pending_output(&self) -> bool {
+        match &self.inner {
+            Inner::Holo(h) => {
+                let g = h.shared.lock().unwrap();
+                g.pending_output
+                    || g.state_dirty
+                    || g.tracks_dirty
+                    || g.pending_direct_overlay.is_some()
+                    || g.pending_sub_overlay.is_some()
+                    || h.engine.has_frame()
+            }
+            Inner::Legacy(l) => {
+                if l.direct {
+                    unsafe { hv_peek_dirty(l.h) != 0 }
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    pub fn set_osd_visible(&self, visible: bool) {
+        match &self.inner {
+            Inner::Holo(h) => {
+                h.shared.lock().unwrap().osd_visible = visible;
+            }
+            Inner::Legacy(l) if l.direct => unsafe { hv_set_osd_visible(l.h, visible as c_int) },
+            Inner::Legacy(_) => {}
+        }
+    }
+
+    pub fn take_direct_overlay(&self) -> Option<(bool, u32, u32, f32)> {
+        match &self.inner {
+            Inner::Holo(h) => h.shared.lock().unwrap().pending_direct_overlay.take(),
+            Inner::Legacy(_) => None,
+        }
+    }
+
+    pub fn take_sub_overlay(&self) -> Option<Option<SubOverlayFrame>> {
+        match &self.inner {
+            Inner::Holo(h) => h.shared.lock().unwrap().pending_sub_overlay.take(),
+            Inner::Legacy(_) => None,
+        }
+    }
+
+    /// Event-driven tracks JSON: for `holo-player`, returns `Some` ONLY when `Note::Tracks` arrived
+    /// or changed instead of re-serializing JSON every 500 ms for the entire episode.
+    pub fn take_tracks_json(&self) -> Option<String> {
+        match &self.inner {
+            Inner::Holo(h) => {
+                let mut g = h.shared.lock().unwrap();
+                if !g.tracks_dirty {
+                    return None;
+                }
+                g.tracks_dirty = false;
+                g.tracks_ready.then(|| holo_tracks_json(&g.tracks, &h.audio_names))
+            }
+            Inner::Legacy(l) if l.direct => {
+                if unsafe { hv_take_tracks_dirty(l.h) == 0 } {
+                    return None;
+                }
+                self.tracks_json()
+            }
+            Inner::Legacy(_) => self.tracks_json(),
         }
     }
 
@@ -601,7 +791,9 @@ impl Video {
     pub fn take_output(&mut self) -> Option<VideoOutput> {
         match &mut self.inner {
             Inner::Holo(h) => {
-                let f = h.engine.take_frame()?;
+                let f = h.engine.take_frame();
+                h.shared.lock().unwrap().pending_output = h.engine.has_frame();
+                let f = f?;
                 if let Some(tex) = f.texture {
                     Some(VideoOutput::Texture { w: f.w, h: f.h, tex })
                 } else if !f.rgba.is_empty() && f.w > 0 && f.h > 0 {

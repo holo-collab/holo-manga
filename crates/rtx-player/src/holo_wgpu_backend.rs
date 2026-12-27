@@ -6,11 +6,11 @@
 //! with zero OpenGL/WGL context and zero CPU frame readback.
 
 use crate::anime4k_wgpu::Anime4kWgpu;
-use crate::engine::{Ctl, Frame, In, Note, Options, OutputStage, Shared, init_rtx_only};
+use crate::engine::{Ctl, Frame, In, Note, Options, OutputStage, Shared, SubOverlayFrame, init_rtx_only};
 use crate::ff::{BufferPool, FfAttachment, FfCudaBridge, FfD3D11Blitter, FfEvent, FfHwFrame, FfLibrary};
 use crate::holo_session::{DecodedVideo, DemuxMeta, HoloSession, SubStore, fnv1a_bytes};
 use crate::hw_interop::{self, ImportedYuv, VkCudaStagingBuffer};
-use crate::libass_win::{LibassWin, composite_bitmap_cues};
+use crate::libass_win::LibassWin;
 use crate::smooth_wgpu::SmoothWgpu;
 use crate::video_wgpu::{OutputRing, VideoWgpu};
 use crate::vk_d3d11::VkD3D11Importer;
@@ -20,6 +20,47 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "android")]
+pub(crate) fn clock_monotonic_ns() -> i64 {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: isize,
+        tv_nsec: isize,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_MONOTONIC: i32 = 1;
+    let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as i64) * 1_000_000_000 + (ts.tv_nsec as i64)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn clock_monotonic_ns() -> i64 {
+    0
+}
+
+/// Converts premultiplied RGBA (from `libass` / PGS bitmaps) into straight RGBA expected by
+/// `PagePass`'s `PAGE_WGSL` shader (`c.rgb * a`) so transparent subtitle edges have no dark fringe.
+pub(crate) fn unpremultiply_rgba(premul: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(premul.len());
+    for px in premul.chunks_exact(4) {
+        let a = px[3];
+        if a == 0 || a == 255 {
+            out.extend_from_slice(px);
+        } else {
+            let a32 = u32::from(a);
+            let half = a32 / 2;
+            out.push(((u32::from(px[0]) * 255 + half) / a32).min(255) as u8);
+            out.push(((u32::from(px[1]) * 255 + half) / a32).min(255) as u8);
+            out.push(((u32::from(px[2]) * 255 + half) / a32).min(255) as u8);
+            out.push(a);
+        }
+    }
+    out
+}
 
 fn compute_display_size(w: u32, h: u32, sar_num: u32, sar_den: u32, rot_deg: u16) -> (u32, u32) {
     let mut dw = w.max(1);
@@ -130,9 +171,9 @@ fn note_hdr_tonemap(
 struct SubRenderer {
     libass: Option<LibassWin>,
     compositor: AssCompositor,
-    bitmap_buf: Vec<u8>,
     libass_track_key: Option<(bool, i32, u64)>,
     libass_chunks_fed: usize,
+    last_libass_eval: Option<((bool, i32, u64), usize, (u32, u32), i64)>,
     last_sub_key: (u32, u32, u64),
     last_render: Instant,
 }
@@ -146,9 +187,9 @@ impl SubRenderer {
         Self {
             libass,
             compositor: AssCompositor::new(),
-            bitmap_buf: Vec::new(),
             libass_track_key: None,
             libass_chunks_fed: 0,
+            last_libass_eval: None,
             last_sub_key: (0, 0, 0),
             last_render: Instant::now() - Duration::from_secs(1),
         }
@@ -210,18 +251,43 @@ impl SubRenderer {
         let store = subs_store.lock().unwrap();
 
         if !has_ext_sub && subs_on && selected_sub_id > 0 && store.is_bitmap_track.contains(&selected_sub_id) {
-            // Blu-ray PGS / DVD VobSub / DVB bitmap subtitles.
-            let (rw, rh) = (video_size.0.clamp(320, 1920), video_size.1.clamp(180, 1080));
-            if let Some(cues) = store.bitmaps.get(&selected_sub_id)
-                && composite_bitmap_cues(cues, sub_time_ms, rw, rh, &mut self.bitmap_buf)
-            {
-                let key = (rw, rh, fnv1a_bytes(&self.bitmap_buf));
-                if key != self.last_sub_key {
-                    video.upload_subtitle(rw, rh, &self.bitmap_buf);
-                    self.last_sub_key = key;
-                    return true;
+            // Blu-ray PGS / DVD VobSub / DVB bitmap subtitles: select the active cue in O(N) without
+            // zeroing/hashing an 8.3 MB buffer every frame, and upload ONLY its tight bounding box.
+            if let Some(cues) = store.bitmaps.get(&selected_sub_id) {
+                let mut active: Option<&crate::libass_win::BitmapSubCue> = None;
+                for c in cues {
+                    if c.start_ms <= sub_time_ms && sub_time_ms < c.end_ms {
+                        active = Some(c);
+                    }
                 }
-                return false;
+                if let Some(cue) = active
+                    && !cue.rgba.is_empty()
+                    && cue.w > 0
+                    && cue.h > 0
+                {
+                    let sig = (cue.start_ms as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ (cue.end_ms as u64).rotate_left(17)
+                        ^ ((cue.x as u64) << 32)
+                        ^ (cue.y as u64)
+                        ^ ((cue.rgba.len() as u64).rotate_left(7));
+                    let key = (cue.w, cue.h, sig.max(1));
+                    if key != self.last_sub_key {
+                        let cw = cue.canvas_w.max(cue.x.max(0) as u32 + cue.w).max(1);
+                        let ch = cue.canvas_h.max(cue.y.max(0) as u32 + cue.h).max(1);
+                        video.upload_subtitle_rect(
+                            cue.x.max(0) as u32,
+                            cue.y.max(0) as u32,
+                            cue.w,
+                            cue.h,
+                            cw,
+                            ch,
+                            &cue.rgba,
+                        );
+                        self.last_sub_key = key;
+                        return true;
+                    }
+                    return false;
+                }
             }
             return self.clear(video);
         }
@@ -281,10 +347,10 @@ impl SubRenderer {
                 } else {
                     (1280, 720)
                 };
-                return match la.render(sub_time_ms, fw, fh, video_size.0, video_size.1) {
-                    Some((sw, sh, rgba, changed)) if sw > 0 && sh > 0 => {
+                return match la.render_cropped(sub_time_ms, fw, fh, video_size.0, video_size.1) {
+                    Some((sx, sy, sw, sh, cw, ch, rgba, changed)) if sw > 0 && sh > 0 => {
                         if changed || self.last_sub_key == (0, 0, 0) {
-                            video.upload_subtitle(sw, sh, rgba);
+                            video.upload_subtitle_rect(sx, sy, sw, sh, cw, ch, rgba);
                             self.last_sub_key = (sw, sh, self.last_sub_key.2.wrapping_add(1).max(1));
                             true
                         } else {
@@ -320,6 +386,194 @@ impl SubRenderer {
             }
         } else {
             self.clear(video)
+        }
+    }
+
+    /// Rasterizes subtitles for transparent overlay compositing over a native hardware video layer.
+    /// Returns `None` when unchanged (zero UI thread wakeups!), `Some(None)` when cleared, or
+    /// `Some(Some(SubOverlayFrame))` with a tightly-cropped straight-RGBA bitmap.
+    #[allow(clippy::too_many_arguments)]
+    fn update_overlay(
+        &mut self,
+        subs_store: &Mutex<SubStore>,
+        sub_time_ms: i64,
+        video_size: (u32, u32),
+        output_size: (u32, u32),
+        has_ext_sub: bool,
+        subs_on: bool,
+        selected_sub_id: i32,
+        scale_pct: u32,
+        force: bool,
+    ) -> Option<Option<SubOverlayFrame>> {
+        if !force && self.last_render.elapsed() < Duration::from_millis(16) {
+            return None;
+        }
+        self.last_render = Instant::now();
+        let store = subs_store.lock().unwrap();
+        let clear_overlay = |last_key: &mut (u32, u32, u64)| -> Option<Option<SubOverlayFrame>> {
+            if *last_key != (0, 0, 0) {
+                *last_key = (0, 0, 0);
+                Some(None)
+            } else {
+                None
+            }
+        };
+
+        if !has_ext_sub && subs_on && selected_sub_id > 0 && store.is_bitmap_track.contains(&selected_sub_id) {
+            if let Some(cues) = store.bitmaps.get(&selected_sub_id) {
+                let mut active: Option<&crate::libass_win::BitmapSubCue> = None;
+                for c in cues {
+                    if c.start_ms <= sub_time_ms && sub_time_ms < c.end_ms {
+                        active = Some(c);
+                    }
+                }
+                if let Some(cue) = active
+                    && !cue.rgba.is_empty()
+                    && cue.w > 0
+                    && cue.h > 0
+                {
+                    let sig = (cue.start_ms as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ (cue.end_ms as u64).rotate_left(17)
+                        ^ ((cue.x as u64) << 32)
+                        ^ (cue.y as u64)
+                        ^ ((cue.rgba.len() as u64).rotate_left(7));
+                    let key = (cue.w, cue.h, sig.max(1));
+                    if key != self.last_sub_key {
+                        let cw = cue.canvas_w.max(cue.x.max(0) as u32 + cue.w).max(1) as f32;
+                        let ch = cue.canvas_h.max(cue.y.max(0) as u32 + cue.h).max(1) as f32;
+                        self.last_sub_key = key;
+                        return Some(Some(SubOverlayFrame {
+                            w: cue.w,
+                            h: cue.h,
+                            rgba: unpremultiply_rgba(&cue.rgba),
+                            norm_rect: [
+                                cue.x.max(0) as f32 / cw,
+                                cue.y.max(0) as f32 / ch,
+                                cue.w as f32 / cw,
+                                cue.h as f32 / ch,
+                            ],
+                        }));
+                    }
+                    return None;
+                }
+            }
+            return clear_overlay(&mut self.last_sub_key);
+        }
+
+        if let Some(la) = self.libass.as_mut() {
+            let active_key: Option<(bool, i32, u64)> = if has_ext_sub {
+                store.ext_raw.as_ref().map(|(g, _)| (true, 0, *g))
+            } else if subs_on && selected_sub_id > 0 {
+                Some((false, selected_sub_id, 0))
+            } else {
+                None
+            };
+
+            if active_key != self.libass_track_key {
+                self.libass_track_key = active_key;
+                self.libass_chunks_fed = 0;
+                self.last_libass_eval = None;
+                match active_key {
+                    Some((true, _, _)) => {
+                        if let Some((_, ref txt)) = store.ext_raw {
+                            la.set_memory_script(txt);
+                        } else {
+                            la.clear_track();
+                        }
+                    }
+                    Some((false, sid, _)) => {
+                        let hdr = store.raw_headers.get(&sid).map(|v| v.as_slice()).unwrap_or(&[]);
+                        la.set_codec_private(hdr);
+                    }
+                    None => la.clear_track(),
+                }
+            }
+            if let Some((false, sid, _)) = active_key
+                && let Some(chunks) = store.raw_chunks.get(&sid)
+            {
+                if self.libass_chunks_fed > chunks.len() {
+                    la.flush_events();
+                    self.libass_chunks_fed = 0;
+                    self.last_libass_eval = None;
+                }
+                for &(pts, dur, is_ass, ref data) in &chunks[self.libass_chunks_fed..] {
+                    la.process_chunk(data, pts, dur, is_ass);
+                }
+                self.libass_chunks_fed = chunks.len();
+            }
+
+            if let Some(key) = active_key {
+                if !la.needs_forced_redraw()
+                    && let Some((lk, lf, lsz, prev_ms)) = self.last_libass_eval
+                    && lk == key
+                    && lf == self.libass_chunks_fed
+                    && lsz == video_size
+                    && store.can_skip_libass_eval(key, prev_ms, sub_time_ms)
+                {
+                    self.last_libass_eval = Some((key, self.libass_chunks_fed, video_size, sub_time_ms));
+                    return None;
+                }
+                self.last_libass_eval = Some((key, self.libass_chunks_fed, video_size, sub_time_ms));
+                let (fw, fh) = (video_size.0.max(output_size.0.min(1920)), video_size.1.max(output_size.1.min(1080)));
+                let (fw, fh) = if video_size.0 > 0 && video_size.1 > 0 {
+                    let scale = (f64::from(fw) / f64::from(video_size.0))
+                        .min(f64::from(fh) / f64::from(video_size.1))
+                        .clamp(1.0, 2.0);
+                    (
+                        ((f64::from(video_size.0) * scale).round() as u32).clamp(320, 3840),
+                        ((f64::from(video_size.1) * scale).round() as u32).clamp(180, 2160),
+                    )
+                } else {
+                    (1280, 720)
+                };
+                return match la.render_cropped(sub_time_ms, fw, fh, video_size.0, video_size.1) {
+                    Some((sx, sy, sw, sh, cw, ch, rgba, changed)) if sw > 0 && sh > 0 => {
+                        if changed || self.last_sub_key == (0, 0, 0) {
+                            self.last_sub_key = (sw, sh, self.last_sub_key.2.wrapping_add(1).max(1));
+                            let cw_f = cw.max(1) as f32;
+                            let ch_f = ch.max(1) as f32;
+                            Some(Some(SubOverlayFrame {
+                                w: sw,
+                                h: sh,
+                                rgba: unpremultiply_rgba(rgba),
+                                norm_rect: [sx as f32 / cw_f, sy as f32 / ch_f, sw as f32 / cw_f, sh as f32 / ch_f],
+                            }))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => clear_overlay(&mut self.last_sub_key),
+                };
+            }
+            return clear_overlay(&mut self.last_sub_key);
+        }
+
+        let doc_opt = if has_ext_sub {
+            store.ext.as_ref()
+        } else if subs_on && selected_sub_id > 0 {
+            store.docs.get(&selected_sub_id)
+        } else {
+            None
+        };
+        if let Some(doc) = doc_opt {
+            match self.compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, scale_pct) {
+                Some((sw, sh, rgba, changed)) if sw > 0 && sh > 0 => {
+                    if changed || self.last_sub_key == (0, 0, 0) {
+                        self.last_sub_key = (sw, sh, fnv1a_bytes(rgba));
+                        Some(Some(SubOverlayFrame {
+                            w: sw,
+                            h: sh,
+                            rgba: rgba.to_vec(),
+                            norm_rect: [0.0, 0.0, 1.0, 1.0],
+                        }))
+                    } else {
+                        None
+                    }
+                }
+                _ => clear_overlay(&mut self.last_sub_key),
+            }
+        } else {
+            clear_overlay(&mut self.last_sub_key)
         }
     }
 }
@@ -358,6 +612,7 @@ pub(crate) fn run(
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut, unused_variables))]
     let mut cuda_vk_gen: u64 = 0;
     let mut hw_in_flight: VecDeque<ImportedYuv> = VecDeque::with_capacity(3);
+    let mut iosurface_cache = hw_interop::IoSurfaceTexCache::new();
     let mut ext_direct_meta: Option<(u8, u8, bool)> = None;
     let mut zero_copy_active = false;
     let mut have_yuv_uploaded = false;
@@ -389,6 +644,11 @@ pub(crate) fn run(
     let mut empty_since: Option<Instant> = None;
     let mut smooth_clock_ms: f64 = 0.0;
     let mut last_loop_wall = Instant::now();
+    let mut direct_overlay_active = false;
+    let mut direct_overlay_info: (u32, u32, u32) = (0, 0, 0);
+    let mut direct_sub_active = false;
+    let mut direct_presenter_failed = false;
+    let mut ended_notified = false;
 
     let res = loop {
         // 1. Drain control commands in strict FIFO order.
@@ -397,26 +657,44 @@ pub(crate) fn run(
                 empty_since = None;
             }
             if eff.seeked {
+                ended_notified = false;
                 if let Some(sm) = smooth.as_mut() {
                     sm.reset();
+                }
+                if direct_overlay_active
+                    && let Some(pres) = opts.direct_presenter.as_ref()
+                {
+                    pres.flush(false);
                 }
                 want_seek_preview = true;
                 empty_since = None;
                 hw_in_flight.clear();
+                iosurface_cache.clear();
+                video.clear_ext_bg_cache();
                 ext_direct_meta = None;
                 sess.clock.set_buffering(!sess.paused);
             }
             if eff.audio_seeked {
+                ended_notified = false;
                 want_seek_preview = true;
                 sess.clock.set_buffering(!sess.paused);
             }
             if let Some(bg) = eff.background {
                 backgrounded = bg;
                 if bg {
+                    if direct_overlay_active
+                        && let Some(pres) = opts.direct_presenter.as_ref()
+                    {
+                        pres.flush(false);
+                    }
                     let _ = device.poll(wgpu::PollType::Wait {
                         submission_index: None,
                         timeout: None,
                     });
+                    hw_in_flight.clear();
+                    iosurface_cache.clear();
+                    video.clear_ext_bg_cache();
+                    ext_direct_meta = None;
                 } else {
                     sess.needs_redraw = true;
                 }
@@ -446,6 +724,7 @@ pub(crate) fn run(
                 } => {
                     session.dur_ms = info.dur_ms;
                     session.fps = info.fps;
+                    shared.fps_bits.store((info.fps as f32).to_bits(), Ordering::Relaxed);
                     sar_num = info.sar_num.max(1);
                     sar_den = info.sar_den.max(1);
                     rotation_deg = info.rotation_deg % 360;
@@ -504,7 +783,7 @@ pub(crate) fn run(
         }
 
         // 3. Check demuxer errors or queue status.
-        let (demux_eof, demux_err, mut next_pts_ms, q_empty) = session.queue_status();
+        let (demux_eof, demux_err, mut next_pts_ms, q_empty, mut next_is_mc) = session.queue_status_ex();
         if let Some(err) = demux_err {
             break Err(err);
         }
@@ -527,11 +806,12 @@ pub(crate) fn run(
         // 4. Consume next video frame whose PTS has arrived (with seek-while-paused preview & late-frame catch-up).
         // Never submit GPU work while mobile app is in the background (iOS Metal kills background submissions).
         let now_ms = session.clock.clock_ms();
+        let pop_lead_ms = if next_is_mc { 12 } else { 4 };
         let should_pop = if backgrounded {
             false
         } else {
             match next_pts_ms {
-                Some(pts) => !has_first_frame || want_seek_preview || (!session.paused && pts <= now_ms + 4),
+                Some(pts) => !has_first_frame || want_seek_preview || (!session.paused && pts <= now_ms + pop_lead_ms),
                 None => false,
             }
         };
@@ -552,14 +832,19 @@ pub(crate) fn run(
                 }
             }
             next_pts_ms = q.frames.front().map(DecodedVideo::pts_ms);
+            next_is_mc = matches!(q.frames.front(), Some(DecodedVideo::MediaCodec { .. }));
+            let rem_frames = q.frames.len();
             drop(q);
-            session.pipe.cv.notify_all();
+            if rem_frames <= 2 {
+                session.pipe.cv.notify_all();
+            }
             chosen
         } else {
             None
         };
 
         let mut fresh_frame = false;
+        let mut frame_was_direct = false;
         if let Some(frame) = popped {
             let (fw, fh) = frame.dims();
             let frame_pts_ms = frame.pts_ms();
@@ -571,7 +856,54 @@ pub(crate) fn run(
                 }
                 let (dw, dh) = video_size;
                 let rot_quad = ((rotation_deg % 360) / 90) as u32;
+                let eff_fps = if session.fps > 1.0 {
+                    (session.fps * f64::from(session.speed.max(0.25))) as f32
+                } else {
+                    0.0
+                };
+                let use_direct_effects = session.parsed.anime4k
+                    || session.parsed.smooth
+                    || opts.vsr
+                    || opts.frames > 0
+                    || opts.hdr.is_some()
+                    || rotation_deg != 0
+                    || sar_num != sar_den;
                 let uploaded = match frame {
+                    DecodedVideo::MediaCodec { frame: hw_frame, .. } => {
+                        if !has_first_frame || want_seek_preview || session.paused {
+                            let _ = hw_frame.mediacodec_render(0);
+                        } else {
+                            let delta_media_ms = frame_pts_ms - session.clock.clock_ms();
+                            let delta_wall_ns =
+                                ((delta_media_ms as f64 / f64::from(session.speed.max(0.25))) * 1_000_000.0).round() as i64;
+                            if delta_wall_ns < -45_000_000 {
+                                let _ = hw_frame.mediacodec_render(-1);
+                            } else {
+                                let offset_ns = delta_wall_ns.clamp(0, 120_000_000);
+                                let render_ns = clock_monotonic_ns().saturating_add(offset_ns);
+                                let _ = hw_frame.mediacodec_render(render_ns);
+                            }
+                        }
+                        drop(hw_frame);
+                        if told_hwaccel_mode != Some("mediacodec-surface-zerocopy") {
+                            told_hwaccel_mode = Some("mediacodec-surface-zerocopy");
+                            note(Note::Said("wgpu zero-copy active: mediacodec-surface-zerocopy".into()));
+                        }
+                        let info_key = (dw, dh, eff_fps.to_bits());
+                        if !direct_overlay_active || direct_overlay_info != info_key {
+                            if !direct_overlay_active {
+                                crate::engine::set_thread_qos(crate::engine::ThreadQos::DirectPacing);
+                            }
+                            direct_overlay_active = true;
+                            direct_overlay_info = info_key;
+                            note(Note::DirectOverlay { active: true, w: dw, h: dh, fps: eff_fps });
+                        }
+                        ext_direct_meta = None;
+                        zero_copy_active = true;
+                        have_yuv_uploaded = false;
+                        frame_was_direct = true;
+                        true
+                    }
                     DecodedVideo::Cuda {
                         w,
                         h,
@@ -673,8 +1005,48 @@ pub(crate) fn run(
                         frame: hw_frame,
                         ..
                     } => {
+                        let mut presented_direct = false;
+                        if cfg!(target_os = "ios")
+                            && !direct_presenter_failed
+                            && !use_direct_effects
+                            && let Some(pres) = opts.direct_presenter.as_ref()
+                            && let Some(pixbuf) = hw_frame.vt_pixel_buffer()
+                        {
+                            let dur_ms = if session.fps > 1.0 { (1000.0 / session.fps).round() as i64 } else { 42 };
+                            let info_key = (dw, dh, eff_fps.to_bits());
+                            if !direct_overlay_active || direct_overlay_info != info_key {
+                                pres.set_active(true, dw, dh, eff_fps);
+                            }
+                            if pres.enqueue_cv_pixel_buffer(pixbuf, frame_pts_ms, dur_ms) {
+                                if told_hwaccel_mode != Some("videotoolbox-displaylayer-zerocopy") {
+                                    told_hwaccel_mode = Some("videotoolbox-displaylayer-zerocopy");
+                                    note(Note::Said("wgpu zero-copy active: videotoolbox-displaylayer-zerocopy".into()));
+                                }
+                                if !direct_overlay_active || direct_overlay_info != info_key {
+                                    if !direct_overlay_active {
+                                        crate::engine::set_thread_qos(crate::engine::ThreadQos::DirectPacing);
+                                    }
+                                    direct_overlay_active = true;
+                                    direct_overlay_info = info_key;
+                                    note(Note::DirectOverlay { active: true, w: dw, h: dh, fps: eff_fps });
+                                }
+                                ext_direct_meta = None;
+                                zero_copy_active = true;
+                                have_yuv_uploaded = false;
+                                frame_was_direct = true;
+                                presented_direct = true;
+                            } else {
+                                direct_presenter_failed = true;
+                                pres.flush(true);
+                                pres.set_active(false, 0, 0, 0.0);
+                            }
+                        }
+                        if presented_direct {
+                            drop(hw_frame);
+                            true
+                        } else {
                         let import_res = if cfg!(any(target_os = "macos", target_os = "ios")) {
-                            hw_interop::import_iosurface(&device, hw_frame)
+                            iosurface_cache.import(&device, hw_frame)
                         } else {
                             hw_interop::import_dmabuf(&device, hw_frame)
                         };
@@ -707,11 +1079,14 @@ pub(crate) fn run(
                                 log::warn!("zero-copy surface import failed ({e}), falling back to hw-yuv copy");
                                 session.zero_copy_flag.store(false, Ordering::Release);
                                 hw_in_flight.clear();
+                                iosurface_cache.clear();
+                                video.clear_ext_bg_cache();
                                 ext_direct_meta = None;
                                 zero_copy_active = false;
                                 note(Note::Said(format!("zero-copy unavailable ({e}), switched to hw-yuv copy")));
                                 upload_hw_fallback_yuv(&mut video, hw_frame, frame_pts_ms, &session.pool, &mut have_yuv_uploaded)
                             }
+                        }
                         }
                     }
                     DecodedVideo::D3D11 {
@@ -831,13 +1206,27 @@ pub(crate) fn run(
                     }
                 };
                 if uploaded {
+                    if !frame_was_direct && direct_overlay_active {
+                        if let Some(pres) = opts.direct_presenter.as_ref() {
+                            pres.flush(true);
+                            pres.set_active(false, 0, 0, 0.0);
+                        }
+                        if direct_sub_active {
+                            direct_sub_active = false;
+                            note(Note::SubOverlay(None));
+                        }
+                        direct_overlay_active = false;
+                        direct_overlay_info = (0, 0, 0);
+                        crate::engine::set_thread_qos(crate::engine::ThreadQos::Pacing);
+                        note(Note::DirectOverlay { active: false, w: 0, h: 0, fps: 0.0 });
+                    }
                     if !has_first_frame || want_seek_preview {
                         has_first_frame = true;
                         want_seek_preview = false;
                         session.clock.set_buffering(false);
                         session.clock.snap_ms(frame_pts_ms);
                     }
-                    have_uploaded_frame = true;
+                    have_uploaded_frame = !frame_was_direct;
                     fresh_frame = true;
                     frame_seq = frame_seq.wrapping_add(1);
                 }
@@ -846,7 +1235,7 @@ pub(crate) fn run(
             }
         }
 
-        // 5. Subtitle raster check (native Windows libass DirectWrite + PGS/VobSub bitmaps) & render.
+        // 5. Subtitle raster check (native libass + PGS/VobSub bitmaps) & render.
         let now_loop = Instant::now();
         let dt_ms = now_loop.duration_since(last_loop_wall).as_secs_f64() * 1000.0;
         last_loop_wall = now_loop;
@@ -855,11 +1244,31 @@ pub(crate) fn run(
         }
         let wall_ms = smooth_clock_ms;
 
-        let use_smooth = session.parsed.smooth && stage.frames.is_none();
+        let use_smooth = !direct_overlay_active && session.parsed.smooth && stage.frames.is_none();
         let smooth_tick = !session.paused && use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
 
         let sub_time_ms = session.clock.clock_ms() - session.parsed.sub_delay_ms;
-        let sub_changed = have_uploaded_frame
+        if direct_overlay_active && !backgrounded && has_first_frame && !want_seek_preview {
+            if let Some(opt_sub) = sub_renderer.update_overlay(
+                &session.subs_store,
+                sub_time_ms,
+                video_size,
+                opts.size,
+                session.has_ext_sub,
+                session.parsed.subs_on,
+                session.selected_sub_id,
+                session.parsed.sub_scale_pct,
+                fresh_frame || session.needs_redraw,
+            ) {
+                direct_sub_active = opt_sub.is_some();
+                note(Note::SubOverlay(opt_sub));
+            }
+            session.needs_redraw = false;
+            drawn_frame_seq = frame_seq;
+        }
+
+        let sub_changed = !direct_overlay_active
+            && have_uploaded_frame
             && !want_seek_preview
             && sub_renderer.update(
                 &mut video,
@@ -875,7 +1284,7 @@ pub(crate) fn run(
             );
 
         let mut did_pace_sleep = false;
-        if !backgrounded && have_uploaded_frame && (fresh_frame || session.needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
+        if !direct_overlay_active && !backgrounded && have_uploaded_frame && (fresh_frame || session.needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
             let begin = Instant::now();
             stage.check_chain(note);
             let (vw, vh) = video_size;
@@ -919,6 +1328,7 @@ pub(crate) fn run(
                         &mut enc,
                         &imp.y_view,
                         &imp.uv_view,
+                        imp.surface_key,
                         &wk.view,
                         imp.w,
                         imp.h,
@@ -927,9 +1337,11 @@ pub(crate) fn run(
                         imp.uv_w,
                         imp.uv_h,
                         imp.bpc,
+                        imp.unorm_16,
                         cs,
                         trc,
                         fr,
+                        None,
                     );
                     queue.submit([enc.finish()]);
                 } else if !zero_copy_active && have_yuv_uploaded {
@@ -1004,6 +1416,7 @@ pub(crate) fn run(
                 }
             }
 
+            let mut sub_merged = false;
             if !drew_stage {
                 if zero_copy_active
                     && let Some((cs, trc, fr)) = ext_direct_meta
@@ -1013,6 +1426,7 @@ pub(crate) fn run(
                         &mut enc,
                         &imp.y_view,
                         &imp.uv_view,
+                        imp.surface_key,
                         out_view_ref,
                         imp.w,
                         imp.h,
@@ -1021,18 +1435,24 @@ pub(crate) fn run(
                         imp.uv_w,
                         imp.uv_h,
                         imp.bpc,
+                        imp.unorm_16,
                         cs,
                         trc,
                         fr,
+                        Some((out_w, out_h)),
                     );
+                    sub_merged = true;
                 } else if zero_copy_active && let Some(wk) = work_tex.as_ref() {
                     video.draw_rgba_tex(&mut enc, &wk.view, out_view_ref);
                 } else if have_yuv_uploaded {
-                    video.draw_yuv(&mut enc, out_view_ref);
+                    video.draw_yuv_with_sub(&mut enc, out_view_ref, (out_w, out_h));
+                    sub_merged = true;
                 }
             }
 
-            video.draw_subtitle(&mut enc, out_view_ref);
+            if !sub_merged {
+                video.draw_subtitle(&mut enc, out_view_ref, (out_w, out_h));
+            }
             let out_tex = out_tex_ref.clone();
             queue.submit([enc.finish()]);
 
@@ -1075,10 +1495,16 @@ pub(crate) fn run(
         // 6. State updates (4 Hz throttled for pos_ms).
         session.notify_state(buffering, video_size, note);
 
-        // 7. End playback cleanly.
+        // 7. End playback cleanly while keeping the thread parked at 0% CPU for instant replay.
         if session.is_eof_drained(demux_eof, q_empty) {
-            note(Note::Ended);
-            break Ok(());
+            if !ended_notified {
+                ended_notified = true;
+                session.paused = true;
+                session.clock.set_paused(true);
+                note(Note::Ended);
+            }
+        } else {
+            ended_notified = false;
         }
 
         // 8. Sleep until next frame/smooth tick/ctl (avoid double-sleep when pace already slept!).
@@ -1104,8 +1530,24 @@ pub(crate) fn run(
             } else if smooth_tick {
                 session.pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
             } else if let Some(pts) = next_pts_ms && !session.paused && !buffering {
-                let delta = pts - session.clock.clock_ms();
-                delta.clamp(2, 40) as u64
+                // Wake before `pts` (`12 ms` lookahead for MediaCodec `releaseOutputBufferAtTime`
+                // so SurfaceFlinger latches on the exact hardware VSync without stacking 2 frames;
+                // `3 ms` for GPU/DisplayLayer).
+                let lead_ms = if next_is_mc { 12 } else { 3 };
+                let media_delta = pts - session.clock.clock_ms() - lead_ms;
+                let wall_ms = (media_delta as f64 / f64::from(session.speed.max(0.25))).round() as i64;
+                wall_ms.clamp(1, 100) as u64
+            } else if q_empty && !demux_eof && !session.paused {
+                if has_first_frame && !use_smooth {
+                    let eff_fps = if session.fps > 1.0 {
+                        (session.fps * f64::from(session.speed.max(0.25))).max(1.0)
+                    } else {
+                        24.0
+                    };
+                    ((1000.0 / eff_fps) * 0.4).round().clamp(8.0, 20.0) as u64
+                } else {
+                    3
+                }
             } else {
                 25
             };
@@ -1118,10 +1560,22 @@ pub(crate) fn run(
         }
     };
 
+    if direct_overlay_active {
+        if let Some(pres) = opts.direct_presenter.as_ref() {
+            pres.flush(true);
+            pres.set_active(false, 0, 0, 0.0);
+        }
+        if direct_sub_active {
+            note(Note::SubOverlay(None));
+        }
+        note(Note::DirectOverlay { active: false, w: 0, h: 0, fps: 0.0 });
+    }
     session.pipe.abort_all();
     // Release GPU/CUDA/VAAPI/D3D11 interop objects BEFORE joining `demux_thread`,
     // which destroys FFmpeg's HW device contexts (notably NVIDIA CUDA `CUcontext`).
     hw_in_flight.clear();
+    iosurface_cache.clear();
+    video.clear_ext_bg_cache();
     drop(cuda_bridge.take());
     drop(cuda_vk_buf.take());
     if let Some(mut imp) = vk_importer.take() {
@@ -1366,7 +1820,7 @@ mod vulkan_tests {
         let mut enc = device.create_command_encoder(&Default::default());
         let (tex, view) = ring.next_target(&device, vw, vh);
         video.draw_rgba_tex(&mut enc, &src_view, view);
-        video.draw_subtitle(&mut enc, view);
+        video.draw_subtitle(&mut enc, view, (vw, vh));
         let out_tex = tex.clone();
         queue.submit([enc.finish()]);
 

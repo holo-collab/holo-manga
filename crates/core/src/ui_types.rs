@@ -307,6 +307,8 @@ pub enum Lacks {
     QualcommChip,
     /// The Android phone's own video shaders (Anime4K and Snapdragon GSR).
     PhoneVideoShaders,
+    /// wgpu compute/fragment video shaders (Anime4K, NIS); direct GLES3 still supports GSR/FSR.
+    WgpuVideoShaders,
     /// Frames drawn in between the video's own (smooth motion).
     SmoothMotion,
     /// In-app self-update download/install (e.g. iOS opens the release page instead).

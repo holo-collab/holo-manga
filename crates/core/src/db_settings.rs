@@ -114,6 +114,7 @@ impl MangaDb {
                         "player_skip_s" => s.player_skip_s = v.parse().unwrap_or(10).clamp(1, 120),
                         "player_watched_pct" => s.player_watched_pct = v.parse().unwrap_or(90).clamp(50, 100),
                         "player_subs_on" => s.player_subs_on = v == "1",
+                        "player_autoplay_next" => s.player_autoplay_next = v != "0",
                         "player_rtx_hdr" => s.player_rtx_hdr = v == "1",
                         "player_one_hand" => s.player_one_hand = PlayerOneHand::from_str(&v),
                         "player_smooth" => {
@@ -274,6 +275,7 @@ impl MangaDb {
             put("player_skip_s", &s.player_skip_s.to_string())?;
             put("player_watched_pct", &s.player_watched_pct.to_string())?;
             put("player_subs_on", bool_str(s.player_subs_on))?;
+            put("player_autoplay_next", bool_str(s.player_autoplay_next))?;
             put("player_upscaler", &s.player_upscaler)?;
             put("player_smooth", &s.player_smooth.to_string())?;
             put("player_smooth_method", s.player_smooth_method.key())?;

@@ -89,6 +89,20 @@ pub fn at(cues: &[Cue], ms: i64) -> String {
     cues.iter().filter(|c| c.start_ms <= ms && ms < c.end_ms).map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
+/// The next cue start or end strictly after `pos_ms`, so `AVPlayerLayer` can sleep with
+/// `CADisplayLink` paused and wake only when a plain-text `.srt`/`.vtt` line changes.
+pub fn next_change_ms(cues: &[Cue], pos_ms: i64) -> Option<i64> {
+    let mut best: Option<i64> = None;
+    for c in cues {
+        for t in [c.start_ms, c.end_ms] {
+            if t > pos_ms {
+                best = Some(best.map_or(t, |b| b.min(t)));
+            }
+        }
+    }
+    best
+}
+
 /// Where the line's bottom edge goes (points from the top): just above the picture's bottom edge, and above
 /// the seek bar while the controls are showing, so the line is never drawn over them.
 pub fn caption_bottom(picture_bottom: f64, controls_showing: bool, bar_top: f64) -> f64 {

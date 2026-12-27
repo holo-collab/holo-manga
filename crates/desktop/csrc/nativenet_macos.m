@@ -115,6 +115,8 @@ static NSURLSession *shared_desktop_session(int proxy_port, HoloDesktopNet **del
         }
         d = [HoloDesktopNet new];
         NSOperationQueue *q = [NSOperationQueue new];
+        q.qualityOfService = NSQualityOfServiceUtility;
+        q.maxConcurrentOperationCount = 2;
         s = [NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:q];
         sessions[key] = s;
         delegates[key] = d;

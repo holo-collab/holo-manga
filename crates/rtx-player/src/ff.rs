@@ -18,6 +18,7 @@ pub const HOLO_FF_EVENT_SUB_BITMAP: i32 = 7;
 pub const HOLO_FF_EVENT_VIDEO_DMABUF: i32 = 8;
 pub const HOLO_FF_EVENT_VIDEO_IOSURFACE: i32 = 9;
 pub const HOLO_FF_EVENT_VIDEO_CUDA: i32 = 10;
+pub const HOLO_FF_EVENT_VIDEO_MEDIACODEC: i32 = 11;
 
 pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
 pub const HOLO_FF_TRACK_SUB: i32 = 1;
@@ -155,6 +156,9 @@ pub struct DmaBuf {
 struct Calls {
     version: unsafe extern "C" fn() -> *const c_char,
     open: unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, i64, c_int, *mut c_char, c_int) -> *mut c_void,
+    open_with_surface: Option<
+        unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, i64, c_int, *mut c_void, *mut c_char, c_int) -> *mut c_void,
+    >,
     abort: unsafe extern "C" fn(*mut c_void),
     close: unsafe extern "C" fn(*mut c_void),
     info: unsafe extern "C" fn(*mut c_void, *mut RawInfo) -> c_int,
@@ -165,9 +169,12 @@ struct Calls {
     seek: unsafe extern "C" fn(*mut c_void, i64) -> c_int,
     read: unsafe extern "C" fn(*mut c_void, *mut RawEvent, *mut c_char, c_int) -> c_int,
     set_d3d11_zero_copy: unsafe extern "C" fn(*mut c_void, c_int),
+    set_video_paused: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     hw_frame_unref: unsafe extern "C" fn(*mut c_void),
     hw_frame_copy_yuv: unsafe extern "C" fn(*mut c_void, *mut RawEvent, *mut *mut c_void) -> c_int,
     vt_export_iosurface: Option<unsafe extern "C" fn(*mut c_void, *mut RawVtSurface) -> c_int>,
+    vt_get_pixel_buffer: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    mediacodec_render: Option<unsafe extern "C" fn(*mut c_void, i64) -> c_int>,
     vaapi_export_dmabuf: Option<unsafe extern "C" fn(*mut c_void, *mut RawDmaBuf) -> c_int>,
     d3d11_blitter_create: unsafe extern "C" fn() -> *mut c_void,
     d3d11_blitter_destroy: unsafe extern "C" fn(*mut c_void),
@@ -207,6 +214,7 @@ pub struct FfLibrary {
 unsafe extern "C" {
     fn holo_ff_version() -> *const c_char;
     fn holo_ff_open(url: *const c_char, ua: *const c_char, referer: *const c_char, headers: *const c_char, start_ms: i64, hwdec: c_int, err: *mut c_char, err_cap: c_int) -> *mut c_void;
+    fn holo_ff_open_with_surface(url: *const c_char, headers: *const c_char, ua: *const c_char, referer: *const c_char, start_ms: i64, audio_only: c_int, android_surface: *mut c_void, err: *mut c_char, err_cap: c_int) -> *mut c_void;
     fn holo_ff_abort(h: *mut c_void);
     fn holo_ff_close(h: *mut c_void);
     fn holo_ff_info(h: *mut c_void, out: *mut RawInfo) -> c_int;
@@ -217,9 +225,12 @@ unsafe extern "C" {
     fn holo_ff_seek(h: *mut c_void, ms: i64) -> c_int;
     fn holo_ff_read(h: *mut c_void, ev: *mut RawEvent, err: *mut c_char, err_cap: c_int) -> c_int;
     fn holo_ff_set_d3d11_zero_copy(h: *mut c_void, on: c_int);
+    fn holo_ff_set_video_paused(h: *mut c_void, paused: c_int);
     fn holo_ff_hw_frame_unref(f: *mut c_void);
     fn holo_ff_hw_frame_copy_yuv(f: *mut c_void, out: *mut RawEvent, sw_out: *mut *mut c_void) -> c_int;
     fn holo_ff_vt_export_iosurface(f: *mut c_void, out: *mut RawVtSurface) -> c_int;
+    fn holo_ff_vt_get_pixel_buffer(f: *mut c_void) -> *mut c_void;
+    fn holo_ff_mediacodec_render(f: *mut c_void, render_time_ns: i64) -> c_int;
     fn holo_ff_vaapi_export_dmabuf(f: *mut c_void, out: *mut RawDmaBuf) -> c_int;
     fn holo_ff_d3d11_blitter_create() -> *mut c_void;
     fn holo_ff_d3d11_blitter_destroy(b: *mut c_void);
@@ -254,6 +265,7 @@ impl FfLibrary {
             let calls = Calls {
                 version: holo_ff_version,
                 open: holo_ff_open,
+                open_with_surface: Some(holo_ff_open_with_surface),
                 abort: holo_ff_abort,
                 close: holo_ff_close,
                 info: holo_ff_info,
@@ -264,9 +276,12 @@ impl FfLibrary {
                 seek: holo_ff_seek,
                 read: holo_ff_read,
                 set_d3d11_zero_copy: holo_ff_set_d3d11_zero_copy,
+                set_video_paused: Some(holo_ff_set_video_paused),
                 hw_frame_unref: holo_ff_hw_frame_unref,
                 hw_frame_copy_yuv: holo_ff_hw_frame_copy_yuv,
                 vt_export_iosurface: Some(holo_ff_vt_export_iosurface),
+                vt_get_pixel_buffer: Some(holo_ff_vt_get_pixel_buffer),
+                mediacodec_render: Some(holo_ff_mediacodec_render),
                 vaapi_export_dmabuf: Some(holo_ff_vaapi_export_dmabuf),
                 d3d11_blitter_create: holo_ff_d3d11_blitter_create,
                 d3d11_blitter_destroy: holo_ff_d3d11_blitter_destroy,
@@ -292,6 +307,7 @@ impl FfLibrary {
             let calls = Calls {
                 version: sym(&lib, "holo_ff_version")?,
                 open: sym(&lib, "holo_ff_open")?,
+                open_with_surface: sym(&lib, "holo_ff_open_with_surface").ok(),
                 abort: sym(&lib, "holo_ff_abort")?,
                 close: sym(&lib, "holo_ff_close")?,
                 info: sym(&lib, "holo_ff_info")?,
@@ -302,9 +318,12 @@ impl FfLibrary {
                 seek: sym(&lib, "holo_ff_seek")?,
                 read: sym(&lib, "holo_ff_read")?,
                 set_d3d11_zero_copy: sym(&lib, "holo_ff_set_d3d11_zero_copy")?,
+                set_video_paused: sym(&lib, "holo_ff_set_video_paused").ok(),
                 hw_frame_unref: sym(&lib, "holo_ff_hw_frame_unref")?,
                 hw_frame_copy_yuv: sym(&lib, "holo_ff_hw_frame_copy_yuv")?,
                 vt_export_iosurface: sym(&lib, "holo_ff_vt_export_iosurface").ok(),
+                vt_get_pixel_buffer: sym(&lib, "holo_ff_vt_get_pixel_buffer").ok(),
+                mediacodec_render: sym(&lib, "holo_ff_mediacodec_render").ok(),
                 vaapi_export_dmabuf: sym(&lib, "holo_ff_vaapi_export_dmabuf").ok(),
                 d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
                 d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
@@ -600,6 +619,28 @@ impl FfHwFrame {
         })
     }
 
+    pub fn vt_pixel_buffer(&self) -> Option<*mut c_void> {
+        let f = self.lib.calls.vt_get_pixel_buffer?;
+        let ptr = unsafe { f(self.ptr) };
+        (!ptr.is_null()).then_some(ptr)
+    }
+
+    /// Releases an Android `AV_PIX_FMT_MEDIACODEC` frame directly to its bound hardware `Surface`.
+    /// `render_time_ns > 0`: render at `CLOCK_MONOTONIC` nanosecond timestamp;
+    /// `render_time_ns == 0`: render immediately; `< 0`: drop without rendering.
+    pub fn mediacodec_render(&self, render_time_ns: i64) -> Result<(), String> {
+        let f = self
+            .lib
+            .calls
+            .mediacodec_render
+            .ok_or_else(|| "holo_ff_mediacodec_render unavailable".to_string())?;
+        if unsafe { f(self.ptr, render_time_ns) } != 0 {
+            Err("MediaCodec surface render failed".into())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn export_dmabuf(&self) -> Result<DmaBuf, String> {
         let f = self
             .lib
@@ -874,6 +915,16 @@ pub enum FfEvent {
         full_range: bool,
         frame: FfHwFrame,
     },
+    VideoMediaCodec {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        color_space: u8,
+        color_trc: u8,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
     VideoAv1 {
         pts_ms: i64,
         color_trc: u8,
@@ -991,23 +1042,54 @@ impl FfStream {
         start_ms: i64,
         audio_only: bool,
     ) -> Result<Self, String> {
+        Self::open_with_surface(lib, url, headers_crlf, user_agent, referer, start_ms, audio_only, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_surface(
+        lib: &FfLibrary,
+        url: &str,
+        headers_crlf: &str,
+        user_agent: &str,
+        referer: &str,
+        start_ms: i64,
+        audio_only: bool,
+        android_surface: Option<usize>,
+    ) -> Result<Self, String> {
         let open_url = normalize_open_url(url);
         let c_url = to_cstring_or_empty(&open_url);
         let c_hdr = if headers_crlf.is_empty() { None } else { Some(to_cstring_or_empty(headers_crlf)) };
         let c_ua = if user_agent.is_empty() { None } else { Some(to_cstring_or_empty(user_agent)) };
         let c_ref = if referer.is_empty() { None } else { Some(to_cstring_or_empty(referer)) };
         let mut err = [0 as c_char; 512];
+        let surf_ptr = android_surface.map_or(std::ptr::null_mut(), |p| p as *mut c_void);
         let ptr = unsafe {
-            (lib.calls.open)(
-                c_url.as_ptr(),
-                c_hdr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                c_ua.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                c_ref.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                start_ms,
-                i32::from(audio_only),
-                err.as_mut_ptr(),
-                err.len() as c_int,
-            )
+            if !surf_ptr.is_null()
+                && let Some(open_s) = lib.calls.open_with_surface
+            {
+                open_s(
+                    c_url.as_ptr(),
+                    c_hdr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    c_ua.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    c_ref.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    start_ms,
+                    i32::from(audio_only),
+                    surf_ptr,
+                    err.as_mut_ptr(),
+                    err.len() as c_int,
+                )
+            } else {
+                (lib.calls.open)(
+                    c_url.as_ptr(),
+                    c_hdr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    c_ua.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    c_ref.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    start_ms,
+                    i32::from(audio_only),
+                    err.as_mut_ptr(),
+                    err.len() as c_int,
+                )
+            }
         };
         if ptr.is_null() {
             let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned();
@@ -1124,6 +1206,12 @@ impl FfStream {
         unsafe { (self.lib.calls.set_d3d11_zero_copy)(self.ptr, i32::from(enable)) };
     }
 
+    pub fn set_video_paused(&self, paused: bool) {
+        if let Some(f) = self.lib.calls.set_video_paused {
+            unsafe { f(self.ptr, i32::from(paused)) };
+        }
+    }
+
     pub fn read_event(&self) -> Result<FfEvent, String> {
         self.read_event_pooled(&BufferPool::default())
     }
@@ -1198,6 +1286,24 @@ impl FfStream {
                     return Err("missing VideoToolbox IOSurface frame pointer".into());
                 }
                 Ok(FfEvent::VideoIoSurface {
+                    pts_ms: raw.pts_ms,
+                    w: raw.w.max(0) as u32,
+                    h: raw.h.max(0) as u32,
+                    bpc: raw.bpc as u8,
+                    color_space: raw.color_space as u8,
+                    color_trc: raw.color_trc as u8,
+                    full_range: raw.full_range != 0,
+                    frame: FfHwFrame {
+                        lib: self.lib.clone(),
+                        ptr: raw.hw_frame,
+                    },
+                })
+            }
+            HOLO_FF_EVENT_VIDEO_MEDIACODEC => {
+                if raw.hw_frame.is_null() {
+                    return Err("missing MediaCodec frame pointer".into());
+                }
+                Ok(FfEvent::VideoMediaCodec {
                     pts_ms: raw.pts_ms,
                     w: raw.w.max(0) as u32,
                     h: raw.h.max(0) as u32,

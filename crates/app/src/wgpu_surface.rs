@@ -8,7 +8,7 @@
 
 #![cfg(target_os = "android")]
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -28,6 +28,7 @@ enum BackendState {
         surface: Option<wgpu::Surface<'static>>,
         config: wgpu::SurfaceConfiguration,
         win: Option<*mut ANativeWindow>,
+        transparent: bool,
     },
     Gl {
         surface: GlSurface,
@@ -45,11 +46,72 @@ pub enum FrameToken {
     Gl,
 }
 
+fn force_gl_prop() -> bool {
+    let mut buf = [0u8; 92];
+    let n = unsafe { libc::__system_property_get(c"debug.holo.backend".as_ptr(), buf.as_mut_ptr().cast()) };
+    n >= 2 && &buf[..2] == b"gl"
+}
+
+fn perf_prop_on() -> bool {
+    let mut buf = [0u8; 92];
+    let n = unsafe { libc::__system_property_get(c"debug.holo.perf".as_ptr(), buf.as_mut_ptr().cast()) };
+    n > 0 && buf[0] == b'1'
+}
+
+struct SubPerf {
+    on: bool,
+    checked: Option<std::time::Instant>,
+    win_start: std::time::Instant,
+    frames: u32,
+    acquire_us: u64,
+    view_us: u64,
+    finish_us: u64,
+    present_us: u64,
+}
+
+impl SubPerf {
+    fn new() -> Self {
+        Self { on: false, checked: None, win_start: std::time::Instant::now(), frames: 0, acquire_us: 0, view_us: 0, finish_us: 0, present_us: 0 }
+    }
+    fn poll(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if self.checked.is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(1)) {
+            self.checked = Some(now);
+            self.on = perf_prop_on();
+        }
+        self.on
+    }
+    fn flush_if_due(&mut self, tag: &str) {
+        if self.frames > 0 && self.win_start.elapsed() >= std::time::Duration::from_secs(5) {
+            let n = self.frames.max(1) as f64;
+            log::info!(
+                "PERF sub [{tag}] frames={} sum_ms: acq={:.1} view={:.1} fin={:.1} pres={:.1} | avg_us: acq={:.0} view={:.0} fin={:.0} pres={:.0}",
+                self.frames,
+                self.acquire_us as f64 / 1000.0,
+                self.view_us as f64 / 1000.0,
+                self.finish_us as f64 / 1000.0,
+                self.present_us as f64 / 1000.0,
+                self.acquire_us as f64 / n,
+                self.view_us as f64 / n,
+                self.finish_us as f64 / n,
+                self.present_us as f64 / n,
+            );
+            self.win_start = std::time::Instant::now();
+            self.frames = 0;
+            self.acquire_us = 0;
+            self.view_us = 0;
+            self.finish_us = 0;
+            self.present_us = 0;
+        }
+    }
+}
+
 pub struct WgpuSurface {
     state: BackendState,
     adapter_name: String,
     gpu_tier: manga_platform::GlassTier,
     gl: Gl,
+    sub_perf: std::cell::RefCell<SubPerf>,
 }
 
 // SAFETY: `WgpuSurface` is owned and used exclusively on the Android render worker thread.
@@ -90,6 +152,26 @@ fn create_surface(
     }
 }
 
+fn pick_alpha_mode(caps: &wgpu::SurfaceCapabilities, transparent: bool) -> wgpu::CompositeAlphaMode {
+    if transparent {
+        for pref in [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::Inherit,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ] {
+            if caps.alpha_modes.contains(&pref) {
+                return pref;
+            }
+        }
+    } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+        return wgpu::CompositeAlphaMode::Opaque;
+    }
+    caps.alpha_modes
+        .first()
+        .copied()
+        .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+}
+
 fn configure_for(
     adapter: &wgpu::Adapter,
     device: &wgpu::Device,
@@ -97,6 +179,7 @@ fn configure_for(
     w: u32,
     h: u32,
     preferred_format: Option<wgpu::TextureFormat>,
+    transparent: bool,
 ) -> Result<wgpu::SurfaceConfiguration, String> {
     let mut config = surface
         .get_default_config(adapter, w.max(1), h.max(1))
@@ -111,15 +194,10 @@ fn configure_for(
         })
         .unwrap_or_else(|| config.format.remove_srgb_suffix());
     config.present_mode = wgpu::PresentMode::Fifo;
-    config.alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
-        wgpu::CompositeAlphaMode::Opaque
-    } else {
-        caps.alpha_modes
-            .first()
-            .copied()
-            .unwrap_or(wgpu::CompositeAlphaMode::Auto)
-    };
-    config.desired_maximum_frame_latency = 2;
+    config.alpha_mode = pick_alpha_mode(&caps, transparent);
+    // Triple-buffered swapchain matches Android SurfaceView's BLASTBufferQueue and avoids
+    // 3.5 ms per-frame stalls in vkAcquireNextImageKHR while AChoreographer paces to VSync.
+    config.desired_maximum_frame_latency = 3;
     log::info!(
         "Android wgpu surface caps: formats={:?} alpha={:?} present={:?} -> chosen fmt={:?} alpha={:?} size={}x{}",
         caps.formats,
@@ -198,7 +276,7 @@ fn try_init_vulkan(win: *mut ANativeWindow, w: u32, h: u32) -> Result<WgpuSurfac
         saw_err_cb.store(true, Ordering::Release);
         log::error!("WGPU UNCAPTURED ERROR: {e}");
     }));
-    let config = configure_for(&adapter, &device, &surface, w, h, None)
+    let config = configure_for(&adapter, &device, &surface, w, h, None, false)
         .map_err(VulkanInitError::TransientSurface)?;
     let adapter_name = info.name.clone();
     let gpu_tier = manga_platform::classify_gpu(
@@ -228,10 +306,12 @@ fn try_init_vulkan(win: *mut ANativeWindow, w: u32, h: u32) -> Result<WgpuSurfac
             surface: Some(surface),
             config,
             win: Some(win),
+            transparent: false,
         },
         adapter_name,
         gpu_tier,
         gl,
+        sub_perf: std::cell::RefCell::new(SubPerf::new()),
     })
 }
 
@@ -258,6 +338,7 @@ unsafe fn try_init_direct_gl(win: *mut ANativeWindow) -> Result<WgpuSurface, Str
         adapter_name,
         gpu_tier,
         gl: Gl::from_gl(gl_ctx),
+        sub_perf: std::cell::RefCell::new(SubPerf::new()),
     })
 }
 
@@ -267,6 +348,10 @@ impl WgpuSurface {
     pub unsafe fn new(win: *mut ANativeWindow) -> Result<Self, String> {
         if win.is_null() {
             return Err("null ANativeWindow".into());
+        }
+        if force_gl_prop() {
+            log::info!("debug.holo.backend=gl: forcing direct native GLES3");
+            return unsafe { try_init_direct_gl(win) };
         }
         unsafe { ndk_sys::ANativeWindow_acquire(win) };
         let (w, h) = unsafe {
@@ -305,7 +390,7 @@ impl WgpuSurface {
             return Err("null ANativeWindow".into());
         }
         match &mut self.state {
-            BackendState::Wgpu { instance, adapter, surface, config, win: cur_win, .. } => {
+            BackendState::Wgpu { instance, adapter, surface, config, win: cur_win, transparent, .. } => {
                 if surface.is_some() {
                     let _ = self.size();
                     return Ok(());
@@ -332,6 +417,7 @@ impl WgpuSurface {
                     w,
                     h,
                     Some(config.format),
+                    *transparent,
                 ) {
                     Ok(c) => c,
                     Err(e) => {
@@ -388,6 +474,34 @@ impl WgpuSurface {
         match &self.state {
             BackendState::Wgpu { surface, win, .. } => surface.is_some() && win.is_some(),
             BackendState::Gl { surface, win } => surface.has_surface() && win.is_some(),
+        }
+    }
+
+    /// Toggles swapchain alpha compositing on Android Vulkan: `Opaque` for Library/Reader (zero
+    /// alpha-blend cost on HWC/DPU), `PreMultiplied`/`Inherit` ONLY while a hardware `SurfaceView`
+    /// video overlay renders underneath.
+    pub fn set_transparent(&mut self, want: bool) {
+        if let BackendState::Wgpu { adapter, surface, config, transparent, .. } = &mut self.state {
+            if *transparent == want {
+                return;
+            }
+            *transparent = want;
+            if let (Some(surf), Some(wg)) = (surface.as_ref(), self.gl.as_wgpu()) {
+                let caps = surf.get_capabilities(adapter);
+                let new_alpha = pick_alpha_mode(&caps, want);
+                if config.alpha_mode != new_alpha {
+                    let _ = wg.device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: None,
+                    });
+                    config.alpha_mode = new_alpha;
+                    surf.configure(&wg.device, config);
+                    log::info!(
+                        "Android wgpu surface alpha_mode -> {:?} (transparent={want})",
+                        config.alpha_mode
+                    );
+                }
+            }
         }
     }
 
@@ -457,6 +571,7 @@ impl WgpuSurface {
                     config.height = h;
                     s.configure(&wg.device, config);
                 }
+                let t0 = self.sub_perf.borrow_mut().poll().then(std::time::Instant::now);
                 let frame = match s.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(frame)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -470,7 +585,15 @@ impl WgpuSurface {
                     }
                     _ => return None,
                 };
+                let t1 = t0.map(|s0| {
+                    let now = std::time::Instant::now();
+                    self.sub_perf.borrow_mut().acquire_us += now.duration_since(s0).as_micros() as u64;
+                    now
+                });
                 let view = frame.texture.create_view(&Default::default());
+                if let Some(s1) = t1 {
+                    self.sub_perf.borrow_mut().view_us += s1.elapsed().as_micros() as u64;
+                }
                 wg.begin_frame();
                 Some(FrameToken::Wgpu { frame, view, width: w, height: h })
             }
@@ -492,13 +615,32 @@ impl WgpuSurface {
         match (token, &self.state) {
             (FrameToken::Wgpu { frame, view, width, height }, BackendState::Wgpu { .. }) => {
                 if let Some(wg) = self.gl.as_wgpu() {
+                    let t0 = self.sub_perf.borrow().on.then(std::time::Instant::now);
                     wg.finish(&view, (width, height));
+                    let t1 = t0.map(|s0| {
+                        let now = std::time::Instant::now();
+                        self.sub_perf.borrow_mut().finish_us += now.duration_since(s0).as_micros() as u64;
+                        now
+                    });
                     wg.queue.present(frame);
+                    if let Some(s1) = t1 {
+                        let mut sp = self.sub_perf.borrow_mut();
+                        sp.present_us += s1.elapsed().as_micros() as u64;
+                        sp.frames += 1;
+                        sp.flush_if_due("vk");
+                    }
                 }
             }
             (FrameToken::Gl, BackendState::Gl { surface, .. }) => {
+                let t0 = self.sub_perf.borrow_mut().poll().then(std::time::Instant::now);
                 if let Err(e) = surface.swap() {
                     log::warn!("GlSurface swap failed: {e}");
+                }
+                if let Some(s0) = t0 {
+                    let mut sp = self.sub_perf.borrow_mut();
+                    sp.present_us += s0.elapsed().as_micros() as u64;
+                    sp.frames += 1;
+                    sp.flush_if_due("gl");
                 }
             }
             _ => {}
@@ -514,22 +656,42 @@ impl WgpuSurface {
     }
 
     /// Requests a display refresh rate on Android 11+ (API 30+); no-op on older API levels.
+    /// On Android 12+ (API 31+), prefers `ANativeWindow_setFrameRateWithChangeStrategy` with
+    /// `ONLY_IF_SEAMLESS` (0) so LTPO/ARR panels switch smoothly to exact video cadence (24/30/48/60 Hz).
     pub fn set_frame_rate_with(&self, hz: f32, compatibility: i32) {
+        type SetFrameRateStratFn = unsafe extern "C" fn(*mut ANativeWindow, f32, i8, i8) -> i32;
         type SetFrameRateFn = unsafe extern "C" fn(*mut ANativeWindow, f32, i8) -> i32;
-        static FN: OnceLock<Option<SetFrameRateFn>> = OnceLock::new();
+        static FN_STRAT: OnceLock<Option<SetFrameRateStratFn>> = OnceLock::new();
+        static FN_BASIC: OnceLock<Option<SetFrameRateFn>> = OnceLock::new();
         let win = match &self.state {
             BackendState::Wgpu { win, .. } | BackendState::Gl { win, .. } => *win,
         };
         let Some(win) = win else { return };
-        let f = *FN.get_or_init(|| unsafe {
-            let sym = CStr::from_bytes_with_nul_unchecked(b"ANativeWindow_setFrameRate\0");
-            let ptr = libc::dlsym(libc::RTLD_DEFAULT, sym.as_ptr());
+        let f_strat = *FN_STRAT.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            let handle = if lib.is_null() { libc::RTLD_DEFAULT } else { lib };
+            let ptr = libc::dlsym(handle, c"ANativeWindow_setFrameRateWithChangeStrategy".as_ptr());
+            (!ptr.is_null()).then(|| std::mem::transmute::<*mut c_void, SetFrameRateStratFn>(ptr))
+        });
+        if let Some(set_rate_strat) = f_strat {
+            let rc = unsafe {
+                // ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS = 0
+                set_rate_strat(win, hz, compatibility as i8, 0)
+            };
+            log::info!("display: ANativeWindow_setFrameRateWithChangeStrategy({hz:.2} Hz, compat={compatibility}) -> {rc}");
+            return;
+        }
+        let f = *FN_BASIC.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            let handle = if lib.is_null() { libc::RTLD_DEFAULT } else { lib };
+            let ptr = libc::dlsym(handle, c"ANativeWindow_setFrameRate".as_ptr());
             (!ptr.is_null()).then(|| std::mem::transmute::<*mut c_void, SetFrameRateFn>(ptr))
         });
         if let Some(set_rate) = f {
-            unsafe {
-                let _ = set_rate(win, hz, compatibility as i8);
-            }
+            let rc = unsafe {
+                set_rate(win, hz, compatibility as i8)
+            };
+            log::info!("display: ANativeWindow_setFrameRate({hz:.2} Hz, compat={compatibility}) -> {rc}");
         }
     }
 }

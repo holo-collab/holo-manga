@@ -1404,6 +1404,7 @@ impl HostCore {
         }));
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
+            holo_ext_js::stream::set_thread_qos(true);
             loop {
                 let mut g = sig.0.lock().unwrap();
                 while g.0 == 0 && !g.1 {
@@ -1596,6 +1597,7 @@ impl HostCore {
                 // Dedicated thread so "Open in browser" never queues behind library update checks
                 // on `self.lists`, and bounded to 1.5s so a busy extension immediately falls back.
                 let _ = std::thread::Builder::new().name("open-title-web".into()).spawn(move || {
+                    holo_ext_js::stream::set_thread_qos(false);
                     let page = s.engine.web_url_fast(source_id, &url, &title, Duration::from_millis(1500));
                     s.send(HostMsg::OpenPage { url: page.unwrap_or(fallback), title });
                 });

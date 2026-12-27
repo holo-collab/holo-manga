@@ -28,7 +28,8 @@ class RustCallsTest {
     fun every_method_rust_calls_exists_with_that_signature() {
         val src = File("../../crates/app/src/lib.rs").readText()
         val calls = Regex("""jni_str!\("(\w+)"\)\s*,\s*jni_sig!\("([^"]+)"\)""").findAll(src)
-            .map { it.groupValues[1] to it.groupValues[2] }.toSet()
+            .map { it.groupValues[1] to it.groupValues[2] }
+            .filter { it.second.startsWith("(") }.toSet()
         assertTrue("found the calls", calls.size > 20)
         val have = MainActivity::class.java.declaredMethods.map { m ->
             m.name to "(" + m.parameterTypes.joinToString("") { descriptor(it) } + ")" + descriptor(m.returnType)

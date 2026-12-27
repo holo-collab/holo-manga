@@ -275,12 +275,13 @@ impl AppState {
         self.needs_redraw = true;
     }
 
-    /// True while the user is actively dragging or a list/page fling is coasting (for runtime GPU guard).
+    /// True while the user is actively dragging or a list/page/webtoon fling is coasting (for runtime GPU guard & upload throttling).
     pub fn is_actively_scrolling(&self) -> bool {
         (self.touch.active && self.touch.moved)
             || self.fling_vel.abs() > 25.0
             || self.title_left_fling.abs() > 25.0
             || self.title_info_modal.as_ref().is_some_and(|m| m.scroll_vel.abs() > 25.0)
+            || self.reader.as_ref().is_some_and(|r| r.strip_vel.abs() > 25.0)
     }
 
     pub fn glass_quality_label(&self, q: GlassQuality) -> &'static str {
@@ -626,6 +627,15 @@ impl AppState {
     /// Phone-only Player settings row for one-hand landscape controls (never shifts desktop rows).
     pub fn player_one_hand_row(&self) -> Option<usize> {
         (!self.desktop).then_some(6)
+    }
+
+    /// Player settings row for the "Autoplay next episode" toggle (always last, never shifts prior rows).
+    pub fn player_autoplay_row(&self) -> usize {
+        6
+            + usize::from(self.player_method_row().is_some())
+            + usize::from(self.player_gives_way_row().is_some())
+            + usize::from(self.desktop && self.rtx_hdr)
+            + usize::from(self.player_one_hand_row().is_some())
     }
 
     /// The page upscalers this device has, by name.

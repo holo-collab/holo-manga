@@ -490,6 +490,7 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
+                crate::stream::set_thread_qos(false);
                 let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: jobs_bg, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()), audit: None, html: crate::html::HtmlStore::default() };
                 let t0 = Instant::now();
                 let bytes = setup.code.bytes();
