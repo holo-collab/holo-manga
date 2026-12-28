@@ -161,8 +161,8 @@ pub fn draw_app(
         scale: if press_anim { st.motion.scale[0].x } else { 1.0 },
         max_h: 90.0 * st.density,
     };
-    manga_core::motion::set_frame(st.motion.reduced || !st.animate_ui(), manga_core::ui::page_key(&st.screen), st.scroll_y);
-    manga_core::motion::set_touch(if st.animate_ui() && st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
+    manga_core::motion::set_frame(st.motion.reduced, manga_core::ui::page_key(&st.screen), st.scroll_y);
+    manga_core::motion::set_touch(if !st.motion.reduced && st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
     manga_core::motion::set_lens(glass_on(st));
     glass::set_round_icons(modern);
     manga_draw::batch::set_square(palette(st).square);

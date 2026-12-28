@@ -177,22 +177,33 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let thumb = Rect::new(t0.x + place * t0.w - stretch * 0.5, t0.y, t0.w + stretch, t0.h);
     let moving = target.is_some_and(|goal| held || (place - goal).abs() > 0.08);
     let lr = lift_rect.unwrap_or(seg.track);
-    let lift = if target.is_some() && pal.round && !pal.square && manga_core::motion::lens_on() {
-        if sticky {
-            manga_core::motion::lift_mark_sticky((lr.x, lr.y, lr.w, lr.h), moving)
+    let lens_active = target.is_some() && pal.round && !pal.square && manga_core::motion::lens_on();
+    let lift = if target.is_some() && pal.round && !pal.square {
+        if manga_core::motion::lens_on() {
+            if sticky {
+                manga_core::motion::lift_mark_sticky((lr.x, lr.y, lr.w, lr.h), moving)
+            } else {
+                manga_core::motion::lift_mark((lr.x, lr.y, lr.w, lr.h), moving)
+            }
+        } else if overlay {
+            if sticky {
+                manga_core::motion::lift_mark_sticky_free((lr.x, lr.y, lr.w, lr.h), moving)
+            } else {
+                manga_core::motion::lift_mark_free((lr.x, lr.y, lr.w, lr.h), moving)
+            }
         } else {
-            manga_core::motion::lift_mark((lr.x, lr.y, lr.w, lr.h), moving)
+            0.0
         }
     } else {
         0.0
     };
-    let use_overlay = overlay && target.is_some() && fade > 0.003 && lift > MARK_LIFT_MIN;
+    let use_overlay = overlay && lens_active && fade > 0.003 && lift > MARK_LIFT_MIN;
     if target.is_some() && fade > 0.003 {
         if !overlay {
             let shadow = if pal.square { None } else { Some((if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 3.5, 8.0)) };
             let rest = MarkRest { colour: tone(Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha)), dark: 0.0, alpha: pal.thumb_alpha, blur: manga_draw::batch::LENS_BLUR, shadow };
             draw_mark(batch, pal, d, thumb, lift, fade, lens_body(pal), &rest);
-        } else {
+        } else if lens_active {
             let rest_fade = if use_overlay { fade * (1.0 - manga_core::motion::sstep(0.0, 0.25, lift)) } else { fade };
             if rest_fade > 0.003 {
                 batch.rect(thumb, chosen_capsule(pal).with_alpha(rest_fade), thumb.h * 0.5);
@@ -200,6 +211,19 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             if use_overlay {
                 draw_tab_lens_shadow(batch, pal, d, thumb, lift, fade);
             }
+        } else if pal.round && !pal.square {
+            // Modern with Frosted glass off: gliding capsule swells slightly with a crisp rim on drag/move.
+            let gx = 0.10 * lift;
+            let gy = 0.10 * lift;
+            let r = Rect::new(thumb.x - thumb.w * gx * 0.5, thumb.y - thumb.h * gy * 0.5, thumb.w * (1.0 + gx), thumb.h * (1.0 + gy));
+            let rad = r.h * 0.5;
+            batch.rect(r, chosen_capsule(pal).with_alpha(fade), rad);
+            if lift > MARK_LIFT_MIN {
+                let rim = if is_dark(pal) { Rgba::hex(0xFFFFFF).with_alpha(0.28 * lift * fade) } else { Rgba::hex(0x000000).with_alpha(0.14 * lift * fade) };
+                batch.outline(r, rim, rad, d);
+            }
+        } else {
+            batch.rect(thumb, chosen_capsule(pal).with_alpha(fade), thumb.h * 0.5);
         }
     }
     for (i, label) in labels.iter().enumerate().take(seg.n) {

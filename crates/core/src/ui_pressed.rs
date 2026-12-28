@@ -4,10 +4,10 @@
 use super::*;
 
 impl AppState {
-    /// The point is on the phone's floating tab bar and its glass is on (Modern with Frosted
-    /// glass): the bar lifts the chosen mark as a lens instead of growing or laying a patch.
+    /// The point is on the phone's floating tab bar (Modern or Classic, Frosted on or off):
+    /// the bar lifts/glides the chosen mark instead of laying a flat press patch.
     pub(crate) fn on_glass_tab_bar(&self, x: f32, y: f32) -> bool {
-        self.settings.frosted_glass && self.floating_bar() && !self.library_tray_drawn() && self.nav_bar_rect().contains(x, y)
+        self.floating_bar() && !self.library_tray_drawn() && self.nav_bar_rect().contains(x, y)
     }
 
     /// What lights up for a touch at (x, y): a button, or a row or cover of the list.
