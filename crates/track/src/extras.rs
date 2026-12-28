@@ -1299,7 +1299,11 @@ pub fn title_meta_req(
     token: Option<&Token>,
 ) -> HttpRequest {
     let mt = anilist::json(anilist::media_word(media));
-    let skip = if media == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
+    let skip = match media {
+        Media::Manga => ", format_not_in: [NOVEL]",
+        Media::Novel => ", format_in: [NOVEL]",
+        Media::Anime => "",
+    };
     let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
     if let Some(id) = anilist_id.filter(|n| *n > 0) {
         let q = format!("query ($id: Int, $type: MediaType) {{ Media(id: $id, type: $type) {{ {META_FIELDS} }} }}");
@@ -1313,6 +1317,16 @@ pub fn title_meta_req(
         );
         anilist::post_opt(&q, &[("search", anilist::json(title)), ("type", mt)], token)
     }
+}
+
+/// Unfiltered AniList `type: MANGA` search used as a fallback for Light Novels whose English title
+/// only matches a Manga adaptation, allowing the worker to follow its `NOVEL` relation edge.
+pub fn title_meta_req_unfiltered_manga(title: &str, token: Option<&Token>) -> HttpRequest {
+    let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
+    let q = format!(
+        "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 5) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{adult_filter}) {{ format popularity {META_FIELDS} }} }} }}"
+    );
+    anilist::post_opt(&q, &[("search", anilist::json(title)), ("type", anilist::json("MANGA"))], token)
 }
 
 pub fn read_title_meta(body: &str, media: Media, now_ms: i64) -> Result<Option<TitleMetadata>, TrackError> {
@@ -1334,11 +1348,19 @@ pub fn read_title_meta_for(body: &str, media: Media, now_ms: i64, query: &str) -
             .filter(|x| x.is_object())
             .max_by_key(|x| {
                 let fmt = x["format"].as_str().unwrap_or("");
-                let fmt_bonus: i64 = match fmt {
-                    "TV" | "MANGA" => 100_000,
-                    "MOVIE" | "ONE_SHOT" => 40_000,
-                    "OVA" | "ONA" => 10_000,
-                    _ => 0,
+                let fmt_bonus: i64 = if media == Media::Novel {
+                    match fmt {
+                        "NOVEL" => 100_000,
+                        "MANGA" => 20_000,
+                        _ => 0,
+                    }
+                } else {
+                    match fmt {
+                        "TV" | "MANGA" => 100_000,
+                        "MOVIE" | "ONE_SHOT" => 40_000,
+                        "OVA" | "ONA" => 10_000,
+                        _ => 0,
+                    }
                 };
                 title_similarity_bonus(query, x) + fmt_bonus + x["popularity"].as_i64().unwrap_or(0)
             });
@@ -1441,13 +1463,17 @@ pub fn read_title_meta_for(body: &str, media: Media, now_ms: i64, query: &str) -
             let node = &edge["node"];
             let Some(nid) = node["id"].as_i64() else { continue };
             let ntype = node["type"].as_str().unwrap_or("");
-            if node["format"].as_str() == Some("NOVEL") || node["format"].as_str() == Some("MUSIC") {
+            if node["format"].as_str() == Some("MUSIC") {
                 continue;
             }
-            let r_media = match ntype {
-                "ANIME" => 1u8,
-                "MANGA" => 0u8,
-                _ => continue,
+            let r_media = if node["format"].as_str() == Some("NOVEL") {
+                2u8
+            } else {
+                match ntype {
+                    "ANIME" => 1u8,
+                    "MANGA" => 0u8,
+                    _ => continue,
+                }
             };
             let ntitle = node["title"]["userPreferred"].as_str().unwrap_or("").to_string();
             if ntitle.is_empty() {
@@ -1472,13 +1498,14 @@ pub fn read_title_meta_for(body: &str, media: Media, now_ms: i64, query: &str) -
         for rec in nodes {
             let node = &rec["mediaRecommendation"];
             let Some(nid) = node["id"].as_i64() else { continue };
-            if node["format"].as_str() == Some("NOVEL") {
-                continue;
-            }
-            let r_media = match node["type"].as_str().unwrap_or("") {
-                "ANIME" => 1u8,
-                "MANGA" => 0u8,
-                _ => media_u8(media),
+            let r_media = if node["format"].as_str() == Some("NOVEL") {
+                2u8
+            } else {
+                match node["type"].as_str().unwrap_or("") {
+                    "ANIME" => 1u8,
+                    "MANGA" => 0u8,
+                    _ => media_u8(media),
+                }
             };
             let ntitle = node["title"]["userPreferred"].as_str().unwrap_or("").to_string();
             if ntitle.is_empty() {
@@ -1767,12 +1794,27 @@ pub fn mangaupdates_score_req(title: &str) -> HttpRequest {
 }
 
 pub fn read_mangaupdates_score(body: &str, title: &str) -> Option<SiteScore> {
+    read_mangaupdates_score_for(body, title, Media::Manga)
+}
+
+pub fn read_mangaupdates_score_for(body: &str, title: &str, media: Media) -> Option<SiteScore> {
     let v: Value = serde_json::from_str(body).ok()?;
     let rows = v["results"].as_array()?;
-    let picked = rows.iter().find(|r| {
+    let title_hit = |r: &&Value| {
         let t = html_decode(r["record"]["title"].as_str().unwrap_or(""));
         title_matches_loose(&t, title)
-    })?;
+    };
+    let is_novel = |r: &&Value| {
+        r["record"]["type"]
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case("novel"))
+    };
+    let picked = if media == Media::Novel {
+        rows.iter().find(|r| is_novel(r) && title_hit(r))
+            .or_else(|| rows.iter().find(title_hit))
+    } else {
+        rows.iter().find(title_hit)
+    }?;
     let rec = &picked["record"];
     let score_x100 = rec["bayesian_rating"].as_f64().and_then(score_x100_from_10)?;
     let votes = rec["rating_votes"].as_i64().filter(|n| *n > 0);
@@ -1785,16 +1827,31 @@ pub fn read_mangaupdates_score(body: &str, title: &str) -> Option<SiteScore> {
     Some(SiteScore { site: "MangaUpdates".into(), score_x100, votes, rank: None, url })
 }
 
-/// Builds a rich `TitleMetadata` directly from MangaUpdates search results when a manga/manhwa/manhua
+/// Builds a rich `TitleMetadata` directly from MangaUpdates search results when a manga/manhwa/manhua/novel
 /// is not indexed on AniList, so "More info" still shows ratings, cover, synopsis, format, year, and genres.
 pub fn read_mangaupdates_fallback_meta(body: &str, candidates: &[String], now_ms: i64) -> Option<TitleMetadata> {
+    read_mangaupdates_fallback_meta_for(body, candidates, Media::Manga, now_ms)
+}
+
+pub fn read_mangaupdates_fallback_meta_for(body: &str, candidates: &[String], media: Media, now_ms: i64) -> Option<TitleMetadata> {
     let v: Value = serde_json::from_str(body).ok()?;
     let rows = v["results"].as_array()?;
-    let picked = rows.iter().find(|r| {
+    let title_hit = |r: &&Value| {
         let rec_title = html_decode(r["record"]["title"].as_str().unwrap_or(""));
         let hit_title = html_decode(r["hit_title"].as_str().unwrap_or(""));
         candidates.iter().any(|q| title_matches_loose(&rec_title, q) || (!hit_title.is_empty() && title_matches_loose(&hit_title, q)))
-    })?;
+    };
+    let is_novel = |r: &&Value| {
+        r["record"]["type"]
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case("novel"))
+    };
+    let picked = if media == Media::Novel {
+        rows.iter().find(|r| is_novel(r) && title_hit(r))
+            .or_else(|| rows.iter().find(title_hit))
+    } else {
+        rows.iter().find(title_hit)
+    }?;
     let rec = &picked["record"];
     let title = html_decode(rec["title"].as_str().unwrap_or("")).trim().to_string();
     if title.is_empty() {
@@ -1945,7 +2002,11 @@ pub fn discover_req(
     token: Option<&Token>,
 ) -> HttpRequest {
     let mt = anilist::json(anilist::media_word(media));
-    let skip = if media == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
+    let skip = match media {
+        Media::Manga => ", format_not_in: [NOVEL]",
+        Media::Novel => ", format_in: [NOVEL]",
+        Media::Anime => "",
+    };
     let fields = "id idMal title { userPreferred } coverImage { large } averageScore startDate { year } format chapters episodes nextAiringEpisode { episode airingAt }";
     let p = page.max(1).to_string();
     let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
@@ -2040,7 +2101,11 @@ pub fn proxy_title_req(
     mal_id: Option<i64>,
     title: &str,
 ) -> HttpRequest {
-    let m = if media == Media::Anime { "anime" } else { "manga" };
+    let m = match media {
+        Media::Anime => "anime",
+        Media::Novel => "novel",
+        Media::Manga => "manga",
+    };
     let mut url = format!("{}/v1/title?media={m}", base.trim_end_matches('/'));
     if let Some(al) = anilist_id.filter(|n| *n > 0) {
         url.push_str(&format!("&al={al}"));
@@ -2111,7 +2176,11 @@ pub fn proxy_discover_req(
     page: u32,
     season: Option<(&str, i32)>,
 ) -> HttpRequest {
-    let m = if media == Media::Anime { "anime" } else { "manga" };
+    let m = match media {
+        Media::Anime => "anime",
+        Media::Novel => "novel",
+        Media::Manga => "manga",
+    };
     let k = match kind {
         DiscoverKind::Trending => "trending",
         DiscoverKind::Seasonal => "seasonal",
@@ -2198,9 +2267,11 @@ mod tests {
         assert_eq!(meta.next_airing_ep, Some(9));
         assert!(meta.alt_titles.contains(&"Frieren: Beyond Journey's End".to_string()));
         assert!(meta.alt_titles.contains(&"Frieren at the Funeral".to_string()));
-        assert_eq!(meta.relations.len(), 1);
+        assert_eq!(meta.relations.len(), 2);
         assert_eq!(meta.relations[0].relation, "Adaptation");
         assert_eq!(meta.relations[0].media, 1);
+        assert_eq!(meta.relations[1].title, "Skip Novel");
+        assert_eq!(meta.relations[1].media, 2);
         assert_eq!(meta.recommendations.len(), 1);
         assert_eq!(meta.recommendations[0].title, "Dungeon Meshi");
     }
@@ -2434,5 +2505,36 @@ mod tests {
         assert_eq!(cached_mal.resolved_url(Media::Manga, 140407, Some(147272), "Estate").as_deref(), Some("https://myanimelist.net/manga/147272"));
         let cached_kitsu = SiteScore { site: "Kitsu".into(), score_x100: 880, votes: None, rank: None, url: String::new() };
         assert_eq!(cached_kitsu.resolved_url(Media::Anime, 154587, Some(52991), "Overgeared").as_deref(), Some("https://kitsu.app/explore/anime?text=Overgeared"));
+    }
+
+    #[test]
+    fn novel_requests_filter_to_novel_and_rank_novel_above_manga() {
+        let req = title_meta_req(Media::Novel, None, None, "Mushoku Tensei", None);
+        assert!(req.body.as_deref().unwrap().contains("format_in: [NOVEL]"));
+        let dreq = discover_req(DiscoverKind::Trending, Media::Novel, 1, None, None);
+        assert!(dreq.body.as_deref().unwrap().contains("format_in: [NOVEL]"));
+        let preq = proxy_title_req("https://meta.example", None, Media::Novel, None, None, "Overlord");
+        assert!(preq.url.contains("media=novel"));
+
+        let page_json = r#"{
+            "data": { "Page": { "media": [
+                { "id": 100, "title": { "userPreferred": "Mushoku Tensei" }, "synonyms": [], "format": "MANGA", "popularity": 90000 },
+                { "id": 85470, "title": { "userPreferred": "Mushoku Tensei" }, "synonyms": [], "format": "NOVEL", "popularity": 50000, "volumes": 26, "averageScore": 85 }
+            ] } }
+        }"#;
+        let picked = read_title_meta_for(page_json, Media::Novel, 1234, "Mushoku Tensei").unwrap().unwrap();
+        assert_eq!(picked.anilist_id, 85470);
+        assert_eq!(picked.format, "Novel");
+        assert_eq!(picked.volumes, 26);
+
+        let mu_body = r#"{
+            "results": [
+                { "hit_title": "Demo Title", "record": { "series_id": 1, "title": "Demo Title", "type": "Manga", "bayesian_rating": 7.5 } },
+                { "hit_title": "Demo Title", "record": { "series_id": 2, "title": "Demo Title", "type": "Novel", "bayesian_rating": 8.4 } }
+            ]
+        }"#;
+        let mu = read_mangaupdates_fallback_meta_for(mu_body, &["Demo Title".into()], Media::Novel, 99).unwrap();
+        assert_eq!(mu.format, "Novel");
+        assert_eq!(mu.scores[0].score_x100, 840);
     }
 }

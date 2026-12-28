@@ -1305,3 +1305,75 @@ fn airing_alert_bell_settings_persistence_and_deduplicated_sync() {
     st.sync_airing_alerts(&db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SyncAiringAlerts(v) if v.is_empty())));
 }
+
+#[test]
+fn novel_title_info_and_discover_use_novel_media_and_separate_cache() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.settings.third_party_metadata = true;
+    st.settings.third_party_discovery = true;
+    st.clock_ms = 1_700_000_000_000;
+
+    let novel = MangaItem {
+        source_id: 9001,
+        url: "/series/mushoku-tensei/".into(),
+        title: "Mushoku Tensei".into(),
+        kind: MediaKind::Novel.as_i32(),
+        in_library: false,
+        ..Default::default()
+    };
+    st.open_manga_detail(novel.clone(), &db);
+    assert!(st.info_button_shown());
+    st.take_cmds();
+    st.open_title_info_modal(&db);
+    assert_eq!(st.title_info_modal.as_ref().unwrap().media, 2);
+    let ticket = st
+        .take_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            AppCmd::Tracking(Job::FetchTitleMeta { media, ticket, .. }) => {
+                assert_eq!(media, Media::Novel);
+                Some(ticket)
+            }
+            _ => None,
+        })
+        .expect("FetchTitleMeta for Novel emitted");
+
+    st.on_tracking_event(
+        Event::TitleMeta {
+            ticket,
+            manga_id: 0,
+            result: Ok(Some(TitleMetadata {
+                anilist_id: 85470,
+                mal_id: Some(70261),
+                title: "Mushoku Tensei".into(),
+                format: "Novel".into(),
+                volumes: 26,
+                scores_complete: true,
+                fetched_at: 1_700_000_000_000,
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+    assert!(db.get_third_party_cache("meta:2:mushoku tensei").is_some(), "novel cached under meta:2:");
+    assert!(db.get_third_party_cache("meta:0:mushoku tensei").is_none(), "must not collide with manga meta:0:");
+
+    // Opening Discover from the Novels tab defaults to Media::Novel and emits FetchDiscover { media: Novel }.
+    st.settings.media_kind = MediaKind::Novel;
+    st.take_cmds();
+    st.open_discover_with_db(Some(&db));
+    assert_eq!(st.discover.media, Media::Novel);
+    assert_eq!(st.discover_media_index(), 2);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Tracking(Job::FetchDiscover { media: Media::Novel, .. }))));
+
+    // Tapping the Manga / Anime / Novels segmented control selects each media kind cleanly.
+    let (_, media_btn) = st.discover_controls_rect();
+    st.discover_tap(media_btn.x + media_btn.w * 0.16, media_btn.y + media_btn.h * 0.5, &db);
+    assert_eq!(st.discover.media, Media::Manga);
+    st.discover_tap(media_btn.x + media_btn.w * 0.50, media_btn.y + media_btn.h * 0.5, &db);
+    assert_eq!(st.discover.media, Media::Anime);
+    st.discover_tap(media_btn.x + media_btn.w * 0.84, media_btn.y + media_btn.h * 0.5, &db);
+    assert_eq!(st.discover.media, Media::Novel);
+}

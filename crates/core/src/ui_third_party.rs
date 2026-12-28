@@ -45,7 +45,11 @@ fn title_meta_cache_key(media: u8, title: &str) -> Option<String> {
 }
 
 fn discover_cache_key(kind: DiscoverKind, media: Media, now_ms: i64) -> String {
-    let m = if media == Media::Anime { "anime" } else { "manga" };
+    let m = match media {
+        Media::Anime => "anime",
+        Media::Novel => "novel",
+        Media::Manga => "manga",
+    };
     let k = match kind {
         DiscoverKind::Trending => "trending",
         DiscoverKind::Seasonal => "seasonal",
@@ -525,11 +529,12 @@ impl AppState {
         }
         let Some(m) = self.detail_manga.clone() else { return };
         let key = (m.source_id, m.url.clone());
+        let media_u8 = m.kind.clamp(0, 2) as u8;
         self.title_info_modal = Some(TitleInfoModal {
             source_id: m.source_id,
             manga_url: m.url.clone(),
             manga_id: m.id,
-            media: if m.kind == 1 { 1 } else { 0 },
+            media: media_u8,
             title: m.title.clone(),
             cover_key: m.cover_key(),
             local_cover_url: m.thumbnail_url.clone(),
@@ -549,12 +554,12 @@ impl AppState {
         // via normalized title key so browsing extensions never repeatedly hammers third-party APIs.
         let cached = if m.id > 0 {
             db.get_third_party_meta(m.id).or_else(|| {
-                title_meta_cache_key(if m.kind == 1 { 1 } else { 0 }, &m.title)
+                title_meta_cache_key(media_u8, &m.title)
                     .and_then(|k| db.get_third_party_cache(&k))
                     .and_then(|(_, raw)| serde_json::from_str::<TitleMetadata>(&raw).ok())
             })
         } else {
-            title_meta_cache_key(if m.kind == 1 { 1 } else { 0 }, &m.title)
+            title_meta_cache_key(media_u8, &m.title)
                 .and_then(|k| db.get_third_party_cache(&k))
                 .and_then(|(_, raw)| serde_json::from_str::<TitleMetadata>(&raw).ok())
         };
@@ -644,7 +649,7 @@ impl AppState {
                         .title_info_modal
                         .as_ref()
                         .map(|tm| tm.media)
-                        .or_else(|| self.detail_manga.as_ref().map(|m| if m.kind == 1 { 1 } else { 0 }))
+                        .or_else(|| self.detail_manga.as_ref().map(|m| m.kind.clamp(0, 2) as u8))
                         .unwrap_or(0);
                     let mut keys = Vec::new();
                     if let Some(k) = title_meta_cache_key(media_u8, &meta.title) {
@@ -982,7 +987,11 @@ impl AppState {
         if let Some((_, idx)) = tm.score_hits.iter().find(|(r, _)| r.contains(x, y)).copied() {
             if let Some(meta) = self.detail_meta.as_ref() {
                 if let Some(sc) = meta.scores.get(idx) {
-                    let media = if tm.media == 1 { Media::Anime } else { Media::Manga };
+                    let media = match tm.media {
+                        1 => Media::Anime,
+                        2 => Media::Novel,
+                        _ => Media::Manga,
+                    };
                     let title = if !meta.title.is_empty() { meta.title.as_str() } else { tm.title.as_str() };
                     if let Some(url) = sc.resolved_url(media, meta.anilist_id, meta.mal_id, title) {
                         self.cmds.push(AppCmd::OpenInBrowser { url: Secret(url) });
@@ -1489,6 +1498,14 @@ impl AppState {
         self.discover.media == Media::Anime
     }
 
+    pub fn discover_media_index(&self) -> usize {
+        match self.discover.media {
+            Media::Anime => 1,
+            Media::Novel => 2,
+            Media::Manga => 0,
+        }
+    }
+
     pub fn discover_banner_shown(&self) -> bool {
         self.settings.third_party_discovery
     }
@@ -1498,10 +1515,14 @@ impl AppState {
     }
 
     pub fn open_discover_with_db(&mut self, db: Option<&MangaDb>) {
-        let media = if self.kind() == 1 { Media::Anime } else { Media::Manga };
+        let media = match self.kind() {
+            1 => Media::Anime,
+            2 => Media::Novel,
+            _ => Media::Manga,
+        };
         let need_fetch = self.discover.items.is_empty() || self.discover.media != media;
         self.discover.media = media;
-        if media == Media::Manga && self.discover.kind == DiscoverKind::Seasonal {
+        if media != Media::Anime && self.discover.kind == DiscoverKind::Seasonal {
             self.discover.kind = DiscoverKind::Trending;
         }
         self.push_screen(Screen::Discover);
@@ -1548,7 +1569,7 @@ impl AppState {
             return;
         }
         self.discover.media = media;
-        if media == Media::Manga && self.discover.kind == DiscoverKind::Seasonal {
+        if media != Media::Anime && self.discover.kind == DiscoverKind::Seasonal {
             self.discover.kind = DiscoverKind::Trending;
         }
         self.scroll_y = 0.0;
@@ -1677,7 +1698,7 @@ impl AppState {
             let seg_rect = Rect::new(x0, y0 + h + 10.0 * d, avail, h);
             (seg_rect, media_rect)
         } else {
-            let media_w = 180.0 * d;
+            let media_w = 240.0 * d;
             let gap = 14.0 * d;
             let seg_w = (avail - media_w - gap).max(200.0 * d);
             (Rect::new(x0, y0, seg_w, h), Rect::new(x0 + seg_w + gap, y0, media_w, h))
@@ -1701,7 +1722,12 @@ impl AppState {
             return;
         }
         if media_btn.contains(x, y) {
-            let next = if x < media_btn.x + media_btn.w * 0.5 { Media::Manga } else { Media::Anime };
+            let idx = (((x - media_btn.x) / media_btn.w) * 3.0).floor().clamp(0.0, 2.0) as usize;
+            let next = match idx {
+                1 => Media::Anime,
+                2 => Media::Novel,
+                _ => Media::Manga,
+            };
             self.discover_switch_media_with_db(next, Some(db));
             return;
         }

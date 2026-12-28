@@ -1502,8 +1502,8 @@ impl AppState {
             }
             SegDragKind::DiscoverMedia => {
                 let (_, media_btn) = self.discover_controls_rect();
-                let step = media_btn.w * 0.5;
-                Some((media_btn.x + step * 0.5, step, 2))
+                let step = media_btn.w / 3.0;
+                Some((media_btn.x + step * 0.5, step, 3))
             }
             SegDragKind::DiscoverKind => {
                 let (seg, _) = self.discover_controls_rect();
@@ -1563,7 +1563,11 @@ impl AppState {
                 }
             }
             SegDragKind::DiscoverMedia => {
-                let next = if idx == 0 { holo_track::Media::Manga } else { holo_track::Media::Anime };
+                let next = match idx {
+                    1 => holo_track::Media::Anime,
+                    2 => holo_track::Media::Novel,
+                    _ => holo_track::Media::Manga,
+                };
                 self.discover_switch_media_with_db(next, Some(db));
             }
             SegDragKind::DiscoverKind => {

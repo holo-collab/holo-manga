@@ -1376,7 +1376,9 @@ impl AppState {
             self.queue_novel_images();
         } else {
             nr.doc = None;
-            nr.error = error.or_else(|| Some("Couldn't load chapter".into()));
+            nr.error = error
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| Some("Couldn't load chapter".into()));
         }
         self.needs_redraw = true;
     }
@@ -2147,6 +2149,44 @@ impl AppState {
         Rect::new((self.width - bw) * 0.5, self.height * 0.5 + 28.0 * d, bw, bh)
     }
 
+    pub fn novel_current_chapter_web_url(&self) -> Option<String> {
+        let nr = self.novel_reader.as_ref()?;
+        if nr.manga.source_id == crate::model::LOCAL_NOVEL_SOURCE_ID {
+            return None;
+        }
+        let raw = nr.chapter()?.url.trim();
+        if raw.is_empty()
+            || raw.starts_with("file://")
+            || raw.starts_with(crate::novel::EPUB_SCHEME)
+        {
+            return None;
+        }
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            return Some(raw.to_string());
+        }
+        let base = self
+            .sources
+            .iter()
+            .find(|s| s.id == nr.manga.source_id)
+            .map(|s| s.base_url.trim().trim_end_matches('/'))
+            .filter(|b| b.starts_with("http://") || b.starts_with("https://"))?;
+        Some(format!("{base}/{}", raw.trim_start_matches('/')))
+    }
+
+    pub fn novel_error_open_browser_rect(&self) -> Option<Rect> {
+        self.novel_current_chapter_web_url()?;
+        let d = self.density;
+        let retry = self.novel_error_retry_rect();
+        let bw = 176.0 * d;
+        let bh = 42.0 * d;
+        Some(Rect::new(
+            (self.width - bw) * 0.5,
+            retry.y + retry.h + 12.0 * d,
+            bw,
+            bh,
+        ))
+    }
+
     // =========================================================================
     // Input Handlers (Tap, Drag, Scroll, Wheel, Keys)
     // =========================================================================
@@ -2249,6 +2289,18 @@ impl AppState {
             if retry.contains(x, y) {
                 let _ = self.novel_switch_chapter(0, false, now_ms as i64, db);
                 return;
+            }
+            if self.novel_error_open_browser_rect().is_some_and(|r| r.contains(x, y)) {
+                if let Some(url) = self.novel_current_chapter_web_url() {
+                    let title = self
+                        .novel_reader
+                        .as_ref()
+                        .map(|n| n.manga.title.clone())
+                        .unwrap_or_default();
+                    self.cmds.push(AppCmd::OpenWebView { url, title });
+                    self.needs_redraw = true;
+                    return;
+                }
             }
         }
 

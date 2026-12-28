@@ -454,7 +454,7 @@ pub(crate) fn draw_discover_bar(
     // Solid page backing over the sticky bar band (covers any header edge-fade under the controls).
     batch.rect(Rect::new(left, hb, cw, (grid_top - hb).max(0.0)), Rgba::hex(bg(st)), 0.0);
 
-    let media_active = usize::from(st.discover_is_anime());
+    let media_active = st.discover_media_index();
     let tabs = st.discover_tabs();
     let active = tabs.iter().position(|(k, _)| *k == st.discover.kind).unwrap_or(0);
     let labels: Vec<&str> = tabs.iter().map(|(_, lbl)| *lbl).collect();
@@ -462,7 +462,7 @@ pub(crate) fn draw_discover_bar(
 
     if pal.round {
         let bar_fill = Some((crate::draw_ui::bar_glass(st), bg(st)));
-        let media_seg = gp::segmented(media_rect.x, media_rect.y, media_rect.w, 2, d);
+        let media_seg = gp::segmented(media_rect.x, media_rect.y, media_rect.w, 3, d);
         let (media_drag, media_held) = st.seg_drag_state(manga_core::ui::SegDragKind::DiscoverMedia);
         glass::draw_segmented_sticky(
             gl,
@@ -471,7 +471,7 @@ pub(crate) fn draw_discover_bar(
             pal,
             d,
             &media_seg,
-            &[st.tr("Manga"), st.tr("Anime")],
+            &[st.tr("Manga"), st.tr("Anime"), st.tr("Novels")],
             media_drag.or(Some(media_active as f32)),
             1.0,
             media_held,
@@ -496,11 +496,13 @@ pub(crate) fn draw_discover_bar(
             kind_seg.track,
         );
     } else {
+        let mw = media_rect.w / 3.0;
         let media_opts = [
-            Rect::new(media_rect.x, media_rect.y, media_rect.w * 0.5, media_rect.h),
-            Rect::new(media_rect.x + media_rect.w * 0.5, media_rect.y, media_rect.w * 0.5, media_rect.h),
+            Rect::new(media_rect.x, media_rect.y, mw, media_rect.h),
+            Rect::new(media_rect.x + mw, media_rect.y, mw, media_rect.h),
+            Rect::new(media_rect.x + mw * 2.0, media_rect.y, mw, media_rect.h),
         ];
-        crate::parts::draw_segmented(gl, r, batch, pal, d, &media_opts, &[st.tr("Manga"), st.tr("Anime")], media_active);
+        crate::parts::draw_segmented(gl, r, batch, pal, d, &media_opts, &[st.tr("Manga"), st.tr("Anime"), st.tr("Novels")], media_active);
 
         let seg_w = seg_rect.w / n as f32;
         let opts: Vec<Rect> = (0..n).map(|i| Rect::new(seg_rect.x + i as f32 * seg_w, seg_rect.y, seg_w, seg_rect.h)).collect();
@@ -898,6 +900,9 @@ pub(crate) fn draw_title_info_modal(
     }
     if meta.total > 0 {
         summary_parts.push(format!("{} {}", meta.total, if anime { "ep" } else { "ch" }));
+    }
+    if !anime && meta.volumes > 0 {
+        summary_parts.push(format!("{} vol", meta.volumes));
     }
     if !meta.season.is_empty() {
         summary_parts.push(meta.season.clone());

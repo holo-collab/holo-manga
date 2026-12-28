@@ -2576,14 +2576,15 @@ impl AppState {
         if self.novel_chapter_loading.as_deref() == Some(chapter_url.as_str()) {
             self.novel_chapter_loading = None;
         }
+        let err = error.filter(|s| !s.trim().is_empty());
         if let Some(d) = doc.clone() {
             self.novel_chapter_doc = Some(d);
             self.novel_chapter_err = None;
         } else {
             self.novel_chapter_doc = None;
-            self.novel_chapter_err = error.clone().or_else(|| Some("Couldn't load chapter".into()));
+            self.novel_chapter_err = err.clone().or_else(|| Some("Couldn't load chapter".into()));
         }
-        self.on_novel_chapter_doc(source_id, &chapter_url, doc, error);
+        self.on_novel_chapter_doc(source_id, &chapter_url, doc, err);
         self.needs_redraw = true;
     }
 

@@ -296,10 +296,15 @@ fn read_answer(text: &str) -> Result<String, String> {
 /// there is no message.
 fn plain_error(e: &str) -> String {
     let e = e.trim();
-    match e.split_once(": ") {
-        Some((class, msg)) if class.contains('.') && !class.contains(' ') && !msg.trim().is_empty() => msg.trim().to_string(),
-        _ => e.rsplit('.').next().unwrap_or(e).to_string(),
+    if let Some((class, msg)) = e.split_once(": ") {
+        if class.contains('.') && !class.contains(' ') && !msg.trim().is_empty() {
+            return msg.trim().to_string();
+        }
     }
+    if !e.contains(' ') && !e.ends_with('.') && e.contains('.') {
+        return e.rsplit('.').next().unwrap_or(e).to_string();
+    }
+    e.to_string()
 }
 
 impl Imports for Ctx<'_> {
@@ -672,6 +677,18 @@ mod tests {
         assert_eq!(read_answer("time_total_ms\t3\ntime_http_ms\t1\nhttp_calls\t1\nOK\na\tb\n").unwrap(), "a\tb\n");
         assert_eq!(read_answer("time_total_ms\t3\nERROR java.io.IOException: HTTP error 503\n    at x\n").unwrap_err(), "HTTP error 503");
         assert_eq!(read_answer("ERROR java.lang.OutOfMemoryError\n").unwrap_err(), "OutOfMemoryError");
+        assert_eq!(
+            read_answer("ERROR java.net.SocketTimeoutException\n").unwrap_err(),
+            "SocketTimeoutException"
+        );
+        assert_eq!(
+            read_answer("ERROR KDT Novels gives chapter text only to its own page in a browser. Update LNReader to a version that reads pages in its WebView.\n").unwrap_err(),
+            "KDT Novels gives chapter text only to its own page in a browser. Update LNReader to a version that reads pages in its WebView."
+        );
+        assert_eq!(
+            read_answer("ERROR Cloudflare is blocking requests. Try again later.\n").unwrap_err(),
+            "Cloudflare is blocking requests. Try again later."
+        );
         assert!(read_answer("nothing").is_err());
     }
 

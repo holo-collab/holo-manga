@@ -423,3 +423,75 @@ fn scroll_prefetch_caches_next_chapter_and_overscroll_advances_instantly() {
     assert_eq!(st.novel_reader.as_ref().unwrap().pull_next, 0.0);
     assert!(!st.needs_scroll_frame(), "partial pull_next must decay to 0.0 so idle CPU stays 0.0%");
 }
+
+#[test]
+fn novel_error_normalizes_empty_and_supports_open_in_browser() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, manga, chapters) = setup_state(&db);
+    let online_manga = MangaItem {
+        source_id: 9999,
+        url: "/series/please-leave-me-alone/".into(),
+        title: "Please Leave Me Alone".into(),
+        kind: MediaKind::Novel.as_i32(),
+        ..manga.clone()
+    };
+    st.sources.push(SourceInfo {
+        id: online_manga.source_id,
+        name: "KDT Novels".into(),
+        lang: "en".into(),
+        pkg_name: "lnreader.kdtnovels".into(),
+        base_url: "https://kdtnovels.net/".into(),
+        ..Default::default()
+    });
+    st.open_reader(online_manga.clone(), chapters, 1);
+
+    // Empty error normalizes to readable fallback.
+    st.on_novel_chapter_loaded(online_manga.source_id, "ch1".into(), None, Some("   ".into()));
+    assert_eq!(
+        st.novel_reader.as_ref().unwrap().error.as_deref(),
+        Some("Couldn't load chapter")
+    );
+
+    // Non-empty error sentence is preserved verbatim.
+    let msg = "KDT Novels gives chapter text only to its own page in a browser.";
+    st.on_novel_chapter_loaded(online_manga.source_id, "ch1".into(), None, Some(msg.into()));
+    assert_eq!(st.novel_reader.as_ref().unwrap().error.as_deref(), Some(msg));
+
+    // Online chapter exposes Open in browser button and tapping emits OpenWebView with full URL.
+    let open_btn = st.novel_error_open_browser_rect().expect("online chapter shows Open in browser");
+    st.take_cmds();
+    st.handle_novel_tap(
+        open_btn.x + open_btn.w * 0.5,
+        open_btn.y + open_btn.h * 0.5,
+        1000,
+        &db,
+    );
+    let web_urls: Vec<String> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::OpenWebView { url, .. } => Some(url),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(web_urls, vec!["https://kdtnovels.net/ch1"]);
+
+    // Local novel chapter hides Open in browser button.
+    let local_manga = MangaItem {
+        source_id: crate::model::LOCAL_NOVEL_SOURCE_ID,
+        url: "local.epub".into(),
+        title: "Local Book".into(),
+        kind: 2,
+        ..manga
+    };
+    let local_chs = vec![ChapterItem {
+        id: 10,
+        manga_id: 2,
+        url: "epub://local.epub/0".into(),
+        name: "Ch 1".into(),
+        chapter_number: 1.0,
+        ..Default::default()
+    }];
+    st.open_reader(local_manga, local_chs, 0);
+    assert!(st.novel_error_open_browser_rect().is_none());
+}

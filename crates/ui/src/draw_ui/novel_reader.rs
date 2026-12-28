@@ -23,7 +23,7 @@ use manga_platform::render::Renderer;
 use crate::glass::{self, LineIcon};
 use crate::palette::palette;
 
-use super::widgets::{draw_centered_text, draw_spinner, rect_center};
+use super::widgets::{draw_centered_text, draw_spinner, rect_center, wrap_lines};
 use super::{draw_browser_check, draw_toast};
 
 struct GpuNovelMetrics<'a>(&'a mut Renderer);
@@ -401,17 +401,34 @@ pub(super) fn draw_novel_reader_screen(
             w - 48.0 * d, sub, Weight::Regular,
         );
     } else if let Some(err) = error_msg.as_deref() {
-        draw_centered_text(
-            gl, r, batch, err, 24.0 * d, w - 48.0 * d, h * 0.5 - 4.0 * d, 14.0 * d,
-            w - 48.0 * d, sub, Weight::Regular,
-        );
         let retry = st.novel_error_retry_rect();
+        let em = 14.0 * d;
+        let line_h = 20.0 * d;
+        let max_w = (w - 56.0 * d).max(120.0 * d);
+        let lines = wrap_lines(r, err, em, max_w, 4, Weight::Regular);
+        let bottom_y = retry.y - 18.0 * d;
+        let first_y = bottom_y - (lines.len().saturating_sub(1)) as f32 * line_h;
+        for (i, line) in lines.iter().enumerate() {
+            draw_centered_text(
+                gl, r, batch, line, 28.0 * d, max_w, first_y + i as f32 * line_h, em,
+                max_w, ink.with_alpha(0.88), Weight::Regular,
+            );
+        }
         batch.rect(retry, accent, 21.0 * d);
         draw_centered_text(
             gl, r, batch, st.tr("Retry"), retry.x, retry.w,
             label_baseline(retry.y, retry.h, 14.0 * d), 14.0 * d, retry.w,
             Rgba::hex(0xFFFFFF), Weight::Bold,
         );
+        if let Some(open_btn) = st.novel_error_open_browser_rect() {
+            batch.rect(open_btn, surface, 21.0 * d);
+            batch.outline(open_btn, border, 21.0 * d, (1.0 * d).max(1.0));
+            draw_centered_text(
+                gl, r, batch, st.tr("Open in browser"), open_btn.x, open_btn.w,
+                label_baseline(open_btn.y, open_btn.h, 14.0 * d), 14.0 * d,
+                open_btn.w - 20.0 * d, ink, Weight::Medium,
+            );
+        }
     }
 
     if let Some(sp) = st.novel_selection_pill() {

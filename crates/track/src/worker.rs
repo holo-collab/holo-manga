@@ -1648,18 +1648,21 @@ impl Core {
         let candidates = extras::title_search_candidates(title, alt_titles);
         let primary_query = candidates.first().map(String::as_str).unwrap_or(title);
         // 1. Try edge cache proxy first (single ~30-80 ms request returning complete TitleMetadata + multi-site ratings).
-        if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_title_req(b, k, media, anilist_id, mal_id, primary_query)) {
-            match extras::read_proxy_title(&body, now) {
-                Ok(Some(meta)) => {
-                    self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(meta)) });
-                    return;
-                }
-                Ok(None) => {
-                    // Proxy missed on the primary query — fall through so alternate titles & MangaUpdates
-                    // fallback can still find manga/manhwa titles cleanly.
-                }
-                Err(_) => {
-                    self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+        // Skip proxy for Media::Novel until the edge proxy supports `?media=novel`.
+        if media != Media::Novel {
+            if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_title_req(b, k, media, anilist_id, mal_id, primary_query)) {
+                match extras::read_proxy_title(&body, now) {
+                    Ok(Some(meta)) => {
+                        self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(meta)) });
+                        return;
+                    }
+                    Ok(None) => {
+                        // Proxy missed on the primary query — fall through so alternate titles & MangaUpdates
+                        // fallback can still find manga/manhwa titles cleanly.
+                    }
+                    Err(_) => {
+                        self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+                    }
                 }
             }
         }
@@ -1694,8 +1697,30 @@ impl Core {
                 }
             }
         }
-        // 3. Manga/manhwa/webtoon fallback via MangaUpdates when AniList has no entry.
-        if matches!(res, Ok(None)) && media == Media::Manga && !self.extra_host_cooling("mangaupdates", now) {
+        // 2b. For Light Novels whose English title only matches a Manga adaptation on AniList,
+        // run one unfiltered MANGA search and follow any `NOVEL` relation edge to its Light Novel entry.
+        if matches!(res, Ok(None)) && media == Media::Novel && self.latest.meta.load(Ordering::Relaxed) == ticket {
+            let adapted = self
+                .anilist_public_or_authed(&|t| extras::title_meta_req_unfiltered_manga(primary_query, t))
+                .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, primary_query));
+            if let Ok(Some(cand_meta)) = adapted {
+                if cand_meta.format == "Novel" {
+                    res = Ok(Some(cand_meta));
+                } else if let Some(rel) = cand_meta.relations.iter().find(|r| r.media == 2 && r.anilist_id > 0) {
+                    if self.latest.meta.load(Ordering::Relaxed) == ticket {
+                        let novel_res = self
+                            .anilist_public_or_authed(&|t| extras::title_meta_req(Media::Novel, Some(rel.anilist_id), None, primary_query, t))
+                            .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, primary_query))
+                            .map_err(|e| plain(&e));
+                        if matches!(novel_res, Ok(Some(_))) {
+                            res = novel_res;
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Manga/manhwa/webtoon/novel fallback via MangaUpdates when AniList has no entry.
+        if matches!(res, Ok(None)) && matches!(media, Media::Manga | Media::Novel) && !self.extra_host_cooling("mangaupdates", now) {
             let net = &*self.cfg.net;
             for cand in candidates.iter().take(2) {
                 if self.latest.meta.load(Ordering::Relaxed) != ticket {
@@ -1705,7 +1730,7 @@ impl Core {
                 req.timeout_s = Some(6);
                 match net.send(&req) {
                     Ok(r) if r.status == 200 => {
-                        if let Some(mu_meta) = extras::read_mangaupdates_fallback_meta(&r.body, &candidates, now) {
+                        if let Some(mu_meta) = extras::read_mangaupdates_fallback_meta_for(&r.body, &candidates, media, now) {
                             self.say(Event::TitleMeta { ticket, manga_id, result: Ok(Some(mu_meta)) });
                             return;
                         }
@@ -1763,9 +1788,9 @@ impl Core {
         let mut mb_covered_kitsu = false;
         let mut mb_covered_shiki = false;
 
-        // On Manga, MangaBaka bundles MangaBaka + MangaUpdates + MAL + Kitsu + Shikimori scores in
+        // On Manga & Light Novels, MangaBaka bundles MangaBaka + MangaUpdates + MAL + Kitsu + Shikimori scores in
         // one GET call; querying it alongside the rank/votes sources avoids redundant Kitsu/Shikimori hits.
-        if media == Media::Manga && al_id > 0 && !cool_mb {
+        if matches!(media, Media::Manga | Media::Novel) && al_id > 0 && !cool_mb {
             let req = fast(extras::mangabaka_scores_req(al_id));
             match net.send(&req) {
                 Ok(r) if r.status == 200 => {
@@ -1823,12 +1848,12 @@ impl Core {
                     }
                 })
             });
-            let h_mu = (media == Media::Manga && !title_owned.is_empty() && !cool_mu).then(|| {
+            let h_mu = (matches!(media, Media::Manga | Media::Novel) && !title_owned.is_empty() && !cool_mu).then(|| {
                 let ttl = title_owned.clone();
                 scope.spawn(move || {
                     let req = fast(extras::mangaupdates_score_req(&ttl));
                     match net.send(&req) {
-                        Ok(r) if r.status == 200 => (200, extras::read_mangaupdates_score(&r.body, &ttl)),
+                        Ok(r) if r.status == 200 => (200, extras::read_mangaupdates_score_for(&r.body, &ttl, media)),
                         Ok(r) => (r.status, None),
                         Err(_) => (0, None),
                     }
@@ -1893,13 +1918,16 @@ impl Core {
 
     fn fetch_discover(&mut self, kind: DiscoverKind, media: Media, page: u32, season: Option<(String, i32)>, ticket: u64) {
         let s_ref = season.as_ref().map(|(s, y)| (s.as_str(), *y));
-        if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_discover_req(b, k, kind, media, page, s_ref)) {
-            if let Ok(parsed) = extras::read_proxy_discover(&body) {
-                self.say(Event::Discover { ticket, kind, media, page, result: Ok(parsed) });
-                return;
+        // Skip proxy for Media::Novel until the edge proxy supports `?media=novel`.
+        if media != Media::Novel {
+            if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_discover_req(b, k, kind, media, page, s_ref)) {
+                if let Ok(parsed) = extras::read_proxy_discover(&body) {
+                    self.say(Event::Discover { ticket, kind, media, page, result: Ok(parsed) });
+                    return;
+                }
+                let now = self.now();
+                self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
             }
-            let now = self.now();
-            self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
         }
         let res = self
             .anilist_public_or_authed(&|t| extras::discover_req(kind, media, page, s_ref, t))

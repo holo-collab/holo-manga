@@ -1230,7 +1230,6 @@ var __modules = {
     '@libs/fetch': {
         fetchApi: __fetchApi,
         fetchText: __fetchText,
-        fetchViaWebview: __fetchApi,
         fetchProto: function() { return Promise.reject(new Error('fetchProto not supported')); },
         fetchFile: function() { return Promise.reject(new Error('fetchFile not supported')); }
     },
