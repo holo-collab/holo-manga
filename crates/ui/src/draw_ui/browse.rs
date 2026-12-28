@@ -573,6 +573,7 @@ pub(super) fn draw_extensions_body(
     let cw = st.content_width();
     let y0 = top - st.scroll_y;
     let cull = if st.rows_under_header() { 0.0 } else { top };
+    let bot = st.content_bottom();
 
     let snap = st.ext_meta_cached();
     let meta_key = st.ext_meta_cache.as_ref().map_or(0, |(k, _)| *k);
@@ -589,7 +590,7 @@ pub(super) fn draw_extensions_body(
             hdr_y = y;
             continue;
         }
-        if y + rh < cull || y > top + view_h {
+        if y + rh < cull || y > bot {
             continue;
         }
         match row {
@@ -736,7 +737,7 @@ pub(super) fn draw_extensions_body(
     let glass = st.glass_page();
     let quiet_header = glass && st.ext_query.is_empty();
     let hdr_h = snap.top_rows.last().map_or(if quiet_header { 4.0 * d } else { 32.0 * d }, |r| r.1);
-    if y + hdr_h >= cull && y <= top + view_h {
+    if y + hdr_h >= cull && y <= bot {
         if !quiet_header {
             let hdr = if st.ext_query.is_empty() {
                 interpolate(st.tr("Extensions ({shown} of {total})"), &[("shown", &filtered.len().to_string()), ("total", &snap.kind_count.to_string())])
@@ -761,26 +762,26 @@ pub(super) fn draw_extensions_body(
 
     let btn_w = ExtBtnWidths::measure(r, st, pal, d);
     if glass {
-        draw_ext_groups(gl, r, batch, st, filtered, snap.group_counts, y, (top, cull), view_h, &btn_w);
+        draw_ext_groups(gl, r, batch, st, filtered, snap.group_counts, y, (cull, bot), &btn_w);
     }
     let cols = st.ext_columns().0;
-    let first = if glass { filtered.len() } else { ((((top - y) / row_h).floor().max(0.0) as usize) * cols).min(filtered.len()) };
+    let first = if glass { filtered.len() } else { ((((cull - y) / row_h).floor().max(0.0) as usize) * cols).min(filtered.len()) };
     let modern = pal.round;
     if modern && !glass && !filtered.is_empty() {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, y, filtered.len(), row_h, CARD_INSET, (cull, top + view_h));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, y, filtered.len(), row_h, CARD_INSET, (cull, bot));
     }
     let list_y = y;
     for (k, (ext, need_cnt)) in filtered[first..].iter().enumerate() {
         let row_no = first + k;
         let y = list_y + st.ext_item_y(row_no, (0, 0));
-        if y > top + view_h + row_h {
+        if y > bot + row_h {
             break;
         }
         let (cx, cw) = st.ext_item_frame(row_no, (0, 0));
         draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), row_no, row_no, ext, *need_cnt, false, &btn_w);
     }
 
-    if manage_y < top + view_h && manage_y + manga_core::ui::EXT_MANAGE_H * d > cull {
+    if manage_y < bot && manage_y + manga_core::ui::EXT_MANAGE_H * d > cull {
         let mh = manga_core::ui::EXT_MANAGE_H * d;
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
@@ -897,7 +898,7 @@ fn draw_ext_row_body(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], counts: (usize, usize), y0: f32, (top, cull): (f32, f32), view_h: f32, btn_w: &ExtBtnWidths) {
+fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], counts: (usize, usize), y0: f32, (cull, bot): (f32, f32), btn_w: &ExtBtnWidths) {
     let pal = palette(st);
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
@@ -912,15 +913,15 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let (label_y, card_y) = (y0 + ly, y0 + ly + st.ext_label_dp() * d);
         let group_len = b.saturating_sub(*a);
         let card_h = if group_len > 0 { st.ext_item_y(b - 1, counts) + row_h - st.ext_item_y(*a, counts) } else { 0.0 };
-        if card_y + card_h < cull || label_y > top + view_h + row_h {
+        if card_y + card_h < cull || label_y > bot + row_h {
             continue;
         }
         crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, manga_core::ui::EXT_GROUPS[g]);
         if !wide {
-            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d), (cull, top + view_h));
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d), (cull, bot));
         }
         let first_row = ((cull - card_y) / pitch).floor().max(0.0) as usize;
-        let last_row = ((top + view_h - card_y) / pitch).ceil().max(0.0) as usize + 1;
+        let last_row = ((bot - card_y) / pitch).ceil().max(0.0) as usize + 1;
         let k_start = (first_row * cols).min(group_len);
         let k_end = (last_row * cols).min(group_len);
         for k in k_start..k_end {
@@ -928,7 +929,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             let (ext, need) = &list[global_idx];
             let (fx, fw) = st.ext_item_frame(global_idx, counts);
             let y = y0 + st.ext_item_y(global_idx, counts);
-            if y + row_h < cull || y > top + view_h {
+            if y + row_h < cull || y > bot {
                 continue;
             }
             draw_ext_row_body(gl, r, batch, st, pal, d, (fx, fw, y, row_h), k, global_idx, ext, *need, true, btn_w);

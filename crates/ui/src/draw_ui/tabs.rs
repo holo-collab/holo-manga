@@ -828,6 +828,8 @@ fn draw_more_tab(
         draw_close_icon(batch, x, y, d, Rgba::hex(pal.sub));
     }
 
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
+    let bot = st.content_bottom();
     let wide = st.more_columns().0 > 1;
     if modern && !wide {
         let mut end = top;
@@ -837,12 +839,12 @@ fn draw_more_tab(
             end = ry + rh;
             [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, rh, true))]
         });
-        crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET);
+        crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (cull, bot), rows.flatten(), PAGE_INSET);
     } else if modern {
         let mut run: Option<(f32, f32, f32, f32)> = None;
         let flush = |batch: &mut Batch, run: Option<(f32, f32, f32, f32)>| {
             if let Some((fx, fw, a, b)) = run {
-                if page_top + b >= hb && page_top + a <= st.content_bottom() {
+                if page_top + b >= cull && page_top + a <= bot {
                     crate::parts::draw_card(batch, pal, d, Rect::new(fx + PAGE_INSET * d, page_top + a, fw - 2.0 * PAGE_INSET * d, b - a));
                 }
             }
@@ -858,8 +860,6 @@ fn draw_more_tab(
         }
         flush(batch, run);
     }
-    let cull = if st.rows_under_header() { 0.0 } else { hb };
-    let bot = st.content_bottom();
     let (mut prev_end, mut prev_fx) = (top, 0.0_f32);
     for info in more.iter() {
         let (ry, rh, row) = (info.y, info.h, info.row);
