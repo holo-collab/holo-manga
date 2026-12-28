@@ -287,6 +287,7 @@ fn font_dirs() -> Vec<PathBuf> {
     }
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn index_dirs(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
     fn walk(dir: &Path, depth: u32, out: &mut HashMap<String, PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };

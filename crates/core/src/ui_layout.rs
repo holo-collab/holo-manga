@@ -147,7 +147,7 @@ impl AppState {
     /// look alike (Categories and Translations beside the rail like Downloads). Only the
     /// reader, the player and the first-start pages take the whole screen.
     pub fn rail_screen(&self) -> bool {
-        !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+        !matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_))
     }
 
     /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide, on a screen tall enough
@@ -285,7 +285,7 @@ impl AppState {
                 _ => min_w,
             };
         }
-        if self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
+        if self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_)) {
             return 0.0;
         }
         // Classic's Library keeps the sidebar inside its own layout; Modern's is framed like
@@ -322,7 +322,7 @@ impl AppState {
     }
 
     pub fn desk_modern_page(&self) -> bool {
-        self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+        self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_))
     }
 
     /// How much horizontal space is reserved on the left edge of the window before page content.

@@ -4193,7 +4193,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_dire
                     ],
                 )?;
             }
-            AppCmd::LoadDownloadedEpisode { .. } => {}
+            AppCmd::LoadDownloadedEpisode { .. } | AppCmd::FetchNovelChapter { .. } => {}
             AppCmd::CancelDownload { chapter_id } => {
                 env.call_method(obj, jni_str!("onCancelDownload"), jni_sig!("(J)V"), &[JValue::Long(chapter_id)])?;
             }

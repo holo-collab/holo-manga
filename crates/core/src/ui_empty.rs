@@ -198,7 +198,12 @@ impl AppState {
         }
         if visible.len() == 1 && visible[0].is_local {
             let import = if cfg!(target_os = "ios") { self.tr("Import files") } else { self.tr("Choose folder") };
-            return Some(self.empty_page(EmptyIcon::Book, self.tr("Import your comics"), self.tr("Copy CBZ or ZIP comics into your local manga folder, then rescan."), Some(import), Some(self.tr("Add source"))));
+            let (title, body) = if self.settings.media_kind == MediaKind::Novel {
+                (self.tr("Import your novels"), self.tr("Copy EPUB or TXT novels into your local folder, then rescan."))
+            } else {
+                (self.tr("Import your comics"), self.tr("Copy CBZ or ZIP comics into your local manga folder, then rescan."))
+            };
+            return Some(self.empty_page(EmptyIcon::Book, title, body, Some(import), Some(self.tr("Add source"))));
         }
         if !visible.is_empty() { return None; }
         Some(self.empty_page(EmptyIcon::Compass, self.tr("No sources yet"), "", Some(self.tr("Extensions")), Some(self.tr("Read my own files"))))
