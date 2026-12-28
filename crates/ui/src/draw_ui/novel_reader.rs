@@ -312,16 +312,48 @@ pub(super) fn draw_novel_reader_screen(
         }
     }
 
-    // Scroll-mode end-of-chapter Next button
+    // Scroll-mode end-of-chapter Next button + live pull-to-continue progress feedback
     if let Some(footer_rect) = st.novel_footer_next_rect() {
-        if footer_rect.y < h && footer_rect.y + footer_rect.h > 0.0 {
-            batch.rect(footer_rect, accent, 22.0 * d);
-            let lbl = st.tr("Next chapter");
+        let strip_top = if !hud_visible && !loading && error_msg.is_none() {
+            h - (st.bot_ins + 30.0 * d)
+        } else {
+            h
+        };
+        if footer_rect.y < strip_top && footer_rect.y + footer_rect.h > 0.0 {
+            let pull_frac = st
+                .novel_reader
+                .as_ref()
+                .map(|nr| (nr.pull_next / st.novel_pull_next_threshold().max(1.0)).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let rad = footer_rect.h * 0.5;
+            if pull_frac > 0.02 {
+                batch.rect(footer_rect, accent.with_alpha(0.28), rad);
+                let fill_w = (footer_rect.w * pull_frac).max(footer_rect.h).min(footer_rect.w);
+                batch.rect(Rect::new(footer_rect.x, footer_rect.y, fill_w, footer_rect.h), accent, rad);
+            } else {
+                batch.rect(footer_rect, accent, rad);
+            }
+            let lbl = if pull_frac >= 0.75 {
+                st.tr("Release for next chapter")
+            } else if pull_frac > 0.02 {
+                st.tr("Keep scrolling for next chapter")
+            } else {
+                st.tr("Next chapter")
+            };
             let (_, cy) = rect_center(footer_rect);
             draw_centered_text(
-                gl, r, batch, lbl, footer_rect.x, footer_rect.w, cy + 5.0 * d, 14.5 * d,
+                gl, r, batch, lbl, footer_rect.x, footer_rect.w, cy + 5.0 * d, 14.0 * d,
                 footer_rect.w - 20.0 * d, Rgba::hex(0xFFFFFF), Weight::Bold,
             );
+            // Subtle hint below the pill when idle at the bottom of a chapter.
+            let hint_y = footer_rect.y + footer_rect.h + 18.0 * d;
+            if pull_frac <= 0.02 && hint_y + 4.0 * d < strip_top {
+                draw_centered_text(
+                    gl, r, batch, st.tr("Scroll down to continue"), footer_rect.x - 24.0 * d,
+                    footer_rect.w + 48.0 * d, hint_y, 11.5 * d, w - 32.0 * d,
+                    sub.with_alpha(0.65), Weight::Regular,
+                );
+            }
         }
     }
 
@@ -341,9 +373,13 @@ pub(super) fn draw_novel_reader_screen(
         batch.clear();
     }
 
-    // Subtle always-visible bottom footer caption when HUD is hidden, backed by an opaque bg strip
-    // so scrolled text and inline illustrations never collide with the caption.
+    // Subtle always-visible top status-bar mask & bottom footer strip when HUD is hidden,
+    // backed by opaque bg so scrolled text and inline illustrations never collide with the
+    // status bar clock/notch or the bottom chapter caption.
     if !hud_visible && !loading && error_msg.is_none() {
+        if st.top_ins > 0.0 {
+            batch.rect(Rect::new(0.0, 0.0, w, st.top_ins), bg, 0.0);
+        }
         let strip_h = st.bot_ins + 30.0 * d;
         let strip_top = h - strip_h;
         batch.rect(Rect::new(0.0, strip_top, w, strip_h), bg, 0.0);

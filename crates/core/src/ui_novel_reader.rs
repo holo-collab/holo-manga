@@ -323,6 +323,11 @@ pub struct NovelReaderState {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub scroll_vel: f32,
+    /// Overscroll pull distance (px) at the bottom of a chapter in Scroll mode to auto-continue.
+    pub pull_next: f32,
+    /// Silently prefetched next chapter document so scroll-down auto-continue opens instantaneously.
+    pub prefetched_next: Option<(String, NovelDocument)>,
+    pub prefetch_requested_url: Option<String>,
     pub page_drag_x: f32,
     pub current_page: usize,
     pub open_at_end: bool,
@@ -1237,6 +1242,9 @@ impl AppState {
             scroll_y: 0.0,
             max_scroll: 0.0,
             scroll_vel: 0.0,
+            pull_next: 0.0,
+            prefetched_next: None,
+            prefetch_requested_url: None,
             page_drag_x: 0.0,
             current_page: 0,
             open_at_end: false,
@@ -1330,6 +1338,16 @@ impl AppState {
     ) {
         let Some(nr) = self.novel_reader.as_mut() else { return };
         if nr.manga.source_id != source_id {
+            return;
+        }
+        // Silently cache prefetched next-chapter responses without disturbing the active chapter.
+        if nr.has_next_chapter()
+            && nr.chapters.get(nr.chapter_idx - 1).map(|c| c.url.as_str()) == Some(chapter_url)
+            && nr.chapter().map(|c| c.url.as_str()) != Some(chapter_url)
+        {
+            if let Some(d) = doc {
+                nr.prefetched_next = Some((chapter_url.to_string(), d));
+            }
             return;
         }
         if nr.chapter().map(|c| c.url.as_str()) != Some(chapter_url) {
@@ -1475,7 +1493,9 @@ impl AppState {
             &nr.image_sizes,
             metrics,
         );
-        let footer_extra = if paged { 0.0 } else { 88.0 * d };
+        // Reserve enough space below the chapter text for the full `Next chapter` pill + hint
+        // and breathing room above the bottom footer strip (`bot_ins + 30 dp`) so it is never clipped.
+        let footer_extra = if paged { 0.0 } else { bot_ins + 124.0 * d };
         nr.max_scroll = (layout.total_h + footer_extra - vh).max(0.0);
         nr.layout = layout;
         nr.layout_key = Some(key);
@@ -1562,6 +1582,44 @@ impl AppState {
         }
     }
 
+    /// Overscroll pull distance (px) past the bottom of a chapter to auto-continue in Scroll mode.
+    pub fn novel_pull_next_threshold(&self) -> f32 {
+        72.0 * self.density
+    }
+
+    /// Silently prefetches the next chapter once the user scrolls past 75% (or on short chapters)
+    /// so scrolling past the bottom continues seamlessly with zero loading spinner.
+    pub fn maybe_prefetch_next_novel_chapter(&mut self) {
+        if self.novel_paged() {
+            return;
+        }
+        let req = {
+            let Some(nr) = self.novel_reader.as_mut() else { return };
+            if nr.loading || nr.doc.is_none() || !nr.has_next_chapter() {
+                return;
+            }
+            let perm = nr.permille(false);
+            if perm < 750 && nr.max_scroll > 1.0 {
+                return;
+            }
+            let next_ch = &nr.chapters[nr.chapter_idx - 1];
+            if nr.prefetched_next.as_ref().is_some_and(|(u, _)| u == &next_ch.url)
+                || nr.prefetch_requested_url.as_deref() == Some(next_ch.url.as_str())
+            {
+                return;
+            }
+            nr.prefetch_requested_url = Some(next_ch.url.clone());
+            if let Some((doc, _, _)) = Self::load_downloaded_novel_doc(&next_ch.downloaded_path, self.settings.show_translated) {
+                nr.prefetched_next = Some((next_ch.url.clone(), doc));
+                return;
+            }
+            Some((nr.manga.source_id, next_ch.url.clone()))
+        };
+        if let Some((source_id, chapter_url)) = req {
+            self.cmds.push(AppCmd::FetchNovelChapter { source_id, chapter_url });
+        }
+    }
+
     pub fn novel_switch_chapter(&mut self, delta_older: isize, open_at_end: bool, now_ms: i64, db: &MangaDb) -> bool {
         self.save_novel_progress(now_ms, db);
         let next_idx = {
@@ -1572,18 +1630,25 @@ impl AppState {
             }
             i
         };
-        let (source_id, ch_url, dl_path) = {
+        let (source_id, ch_url, dl_path, cached_doc) = {
             let Some(nr) = self.novel_reader.as_mut() else { return false };
+            let target_url = nr.chapters[next_idx].url.clone();
+            let cached_doc = nr
+                .prefetched_next
+                .take()
+                .and_then(|(u, d)| (u == target_url).then_some(d));
+            nr.prefetch_requested_url = None;
             nr.chapter_idx = next_idx;
             nr.doc = None;
             nr.doc_rev = nr.doc_rev.wrapping_add(1);
-            nr.loading = true;
+            nr.loading = cached_doc.is_none();
             nr.error = None;
             nr.has_translation = false;
             nr.showing_translated = false;
             nr.scroll_y = 0.0;
             nr.max_scroll = 0.0;
             nr.scroll_vel = 0.0;
+            nr.pull_next = 0.0;
             nr.page_drag_x = 0.0;
             nr.current_page = 0;
             nr.open_at_end = open_at_end;
@@ -1600,10 +1665,12 @@ impl AppState {
             nr.last_saved_permille = -1;
             nr.progress_dirty = false;
             let ch = &nr.chapters[next_idx];
-            (nr.manga.source_id, ch.url.clone(), ch.downloaded_path.clone())
+            (nr.manga.source_id, ch.url.clone(), ch.downloaded_path.clone(), cached_doc)
         };
         self.cmds.push(AppCmd::CancelReaderPages);
-        if let Some((doc, is_tl, has_tl)) = Self::load_downloaded_novel_doc(&dl_path, self.settings.show_translated) {
+        if let Some(doc) = cached_doc {
+            self.on_novel_chapter_doc(source_id, &ch_url, Some(doc), None);
+        } else if let Some((doc, is_tl, has_tl)) = Self::load_downloaded_novel_doc(&dl_path, self.settings.show_translated) {
             if let Some(nr) = self.novel_reader.as_mut() {
                 nr.has_translation = has_tl;
                 nr.showing_translated = is_tl;
@@ -2062,10 +2129,15 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        let bw = (220.0 * d).min(self.width - 48.0 * d);
+        let bw = (228.0 * d).min(self.width - 48.0 * d);
         let bh = 44.0 * d;
-        let doc_y = nr.layout.total_h + 12.0 * d;
-        Some(Rect::new((self.width - bw) * 0.5, doc_y - nr.scroll_y, bw, bh))
+        let doc_y = nr.layout.total_h + 22.0 * d;
+        Some(Rect::new(
+            (self.width - bw) * 0.5,
+            doc_y - nr.scroll_y - nr.pull_next * 0.45,
+            bw,
+            bh,
+        ))
     }
 
     pub fn novel_error_retry_rect(&self) -> Rect {
@@ -2317,11 +2389,31 @@ impl AppState {
             }
             return true;
         }
+        let thresh = self.novel_pull_next_threshold();
+        let mut advance_next = false;
         if let Some(nr) = self.novel_reader.as_mut() {
             nr.selection = None;
-            nr.scroll_y = (nr.scroll_y - dy).clamp(0.0, nr.max_scroll.max(0.0));
+            let max_s = nr.max_scroll.max(0.0);
+            let next_y = nr.scroll_y - dy;
+            if next_y > max_s && dy < 0.0 && nr.has_next_chapter() && !nr.loading {
+                nr.scroll_y = max_s;
+                nr.pull_next = (nr.pull_next + (next_y - max_s) * 0.65).clamp(0.0, 120.0 * self.density);
+                if nr.pull_next >= thresh {
+                    advance_next = true;
+                }
+            } else {
+                if dy > 0.0 {
+                    nr.pull_next = 0.0;
+                }
+                nr.scroll_y = next_y.clamp(0.0, max_s);
+            }
             nr.progress_dirty = true;
         }
+        if advance_next {
+            let _ = self.novel_switch_chapter(-1, false, now_ms, db);
+            return true;
+        }
+        self.maybe_prefetch_next_novel_chapter();
         self.save_novel_progress(now_ms, db);
         self.needs_redraw = true;
         true
@@ -2347,18 +2439,34 @@ impl AppState {
             }
         } else {
             let step = self.height * 0.82;
+            let mut advance_next = false;
             if let Some(nr) = self.novel_reader.as_mut() {
                 nr.selection = None;
                 nr.scroll_vel = 0.0;
-                nr.scroll_y = match key {
-                    Down | PageDown | Space | Right => nr.scroll_y + step,
-                    Up | PageUp | Left => nr.scroll_y - step,
-                    Home => 0.0,
-                    End => nr.max_scroll,
+                nr.pull_next = 0.0;
+                let max_s = nr.max_scroll.max(0.0);
+                if matches!(key, Down | PageDown | Space | Right)
+                    && nr.scroll_y >= max_s - 1.0
+                    && nr.has_next_chapter()
+                    && !nr.loading
+                {
+                    advance_next = true;
+                } else {
+                    nr.scroll_y = match key {
+                        Down | PageDown | Space | Right => nr.scroll_y + step,
+                        Up | PageUp | Left => nr.scroll_y - step,
+                        Home => 0.0,
+                        End => max_s,
+                    }
+                    .clamp(0.0, max_s);
+                    nr.progress_dirty = true;
                 }
-                .clamp(0.0, nr.max_scroll.max(0.0));
-                nr.progress_dirty = true;
             }
+            if advance_next {
+                let _ = self.novel_switch_chapter(-1, false, now_ms, db);
+                return true;
+            }
+            self.maybe_prefetch_next_novel_chapter();
             self.save_novel_progress(now_ms, db);
             self.needs_redraw = true;
             true

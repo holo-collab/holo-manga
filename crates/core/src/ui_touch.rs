@@ -232,7 +232,7 @@ impl AppState {
                 if nr.loading {
                     return true;
                 }
-                if !self.novel_paged() && nr.scroll_vel.abs() > 12.0 {
+                if !self.novel_paged() && (nr.scroll_vel.abs() > 12.0 || (!self.touch.active && nr.pull_next > 0.5)) {
                     return true;
                 }
                 if !self.touch.active && nr.page_drag_x.abs() > 0.8 {
@@ -344,6 +344,15 @@ impl AppState {
                 } else if !self.touch.active {
                     nr.scroll_vel = 0.0;
                 }
+                if !paged && !self.touch.active && nr.pull_next > 0.5 {
+                    nr.pull_next *= (-18.0 * dt).exp();
+                    if nr.pull_next <= 0.5 {
+                        nr.pull_next = 0.0;
+                    }
+                }
+            }
+            if !paged {
+                self.maybe_prefetch_next_novel_chapter();
             }
             return;
         }
@@ -907,6 +916,8 @@ impl AppState {
                     let ch_max = self.novel_chapters_max_scroll();
                     let scrubbing_track = self.novel_hud_bot().track;
                     let is_scrub = self.novel_reader.as_ref().is_some_and(|n| n.scrubbing);
+                    let mut advance_next = false;
+                    let mut want_prefetch = false;
                     if is_scrub {
                         let frac = ((x - scrubbing_track.x) / scrubbing_track.w.max(1.0)).clamp(0.0, 1.0);
                         self.novel_scrub_to(frac, now_ms as i64, db);
@@ -920,8 +931,31 @@ impl AppState {
                             if self.touch.moved {
                                 nr.selection = None;
                             }
-                            nr.scroll_y = (nr.scroll_y - dy).clamp(0.0, nr.max_scroll.max(0.0));
+                            let max_s = nr.max_scroll.max(0.0);
+                            if nr.pull_next > 0.0 && dy > 0.0 {
+                                // Pulling back downward absorbs overscroll first before scrolling up.
+                                let eat = (dy * 0.65).min(nr.pull_next);
+                                nr.pull_next -= eat;
+                                let rem = dy - eat / 0.65;
+                                if rem > 0.0 {
+                                    nr.scroll_y = (nr.scroll_y - rem).clamp(0.0, max_s);
+                                }
+                            } else {
+                                let next_y = nr.scroll_y - dy;
+                                if next_y > max_s && dy < 0.0 && nr.has_next_chapter() && !nr.loading && self.touch.moved {
+                                    nr.scroll_y = max_s;
+                                    let extra = next_y - max_s;
+                                    nr.pull_next = (nr.pull_next + extra * 0.65).clamp(0.0, 120.0 * self.density);
+                                    if nr.pull_next >= 72.0 * self.density {
+                                        advance_next = true;
+                                    }
+                                } else {
+                                    nr.pull_next = 0.0;
+                                    nr.scroll_y = next_y.clamp(0.0, max_s);
+                                }
+                            }
                             nr.progress_dirty = true;
+                            want_prefetch = true;
                         } else if self.touch.moved && !self.edge_down {
                             let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
                             let at_start = nr.current_page == 0 && !nr.has_prev_chapter();
@@ -931,6 +965,17 @@ impl AppState {
                             }
                             nr.page_drag_x = raw;
                         }
+                    }
+                    if advance_next {
+                        self.touch.active = false;
+                        self.touch.moved = false;
+                        if self.novel_switch_chapter(-1, false, now_ms as i64, db) {
+                            self.cmds.push(AppCmd::Haptic);
+                        }
+                        return;
+                    }
+                    if want_prefetch {
+                        self.maybe_prefetch_next_novel_chapter();
                     }
                 } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
@@ -1187,10 +1232,28 @@ impl AppState {
                                 }
                             }
                         } else {
-                            if let Some(nr) = self.novel_reader.as_mut() {
-                                nr.scroll_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
+                            let thresh = self.novel_pull_next_threshold();
+                            let want_next = self.novel_reader.as_ref().is_some_and(|nr| {
+                                nr.has_next_chapter()
+                                    && !nr.loading
+                                    && (nr.pull_next >= thresh * 0.75
+                                        || (nr.scroll_y >= nr.max_scroll - 1.0 && self.touch.vel_y < -420.0 * self.density))
+                            });
+                            if want_next {
+                                if self.novel_switch_chapter(-1, false, now_ms as i64, db) {
+                                    self.cmds.push(AppCmd::Haptic);
+                                }
+                            } else {
+                                if let Some(nr) = self.novel_reader.as_mut() {
+                                    nr.scroll_vel = if nr.pull_next > 0.5 {
+                                        0.0
+                                    } else {
+                                        fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density)
+                                    };
+                                }
+                                self.maybe_prefetch_next_novel_chapter();
+                                self.save_novel_progress(now_ms as i64, db);
                             }
-                            self.save_novel_progress(now_ms as i64, db);
                         }
                         return;
                     }

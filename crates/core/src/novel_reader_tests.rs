@@ -336,3 +336,90 @@ fn novel_inline_images_are_wanted_and_protected_while_open() {
     assert!(!st.wants_page_key(&key), "inline novel image key must be released on exit");
     assert!(st.protected_page_keys().is_empty());
 }
+
+#[test]
+fn scroll_footer_clears_bottom_strip_with_safe_area_inset() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, manga, chapters) = setup_state(&db);
+    st.settings.novel_mode = "scroll".into();
+    st.density = 3.0;
+    st.width = 1206.0;
+    st.height = 2622.0;
+    st.top_ins = 59.0 * st.density;
+    st.bot_ins = 34.0 * st.density;
+    st.open_reader(manga.clone(), chapters, 1);
+    st.on_novel_chapter_loaded(manga.source_id, "ch1".into(), Some(rich_doc()), None);
+    st.ensure_novel_layout(&mut FixedMetrics);
+    let max_s = st.novel_reader.as_ref().unwrap().max_scroll;
+    st.novel_reader.as_mut().unwrap().scroll_y = max_s;
+    let footer = st.novel_footer_next_rect().expect("Next chapter footer pill");
+    let strip_top = st.height - (st.bot_ins + 30.0 * st.density);
+    assert!(
+        footer.y + footer.h <= strip_top - 16.0 * st.density,
+        "footer pill bottom ({}) must clear strip_top ({}) by >=16dp",
+        footer.y + footer.h,
+        strip_top
+    );
+}
+
+#[test]
+fn scroll_prefetch_caches_next_chapter_and_overscroll_advances_instantly() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, manga, chapters) = setup_state(&db);
+    st.settings.novel_mode = "scroll".into();
+    st.open_reader(manga.clone(), chapters, 1);
+    st.on_novel_chapter_loaded(manga.source_id, "ch1".into(), Some(rich_doc()), None);
+    st.ensure_novel_layout(&mut FixedMetrics);
+    st.take_cmds();
+
+    // Scroll to 80% -> emits a single FetchNovelChapter prefetch for ch2.
+    let max_s = st.novel_reader.as_ref().unwrap().max_scroll;
+    st.novel_reader.as_mut().unwrap().scroll_y = max_s * 0.80;
+    st.maybe_prefetch_next_novel_chapter();
+    st.maybe_prefetch_next_novel_chapter(); // idempotent
+    let pref_cmds = st.take_cmds();
+    let fetches: Vec<_> = pref_cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchNovelChapter { chapter_url, .. } => Some(chapter_url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fetches, vec!["ch2"], "must prefetch next chapter exactly once");
+
+    // Delivering prefetched ch2 caches it silently without disturbing ch1.
+    let ch2_doc = NovelDocument {
+        blocks: vec![NovelBlock::Paragraph {
+            runs: vec![plain_run("Chapter two begins here.")],
+        }],
+    };
+    st.on_novel_chapter_doc(manga.source_id, "ch2", Some(ch2_doc), None);
+    assert_eq!(st.novel_reader.as_ref().unwrap().chapter_idx, 1);
+    assert!(st.novel_reader.as_ref().unwrap().prefetched_next.is_some());
+
+    // Jump to bottom and wheel-scroll past bottom until pull_next hits threshold.
+    st.novel_reader.as_mut().unwrap().scroll_y = max_s;
+    let d = st.density;
+    assert!(st.novel_wheel(-140.0 * d, 1000, &db));
+    let nr = st.novel_reader.as_ref().unwrap();
+    assert_eq!(nr.chapter_idx, 0, "overscroll should advance to ch2");
+    assert!(!nr.loading, "prefetched chapter should open instantly with zero spinner");
+    assert_eq!(nr.scroll_y, 0.0);
+    assert_eq!(nr.pull_next, 0.0);
+    assert!(!st.needs_scroll_frame(), "reader must settle to idle with no active anim");
+
+    // Partial pull decays cleanly back to 0.0 and settles idle.
+    st.novel_switch_chapter(1, false, 2000, &db);
+    st.on_novel_chapter_doc(manga.source_id, "ch1", Some(rich_doc()), None);
+    st.ensure_novel_layout(&mut FixedMetrics);
+    let max_s1 = st.novel_reader.as_ref().unwrap().max_scroll;
+    st.novel_reader.as_mut().unwrap().scroll_y = max_s1;
+    st.touch.active = false;
+    st.novel_reader.as_mut().unwrap().pull_next = 20.0 * d;
+    assert!(st.needs_scroll_frame());
+    for _ in 0..40 {
+        st.step_scroll_by(1.0 / 60.0);
+    }
+    assert_eq!(st.novel_reader.as_ref().unwrap().pull_next, 0.0);
+    assert!(!st.needs_scroll_frame(), "partial pull_next must decay to 0.0 so idle CPU stays 0.0%");
+}
