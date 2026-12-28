@@ -420,9 +420,70 @@ fn classic_has_no_motion_anywhere() {
     st.handle_back(&db);
     assert!(st.menu_ghost.is_none());
     let (db, mut st) = library(Look::Classic);
-    let y = st.height - 60.0;
-    tap(&mut st, &db, 300.0, y);
-    assert!(!st.needs_scroll_frame());
+    st.bar_seen = true;
+    let bar = st.nav_bar_rect();
+    let d = st.density;
+    tap_rect(&mut st, &db, gp::bar_item(bar, 2, 5, d));
+    st.advance_motion_ms(16.0);
+    assert!(st.tab_mark_travelling(), "Classic navbar glides between tabs");
+    assert!(st.needs_scroll_frame(), "Classic keeps ticking until tab_x settles");
+    run_to_rest(&mut st);
+    assert_eq!(st.tab_mark_place(), 2.0);
+    assert!(!st.tab_mark_travelling());
+}
+
+#[test]
+fn scrubbing_navbar_and_media_switch_works_in_frosted_off_and_classic() {
+    for (look, frosted, label) in [
+        (Look::Modern, false, "Modern Frosted OFF"),
+        (Look::Classic, true, "Classic Frosted ON"),
+        (Look::Classic, false, "Classic Frosted OFF"),
+    ] {
+        let (db, mut st) = library(look);
+        st.settings.frosted_glass = frosted;
+        let bar = st.nav_bar_rect();
+        let d = st.density;
+        let tab0 = gp::bar_item(bar, 0, MainTab::ALL.len(), d);
+        let tab2 = gp::bar_item(bar, 2, MainTab::ALL.len(), d);
+        let y = bar.y + bar.h * 0.5;
+        let x0 = tab0.x + tab0.w * 0.5;
+        let x2 = tab2.x + tab2.w * 0.5;
+
+        st.on_touch(0, x0, y, 0, &db);
+        assert!(st.nav_drag_active, "{label}: touching nav bar starts scrub");
+        let mut t = 16u64;
+        for step in 1..=8 {
+            let f = step as f32 / 8.0;
+            st.on_touch(1, x0 + (x2 - x0) * f, y, t, &db);
+            st.advance_motion_ms(16.0);
+            t += 16;
+        }
+        assert!(st.nav_drag_scrubbed, "{label}: nav drag scrubbed");
+        assert!(st.tab_mark_place() > 1.0 && st.tab_mark_place() < 2.2, "{label}: mark follows finger: {}", st.tab_mark_place());
+        st.on_touch(2, x2, y, t, &db);
+        assert_eq!(st.screen, Screen::Main(MainTab::ALL[2]), "{label}: release selects tab 2");
+        run_to_rest(&mut st);
+        assert_eq!(st.tab_mark_place(), 2.0);
+
+        // Segmented Manga | Anime switch also scrubs and glides.
+        let p = st.media_switch_rect();
+        let sy = p.y + p.h * 0.5;
+        let sx0 = p.x + p.w * 0.25;
+        let sx1 = p.x + p.w * 0.75;
+        st.on_touch(0, sx0, sy, 0, &db);
+        assert!(st.seg_drag_active, "{label}: touching media switch starts scrub");
+        let mut t2 = 16u64;
+        for step in 1..=6 {
+            let f = step as f32 / 6.0;
+            st.on_touch(1, sx0 + (sx1 - sx0) * f, sy, t2, &db);
+            st.advance_motion_ms(16.0);
+            t2 += 16;
+        }
+        assert!(st.seg_drag_scrubbed, "{label}: media switch scrubbed");
+        assert!(st.seg_drag_place.unwrap_or(0.0) > 0.6, "{label}: switch follows finger");
+        st.on_touch(2, sx1, sy, t2, &db);
+        assert_eq!(st.media_kind(), crate::model::MediaKind::Anime, "{label}: release switches to Anime");
+    }
 }
 
 #[test]

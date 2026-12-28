@@ -31,9 +31,15 @@ pub struct PageGo {
 
 impl AppState {
     /// Whether UI springs and transitions animate: Modern look across mobile and desktop.
-    /// Classic and Reduce motion settle UI changes instantly.
+    /// Classic and Reduce motion settle general UI changes instantly.
     pub fn animate_ui(&self) -> bool {
         self.modern_look()
+    }
+
+    /// Whether navbar and segmented-control gliding/scrubbing runs: enabled in Modern AND
+    /// Classic, with Frosted glass ON or OFF, whenever Reduce motion is off.
+    pub fn nav_glide_ui(&self) -> bool {
+        !self.reduced_motion()
     }
 
     fn finish_page_motion(&mut self) {
@@ -325,14 +331,18 @@ impl AppState {
         } else if mg != self.motion.mini.to {
             self.motion.mini.go(mg);
         }
-        // Classic and Desktop: every change is instant. Each spring is on its target at once,
-        // so nothing is left moving and no further frame is asked for.
+        // Classic keeps menus/sheets/pages instant, while letting tab_x glide when Reduce motion is off.
         if !live {
+            let glide = self.nav_glide_ui();
             let m = &mut self.motion;
             m.swap.to = 1.0;
-            for sp in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.bars, &mut m.lib_pill, &mut m.search, &mut m.pick, &mut m.page] {
+            for sp in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.bars, &mut m.lib_pill, &mut m.search, &mut m.pick, &mut m.page] {
                 sp.x = sp.to;
                 sp.v = 0.0;
+            }
+            if !glide {
+                m.tab_x.x = m.tab_x.to;
+                m.tab_x.v = 0.0;
             }
             for sp in [&mut m.hover_in, &mut m.hover_out].into_iter().chain(m.press.iter_mut()) {
                 sp.x = 0.0;
@@ -376,8 +386,11 @@ impl AppState {
 
     /// Some spring is not yet aimed at where it should go, so a frame is due to start it.
     pub(crate) fn motion_goals_pending(&self) -> bool {
+        let nav_pending = self.nav_glide_ui()
+            && (self.floating_bar() || self.rail_on() || self.desktop_sidebar_shown())
+            && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to);
         if !self.animate_ui() {
-            return false;
+            return nav_pending;
         }
         self.menu_goal() != self.motion.menu.to
             || self.pop_goal() != self.motion.pop.to
@@ -389,7 +402,7 @@ impl AppState {
             || self.search_goal() != self.motion.search.to
             || self.search_wait.is_some()
             || (if self.tray_on() { 1.0 } else { 0.0 }) != self.motion.pick.to
-            || ((self.floating_bar() || self.rail_on() || self.desktop_sidebar_shown()) && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
+            || nav_pending
     }
 
     /// Testing: moves everything on by exactly `ms` milliseconds, however long the frames
@@ -539,29 +552,28 @@ impl AppState {
     /// third). Reduced motion has it on its tab.
     pub fn tab_mark_place(&self) -> f32 {
         match self.tab_goal() {
-            Some(_) if self.animate_ui() && !self.motion.reduced => self.motion.tab_x.x,
+            Some(_) if self.nav_glide_ui() => self.motion.tab_x.x,
             Some(g) => g,
             None => 0.0,
         }
     }
 
-    /// The mark is on its way to another tab (or actively held/scrubbed on the glass bar).
+    /// The mark is on its way to another tab (or actively held/scrubbed on the bar).
     pub fn tab_mark_travelling(&self) -> bool {
-        self.animate_ui() && !self.motion.reduced && (self.nav_drag_active || self.motion.tab_x.is_moving())
+        self.nav_glide_ui() && (self.nav_drag_active || self.motion.tab_x.is_moving())
     }
 
-    /// True while the glass bar/rail droplet should stay lifted (finger down/dragging, or still
-    /// >8% of a tab away from its landing destination so it melts down smoothly upon arrival).
+    /// True while the bar/rail droplet or gliding capsule should stay lifted (finger
+    /// down/dragging, or still >8% of a tab away from its landing destination).
     pub fn tab_mark_lifting(&self) -> bool {
-        self.animate_ui()
-            && !self.motion.reduced
+        self.nav_glide_ui()
             && (self.nav_drag_active || (self.motion.tab_x.x - self.motion.tab_x.to).abs() > 0.08)
     }
 
     /// How far the mark is stretched while it travels, in dp (`item_w` is a tab's width in
     /// dp).
     pub fn tab_mark_stretch_dp(&self, item_w_dp: f32) -> f32 {
-        if !self.animate_ui() { 0.0 } else { motion::tab_stretch(self.motion.tab_x.v * item_w_dp, self.motion.reduced) }
+        if !self.nav_glide_ui() { 0.0 } else { motion::tab_stretch(self.motion.tab_x.v * item_w_dp, self.motion.reduced) }
     }
 
     // ---- a mouse ----

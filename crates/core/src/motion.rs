@@ -295,6 +295,11 @@ pub fn lift_mark(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     lift_mark_follow(r, None, moving)
 }
 
+/// Tactile swell/lift spring for a gliding mark when Frosted glass is off (still 0 with Reduce motion).
+pub fn lift_mark_free(r: (f32, f32, f32, f32), moving: bool) -> f32 {
+    lift_spring(r, None, moving, preset::MARK_LIFT)
+}
+
 /// `lift_mark` for a sticky control whose screen `(x, y)` stays fixed when the page scrolls
 /// (e.g., SourceBrowse's `Popular | Latest | Filter` bar), so scrolling or resetting `scroll_y`
 /// never resets the lift spring.
@@ -302,6 +307,11 @@ pub fn lift_mark_sticky(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     if !lens_on() {
         return 0.0;
     }
+    lift_mark_sticky_free(r, moving)
+}
+
+/// Tactile swell/lift spring for a sticky gliding mark when Frosted glass is off.
+pub fn lift_mark_sticky_free(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     let f = FRAME.with(|f| f.get());
     let key = {
         use std::hash::{Hash, Hasher};
@@ -318,6 +328,11 @@ pub fn lift_nav(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     if !lens_on() {
         return 0.0;
     }
+    lift_nav_free(r, moving)
+}
+
+/// Tactile swell/lift spring for persistent navbar/rail gliding when Frosted glass is off.
+pub fn lift_nav_free(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     lift_spring_key(0x6e61_766c_6966_7401u64, r, None, moving, preset::MARK_LIFT)
 }
 

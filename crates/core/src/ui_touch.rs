@@ -1231,7 +1231,7 @@ impl AppState {
     }
 
     pub(crate) fn hit_scrub_seg(&self, x: f32, y: f32) -> Option<SegDragKind> {
-        if !self.animate_ui() || !self.modern() || !self.settings.frosted_glass || self.jump_open {
+        if !self.nav_glide_ui() || !self.modern() || self.jump_open {
             return None;
         }
         // Library glass sheet pills live inside the sheet modal.
@@ -1397,9 +1397,8 @@ impl AppState {
     }
 
     fn can_scrub_media_switch(&self, x: f32, y: f32) -> bool {
-        self.animate_ui()
+        self.nav_glide_ui()
             && self.modern()
-            && self.settings.frosted_glass
             && self.shows_media_switch()
             && self.media_switch_tappable()
             && !self.modal_open()
@@ -1409,7 +1408,7 @@ impl AppState {
     }
 
     fn can_scrub_glass_rail(&self, x: f32, y: f32) -> bool {
-        if !self.animate_ui() || !self.settings.frosted_glass || self.modal_open() || self.jump_open {
+        if !self.nav_glide_ui() || self.modal_open() || self.jump_open {
             return false;
         }
         if self.rail_glass() {
@@ -1425,6 +1424,6 @@ impl AppState {
     }
 
     fn can_scrub_glass_nav(&self, x: f32, y: f32) -> bool {
-        self.animate_ui() && self.on_glass_tab_bar(x, y) && !self.modal_open() && !self.bar_is_mini() && !self.jump_open
+        self.nav_glide_ui() && self.on_glass_tab_bar(x, y) && !self.modal_open() && !self.bar_is_mini() && !self.jump_open
     }
 }

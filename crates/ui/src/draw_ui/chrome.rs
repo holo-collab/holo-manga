@@ -70,12 +70,14 @@ fn draw_flat_glass_panel(
     }
 }
 
-/// Draws the resting active-tab capsule behind icons/labels and returns a `NavLensState` if the
-/// lifted refractive Liquid Glass droplet should be drawn over them afterwards.
+/// Draws the resting active-tab capsule and under-lens shadow behind icons/labels, returning a
+/// `NavLensState` if the lifted refractive Liquid Glass droplet should be drawn over them afterwards.
 #[allow(clippy::too_many_arguments)]
 fn prepare_nav_lens(
     batch: &mut Batch,
     st: &AppState,
+    pal: &Palette,
+    d: f32,
     container: Rect,
     mark: Rect,
     rest_color: Rgba,
@@ -87,7 +89,12 @@ fn prepare_nav_lens(
     if rest_a > 0.003 {
         batch.rect(mark, rest_color.with_alpha(rest_color.0[3] * rest_a), rest_radius);
     }
-    (lift > glass::MARK_LIFT_MIN).then_some(NavLensState { mark, lift, fade })
+    if lift > glass::MARK_LIFT_MIN {
+        glass::draw_tab_lens_shadow(batch, pal, d, mark, lift, fade);
+        Some(NavLensState { mark, lift, fade })
+    } else {
+        None
+    }
 }
 
 fn finish_nav_lens(batch: &mut Batch, pal: &Palette, d: f32, lens: Option<NavLensState>) {
@@ -488,17 +495,17 @@ pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let pal = palette(st);
     let d = st.density;
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
+    let same_rect = |a: Rect, b: Rect| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5;
+    let (drag_place, held) = if same_rect(st.media_switch_rect(), p) {
+        st.seg_drag_state(manga_core::ui::SegDragKind::MediaSwitch)
+    } else if st.ext_kind_tabs_rect().is_some_and(|r| same_rect(r, p)) {
+        st.seg_drag_state(manga_core::ui::SegDragKind::ExtKindTabs)
+    } else {
+        (None, false)
+    };
+    let target = drag_place.unwrap_or(anime as usize as f32);
     if pal.round {
         let seg = gp::segmented(p.x, p.y, p.w, 2, d);
-        let same_rect = |a: Rect, b: Rect| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5;
-        let (drag_place, held) = if same_rect(st.media_switch_rect(), p) {
-            st.seg_drag_state(manga_core::ui::SegDragKind::MediaSwitch)
-        } else if st.ext_kind_tabs_rect().is_some_and(|r| same_rect(r, p)) {
-            st.seg_drag_state(manga_core::ui::SegDragKind::ExtKindTabs)
-        } else {
-            (None, false)
-        };
-        let target = drag_place.unwrap_or(anime as usize as f32);
         let sticky_bar = same_rect(st.media_switch_rect(), p) && !st.media_switch_below();
         if sticky_bar {
             glass::draw_segmented_sticky(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))), seg.track);
@@ -508,11 +515,13 @@ pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, ba
         return;
     }
     let half = p.w * 0.5;
-    let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
+    let (place, _, _) = manga_core::motion::knob_motion(p.x, p.y, target);
+    let place = place.clamp(0.0, 1.0);
+    let on = Rect::new(p.x + half * place, p.y, half, p.h);
     batch.rect(on, Rgba::hex(pal.accent), 0.0);
     batch.outline(p, Rgba::hex(pal.accent), 0.0, 1.0 * d);
     for (i, lbl) in [st.tr("Manga").to_uppercase(), st.tr("Anime").to_uppercase()].into_iter().enumerate() {
-        let active = (i == 1) == anime;
+        let active = (place - i as f32).abs() < 0.5;
         let col = if active { Rgba::hex(pal.on_accent) } else { Rgba::hex(pal.sub) };
         draw_centered_text(gl, r, batch, &lbl, p.x + i as f32 * half, half, p.y + p.h * 0.5 + 4.5 * d, pal.px(Role::TabLabel, d), half, col, pal.weight(Role::TabLabel));
     }
@@ -826,9 +835,17 @@ pub(super) fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let stretch = st.tab_mark_stretch_dp(item_h / d) * d;
         let mark = Rect::new(r0.x, r0.y + place * item_h - stretch * 0.5, r0.w, r0.h + stretch);
         let lens = if glass_on(st) && manga_core::motion::lens_on() {
-            prepare_nav_lens(batch, st, glass_panel, mark, glass::chosen_capsule(pal), mark.h * 0.5, 1.0)
+            prepare_nav_lens(batch, st, pal, d, glass_panel, mark, glass::chosen_capsule(pal), mark.h * 0.5, 1.0)
         } else {
-            batch.rect(mark, glass::chosen_capsule(pal), mark.h * 0.5);
+            let lift = manga_core::motion::lift_nav_free((glass_panel.x, glass_panel.y, glass_panel.w, glass_panel.h), st.tab_mark_lifting());
+            let (gx, gy) = (0.04 * lift, 0.08 * lift);
+            let r = Rect::new(mark.x - mark.w * gx * 0.5, mark.y - mark.h * gy * 0.5, mark.w * (1.0 + gx), mark.h * (1.0 + gy));
+            let rad = r.h * 0.5;
+            batch.rect(r, glass::chosen_capsule(pal), rad);
+            if lift > glass::MARK_LIFT_MIN {
+                let rim = if glass::is_dark(pal) { Rgba::hex(0xFFFFFF).with_alpha(0.24 * lift) } else { Rgba::hex(0x000000).with_alpha(0.12 * lift) };
+                batch.outline(r, rim, rad, d);
+            }
             None
         };
         let unread_updates = st.updates.iter().filter(|u| !u.read).count();
@@ -865,23 +882,26 @@ pub(super) fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         }
         finish_nav_lens(batch, pal, d, lens);
     } else {
+        let place = st.tab_mark_place();
+        if modern {
+            let r0 = st.side_row(0);
+            let mark = Rect::new(r0.x, r0.y + place * item_h, r0.w, r0.h);
+            batch.rect(mark, Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
+        } else {
+            batch.rect(Rect::new(0.0, start + place * item_h, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
+        }
         for (i, t) in MainTab::ALL.iter().enumerate() {
             let y0 = start + i as f32 * item_h;
-            let on = *t == active;
+            let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
+            let on = near > 0.5;
             let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
             let role = if on { Role::SideItemOn } else { Role::SideItem };
             if modern {
                 let row = st.side_row(i);
-                if on {
-                    batch.rect(row, Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
-                }
                 draw_tab_icon(batch, *t, row.x + 23.0 * d, row.y + (row.h - 16.0 * d) * 0.5, d, col, false);
                 let em = pal.px(role, d);
                 r.text(gl, batch, st.tr(t.label()), row.x + 46.0 * d, label_baseline(row.y, row.h, em), em, row.w - 58.0 * d, col, pal.weight(role));
             } else {
-                if on {
-                    batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
-                }
                 draw_tab_icon(batch, *t, 30.0 * d, y0 + (item_h - 16.0 * d) * 0.5, d, col, false);
                 r.text(gl, batch, st.tr(t.label()), 30.0 * d + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(role, d), w - 70.0 * d, col, pal.weight(role));
             }
@@ -927,7 +947,19 @@ pub(super) fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     mark.h += stretch;
     let lens = if glass_on(st) && manga_core::motion::lens_on() {
         let rest_col = Rgba::hex(0x000000).with_alpha(glass::rail_mark_shade(pal));
-        prepare_nav_lens(batch, st, panel, mark, rest_col, mark.w.min(mark.h) * 0.5, 1.0)
+        prepare_nav_lens(batch, st, pal, d, panel, mark, rest_col, mark.w.min(mark.h) * 0.5, 1.0)
+    } else if pal.round && !pal.square {
+        let lift = manga_core::motion::lift_nav_free((panel.x, panel.y, panel.w, panel.h), st.tab_mark_lifting());
+        let (gx, gy) = (0.10 * lift, 0.10 * lift);
+        let r = Rect::new(mark.x - mark.w * gx * 0.5, mark.y - mark.h * gy * 0.5, mark.w * (1.0 + gx), mark.h * (1.0 + gy));
+        let rad = r.w.min(r.h) * 0.5;
+        let rest_col = Rgba::hex(0x000000).with_alpha(glass::rail_mark_shade(pal));
+        batch.rect(r, rest_col, rad);
+        if lift > glass::MARK_LIFT_MIN {
+            let rim = if glass::is_dark(pal) { Rgba::hex(0xFFFFFF).with_alpha(0.26 * lift) } else { Rgba::hex(0x000000).with_alpha(0.14 * lift) };
+            batch.outline(r, rim, rad, d);
+        }
+        None
     } else {
         glass::draw_rail_mark(batch, pal, d, mark, panel, st.tab_mark_travelling());
         None
@@ -1035,9 +1067,22 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
         if a > 0.003 {
             if pal.round && !pal.square && manga_core::motion::lens_on() {
-                lens = prepare_nav_lens(batch, st, bar, mark, glass::chosen_capsule(pal), mark.h * 0.5, a);
+                lens = prepare_nav_lens(batch, st, pal, d, bar, mark, glass::chosen_capsule(pal), mark.h * 0.5, a);
+            } else if pal.round && !pal.square {
+                // Modern with Frosted glass off: smooth gliding/stretching capsule with subtle swell & rim on drag/move.
+                let lift = manga_core::motion::lift_nav_free((bar.x, bar.y, bar.w, bar.h), st.tab_mark_lifting());
+                let (gx, gy) = (0.10 * lift, 0.10 * lift);
+                let r = Rect::new(mark.x - mark.w * gx * 0.5, mark.y - mark.h * gy * 0.5, mark.w * (1.0 + gx), mark.h * (1.0 + gy));
+                let rad = r.h * 0.5;
+                batch.rect(r, glass::chosen_capsule(pal).with_alpha(a), rad);
+                if lift > glass::MARK_LIFT_MIN {
+                    let rim = if glass::is_dark(pal) { Rgba::hex(0xFFFFFF).with_alpha(0.28 * lift * a) } else { Rgba::hex(0x000000).with_alpha(0.14 * lift * a) };
+                    batch.outline(r, rim, rad, d);
+                }
             } else {
+                // Classic: gliding square highlight with a 2 dp accent top bar.
                 glass::draw_tab_mark(batch, pal, d, mark, bar, a, st.tab_mark_travelling());
+                batch.rect(Rect::new(mark.x, mark.y, mark.w, 2.0 * d), Rgba::hex(pal.accent).with_alpha(a), 0.0);
             }
         }
     }
