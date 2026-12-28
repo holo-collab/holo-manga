@@ -1205,7 +1205,7 @@ impl App {
                         self.dirty = true;
                     }
                 } else if let Some(dy) = input::reader_key_for(key).and_then(|k| input::scroll_for(k, self.state.height, self.state.density))
-                    && !matches!(self.state.screen, manga_core::ui::Screen::Player | manga_core::ui::Screen::Reader)
+                    && !matches!(self.state.screen, manga_core::ui::Screen::Player | manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader)
                     && !self.state.modal_open()
                 {
                     // Elsewhere the keys scroll the list under the pointer, as the wheel does.
@@ -1476,7 +1476,7 @@ impl App {
     }
 
     fn sync_awake(&mut self) {
-        let reader_on = self.state.screen == manga_core::ui::Screen::Reader && self.state.settings.keep_screen_on;
+        let reader_on = matches!(self.state.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader) && self.state.settings.keep_screen_on;
         let video_on = self.video.is_some() && self.state.player.as_ref().is_some_and(|p| p.playing);
         self.awake.set(reader_on || video_on);
     }
@@ -1869,7 +1869,7 @@ impl App {
                 #[cfg(video)]
                 AppCmd::PausePlayer => {
                     self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true));
-                    let reader_on = self.state.screen == manga_core::ui::Screen::Reader && self.state.settings.keep_screen_on;
+                    let reader_on = matches!(self.state.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader) && self.state.settings.keep_screen_on;
                     self.awake.set(reader_on);
                 }
                 #[cfg(video)]
@@ -2011,7 +2011,7 @@ impl App {
             Msg::Details { item, err } => st.on_manga_details_loaded(*item, err, db),
             Msg::Chapters { source_id, url, chapters, err } => {
                 st.on_chapters_loaded(source_id, &url, chapters, err, now as i64, db);
-                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
+                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader | manga_core::ui::Screen::Player) {
                     return;
                 }
             }
@@ -2052,7 +2052,7 @@ impl App {
             Msg::ClipSaved { place, err } => st.on_video_clip_saved(place.as_deref(), err.as_deref()),
             Msg::DownloadProgress { chapter_id, done, total } => {
                 if !st.on_chapter_download_progress(chapter_id, done, total)
-                    || matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player)
+                    || matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader | manga_core::ui::Screen::Player)
                 {
                     return;
                 }
@@ -2177,7 +2177,7 @@ impl App {
             }
             Msg::Db(reply) => {
                 st.on_db_reply(reply, db);
-                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
+                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader | manga_core::ui::Screen::Player) {
                     return;
                 }
             }
@@ -2218,7 +2218,7 @@ impl App {
             Msg::OpenPage { url, .. } => open_in_browser(&url),
             Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
                 st.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
-                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player) {
+                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader | manga_core::ui::Screen::Player) {
                     return;
                 }
             }
@@ -2243,7 +2243,7 @@ impl App {
                 use holo_rtx_player::engine::Note;
                 match n {
                     Note::State { playing, buffering, pos_ms, dur_ms, w, h } => {
-                        let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
+                        let reader_on = matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader) && st.settings.keep_screen_on;
                         self.awake.set(playing || reader_on);
                         if !st.on_playback_state(playing, buffering, pos_ms, dur_ms, w as i32, h as i32, db) {
                             return;
@@ -2253,12 +2253,12 @@ impl App {
                     Note::DirectOverlay { .. } | Note::SubOverlay(_) => return,
                     Note::Ended => {
                         st.on_playback_completed(db);
-                        let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
+                        let reader_on = matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader) && st.settings.keep_screen_on;
                         self.awake.set(reader_on);
                     }
                     Note::Failed(e) => {
                         st.on_playback_error(&e);
-                        let reader_on = st.screen == manga_core::ui::Screen::Reader && st.settings.keep_screen_on;
+                        let reader_on = matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader) && st.settings.keep_screen_on;
                         self.awake.set(reader_on);
                     }
                     Note::Said(t) => {

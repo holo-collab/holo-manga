@@ -76,6 +76,10 @@ impl AppState {
             self.handle_reader_tap(x, y, now_ms, db);
             return true;
         }
+        if self.screen == Screen::NovelReader {
+            self.handle_novel_tap(x, y, now_ms, db);
+            return true;
+        }
         if self.ble_nearby.is_some() {
             self.ble_nearby_tap(x, y, db);
             return true;
@@ -939,7 +943,7 @@ impl AppState {
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
             Screen::Setup(_) => {}
-            Screen::Reader | Screen::Player => {}
+            Screen::Reader | Screen::NovelReader | Screen::Player => {}
         }
     }
 

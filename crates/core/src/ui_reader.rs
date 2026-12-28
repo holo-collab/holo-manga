@@ -250,6 +250,10 @@ impl AppState {
             self.open_player(manga, chapters, chapter_idx);
             return;
         }
+        if manga.kind == 2 {
+            self.open_novel_reader(manga, chapters, chapter_idx);
+            return;
+        }
         let Some(ch) = chapters.get(chapter_idx) else { return };
         self.close_jump_list();
         // A mode picked for this manga wins; otherwise detect webtoons if allowed.
@@ -756,6 +760,10 @@ impl AppState {
     /// switches to webtoon mode (and remembers it for the manga) when the
     /// pages turn out to be long strips. Gives up after six pages.
     pub fn on_page_size(&mut self, page_key: &str, page_index: i32, w: u32, h: u32, db: &MangaDb) {
+        if self.screen == Screen::NovelReader {
+            let _ = self.on_novel_image_size(page_key, w, h);
+            return;
+        }
         let Some(target) = self.reader_target_for(page_key, page_index) else { return };
         let Some(r) = self.reader.as_mut() else { return };
         let idx = match target {
@@ -826,6 +834,10 @@ impl AppState {
     }
 
     pub fn on_page_failed(&mut self, page_key: &str, page_index: i32, error: String) {
+        if self.screen == Screen::NovelReader {
+            let _ = self.on_novel_image_failed(page_key);
+            return;
+        }
         self.page_failed_outcome(page_key, page_index, error, "failure", self.clock_ms);
     }
 

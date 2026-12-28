@@ -156,7 +156,8 @@ impl AppState {
                 || self.library_hold_pending()
                 || self.source_hold_pending()
                 || self.migrate_search_hold_pending()
-                || self.bulk_migrate_hold_pending())
+                || self.bulk_migrate_hold_pending()
+                || self.novel_hold_pending())
     }
 
     /// Called from [AppState::tick_taps] (and on touch release): a hold long enough fires its action.
@@ -173,6 +174,8 @@ impl AppState {
                 self.migrate_search_hold(self.touch.start_x, self.touch.start_y);
             } else if on_bulk_migrate {
                 self.bulk_migrate_hold(self.touch.start_x, self.touch.start_y);
+            } else if self.screen == Screen::NovelReader {
+                let _ = self.novel_select_word_at(self.touch.start_x, self.touch.start_y);
             } else if on_source {
                 self.source_hold(self.touch.start_x, self.touch.start_y);
             } else {

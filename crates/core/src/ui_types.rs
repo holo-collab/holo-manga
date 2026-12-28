@@ -211,6 +211,7 @@ pub enum Screen {
     GlobalSearch,
     MangaDetail,
     Reader,
+    NovelReader,
     Extensions,
     Categories,
     MigrateSource,

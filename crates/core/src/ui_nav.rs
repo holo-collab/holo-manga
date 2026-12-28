@@ -915,6 +915,25 @@ impl AppState {
             self.reader_sheet_open = false;
             return true;
         }
+        if self.screen == Screen::NovelReader {
+            if let Some(nr) = self.novel_reader.as_mut() {
+                if nr.sheet_open {
+                    nr.sheet_open = false;
+                    self.needs_redraw = true;
+                    return true;
+                }
+                if nr.chapters_open {
+                    nr.chapters_open = false;
+                    self.needs_redraw = true;
+                    return true;
+                }
+                if nr.selection.is_some() {
+                    nr.selection = None;
+                    self.needs_redraw = true;
+                    return true;
+                }
+            }
+        }
         if self.screen == Screen::Player {
             // Back puts a list that is open away first; the video goes on the next one.
             if let Some(p) = self.player.as_mut().filter(|p| p.drawer_open) {
@@ -966,6 +985,27 @@ impl AppState {
             }
             self.close_reader_usage(now, db);
             self.reader = None;
+            if let Some(m) = self.detail_manga.as_ref() {
+                self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
+                self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
+            }
+            self.reload_library_after_marks(db);
+            if !self.check_writes_elsewhere {
+                if self.private_unlocked {
+                    self.reload_private_library(db);
+                }
+                self.private_count = db.count_private_library(self.kind());
+            }
+            self.reload_history(db, self.kind());
+            self.maybe_auto_sync(db);
+        }
+        if self.screen == Screen::NovelReader {
+            self.cmds.push(AppCmd::CancelReaderPages);
+            self.cmds.push(AppCmd::SetKeepScreenOn(false));
+            let now = ui_player::wall_ms();
+            self.save_novel_progress(now, db);
+            self.close_reader_usage(now, db);
+            self.novel_reader = None;
             if let Some(m) = self.detail_manga.as_ref() {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());

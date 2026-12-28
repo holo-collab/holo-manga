@@ -14,6 +14,8 @@ impl AppState {
                 && self.detail_manga.as_ref().is_some_and(|m| m.is_private))
             || (self.screen == Screen::Reader
                 && self.reader.as_ref().is_some_and(|r| r.manga.is_private))
+            || (self.screen == Screen::NovelReader
+                && self.novel_reader.as_ref().is_some_and(|r| r.manga.is_private))
             || (self.screen == Screen::Player
                 && self.player.as_ref().is_some_and(|p| p.manga.is_private))
     }
@@ -25,9 +27,11 @@ impl AppState {
             Screen::Main(MainTab::Library) if self.private_view() => "the private library is open",
             Screen::MangaDetail if self.should_secure_screen() => "a private title is open",
             Screen::Reader if self.should_secure_screen() => "a private title is being read",
+            Screen::NovelReader if self.should_secure_screen() => "a private novel is being read",
             Screen::Player if self.should_secure_screen() => "a private title is playing",
             Screen::MangaDetail => "the title page is not private",
             Screen::Reader => "the title being read is not private",
+            Screen::NovelReader => "the novel being read is not private",
             Screen::Player => "the title playing is not private",
             _ => "nothing private is open",
         }

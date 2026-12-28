@@ -144,6 +144,9 @@ impl AppState {
     /// up the previous one. False when the wheel should scroll or pan instead (the strip,
     /// a zoomed page) or it isn't the reader.
     pub fn reader_wheel(&mut self, dy: f32, now_ms: i64, db: &MangaDb) -> bool {
+        if self.screen == Screen::NovelReader {
+            return self.novel_wheel(dy, now_ms, db);
+        }
         if self.screen != Screen::Reader {
             return false;
         }
@@ -175,6 +178,9 @@ impl AppState {
 
     /// Turns the page or scrolls the strip for a key. False when it isn't the reader's.
     pub fn reader_key(&mut self, key: ReaderKey, now_ms: i64, db: &MangaDb) -> bool {
+        if self.screen == Screen::NovelReader {
+            return self.novel_key(key, now_ms, db);
+        }
         if self.screen != Screen::Reader {
             return false;
         }

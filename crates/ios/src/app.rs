@@ -884,8 +884,10 @@ impl App {
 
     /// The status bar's writing and whether it shows, for the screen now.
     fn follow_status_bar(&mut self, ui: &Ui) {
-        let reader = self.state.screen == Screen::Reader && self.state.reader.is_some();
-        let shown = self.state.reader.as_ref().is_some_and(|r| r.hud_visible);
+        let reader = (self.state.screen == Screen::Reader && self.state.reader.is_some())
+            || (self.state.screen == Screen::NovelReader && self.state.novel_reader.is_some());
+        let shown = self.state.reader.as_ref().is_some_and(|r| r.hud_visible)
+            || self.state.novel_reader.as_ref().is_some_and(|r| r.hud_visible);
         let want = crate::bars::status(reader, shown, self.bars_dark);
         if self.status != Some(want) {
             self.status = Some(want);
@@ -1674,14 +1676,14 @@ impl App {
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
                 Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
                     self.state.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
-                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
                     }
                 }
                 Msg::Details { item, err } => self.state.on_manga_details_loaded(*item, err, &self.db),
                 Msg::Chapters { source_id, url, chapters, err } => {
                     self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db);
-                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
                     }
                 }
@@ -1778,7 +1780,7 @@ impl App {
                 }
                 Msg::DownloadProgress { chapter_id, done, total } => {
                     if !self.state.on_chapter_download_progress(chapter_id, done, total)
-                        || matches!(self.state.screen, Screen::Reader | Screen::Player)
+                        || matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player)
                     {
                         continue;
                     }
@@ -1798,7 +1800,7 @@ impl App {
                 }
                 Msg::Db(reply) => {
                     self.state.on_db_reply(reply, &self.db);
-                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
                     }
                 }

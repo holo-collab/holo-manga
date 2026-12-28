@@ -904,6 +904,7 @@ pub struct AppState {
     pub novel_chapter_loading: Option<String>,
     pub novel_chapter_doc: Option<crate::novel::NovelDocument>,
     pub novel_chapter_err: Option<String>,
+    pub novel_reader: Option<ui_novel_reader::NovelReaderState>,
     /// A site's failure page shows the raw error.
     pub browse_error_details_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
@@ -1508,6 +1509,7 @@ impl AppState {
             novel_chapter_loading: None,
             novel_chapter_doc: None,
             novel_chapter_err: None,
+            novel_reader: None,
             browse_error_details_open: false,
             title_menu: None,
             dl_snapshot: None,
@@ -2566,7 +2568,7 @@ impl AppState {
     /// Handles a loaded Light Novel chapter (local EPUB/TXT or online LNReader JS plugin).
     pub fn on_novel_chapter_loaded(
         &mut self,
-        _source_id: i64,
+        source_id: i64,
         chapter_url: String,
         doc: Option<crate::novel::NovelDocument>,
         error: Option<String>,
@@ -2574,13 +2576,14 @@ impl AppState {
         if self.novel_chapter_loading.as_deref() == Some(chapter_url.as_str()) {
             self.novel_chapter_loading = None;
         }
-        if let Some(d) = doc {
+        if let Some(d) = doc.clone() {
             self.novel_chapter_doc = Some(d);
             self.novel_chapter_err = None;
         } else {
             self.novel_chapter_doc = None;
-            self.novel_chapter_err = error.or_else(|| Some("Couldn't load chapter".into()));
+            self.novel_chapter_err = error.clone().or_else(|| Some("Couldn't load chapter".into()));
         }
+        self.on_novel_chapter_doc(source_id, &chapter_url, doc, error);
         self.needs_redraw = true;
     }
 
@@ -3066,6 +3069,13 @@ mod big_tabs_tests;
 mod big_review_tests;
 #[path = "ui_modal.rs"]
 mod ui_modal;
+#[path = "ui_novel_reader.rs"]
+pub mod ui_novel_reader;
+pub use ui_novel_reader::{
+    LaidBlock, LaidBlockKind, LaidLine, LaidSpan, LaidTableCell, LaidTableRow, NovelHudBot,
+    NovelHudTop, NovelLayout, NovelLayoutKey, NovelPage, NovelPalette, NovelReaderState,
+    NovelSelPill, NovelSelection, NovelSheetControl, NovelTextMetrics, NovelTheme,
+};
 pub use ui_modal::{ModalKind, SheetDrag};
 #[cfg(any(test, feature = "samples"))]
 #[path = "modal_samples.rs"]
@@ -3078,6 +3088,9 @@ mod select_tests;
 #[cfg(test)]
 #[path = "reader_sheet_tests.rs"]
 mod reader_sheet_tests;
+#[cfg(test)]
+#[path = "novel_reader_tests.rs"]
+mod novel_reader_tests;
 #[cfg(test)]
 #[path = "title_page_tests.rs"]
 mod title_page_tests;

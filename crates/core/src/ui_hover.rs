@@ -134,6 +134,9 @@ impl AppState {
             self.reader_spots(&mut out);
             return out;
         }
+        if self.screen == Screen::NovelReader {
+            return out;
+        }
         // What is open over the page covers it: only its own parts light up.
         if self.overlay_spots(&mut out) {
             return out;

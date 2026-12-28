@@ -6,6 +6,8 @@ version.workspace = true
 [dependencies]
 holo-glass-platform = { git = "https://github.com/holo-collab/holo-glass", rev = "b8c01f6a4c1ca3955e7e3e218b7bb772f21afbe2" }
 manga-draw = { path = "../draw" }
+ab_glyph = "0.2.32"
+memmap2 = "0.9"
 glow = "0.18"
 log = "0.4"
 bytemuck = "1"

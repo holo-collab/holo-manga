@@ -1470,7 +1470,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         HostMsg::Chapters { source_id, url, chapters, err } => {
                             if let Some(d) = db.as_ref() {
                                 state.on_chapters_loaded(source_id, &url, chapters, err, now_ms(), d);
-                                if !matches!(state.screen, Screen::Reader | Screen::Player) {
+                                if !matches!(state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                                     dirty = true;
                                 }
                             }
@@ -1522,7 +1522,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         HostMsg::DownloadProgress { chapter_id, done, total } => {
                             if state.on_chapter_download_progress(chapter_id, done, total)
-                                && !matches!(state.screen, Screen::Reader | Screen::Player)
+                                && !matches!(state.screen, Screen::Reader | Screen::NovelReader | Screen::Player)
                             {
                                 dirty = true;
                             }
@@ -1636,6 +1636,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(d) = db.as_ref()
                         && state.screen != Screen::Translations
                         && state.screen != Screen::Reader
+                        && state.screen != Screen::NovelReader
                         && state.screen != Screen::Player
                     {
                         state.open_translations(d);
@@ -2504,7 +2505,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Db(reply) => {
                     if let Some(d) = db.as_ref() {
                         state.on_db_reply(reply, d);
-                        if !matches!(state.screen, Screen::Reader | Screen::Player) {
+                        if !matches!(state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                             dirty = true;
                         }
                     }
@@ -2574,6 +2575,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
             let vel = r.strip_vel.abs().max(state.fling_vel.abs());
             upscale::set_reader_scroll_state(state.is_actively_scrolling(), vel);
+        } else if let Some(nr) = state.novel_reader.as_ref() {
+            upscale::set_reader_scroll_state(state.is_actively_scrolling(), nr.scroll_vel.abs());
         } else {
             upscale::set_reader_scroll_state(false, 0.0);
         }
