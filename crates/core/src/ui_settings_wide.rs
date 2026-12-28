@@ -657,18 +657,7 @@ impl AppState {
             SettingsSection::Extension => return self.ext_settings_rows(),
             SettingsSection::Tracking => return self.tracking_rows(),
             SettingsSection::About => vec![
-                (
-                    "Holo Manga",
-                    if cfg!(feature = "appstore") {
-                        let v = option_env!("HOLO_VERSION")
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").split('-').next().unwrap_or(env!("CARGO_PKG_VERSION")));
-                        format!("Version {v}")
-                    } else {
-                        concat!("Version ", env!("CARGO_PKG_VERSION")).into()
-                    },
-                    SetRowKind::Info,
-                ),
+                ("Holo Manga", app_version_display(), SetRowKind::Info),
                 ("Renderer", self.renderer_words(), SetRowKind::Info),
                 ("Library stats", format!("{} · {}", titles_label(self.library.len() + self.other_side_count), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Info),
                 ("Open-source licenses", String::new(), SetRowKind::Action("View")),
@@ -984,5 +973,21 @@ impl AppState {
         if let Some(b) = lay.boxes.iter().find(|b| b.sec == sec) {
             self.scroll_y = (b.label.y - gp::PAGE_TOP_DP * self.density).max(0.0);
         }
+    }
+}
+
+/// Human-readable app version string shown in `Settings > About` and Classic `More > About`.
+/// Non-App-Store builds append `HOLO_BUILD_STAMP` (timestamp + short commit when auto-generated)
+/// so preview downloads can be verified at a glance against browser/phone caches.
+pub fn app_version_display() -> String {
+    if cfg!(feature = "appstore") {
+        let v = option_env!("HOLO_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").split('-').next().unwrap_or(env!("CARGO_PKG_VERSION")));
+        return format!("Version {v}");
+    }
+    match option_env!("HOLO_BUILD_STAMP").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(stamp) => format!("Version {} ({stamp})", env!("CARGO_PKG_VERSION")),
+        None => concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
     }
 }
