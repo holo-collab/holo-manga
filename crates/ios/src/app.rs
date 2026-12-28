@@ -641,6 +641,13 @@ impl App {
 
     fn touch_up_at(&mut self, x: f32, y: f32, now: u64) {
         self.last_drag_at = None;
+        // Sync live UITextField text right before tapping OK so paste / AutoFill / IME text
+        // never submits a stale buffer on iOS.
+        if self.state.phone_prompt.is_some() && self.field_prompt == Some(true) {
+            if let Some(live) = uikit::with_ui(|ui| ui.prompt_text()) {
+                self.state.on_prompt_text(live);
+            }
+        }
         let (vx, vy) = self.vel.get(now);
         let before = self.state.scroll_y;
         self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);

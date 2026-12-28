@@ -1805,3 +1805,77 @@ fn desktop_host_server_rows_auto_connect_and_qr_modal() {
         AppCmd::Sync(holo_sync_client::Job::LanReceiveStop)
     )));
 }
+
+#[test]
+fn changing_sync_passphrase_resets_cursor_and_avoids_cache_race() {
+    let dir = temp_dir_for("passphrase-change");
+    let srv = FakeSyncServer::new(Some("gate-key"));
+    let mut w = WorkerStateRef::default();
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.can_host_server = true;
+    st.desktop_server.running = true;
+    st.desktop_server.cache_backend = "disk".into();
+    st.desktop_server.cache_cap_mb = 5120;
+    st.load_from_db(&db);
+
+    let m = db.upsert_manga(&sample_manga(11, "/m/one", "Title One", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+
+    // Initial sync on Vault A
+    st.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "gate-key".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "first-strong-passphrase".into(), &db);
+    pump_cmds(&mut st, &db, &dir, &mut w, &srv);
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut w, &srv);
+    assert!(st.settings.sync_last_err.is_empty(), "err: {}", st.settings.sync_last_err);
+    assert!(db.sync_head_seq() > 0);
+    assert!(db.sync_snapshot_uploaded());
+    assert!(st.settings.sync_last_ok_ms > 0);
+
+    // Change passphrase to Vault B: must reset local sync cursor, pass the new passphrase directly
+    // to DesktopServerCmd::Configure, and NOT emit ConfigureLanCache ahead of SetPassphrase.
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "second-strong-passphrase".into(), &db);
+    assert_eq!(db.sync_head_seq(), 0);
+    assert!(!db.sync_snapshot_uploaded());
+    assert_eq!(st.settings.sync_last_ok_ms, 0);
+    assert!(!st.sync_verified);
+    let cmds = st.take_cmds();
+    assert!(
+        !cmds.iter().any(|c| matches!(c, AppCmd::ConfigureLanCache { .. })),
+        "ConfigureLanCache must wait for Event::SecretsStatus after SetPassphrase persists"
+    );
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        AppCmd::DesktopServer(DesktopServerCmd::Configure {
+            sync_passphrase: Some(p),
+            ..
+        }) if p == "second-strong-passphrase"
+    )));
+
+    // Re-queue the sync jobs so the worker persists the new secret and verifies Vault B cleanly.
+    for cmd in cmds {
+        if let AppCmd::Sync(job) = cmd {
+            let evs = std::cell::RefCell::new(Vec::new());
+            handle_job(&dir, &mut w, job, &srv, &|ev| evs.borrow_mut().push(ev));
+            for ev in evs.into_inner() {
+                st.on_sync_event(ev, &db);
+            }
+        }
+    }
+    assert!(st.sync_verified);
+    assert!(st.sync_verify_report.as_ref().is_some_and(|r| r.ok));
+    assert!(
+        st.take_cmds().iter().any(|c| matches!(c, AppCmd::ConfigureLanCache { .. })),
+        "Event::SecretsStatus must reconfigure LAN/cloud cache after SetPassphrase"
+    );
+
+    // Syncing now seeds Vault B cleanly with zero error.
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut w, &srv);
+    assert!(st.settings.sync_last_err.is_empty(), "Vault B err: {}", st.settings.sync_last_err);
+    assert!(db.sync_head_seq() > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

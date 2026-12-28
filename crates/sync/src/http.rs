@@ -339,15 +339,24 @@ fn map_ureq_err(e: ureq::Error) -> String {
 }
 
 fn parse_error_status(status: u16, body: &str) -> String {
+    let server_err = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::trim).map(str::to_string))
+        .filter(|s| !s.is_empty());
+    let body_lower = body.to_ascii_lowercase();
     if status == 401 || status == 403 {
-        if body.contains("access key") {
+        if body_lower.contains("access key") {
             return "Invalid server access key".into();
+        }
+        if let Some(msg) = server_err {
+            return msg;
+        }
+        if status == 403 {
+            return "Request forbidden by sync server (HTTP 403)".into();
         }
         return "Wrong passphrase or unauthorized".into();
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
-        && let Some(msg) = v.get("error").and_then(|e| e.as_str())
-    {
+    if let Some(msg) = server_err {
         return format!("Server error ({status}): {msg}");
     }
     format!("Sync server returned HTTP {status}")
@@ -516,5 +525,33 @@ mod tests {
         assert_eq!(ep.candidates(), vec![("https://sync.example.com".into(), false)]);
         ep.reset_lan_cooldown();
         assert_eq!(ep.candidates().len(), 2);
+    }
+
+    #[test]
+    fn parse_error_status_preserves_vault_policy_and_auth_messages() {
+        assert_eq!(
+            parse_error_status(403, r#"{"error":"Maximum vault limit reached on this server"}"#),
+            "Maximum vault limit reached on this server"
+        );
+        assert_eq!(
+            parse_error_status(403, r#"{"error":"New vault creation is disabled on this server"}"#),
+            "New vault creation is disabled on this server"
+        );
+        assert_eq!(
+            parse_error_status(403, r#"{"error":"Invalid server access key"}"#),
+            "Invalid server access key"
+        );
+        assert_eq!(
+            parse_error_status(401, r#"{"error":"Wrong sync passphrase for this vault"}"#),
+            "Wrong sync passphrase for this vault"
+        );
+        assert_eq!(
+            parse_error_status(401, ""),
+            "Wrong passphrase or unauthorized"
+        );
+        assert_eq!(
+            parse_error_status(403, "Forbidden"),
+            "Request forbidden by sync server (HTTP 403)"
+        );
     }
 }

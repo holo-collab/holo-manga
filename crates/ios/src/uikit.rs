@@ -1024,11 +1024,27 @@ impl Ui {
             f.setAutocorrectionType(if plain { UITextAutocorrectionType::No } else { UITextAutocorrectionType::Default });
             f.setSpellCheckingType(if plain { UITextSpellCheckingType::No } else { UITextSpellCheckingType::Default });
             f.setAutocapitalizationType(if class == 0 { UITextAutocapitalizationType::Sentences } else { UITextAutocapitalizationType::None });
+            // Disable iOS smart punctuation (-- -> em-dash, ' -> curly apostrophe, " -> curly quote,
+            // smart space insertion) for passphrases, URLs, keys, numbers, and emails so secrets never
+            // silently diverge from what the user typed on Desktop.
+            // Safety: UITextSmart*Type enums are NSInteger (0 = Default, 1 = No) on iOS 11+.
+            let smart: isize = if plain { 1 } else { 0 };
+            unsafe {
+                let _: () = msg_send![&**f, setSmartDashesType: smart];
+                let _: () = msg_send![&**f, setSmartQuotesType: smart];
+                let _: () = msg_send![&**f, setSmartInsertDeleteType: smart];
+            }
         }
         f.setHidden(false);
         if focus {
             f.becomeFirstResponder();
         }
+    }
+
+    /// Reads the live text currently inside the prompt `UITextField` (so tapping OK never misses
+    /// text inserted by paste, AutoFill, or IME commit right before touch-up).
+    pub fn prompt_text(&self) -> String {
+        self.prompt.text().map(|t| t.to_string()).unwrap_or_default()
     }
 
     pub fn hide_prompt(&self) {

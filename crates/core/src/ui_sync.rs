@@ -949,17 +949,28 @@ impl AppState {
                 }
                 self.sync_passphrase_set = !trimmed.is_empty();
                 self.settings.sync_last_err.clear();
+                self.sync_health_note.clear();
+                self.sync_verified = false;
+                self.sync_verify_report = None;
                 self.sync_auto_verified_key.clear();
+                self.sync_seed_tried = false;
+                // A different passphrase derives a different E2EE vault_id, so reset the
+                // local sync cursor and last-ok timestamp before syncing the new vault.
+                db.reset_sync_cursor();
+                self.settings.sync_last_ok_ms = 0;
                 let _ = db.save_settings(&self.settings);
+                let pass_for_server = self.sync_passphrase_set.then(|| trimmed.clone());
                 self.cmds
                     .push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(trimmed))));
-                self.emit_lan_cache_config(None);
+                // Note: `Event::SecretsStatus` emitted after `Job::SetPassphrase` persists the
+                // secret calls `emit_lan_cache_config(None)` so cloud/LAN caches never race and
+                // read the previous passphrase from disk.
                 if self.sync_passphrase_set && self.can_host_server && self.desktop_server.running {
                     self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Configure {
                         cache_backend: self.desktop_server.cache_backend.clone(),
                         cache_cap_mb: self.desktop_server.cache_cap_mb,
                         hls_cache_enabled: self.desktop_server.hls_cache_enabled,
-                        sync_passphrase: None,
+                        sync_passphrase: pass_for_server,
                     }));
                 }
                 if self.sync_passphrase_set {
@@ -974,7 +985,8 @@ impl AppState {
                 self.sync_auto_verified_key.clear();
                 self.cmds
                     .push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(trimmed))));
-                self.emit_lan_cache_config(None);
+                // `Event::SecretsStatus` emitted after `Job::SetAccessKey` saves to disk calls
+                // `emit_lan_cache_config(None)` so cloud cache never races and reads the old key.
                 if self.sync_access_key_set {
                     self.toast(self.tr("Access key saved"));
                 } else {

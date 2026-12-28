@@ -475,7 +475,12 @@ impl ServerEngine {
             if !trimmed.is_empty() && trimmed.chars().count() < 12 {
                 return Err("Sync passphrase must be at least 12 characters".into());
             }
+            let prev = holo_sync_client::read_secret(&passphrase_path(&self.data_dir)).unwrap_or_default();
             save_secret(&passphrase_path(&self.data_dir), trimmed).map_err(|e| e.to_string())?;
+            if prev != trimmed {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                db.reset_sync_cursor();
+            }
             self.log_info(if trimmed.is_empty() {
                 "Cleared sync passphrase"
             } else {
