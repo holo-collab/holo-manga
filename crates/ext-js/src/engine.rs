@@ -1055,20 +1055,22 @@ mod tests {
     #[test]
     fn novel_chapters_normalize_oldest_first_to_newest_first() {
         let mut list = vec![
-            Chapter { url: "ch1".into(), name: "Chapter 1 - Starting Over".into(), number: 3.0, ..Default::default() },
-            Chapter { url: "ch2".into(), name: "Chapter 2 - Next".into(), number: 2.0, ..Default::default() },
-            Chapter { url: "ch3".into(), name: "Chapter 3 - End".into(), number: 1.0, ..Default::default() },
+            Chapter { url: "ch1".into(), name: "Chapter 1 - Starting Over".into(), number: 5.0, ..Default::default() },
+            Chapter { url: "ch2".into(), name: "Chapter 2 - Next".into(), number: 4.0, ..Default::default() },
+            Chapter { url: "ch3".into(), name: "Chapter 3 - End".into(), number: 3.0, ..Default::default() },
+            Chapter { url: "as1".into(), name: "Gentle Snow After Story 1".into(), number: 2.0, ..Default::default() },
+            Chapter { url: "as2".into(), name: "Gentle Snow After Story 2".into(), number: 1.0, ..Default::default() },
         ];
         normalize_novel_chapters_order(&mut list);
-        assert_eq!(list[0].url, "ch3");
-        assert_eq!(list[0].number, 3.0);
-        assert_eq!(list[2].url, "ch1");
-        assert_eq!(list[2].number, 1.0);
+        assert_eq!(list[0].url, "as2");
+        assert_eq!(list[0].number, 5.0);
+        assert_eq!(list[4].url, "ch1");
+        assert_eq!(list[4].number, 1.0);
 
         // Already newest-first stays untouched.
         normalize_novel_chapters_order(&mut list);
-        assert_eq!(list[0].url, "ch3");
-        assert_eq!(list[2].url, "ch1");
+        assert_eq!(list[0].url, "as2");
+        assert_eq!(list[4].url, "ch1");
     }
 }
 
@@ -1097,10 +1099,10 @@ pub(crate) fn normalize_novel_chapters_order(list: &mut [Chapter]) {
     if list.len() < 2 {
         return;
     }
-    let (Some(first_num), Some(last_num)) = (
-        parse_chapter_num_from_name(&list[0].name),
-        parse_chapter_num_from_name(&list[list.len() - 1].name),
-    ) else {
+    let Some(first_num) = list.iter().find_map(|c| parse_chapter_num_from_name(&c.name)) else {
+        return;
+    };
+    let Some(last_num) = list.iter().rev().find_map(|c| parse_chapter_num_from_name(&c.name)) else {
         return;
     };
     if first_num < last_num {

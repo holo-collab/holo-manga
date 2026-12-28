@@ -1398,8 +1398,15 @@ function __handleCmd(rawCmd) {
                 return m ? parseFloat(m[1]) : -1;
             }
             if (chs.length >= 2) {
-                var n0 = __chNum(chs[0]);
-                var nLast = __chNum(chs[chs.length - 1]);
+                var n0 = -1, nLast = -1;
+                for (var fi = 0; fi < chs.length; fi++) {
+                    var v = __chNum(chs[fi]);
+                    if (v >= 0) { n0 = v; break; }
+                }
+                for (var li = chs.length - 1; li >= 0; li--) {
+                    var v2 = __chNum(chs[li]);
+                    if (v2 >= 0) { nLast = v2; break; }
+                }
                 if (!(n0 >= 0 && nLast >= 0 && n0 > nLast)) chs.reverse();
             }
             var out = 'OK\n';
