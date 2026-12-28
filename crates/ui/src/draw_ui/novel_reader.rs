@@ -373,13 +373,13 @@ pub(super) fn draw_novel_reader_screen(
         batch.clear();
     }
 
-    // Subtle always-visible top status-bar mask & bottom footer strip when HUD is hidden,
-    // backed by opaque bg so scrolled text and inline illustrations never collide with the
-    // status bar clock/notch or the bottom chapter caption.
+    // Subtle always-visible top status-bar mask & bottom footer strip backed by opaque bg so
+    // scrolled text and inline illustrations never collide with the status bar clock/notch
+    // (whether the HUD is hidden or visible) or the bottom chapter caption.
+    if !loading && error_msg.is_none() && st.top_ins > 0.0 {
+        batch.rect(Rect::new(0.0, 0.0, w, st.top_ins), bg, 0.0);
+    }
     if !hud_visible && !loading && error_msg.is_none() {
-        if st.top_ins > 0.0 {
-            batch.rect(Rect::new(0.0, 0.0, w, st.top_ins), bg, 0.0);
-        }
         let strip_h = st.bot_ins + 30.0 * d;
         let strip_top = h - strip_h;
         batch.rect(Rect::new(0.0, strip_top, w, strip_h), bg, 0.0);

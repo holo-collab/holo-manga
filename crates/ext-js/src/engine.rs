@@ -762,7 +762,11 @@ impl Engine {
                 other => other?,
             }
         };
-        Ok(parse_chapters(&text))
+        let mut list = parse_chapters(&text);
+        if self.source_kind(source) == 2 {
+            normalize_novel_chapters_order(&mut list);
+        }
+        Ok(list)
     }
 
     /// Whether the source lists anime (as its module said when it was installed).
@@ -1046,5 +1050,67 @@ mod tests {
         let s = parse_sources("6404943692147160087\tall\tMangaDex\ttrue\thttps://mangadex.org\ttrue\n-3\ten\tOld\n");
         assert_eq!((s[0].id, s[0].latest, s[1].latest, s[1].site.as_str()), (6404943692147160087, true, false, ""));
         assert!(s[0].settings && !s[1].settings);
+    }
+
+    #[test]
+    fn novel_chapters_normalize_oldest_first_to_newest_first() {
+        let mut list = vec![
+            Chapter { url: "ch1".into(), name: "Chapter 1 - Starting Over".into(), number: 3.0, ..Default::default() },
+            Chapter { url: "ch2".into(), name: "Chapter 2 - Next".into(), number: 2.0, ..Default::default() },
+            Chapter { url: "ch3".into(), name: "Chapter 3 - End".into(), number: 1.0, ..Default::default() },
+        ];
+        normalize_novel_chapters_order(&mut list);
+        assert_eq!(list[0].url, "ch3");
+        assert_eq!(list[0].number, 3.0);
+        assert_eq!(list[2].url, "ch1");
+        assert_eq!(list[2].number, 1.0);
+
+        // Already newest-first stays untouched.
+        normalize_novel_chapters_order(&mut list);
+        assert_eq!(list[0].url, "ch3");
+        assert_eq!(list[2].url, "ch1");
+    }
+}
+
+fn parse_chapter_num_from_name(name: &str) -> Option<f32> {
+    let low = name.to_ascii_lowercase();
+    for kw in ["chapter ", "ch. ", "ch.", "ch "] {
+        if let Some(pos) = low.find(kw) {
+            let after = low[pos + kw.len()..].trim_start();
+            let num_str: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(n) = num_str.trim_end_matches('.').parse::<f32>() {
+                if n.is_finite() && n >= 0.0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ensures already-installed LNReader plugins that omitted `chapterNumber` (returning oldest-first
+/// lists such as `Chapter 1 ... Chapter 3956`) are ordered newest-first in Holo Manga.
+pub(crate) fn normalize_novel_chapters_order(list: &mut [Chapter]) {
+    if list.len() < 2 {
+        return;
+    }
+    let (Some(first_num), Some(last_num)) = (
+        parse_chapter_num_from_name(&list[0].name),
+        parse_chapter_num_from_name(&list[list.len() - 1].name),
+    ) else {
+        return;
+    };
+    if first_num < last_num {
+        let synthetic_desc = list[0].number > list[list.len() - 1].number;
+        list.reverse();
+        if synthetic_desc {
+            let n = list.len();
+            for (i, ch) in list.iter_mut().enumerate() {
+                ch.number = (n - i) as f32;
+            }
+        }
     }
 }

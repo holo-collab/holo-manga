@@ -1390,11 +1390,17 @@ function __handleCmd(rawCmd) {
         var cpath = sp.slice(2).join(' ');
         return __getNovelCached(cpath).then(function(n) {
             var chs = Array.isArray(n.chapters) ? n.chapters.slice() : [];
-            // Reverse ascending chapter lists to Holo Manga's newest-first convention.
+            // LNReader v3.0.0 plugins return chapters oldest-first by default (often omitting chapterNumber).
+            // Keep as-is only when explicitly descending; otherwise reverse to Holo Manga's newest-first order.
+            function __chNum(c) {
+                if (c && typeof c.chapterNumber === 'number' && isFinite(c.chapterNumber)) return c.chapterNumber;
+                var m = /\b(?:chapter|ch\.?)\s*(\d+(?:\.\d+)?)/i.exec(String((c && c.name) || ''));
+                return m ? parseFloat(m[1]) : -1;
+            }
             if (chs.length >= 2) {
-                var n0 = (typeof chs[0].chapterNumber === 'number') ? chs[0].chapterNumber : -1;
-                var nLast = (typeof chs[chs.length - 1].chapterNumber === 'number') ? chs[chs.length - 1].chapterNumber : -1;
-                if (n0 >= 0 && nLast > n0) chs.reverse();
+                var n0 = __chNum(chs[0]);
+                var nLast = __chNum(chs[chs.length - 1]);
+                if (!(n0 >= 0 && nLast >= 0 && n0 > nLast)) chs.reverse();
             }
             var out = 'OK\n';
             for (var i = 0; i < chs.length; i++) {
@@ -1665,6 +1671,50 @@ mod tests {
         assert!(pop.contains("Skyward"), "{pop}");
         let html = inst.ask("chapter_html en /ch/1", Duration::from_secs(10)).unwrap();
         assert!(html.contains("<p>Hello</p>") && html.contains("<p>World</p>") && !html.contains("bad()"), "{html}");
+    }
+
+    #[test]
+    fn lnreader_chapters_without_chapter_number_reverse_to_newest_first() {
+        let plugin = r#"
+            class NoNumPlugin {
+                constructor() {
+                    this.id = "nonum";
+                    this.name = "NoNum";
+                    this.site = "https://nonum.example/";
+                }
+                async parseNovel(path) {
+                    return {
+                        path,
+                        name: "Book",
+                        chapters: [
+                            { name: "Chapter 1 - Start", path: "ch/1" },
+                            { name: "Chapter 2 - Next", path: "ch/2" },
+                            { name: "Chapter 3 - End", path: "ch/3" }
+                        ]
+                    };
+                }
+            }
+            exports.default = new NoNumPlugin();
+        "#;
+        let wrapped = wrap_plugin_js(plugin, "nonum", "NoNum", "en", "https://nonum.example/", 999);
+        let inst = Instance::start(Setup {
+            name: "nonum".into(),
+            code: Arc::new(Code::Owned(wrapped.into_bytes())),
+            limits: Default::default(),
+            net: Arc::new(MockLnNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+        let chs = inst.ask("chapters en /book", Duration::from_secs(10)).unwrap();
+        let lines: Vec<&str> = chs.lines().collect();
+        assert_eq!(lines.len(), 3, "{chs}");
+        assert!(lines[0].starts_with("ch/3\tChapter 3 - End\t3\t"), "{chs}");
+        assert!(lines[2].starts_with("ch/1\tChapter 1 - Start\t1\t"), "{chs}");
     }
 
     #[test]
