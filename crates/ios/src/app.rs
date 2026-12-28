@@ -3443,8 +3443,19 @@ fn setup_ios_system_fonts(caches: &std::path::Path) {
         ("PingFangSC-Regular", "Hiragino Sans GB.ttc"),
         ("KohinoorDevanagari-Regular", "Kohinoor.ttc"),
         ("ArialUnicodeMS", "Arial Unicode.ttf"),
+        // Light Novel Reader book-serif & monospace faces resolved via CoreText so both
+        // real iOS devices (App Sandbox / Cryptex) and iOS Simulator find Charter & Georgia.
+        ("Charter-Roman", "Charter.ttc"),
+        ("Georgia", "Georgia.ttf"),
+        ("Georgia-Bold", "GeorgiaBold.ttf"),
+        ("Georgia-Italic", "GeorgiaItalic.ttf"),
+        ("Georgia-BoldItalic", "GeorgiaBoldItalic.ttf"),
+        ("IowanOldStyle-Roman", "IowanOldStyle.ttc"),
+        ("Menlo-Regular", "Menlo.ttc"),
+        ("CourierNewPSMT", "CourierNew.ttf"),
+        ("CourierNewPS-BoldMT", "CourierNewBold.ttf"),
     ];
-    let mut linked_primary = false;
+    let mut linked_any = false;
     for &(query, target_name) in queries {
         let Some(src) = crate::probe::sys_font_path(query) else {
             continue;
@@ -3460,12 +3471,10 @@ fn setup_ios_system_fonts(caches: &std::path::Path) {
         let dst = dir.join(target_name);
         if std::os::unix::fs::symlink(&src, &dst).is_ok() {
             log::info!("sysfonts: {} -> {} ({} KB)", target_name, src.display(), meta.len() / 1024);
-            if target_name == "SFNS.ttf" {
-                linked_primary = true;
-            }
+            linked_any = true;
         }
     }
-    if linked_primary {
+    if linked_any {
         // Safety: called single-threaded during startup before any worker thread reads env vars.
         unsafe { std::env::set_var("HOLO_FONT_DIR", &dir) };
     }

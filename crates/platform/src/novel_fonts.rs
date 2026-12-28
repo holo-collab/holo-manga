@@ -295,11 +295,14 @@ fn font_dirs() -> Vec<PathBuf> {
             dirs.push(PathBuf::from("/Library/Fonts"));
             dirs.push(PathBuf::from("/System/Library/Fonts"));
         } else if cfg!(target_os = "ios") {
-            dirs.push(PathBuf::from("/System/Library/Fonts/AppFonts"));
-            dirs.push(PathBuf::from("/System/Library/Fonts/WebFonts"));
-            dirs.push(PathBuf::from("/System/Library/Fonts/CoreUI"));
-            dirs.push(PathBuf::from("/System/Library/Fonts/Core"));
-            dirs.push(PathBuf::from("/System/Library/Fonts/LanguageSupport"));
+            let root = std::env::var_os("SIMULATOR_RUNTIME_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            dirs.push(root.join("System/Library/Fonts/AppFonts"));
+            dirs.push(root.join("System/Library/Fonts/WebFonts"));
+            dirs.push(root.join("System/Library/Fonts/CoreUI"));
+            dirs.push(root.join("System/Library/Fonts/Core"));
+            dirs.push(root.join("System/Library/Fonts/LanguageSupport"));
         } else {
             if let Some(h) = std::env::var_os("HOME") {
                 dirs.push(PathBuf::from(&h).join(".local/share/fonts"));
@@ -428,6 +431,7 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
             ("Georgia.ttf", 0, false),
             ("georgia.ttf", 0, false),
             ("IowanOldStyle.ttc", 0, false),
+            ("Iowan Old Style.ttc", 0, false),
             ("TimesNewRoman.ttf", 0, false),
             ("Times.ttc", 0, false),
             ("Times New Roman.ttf", 0, false),
@@ -447,6 +451,7 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
             ("Georgia Bold.ttf", 0, false),
             ("georgiab.ttf", 0, false),
             ("IowanOldStyle.ttc", 1, false),
+            ("Iowan Old Style.ttc", 1, false),
             ("TimesNewRomanBold.ttf", 0, false),
             ("Times.ttc", 1, false),
             ("Times New Roman Bold.ttf", 0, false),
@@ -469,6 +474,7 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
             ("Georgia Italic.ttf", 0, true),
             ("georgiai.ttf", 0, true),
             ("IowanOldStyle.ttc", 3, true),
+            ("Iowan Old Style.ttc", 3, true),
             ("TimesNewRomanItalic.ttf", 0, true),
             ("Times.ttc", 2, true),
             ("Times New Roman Italic.ttf", 0, true),
@@ -495,6 +501,7 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
             ("Georgia Bold Italic.ttf", 0, true),
             ("georgiaz.ttf", 0, true),
             ("IowanOldStyle.ttc", 2, true),
+            ("Iowan Old Style.ttc", 2, true),
             ("TimesNewRomanBoldItalic.ttf", 0, true),
             ("Times.ttc", 3, true),
             ("Times New Roman Bold Italic.ttf", 0, true),
