@@ -172,6 +172,29 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     }
 }
 
+/// Disabled/locked switch drawing rendered with muted low-contrast track & knob.
+pub(crate) fn draw_switch_dimmed(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
+    if pal.round {
+        let th = manga_core::ui::glass_parts::GLASS_SWITCH_TRACK_H_DP * d;
+        let cy = sw.y + sw.h * 0.5;
+        let track = Rect::new(sw.x, cy - th * 0.5, sw.w, th);
+        let tc = Rgba::hex(pal.off).with_alpha(pal.off_alpha * 0.45);
+        batch.rect(track, tc, th * 0.5);
+        let (kx, _, kr) = manga_core::ui::glass_parts::switch_knob(sw, on, d);
+        let kw = kr * 2.55;
+        let kh = th - 4.0 * d;
+        let knob = Rect::new((kx - kw * 0.5).clamp(track.x + 2.0 * d, track.x + track.w - kw - 2.0 * d), cy - kh * 0.5, kw, kh);
+        batch.rect(knob, Rgba::hex(0xFFFFFF).with_alpha(0.38), kh * 0.5);
+    } else {
+        let tc = Rgba::hex(pal.off).with_alpha(0.35);
+        batch.rect(sw, tc, 0.0);
+        let pad = 3.0 * d;
+        let side = (sw.h - 2.0 * pad).max(4.0 * d);
+        let kx = if on { sw.x + sw.w - pad - side } else { sw.x + pad };
+        batch.rect(Rect::new(kx, sw.y + pad, side, side), Rgba::hex(pal.sub).with_alpha(0.45), 0.0);
+    }
+}
+
 /// One tick mark centred on `(cx, cy)`: Modern's 24 dp circle tick, or Classic's 20 dp square checkbox.
 pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32, selected: bool) {
     if pal.round {

@@ -85,6 +85,7 @@ impl MangaDb {
                         "tracking_pull_progress" => s.tracking_pull_progress = v == "1",
                         "third_party_metadata" => s.third_party_metadata = v == "1",
                         "third_party_airing" => s.third_party_airing = v == "1",
+                        "airing_alert_mins" => s.airing_alert_mins = v.parse().unwrap_or(30),
                         "third_party_discovery" => s.third_party_discovery = v == "1",
                         "downloaded_only" => s.downloaded_only = v == "1",
                         "keep_screen_on" => s.keep_screen_on = v == "1",
@@ -175,6 +176,7 @@ impl MangaDb {
                         "app_update_prerelease" => s.app_update_prerelease = v == "1",
                         "app_update_last_check" => s.app_update_last_check = v.parse().unwrap_or(0),
                         "sync_url" => s.sync_url = v,
+                        "sync_lan_url" => s.sync_lan_url = v,
                         "sync_auto" => s.sync_auto = v != "0",
                         "sync_include_private" => s.sync_include_private = v == "1",
                         "sync_last_ok_ms" => s.sync_last_ok_ms = v.parse().unwrap_or(0),
@@ -185,6 +187,8 @@ impl MangaDb {
                         "lan_cache_use" => s.lan_cache_use = v != "0",
                         "lan_cache_peer" => s.lan_cache_peer = v,
                         "cloud_cache_enabled" => s.cloud_cache_enabled = v == "1",
+                        "hls_cache_enabled" => s.hls_cache_enabled = v == "1",
+                        "desktop_server_enabled" => s.desktop_server_enabled = v == "1",
                         _ => {}
                     }
                 }
@@ -247,6 +251,7 @@ impl MangaDb {
             put("tracking_pull_progress", bool_str(s.tracking_pull_progress))?;
             put("third_party_metadata", bool_str(s.third_party_metadata))?;
             put("third_party_airing", bool_str(s.third_party_airing))?;
+            put("airing_alert_mins", &s.airing_alert_mins.to_string())?;
             put("third_party_discovery", bool_str(s.third_party_discovery))?;
             put("downloaded_only", bool_str(s.downloaded_only))?;
             put("keep_screen_on", bool_str(s.keep_screen_on))?;
@@ -321,6 +326,7 @@ impl MangaDb {
             put("app_update_prerelease", bool_str(s.app_update_prerelease))?;
             put("app_update_last_check", &s.app_update_last_check.to_string())?;
             put("sync_url", &s.sync_url)?;
+            put("sync_lan_url", &s.sync_lan_url)?;
             put("sync_auto", bool_str(s.sync_auto))?;
             put("sync_include_private", bool_str(s.sync_include_private))?;
             put("sync_last_ok_ms", &s.sync_last_ok_ms.to_string())?;
@@ -331,6 +337,8 @@ impl MangaDb {
             put("lan_cache_use", bool_str(s.lan_cache_use))?;
             put("lan_cache_peer", &s.lan_cache_peer)?;
             put("cloud_cache_enabled", bool_str(s.cloud_cache_enabled))?;
+            put("hls_cache_enabled", bool_str(s.hls_cache_enabled))?;
+            put("desktop_server_enabled", bool_str(s.desktop_server_enabled))?;
 
             crate::disk_cache::set_cache_policy_from_settings(s.cache_pool_mb, s.cache_ttl_days);
             self.set_sync_active(!s.sync_url.trim().is_empty());

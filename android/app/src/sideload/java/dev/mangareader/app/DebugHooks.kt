@@ -15,8 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger
 object DebugHooks {
     private const val TAG = "HoloDebug"
 
-    /** Whether a hook may run here: the add-on's walk is for debuggable builds only. */
-    fun allowed(cmd: String, debuggable: Boolean): Boolean = debuggable || cmd.substringBefore(':') != "tiovideos"
+    /** Whether a hook may run here: the add-on's walk and liveupdate/airing probes are for debuggable builds only. */
+    fun allowed(cmd: String, debuggable: Boolean): Boolean =
+        debuggable || (cmd.substringBefore(':') != "tiovideos" && cmd.substringBefore(':') != "liveupdate" && cmd.substringBefore(':') != "airingtest")
 
     /** `stress:N:host` (N lookups at once, the phone's own lookup, no cache), `stressapp:N:host` (the same through the app's lookup), `notify`, `errors`. */
     fun run(cmd: String, host: MainActivity) {
@@ -29,6 +30,8 @@ object DebugHooks {
             "stress" -> stress(parts.getOrNull(1)?.toIntOrNull() ?: 50, parts.getOrNull(2) ?: "example.com", viaApp = false)
             "stressapp" -> stress(parts.getOrNull(1)?.toIntOrNull() ?: 50, parts.getOrNull(2) ?: "example.com", viaApp = true)
             "notify" -> host.debugSampleNotification()
+            "liveupdate" -> host.debugSampleLiveUpdate()
+            "airingtest" -> host.debugSampleAiringAlert()
             "errors" -> host.debugSampleErrors()
             "tiovideos" -> tioVideos(parts.getOrNull(1) ?: "frieren", host)
             "play" -> host.debugPlayUrl(cmd.removePrefix("play:"))

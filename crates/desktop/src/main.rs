@@ -59,6 +59,7 @@ mod prompt;
 mod reduce_motion;
 mod single_instance;
 mod ble;
+mod local_server;
 mod script;
 mod settings_panel;
 use holo_sharpen as sharpen;
@@ -845,6 +846,7 @@ struct App {
     /// The list-site worker; made on the first tracking command, never before.
     tracking: tracking::Tracking,
     sync: sync::SyncWorker,
+    local_server: local_server::Manager,
     ble: ble::BleWorker,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
@@ -1235,7 +1237,7 @@ impl App {
             return as_is(headers);
         }
         if self.video_relay.as_ref().is_none_or(|r| !r.is_alive()) {
-            match relay::Relay::start(self.host.relay_net()) {
+            match relay::Relay::start_with_cache(self.host.relay_net(), Some(self.host.cloud_cache())) {
                 Ok(r) => {
                     log::info!("video: web video goes to the player through the system's HTTP/2 stack and shared cookie jar");
                     self.video_relay = Some(std::sync::Arc::new(r));
@@ -1748,7 +1750,11 @@ impl App {
                 self.dirty = true;
                 continue;
             }
-            if self.tracking.handle(&cmd) || self.sync.handle(&cmd) || self.ble.handle(&cmd) {
+            if self.tracking.handle(&cmd)
+                || self.sync.handle(&cmd)
+                || self.local_server.handle(&cmd)
+                || self.ble.handle(&cmd)
+            {
                 continue;
             }
             match cmd {
@@ -1986,6 +1992,7 @@ impl App {
                 }
             }
             Msg::Sync(ev) => st.on_sync_event(ev, db),
+            Msg::DesktopServer(status) => st.on_desktop_server_status(status, db),
             Msg::Ble(ev) => match ev {
                 ble::BleEvent::PeerFound { id, name, rssi } => st.on_ble_peer_found(id, name, rssi),
                 ble::BleEvent::Connected { mtu } => st.on_ble_connected(mtu),
@@ -2928,7 +2935,12 @@ impl ApplicationHandler<Msg> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                if self.state.can_host_server && self.state.desktop_server.running && !self.state.desktop_server.autostart {
+                    self.local_server.stop_if_ephemeral();
+                }
+                el.exit();
+            }
             // Minimised or fully covered: the private library locks, as on the phone when
             // the app goes to the background. Showing again redraws at once.
             WindowEvent::Occluded(hidden) => {
@@ -3111,6 +3123,9 @@ impl ApplicationHandler<Msg> for App {
             _ => {}
         }
         if self.quit {
+            if self.state.can_host_server && self.state.desktop_server.running && !self.state.desktop_server.autostart {
+                self.local_server.stop_if_ephemeral();
+            }
             el.exit();
         }
     }
@@ -3263,6 +3278,9 @@ impl ApplicationHandler<Msg> for App {
         }
         self.flush();
         if self.quit {
+            if self.state.can_host_server && self.state.desktop_server.running && !self.state.desktop_server.autostart {
+                self.local_server.stop_if_ephemeral();
+            }
             return el.exit();
         }
         let animating = self.state.spinner_drawn
@@ -3396,6 +3414,10 @@ fn detect_device_name() -> String {
 }
 
 fn main() {
+    // Headless embedded Holo Server mode (`holo-desktop --server-only`): zero window/GPU, 0.0% idle CPU.
+    if let Some(code) = local_server::maybe_run_server_only() {
+        std::process::exit(code);
+    }
     // tools/package-linux.sh: the menu entry and icons for a .deb or .rpm, then stop.
     #[cfg(target_os = "linux")]
     if let Some(root) = std::env::args().find_map(|a| a.strip_prefix("--package-files=").map(PathBuf::from)) {
@@ -3506,6 +3528,7 @@ fn main() {
     state.check_writes_elsewhere = on_file && host.start_db(&db_path);
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
+    state.can_host_server = !cfg!(feature = "appstore");
     state.converted_extensions = true;
     state.metalfx = cfg!(target_os = "macos");
     state.apple_ai_video = manga_platform::gpu::apple_ai_video_supported();
@@ -3573,12 +3596,17 @@ fn main() {
         ttl_days: state.settings.cache_ttl_days,
     });
     state.cmds.push(AppCmd::RefreshCacheStatus);
+    let local_server = local_server::Manager::new(data.clone(), window_send.clone());
+    if state.can_host_server {
+        local_server.startup(state.settings.desktop_server_enabled);
+    }
     let mut app = App {
         host,
         browser,
         translator,
         tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
         sync: sync::SyncWorker::new(&data, window_send.clone()),
+        local_server,
         ble: ble::BleWorker::new(window_send.clone()),
         sharpen,
         awake: awake::Awake::new(),

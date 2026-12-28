@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::embedded_sync_access_key_path;
+use crate::e2ee_cache::{E2eeBackend, E2eeCacheService, FetchOutcome};
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS vaults (
@@ -93,11 +94,13 @@ pub struct EmbeddedSyncServer {
     db: Arc<Mutex<Connection>>,
     policy: Arc<Mutex<EmbeddedSyncPolicy>>,
     auth_failures: Arc<Mutex<HashMap<String, (u32, i64)>>>,
+    pub cache: Arc<E2eeCacheService>,
 }
 
 pub struct SyncHttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -180,6 +183,7 @@ impl EmbeddedSyncServer {
             db: Arc::new(Mutex::new(conn)),
             policy: Arc::new(Mutex::new(policy)),
             auth_failures: Arc::new(Mutex::new(HashMap::new())),
+            cache: Arc::new(E2eeCacheService::new(E2eeBackend::None)),
         })
     }
 
@@ -214,7 +218,30 @@ impl EmbeddedSyncServer {
         }
     }
 
-    /// Handles a raw `holo-sync` v1 HTTP request (`/v1/health` or `/v1/sync`).
+    /// Authorizes a request against `X-Holo-Access` + vault Bearer hash (reused by `/v1/episodes/stream`).
+    pub fn verify_vault_headers(
+        &self,
+        headers: &[(String, String)],
+        remote_ip: Option<&str>,
+    ) -> Result<String, SyncHttpResponse> {
+        let now = now_ms();
+        let ip = client_ip(headers, remote_ip);
+        let (vault_id, auth_hash) = self.authorize(headers, &ip, now)?;
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let stored: Option<String> = conn
+            .query_row("SELECT auth_hash FROM vaults WHERE vault_id = ?1", params![vault_id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        if !stored.is_some_and(|h| ct_eq_str(&h, &auth_hash)) {
+            self.record_auth_failure(&ip, now);
+            return Err(err_json(401, "Wrong sync passphrase for this vault"));
+        }
+        self.clear_auth_failures(&ip);
+        Ok(vault_id)
+    }
+
+    /// Handles a raw `holo-sync` v1 HTTP request (`/v1/health`, `/v1/verify`, `/v1/sync`, `/v1/cache/*`).
     pub fn handle_http(
         &self,
         method: &str,
@@ -232,12 +259,24 @@ impl EmbeddedSyncServer {
         let path = if path.is_empty() { "/" } else { path };
 
         if method == "GET" && path == "/v1/health" {
+            let caps = self.cache.caps();
+            let ak_req = read_secret(&embedded_sync_access_key_path(&self.data_dir)).is_some();
             return ok_json(&serde_json::json!({
                 "ok": true,
                 "server": "holo-sync",
                 "backend": "holo-server-sqlite",
-                "version": 1
+                "version": 1,
+                "access_key_required": ak_req,
+                "cloud_cache": caps.enabled,
+                "cache": caps,
+                "episodes_remote": true,
             }));
+        }
+        if method == "GET" && path == "/v1/verify" {
+            return self.handle_verify(&policy, headers, remote_ip);
+        }
+        if path.starts_with("/v1/cache/") {
+            return self.handle_cache(method, path, headers, body, remote_ip);
         }
         if path != "/v1/sync" {
             return err_json(404, "Not found");
@@ -269,6 +308,187 @@ impl EmbeddedSyncServer {
             Err(_) => return err_json(400, "Invalid JSON body"),
         };
         self.handle_post(&policy, &vault_id, &auth_hash, &ip, now, parsed)
+    }
+
+    fn handle_verify(
+        &self,
+        policy: &EmbeddedSyncPolicy,
+        headers: &[(String, String)],
+        remote_ip: Option<&str>,
+    ) -> SyncHttpResponse {
+        let now = now_ms();
+        let ip = client_ip(headers, remote_ip);
+        if self.is_rate_limited(&ip, now) {
+            return err_json(429, "Too many failed auth attempts; try again later");
+        }
+        let ak_req = read_secret(&embedded_sync_access_key_path(&self.data_dir));
+        let access_key_required = ak_req.is_some();
+        if let Some(required) = ak_req {
+            let provided = hdr(headers, "x-holo-access").unwrap_or_default();
+            if !ct_eq_str(provided, &required) {
+                self.record_auth_failure(&ip, now);
+                return json_status(
+                    403,
+                    &serde_json::json!({
+                        "ok": false,
+                        "server": "holo-sync",
+                        "backend": "holo-server-sqlite",
+                        "version": 1,
+                        "access_key_required": true,
+                        "access_key_ok": false,
+                        "vault_status": "access_key_invalid",
+                        "error": "Invalid server access key",
+                    }),
+                );
+            }
+        }
+        let caps = self.cache.caps();
+        let cache_status = if caps.enabled { "ready" } else { "disabled" };
+        let vault_id = hdr(headers, "x-holo-vault").unwrap_or_default().trim().to_ascii_lowercase();
+        let auth = hdr(headers, "authorization").unwrap_or_default();
+        let token = auth.strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+        if vault_id.is_empty() || token.is_empty() {
+            return ok_json(&serde_json::json!({
+                "ok": true,
+                "server": "holo-sync",
+                "backend": "holo-server-sqlite",
+                "version": 1,
+                "access_key_required": access_key_required,
+                "access_key_ok": true,
+                "vault_status": "missing_passphrase",
+                "head_seq": 0,
+                "cache": caps,
+                "cache_status": cache_status,
+                "cache_error": "",
+                "episodes_remote": true,
+            }));
+        }
+        if !valid_vault_id(&vault_id) || token.len() < 16 {
+            self.record_auth_failure(&ip, now);
+            return err_json(400, "Invalid vault credentials");
+        }
+        let auth_hash = sha256_hex(token);
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let existing: Option<(String, i64)> = conn
+            .query_row("SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1", params![vault_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .unwrap_or(None);
+        let (ok, status_code, vault_status, head_seq) = match existing {
+            Some((stored_hash, seq)) => {
+                if ct_eq_str(&stored_hash, &auth_hash) {
+                    self.clear_auth_failures(&ip);
+                    (true, 200, "ready", seq)
+                } else {
+                    self.record_auth_failure(&ip, now);
+                    (false, 401, "wrong_passphrase", 0)
+                }
+            }
+            None => {
+                let under_max = if policy.max_vaults > 0 {
+                    let n: i64 = conn.query_row("SELECT COUNT(*) FROM vaults", [], |r| r.get(0)).unwrap_or(0);
+                    (n as usize) < policy.max_vaults
+                } else {
+                    true
+                };
+                if policy.allow_new_vaults && under_max {
+                    (true, 200, "new_vault", 0)
+                } else {
+                    (false, 200, "new_vault_disabled", 0)
+                }
+            }
+        };
+        json_status(
+            status_code,
+            &serde_json::json!({
+                "ok": ok,
+                "server": "holo-sync",
+                "backend": "holo-server-sqlite",
+                "version": 1,
+                "access_key_required": access_key_required,
+                "access_key_ok": true,
+                "vault_status": vault_status,
+                "head_seq": head_seq,
+                "cache": caps,
+                "cache_status": cache_status,
+                "cache_error": "",
+                "episodes_remote": true,
+            }),
+        )
+    }
+
+    fn handle_cache(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        remote_ip: Option<&str>,
+    ) -> SyncHttpResponse {
+        let vault_id = match self.verify_vault_headers(headers, remote_ip) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let rest = path.trim_start_matches("/v1/cache/");
+        let now_secs = (now_ms() / 1000).max(0) as u64;
+        if let Some(key) = rest.strip_suffix("/fetch") {
+            if method != "POST" {
+                return err_json(405, "Method not allowed");
+            }
+            if !valid_cache_key(key) {
+                return err_json(400, "Invalid cache key");
+            }
+            #[derive(Deserialize)]
+            struct FetchBody {
+                url: String,
+                #[serde(default)]
+                headers: Vec<(String, String)>,
+                #[serde(default)]
+                kind: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<FetchBody>(body) else {
+                return err_json(400, "Invalid JSON body");
+            };
+            let enc_key_hex = hdr(headers, "x-holo-cache-key").unwrap_or_default();
+            let is_hls = req.kind.as_deref() == Some("hls");
+            return match self.cache.tee_fetch(&vault_id, key, enc_key_hex, &req.url, &req.headers, is_hls, now_secs) {
+                FetchOutcome::Hit(b) => bin_resp(200, b, "HIT"),
+                FetchOutcome::Miss(b) => bin_resp(200, b, "MISS"),
+                FetchOutcome::Redirect(loc) => SyncHttpResponse {
+                    status: 307,
+                    body: Vec::new(),
+                    headers: vec![("Location".into(), loc)],
+                },
+                FetchOutcome::NotFound => err_json(404, "Not found"),
+                FetchOutcome::Disabled => err_json(501, "Media cache not enabled on this server"),
+                FetchOutcome::TooLarge => err_json(413, "Upstream media exceeds size limit"),
+                FetchOutcome::BadRequest(m) => err_json(400, &m),
+                FetchOutcome::UpstreamFail(m) => SyncHttpResponse {
+                    status: 502,
+                    body: serde_json::to_vec(&ErrorBody { error: &m }).unwrap_or_default(),
+                    headers: vec![("X-Holo-Cache".into(), "UPSTREAM-FAIL".into())],
+                },
+                FetchOutcome::Error(m) => err_json(500, &m),
+            };
+        }
+        if method == "GET" {
+            if !valid_cache_key(rest) {
+                return err_json(400, "Invalid cache key");
+            }
+            return match self.cache.get_object(&vault_id, rest, now_secs) {
+                FetchOutcome::Hit(b) => bin_resp(200, b, "HIT"),
+                FetchOutcome::Redirect(loc) => SyncHttpResponse {
+                    status: 307,
+                    body: Vec::new(),
+                    headers: vec![("Location".into(), loc)],
+                },
+                FetchOutcome::NotFound => err_json(404, "Not found"),
+                FetchOutcome::Disabled => err_json(501, "Media cache not enabled on this server"),
+                _ => err_json(500, "Cache read error"),
+            };
+        }
+        err_json(405, "Method not allowed")
     }
 
     fn handle_get(
@@ -712,18 +932,36 @@ fn query_param(url: &str, key: &str) -> Option<String> {
     None
 }
 
-fn ok_json<T: Serialize>(val: &T) -> SyncHttpResponse {
+fn valid_cache_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn json_status<T: Serialize>(status: u16, val: &T) -> SyncHttpResponse {
     SyncHttpResponse {
-        status: 200,
+        status,
         body: serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec()),
+        headers: Vec::new(),
     }
 }
 
-fn err_json(status: u16, msg: &str) -> SyncHttpResponse {
+fn bin_resp(status: u16, body: Vec<u8>, cache_hdr: &str) -> SyncHttpResponse {
     SyncHttpResponse {
         status,
-        body: serde_json::to_vec(&ErrorBody { error: msg }).unwrap_or_else(|_| b"{}".to_vec()),
+        body,
+        headers: vec![
+            ("Content-Type".to_string(), "application/octet-stream".to_string()),
+            ("X-Holo-Cache".to_string(), cache_hdr.to_string()),
+            ("Cache-Control".to_string(), if cache_hdr == "HIT" { "private, max-age=3600" } else { "no-store" }.to_string()),
+        ],
     }
+}
+
+fn ok_json<T: Serialize>(val: &T) -> SyncHttpResponse {
+    json_status(200, val)
+}
+
+fn err_json(status: u16, msg: &str) -> SyncHttpResponse {
+    json_status(status, &ErrorBody { error: msg })
 }
 
 #[cfg(test)]

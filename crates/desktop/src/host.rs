@@ -26,6 +26,8 @@ pub enum Msg {
     Tracking(holo_track::Event),
     /// A report from the optional DIY sync worker.
     Sync(holo_sync_client::Event),
+    /// A live status update from the desktop embedded `holo-server` manager.
+    DesktopServer(manga_core::ui::DesktopServerStatus),
     Ble(crate::ble::BleEvent),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
@@ -434,6 +436,11 @@ impl Host {
     /// Network stack (`RoutedNet`: OS HTTP/2 + shared cookie `Jar` + fallback) for the local video relay.
     pub fn relay_net(&self) -> Arc<dyn Net> {
         self.extra.net.clone()
+    }
+
+    /// Optional zero-upload E2EE media & HLS cache client shared with the video relay.
+    pub fn cloud_cache(&self) -> Arc<holo_sync_client::CloudCacheService> {
+        self.core.shared.cloud_cache.clone()
     }
 
     /// Stops cached extension instances so the next request starts fresh with newly earned cookies.

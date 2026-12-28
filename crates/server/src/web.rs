@@ -89,6 +89,11 @@ pub const DASHBOARD_HTML: &str = r##"<!doctype html>
     <button class="primary" onclick="saveAdminToken()">Unlock</button>
   </div>
 
+  <div class="card">
+    <h2>Setup Checklist</h2>
+    <div id="checklist" class="grid" style="margin-bottom:0;"></div>
+  </div>
+
   <div class="grid">
     <div class="card">
       <h2>Library</h2>
@@ -131,16 +136,28 @@ pub const DASHBOARD_HTML: &str = r##"<!doctype html>
 
     <div class="card">
       <h2>Quick Device Setup</h2>
-      <div class="sub" style="margin-bottom:8px;">Point your iPhone, Android, Mac, Windows, or Linux Holo Manga app to this server:</div>
-      <div class="field">
-        <label>Built-in holo-sync URL (Settings → Data and storage → DIY cloud sync)</label>
-        <div style="display:flex;gap:8px;">
-          <input id="syncUrlCopy" type="text" readonly class="mono">
-          <button onclick="copyText('syncUrlCopy')">Copy</button>
+      <div class="sub" style="margin-bottom:8px;">Scan this QR code in Holo Manga (<b>Settings → Data and storage → Sync &amp; cache → Scan setup QR</b>). Your private Sync Passphrase is never inside the QR.</div>
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+        <div id="setupQrBox" style="width:136px;height:136px;background:#fff;border-radius:10px;padding:6px;flex:0 0 auto;"></div>
+        <div style="flex:1 1 240px;min-width:200px;">
+          <div class="field">
+            <label>Setup link (URL + LAN fast-path + Access Key)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="setupUriCopy" type="text" readonly class="mono">
+              <button onclick="copyText('setupUriCopy')">Copy</button>
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>Built-in holo-sync URL (LAN)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="syncUrlCopy" type="text" readonly class="mono">
+              <button onclick="copyText('syncUrlCopy')">Copy</button>
+            </div>
+          </div>
         </div>
       </div>
       <div class="sub" style="margin-bottom:10px;">
-        Use the <b>same Sync Passphrase</b> on your devices and below. LAN Cache Reuse (<span class="mono">:48221</span>) pairs automatically over Wi-Fi and never sends media through Cloudflare.
+        Use the <b>same Sync Passphrase</b> on your devices and below. Point Tailscale or Cloudflared ONLY at the sync-only port (<span class="mono">:8787</span>) so this dashboard stays LAN-only.
       </div>
       <details>
         <summary>Optional: Import Cloudflare cookies for a protected source</summary>
@@ -171,17 +188,58 @@ pub const DASHBOARD_HTML: &str = r##"<!doctype html>
           <div><span>Share cache &amp; downloads on LAN</span><small>Serves covers, pages, chapters &amp; anime streams on :48221</small></div>
           <input id="cfgLanShare" type="checkbox">
         </div>
+        <div class="field" style="margin-top:8px;">
+          <label>Embedded E2EE Media Cache Backend</label>
+          <div style="display:flex;gap:8px;">
+            <select id="cfgCacheBackend" onchange="updateCacheUi()">
+              <option value="none">None (Sync only)</option>
+              <option value="disk">Local Disk E2EE (NAS folder + LRU caps)</option>
+              <option value="s3">S3 / Cloudflare R2 (E2EE)</option>
+            </select>
+            <button type="button" onclick="testCache()">Test Cache</button>
+          </div>
+        </div>
+        <div id="cacheDiskBox" style="display:none;padding:10px;border:1px solid var(--border);border-radius:10px;margin-bottom:10px;">
+          <div class="field"><label>Local cache folder (blank = &lt;data&gt;/e2ee_cache)</label><input id="cfgE2eeDir" type="text" placeholder="/srv/holo/e2ee_cache"></div>
+          <div class="row">
+            <div class="field"><label>Covers &amp; manga cap (GB)</label><input id="cfgE2eeCapGb" type="number" min="1" step="1"></div>
+            <div class="field"><label>HLS video cap (GB, separate pool)</label><input id="cfgHlsCapGb" type="number" min="1" step="1"></div>
+          </div>
+        </div>
+        <div id="cacheS3Box" style="display:none;padding:10px;border:1px solid var(--border);border-radius:10px;margin-bottom:10px;">
+          <div class="field"><label>S3 / R2 Endpoint</label><input id="cfgS3Ep" type="text" placeholder="https://<acct>.r2.cloudflarestorage.com"></div>
+          <div class="row">
+            <div class="field"><label>Bucket name</label><input id="cfgS3Bucket" type="text" placeholder="holo-sync-cache"></div>
+            <div class="field"><label>Region</label><input id="cfgS3Region" type="text" placeholder="auto"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label>S3 Access Key <span id="secS3" class="pill"></span></label><input id="cfgS3Ak" type="password" placeholder="Leave blank to keep"></div>
+            <div class="field"><label>S3 Secret Key</label><input id="cfgS3Sk" type="password" placeholder="Leave blank to keep"></div>
+          </div>
+        </div>
+        <div class="toggle" id="hlsRow">
+          <div><span>Cache anime HLS video segments (opt-in)</span><small id="hlsHint">Requires Local Disk or S3/R2 cache above. On R2, add a 3–7 day lifecycle rule on hls/ prefix.</small></div>
+          <input id="cfgHlsCache" type="checkbox">
+        </div>
         <div class="toggle">
-          <div><span>Encrypted cloud cache (S3 / R2)</span><small>Populates E2EE covers &amp; pages on your external holo-sync S3 / R2 bucket</small></div>
+          <div><span>External holo-sync cloud cache</span><small id="extCacheHint">Uses external holo-sync URL below (disabled while blank)</small></div>
           <input id="cfgCloudCache" type="checkbox">
         </div>
         <div class="field" style="margin-top:8px;">
+          <label>Remote Sync URL (optional Tailscale / Cloudflared → :8787 only)</label>
+          <input id="cfgPublicSync" type="text" placeholder="http://100.x.y.z:8787 or https://sync.example.com">
+        </div>
+        <div class="field">
+          <label>Sync-only port (keep dashboard LAN-only)</label>
+          <input id="cfgExtraSyncBind" type="text" placeholder="0.0.0.0:8787">
+        </div>
+        <div class="field">
           <label>Device name (shown to LAN peers)</label>
           <input id="cfgName" type="text">
         </div>
         <div class="field">
           <label>External holo-sync URL (leave blank to use built-in sync)</label>
-          <input id="cfgExtSync" type="text" placeholder="https://your-worker.workers.dev (optional)">
+          <input id="cfgExtSync" type="text" placeholder="https://your-worker.workers.dev (optional)" oninput="updateCacheUi()">
         </div>
         <div class="field">
           <label>Sync Passphrase (&ge;12 chars, also unlocks LAN cache pairing) <span id="secPass" class="pill"></span></label>
@@ -311,14 +369,53 @@ async function api(path, opts) {
   return data;
 }
 
+function updateCacheUi() {
+  const mode = document.getElementById('cfgCacheBackend').value;
+  document.getElementById('cacheDiskBox').style.display = mode === 'disk' ? 'block' : 'none';
+  document.getElementById('cacheS3Box').style.display = mode === 's3' ? 'block' : 'none';
+  const hls = document.getElementById('cfgHlsCache');
+  hls.disabled = mode === 'none';
+  if (mode === 'none') hls.checked = false;
+  document.getElementById('hlsHint').textContent = mode === 'none'
+    ? 'Disabled — select Local Disk or S3 / R2 above to unlock HLS caching.'
+    : mode === 's3'
+      ? 'On R2/S3, add a 3–7 day lifecycle expiry rule on the hls/ prefix to stay inside free storage.'
+      : 'Separate LRU pool on NAS disk. Active over Wi-Fi & Tailscale (auto-bypassed on public Cloudflare Tunnel).';
+  const extUrl = document.getElementById('cfgExtSync').value.trim();
+  const extCc = document.getElementById('cfgCloudCache');
+  extCc.disabled = !extUrl;
+  if (!extUrl) extCc.checked = false;
+  document.getElementById('extCacheHint').textContent = extUrl
+    ? 'Populates E2EE covers & pages on your external holo-sync server.'
+    : 'Disabled — enter an external holo-sync URL below first.';
+}
+
+async function testCache() {
+  try {
+    const r = await api('/api/cache/test', { method: 'POST' });
+    toast('OK: ' + r.message);
+  } catch (e) { toast('Cache test failed: ' + e.message); }
+}
+
 function hydrateForm(s) {
   const c = s.config;
   document.getElementById('cfgEmbeddedSync').checked = !!c.embedded_sync_enabled;
   document.getElementById('cfgAllowVaults').checked = !!c.embedded_sync_allow_new_vaults;
   document.getElementById('cfgLanShare').checked = !!c.lan_cache_share;
+  document.getElementById('cfgCacheBackend').value = c.cache_backend || 'none';
+  document.getElementById('cfgE2eeDir').value = c.e2ee_cache_dir || '';
+  document.getElementById('cfgE2eeCapGb').value = Math.max(1, Math.round((c.e2ee_cache_cap_mb ?? 5120) / 1024));
+  document.getElementById('cfgHlsCapGb').value = Math.max(1, Math.round((c.hls_cache_cap_mb ?? 20480) / 1024));
+  document.getElementById('cfgHlsCache').checked = !!c.hls_cache_enabled;
+  document.getElementById('cfgS3Ep').value = c.s3_endpoint || '';
+  document.getElementById('cfgS3Bucket').value = c.s3_bucket || '';
+  document.getElementById('cfgS3Region').value = c.s3_region || 'auto';
   document.getElementById('cfgCloudCache').checked = !!c.cloud_cache_enabled;
+  document.getElementById('cfgPublicSync').value = c.public_sync_url || '';
+  document.getElementById('cfgExtraSyncBind').value = c.extra_sync_bind || '';
   document.getElementById('cfgName').value = c.device_name || '';
   document.getElementById('cfgExtSync').value = c.external_sync_url || '';
+  updateCacheUi();
   document.getElementById('cfgDlManga').checked = !!c.auto_download_manga;
   document.getElementById('cfgDlAnime').checked = !!c.auto_download_anime;
   document.getElementById('cfgDelRead').checked = !!c.delete_read_downloads;
@@ -336,6 +433,17 @@ function hydrateForm(s) {
 function render(s) {
   lastStatus = s;
   document.getElementById('verPill').textContent = 'v' + s.version;
+  const cl = document.getElementById('checklist');
+  cl.innerHTML = (s.setup_checklist || []).map(it =>
+    '<div style="background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">' +
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px;">' +
+    '<b style="font-size:13px;">' + it.label + '</b>' +
+    '<span class="pill ' + (it.ok ? 'ok' : 'warn') + '">' + (it.ok ? 'Ready' : 'Pending') + '</span></div>' +
+    '<div class="sub">' + String(it.detail || '').replace(/</g,'&lt;') + '</div></div>'
+  ).join('');
+  document.getElementById('setupUriCopy').value = s.setup_uri || '';
+  document.getElementById('setupQrBox').innerHTML = s.setup_qr_svg || '';
+  document.getElementById('secS3').textContent = s.secrets.s3_keys_set ? 'Set' : 'Not set';
   const tp = document.getElementById('taskPill');
   if (s.runtime.updating || s.runtime.syncing) {
     tp.textContent = s.runtime.current_task || 'Working…';
@@ -430,7 +538,17 @@ async function saveSettings() {
     embedded_sync_enabled: document.getElementById('cfgEmbeddedSync').checked,
     embedded_sync_allow_new_vaults: document.getElementById('cfgAllowVaults').checked,
     lan_cache_share: document.getElementById('cfgLanShare').checked,
+    cache_backend: document.getElementById('cfgCacheBackend').value,
+    e2ee_cache_dir: document.getElementById('cfgE2eeDir').value.trim(),
+    e2ee_cache_cap_mb: Math.max(1, parseInt(document.getElementById('cfgE2eeCapGb').value || '5', 10)) * 1024,
+    hls_cache_cap_mb: Math.max(1, parseInt(document.getElementById('cfgHlsCapGb').value || '20', 10)) * 1024,
+    hls_cache_enabled: document.getElementById('cfgHlsCache').checked,
+    s3_endpoint: document.getElementById('cfgS3Ep').value.trim(),
+    s3_bucket: document.getElementById('cfgS3Bucket').value.trim(),
+    s3_region: document.getElementById('cfgS3Region').value.trim() || 'auto',
     cloud_cache_enabled: document.getElementById('cfgCloudCache').checked,
+    public_sync_url: document.getElementById('cfgPublicSync').value.trim(),
+    extra_sync_bind: document.getElementById('cfgExtraSyncBind').value.trim(),
     device_name: document.getElementById('cfgName').value.trim(),
     external_sync_url: document.getElementById('cfgExtSync').value.trim(),
     auto_download_manga: document.getElementById('cfgDlManga').checked,
@@ -451,9 +569,11 @@ async function saveSettings() {
   const ek = document.getElementById('cfgEmbKey').value; if (ek) patch.embedded_sync_access_key = ek;
   const lk = document.getElementById('cfgLanKey').value; if (lk) patch.lan_cache_key = lk;
   const ak = document.getElementById('cfgAdmin').value; if (ak) patch.admin_key = ak;
+  const s3ak = document.getElementById('cfgS3Ak').value; if (s3ak) patch.s3_access_key = s3ak;
+  const s3sk = document.getElementById('cfgS3Sk').value; if (s3sk) patch.s3_secret_key = s3sk;
   try {
     await api('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(patch) });
-    ['cfgPass','cfgEmbKey','cfgLanKey','cfgAdmin'].forEach(id => document.getElementById(id).value = '');
+    ['cfgPass','cfgEmbKey','cfgLanKey','cfgAdmin','cfgS3Ak','cfgS3Sk'].forEach(id => document.getElementById(id).value = '');
     if (ak) sessionStorage.setItem('holo_admin', ak.trim());
     hydrated = false;
     toast('Settings saved');

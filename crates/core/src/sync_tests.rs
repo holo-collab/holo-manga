@@ -62,6 +62,7 @@ impl Transport for FakeSyncServer {
             backend: "fake".into(),
             version: 1,
             cloud_cache: false,
+            ..Default::default()
         })
     }
 
@@ -429,7 +430,8 @@ fn settings_navigation_opens_diy_sync_and_lan_transfer_subpages() {
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DiySync));
     let sync_rows = st.settings_rows(SettingsSection::DiySync);
     assert_eq!(sync_rows.len(), ui_sync::SYNC_ROW_COUNT);
-    assert!(sync_rows.iter().all(|(t, _, _)| !t.contains("QR") && !t.contains("Export") && !t.contains("Import")));
+    assert!(sync_rows.iter().any(|(t, _, _)| t == "Scan setup QR"));
+    assert!(sync_rows.iter().all(|(t, _, _)| !t.contains("Export") && !t.contains("Import")));
 
     st.settings_row_tap(SettingsSection::DataStorage, DataRow::LanTransfer.index(), &db);
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanTransfer));
@@ -676,8 +678,8 @@ fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(1.0);
     st.load_from_db(&db);
-    assert_eq!(ui_sync::SYNC_ROW_COUNT, 8);
-    assert_eq!(st.sync_rows().len(), 8);
+    assert_eq!(ui_sync::SYNC_ROW_COUNT, 22);
+    assert_eq!(st.sync_rows().len(), ui_sync::SYNC_ROW_COUNT);
     assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 9);
     assert_eq!(st.lan_transfer_rows().len(), 9);
     st.take_cmds();
@@ -1565,10 +1567,10 @@ fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
     assert_eq!(reloaded.cache_pool_mb, 1024);
     assert_eq!(reloaded.cache_ttl_days, 14);
 
-    // Navigate to Local network cache from DataStorage -> LanCache row.
-    st.settings_row_tap(SettingsSection::DataStorage, DataRow::LanCache.index(), &db);
-    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanCache));
-    assert_eq!(st.settings_rows(SettingsSection::LanCache).len(), 6);
+    // Navigate to unified Sync & cache from DataStorage -> DiySync row.
+    st.settings_row_tap(SettingsSection::DataStorage, DataRow::DiySync.index(), &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DiySync));
+    assert_eq!(st.settings_rows(SettingsSection::DiySync).len(), crate::ui::ui_sync::SYNC_ROW_COUNT);
     st.take_cmds();
 
     // Reject public internet / Cloudflare URLs for LAN cache peer!
@@ -1589,7 +1591,7 @@ fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
     assert_eq!(db.load_settings().lan_cache_peer, "100.64.2.9:48221");
 
     // Toggle Share ON + set standalone LAN key (>= 6 chars).
-    st.settings_row_tap(SettingsSection::LanCache, 0, &db);
+    st.settings_row_tap(SettingsSection::DiySync, crate::ui::ui_sync::SYNC_LAN_SHARE_ROW, &db);
     assert!(st.settings.lan_cache_share);
     st.on_prompt_result(crate::ui::PROMPT_LAN_CACHE_KEY, "12345".into(), &db);
     assert!(!st.lan_cache_key_set, "short key < 6 chars must be rejected");
@@ -1618,18 +1620,102 @@ fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
     assert!(summary.contains("1 LAN peer"), "{summary}");
     assert!(summary.contains("9 reused"), "{summary}");
 
-    // Toggle Encrypted cloud cache (S3 / R2) ON -> persists & emits ConfigureLanCache with cloud_cache=true.
-    assert!(!st.settings.cloud_cache_enabled);
-    st.settings.sync_url = "https://sync.example.com".into();
-    st.sync_passphrase_set = true;
+    // 1. Setup QR imports URL + LAN fast-path + access key (never passphrase) and auto-triggers VerifySetup once.
     st.take_cmds();
-    st.settings_row_tap(SettingsSection::LanCache, crate::ui::ui_sync::LAN_CACHE_CLOUD_ROW, &db);
+    let uri = holo_sync_client::SetupQrPayload {
+        url: "https://sync.example.com".into(),
+        lan_url: "http://192.168.1.10:8787".into(),
+        access_key: Some("qr-access-key".into()),
+    }
+    .encode()
+    .unwrap();
+    st.on_qr_scanned(uri, &db);
+    assert_eq!(st.settings.sync_url, "https://sync.example.com");
+    assert_eq!(st.settings.sync_lan_url, "http://192.168.1.10:8787");
+    assert!(st.sync_access_key_set);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::VerifySetup { manual: false, .. }))));
+
+    // Re-entering Sync & cache without credential changes does NOT spam VerifySetup.
+    st.sync_checking = false;
+    st.maybe_auto_verify_sync(&db);
+    assert!(st.take_cmds().is_empty(), "auto-verify must dedup identical credentials");
+
+    // 2. While unverified or on a cacheless server, Server Media Cache toggle is LOCKED OFF & tapping shows toast!
+    st.sync_passphrase_set = true;
+    assert!(st.sync_row_disabled(crate::ui::ui_sync::SYNC_CLOUD_CACHE_ROW));
+    st.settings_row_tap(SettingsSection::DiySync, crate::ui::ui_sync::SYNC_CLOUD_CACHE_ROW, &db);
+    assert!(!st.settings.cloud_cache_enabled, "unverified server must keep cache toggle locked OFF");
+
+    // Server verifies with cache=none -> stays disabled + auto-disables if previously enabled!
+    st.settings.cloud_cache_enabled = true;
+    st.on_sync_event(
+        holo_sync_client::Event::SetupVerified(holo_sync_client::SetupVerifyReport {
+            ok: true,
+            manual: false,
+            backend: "sqlite-rust".into(),
+            vault_status: "ready".into(),
+            access_key_ok: true,
+            cache: holo_sync_client::CacheCapabilitiesWire::default(),
+            cache_status: "disabled".into(),
+            message: "Setup complete (sqlite-rust) · sync only".into(),
+            ..Default::default()
+        }),
+        &db,
+    );
+    assert!(!st.settings.cloud_cache_enabled, "switching to cacheless server must auto-disable cloud_cache_enabled");
+    assert!(!db.load_settings().cloud_cache_enabled);
+    assert!(st.sync_row_disabled(crate::ui::ui_sync::SYNC_CLOUD_CACHE_ROW));
+    st.settings_row_tap(SettingsSection::DiySync, crate::ui::ui_sync::SYNC_CLOUD_CACHE_ROW, &db);
+    assert!(!st.settings.cloud_cache_enabled, "cacheless server toggle tap must stay OFF");
+    assert!(st.active_toast().is_some());
+
+    // 3. Server verifies with NAS Local Disk + HLS enabled -> unlocks both toggles!
+    st.on_sync_event(
+        holo_sync_client::Event::SetupVerified(holo_sync_client::SetupVerifyReport {
+            ok: true,
+            manual: true,
+            via_lan: true,
+            backend: "holo-server-sqlite".into(),
+            vault_status: "ready".into(),
+            access_key_ok: true,
+            cache: holo_sync_client::CacheCapabilitiesWire {
+                enabled: true,
+                backend: "disk".into(),
+                tee_fetch: true,
+                hls_enabled: true,
+                max_object_bytes: 16 * 1024 * 1024,
+                cap_mb: 5120,
+                hls_cap_mb: 20480,
+            },
+            cache_status: "ready".into(),
+            episodes_remote: true,
+            message: "Setup complete (holo-server-sqlite · LAN) · NAS disk cache ready".into(),
+            ..Default::default()
+        }),
+        &db,
+    );
+    assert!(!st.sync_row_disabled(crate::ui::ui_sync::SYNC_CLOUD_CACHE_ROW));
+    assert!(st.sync_row_disabled(crate::ui::ui_sync::SYNC_HLS_CACHE_ROW), "HLS locked until server cache is ON");
+    st.take_cmds();
+    st.settings_row_tap(SettingsSection::DiySync, crate::ui::ui_sync::SYNC_CLOUD_CACHE_ROW, &db);
     assert!(st.settings.cloud_cache_enabled);
     assert!(db.load_settings().cloud_cache_enabled);
+    assert!(!st.sync_row_disabled(crate::ui::ui_sync::SYNC_HLS_CACHE_ROW));
+    st.settings_row_tap(SettingsSection::DiySync, crate::ui::ui_sync::SYNC_HLS_CACHE_ROW, &db);
+    assert!(st.settings.hls_cache_enabled);
+    assert!(db.load_settings().hls_cache_enabled);
     let cmds = st.take_cmds();
     assert!(cmds.iter().any(|c| matches!(
         c,
-        AppCmd::ConfigureLanCache { cloud_cache: true, sync_url, .. } if sync_url == "https://sync.example.com"
+        AppCmd::ConfigureLanCache {
+            cloud_cache: true,
+            hls_cache: true,
+            server_episodes_remote: true,
+            sync_url,
+            sync_lan_url,
+            ..
+        } if sync_url == "https://sync.example.com" && sync_lan_url == "http://192.168.1.10:8787"
     )));
     st.on_cache_status(
         42 * 1024 * 1024,
@@ -1639,13 +1725,83 @@ fn cache_pool_and_lan_cache_settings_reject_cloudflare_and_persist() {
         holo_sync_client::CloudCacheStatus {
             enabled: true,
             ready: true,
-            unsupported: false,
+            backend: "disk".into(),
+            via_lan: true,
+            hls_active: true,
             hits: 4,
             uploads: 7,
             bytes_fetched: 3 * 1024 * 1024,
             bytes_uploaded: 5 * 1024 * 1024,
+            hls_hits: 12,
+            hls_cached: 5,
+            hls_bytes_fetched: 24 * 1024 * 1024,
+            ..Default::default()
         },
     );
     let summary = st.lan_cache_summary();
     assert!(summary.contains("Cloud 4 hits"), "{summary}");
+}
+
+#[test]
+fn desktop_host_server_rows_auto_connect_and_qr_modal() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    assert!(!st.can_host_server);
+    assert_eq!(st.sync_rows().len(), ui_sync::SYNC_ROW_COUNT);
+
+    st.desktop = true;
+    st.can_host_server = true;
+    assert_eq!(st.sync_rows().len(), ui_sync::SYNC_DESKTOP_ROW_COUNT);
+    assert!(!st.settings_row_acts(SettingsSection::DiySync, ui_sync::SYNC_HEAD_HOST_ROW));
+    assert!(st.sync_row_disabled(ui_sync::SYNC_HOST_QR_ROW));
+    assert!(st.sync_row_disabled(ui_sync::SYNC_HOST_COPY_ROW));
+    assert!(st.sync_row_disabled(ui_sync::SYNC_HOST_WEB_ROW));
+    assert!(st.sync_row_disabled(ui_sync::SYNC_HOST_HLS_ROW));
+    st.take_cmds();
+
+    // Tapping enable emits Start and persists desktop_server_enabled.
+    st.on_sync_row(ui_sync::SYNC_HOST_ENABLE_ROW, &db);
+    assert!(st.settings.desktop_server_enabled);
+    assert!(db.load_settings().desktop_server_enabled);
+    assert!(st.desktop_server.starting);
+    assert!(st.take_cmds().iter().any(|c| matches!(
+        c,
+        AppCmd::DesktopServer(DesktopServerCmd::Start { .. })
+    )));
+
+    // Reporting running auto-connects the desktop app to its own server when sync_url is empty.
+    st.on_desktop_server_status(
+        DesktopServerStatus {
+            running: true,
+            starting: false,
+            autostart: false,
+            dashboard_url: "http://127.0.0.1:48222".into(),
+            lan_url: "http://192.168.1.50:48222".into(),
+            setup_uri: "holosync://setup?url=http%3A%2F%2F192.168.1.50%3A48222".into(),
+            cache_backend: "disk".into(),
+            cache_cap_mb: 5120,
+            hls_cache_enabled: false,
+            error: String::new(),
+        },
+        &db,
+    );
+    assert_eq!(st.settings.sync_url, "http://127.0.0.1:48222");
+    assert_eq!(db.load_settings().sync_url, "http://127.0.0.1:48222");
+    assert!(!st.sync_row_disabled(ui_sync::SYNC_HOST_QR_ROW));
+    assert!(!st.sync_row_disabled(ui_sync::SYNC_HOST_HLS_ROW));
+    st.take_cmds();
+
+    // Show QR opens LanQrPhase::Setup and closing it does NOT emit LanReceiveStop.
+    st.on_sync_row(ui_sync::SYNC_HOST_QR_ROW, &db);
+    assert!(matches!(
+        st.lan_qr.as_ref().map(|q| &q.phase),
+        Some(ui_sync::LanQrPhase::Setup { .. })
+    ));
+    st.close_lan_qr_receive(&db);
+    assert!(st.lan_qr.is_none());
+    assert!(!st.take_cmds().iter().any(|c| matches!(
+        c,
+        AppCmd::Sync(holo_sync_client::Job::LanReceiveStop)
+    )));
 }

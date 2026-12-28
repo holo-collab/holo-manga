@@ -337,6 +337,8 @@ struct App {
     bg_grace: bool,
     /// True while an iOS 26+ `BGContinuedProcessingTask` is actively keeping a foreground-started update alive.
     bg_continued: bool,
+    /// True while a `BGContinuedProcessingTask` request has been submitted and is awaiting launch/completion.
+    bg_continued_requested: bool,
     /// True once iOS expired the background window (so pooled HTTP/2 sockets must be reset on resume).
     bg_suspended: bool,
     /// Background wake arrived for an interrupted manual update before installed extensions finished loading.
@@ -345,6 +347,8 @@ struct App {
     ask_gate: crate::bg::AskGate,
     /// Throttle for in-place progress notifications so iOS Notification Center updates smoothly.
     last_progress_note: Option<Instant>,
+    /// Throttle for iOS 26+ `BGContinuedProcessingTask` progress/title IPC updates.
+    last_continued_note: Option<Instant>,
     secure_test: bool,
     bio_test: u8,
     /// True when SQLite opened on disk (false if fell back to in-memory DB); never wipe
@@ -990,7 +994,8 @@ impl App {
                 AppCmd::PickLocalFolder => crate::picker::pick(crate::picker::Purpose::Local),
                 // Automatic backups go to the app's own backups folder (seen in the Files app); nothing to pick.
                 AppCmd::PickAutoBackupFolder => self.state.on_auto_backup_folder(AUTO_BACKUP_FOLDER.to_string(), &self.db),
-                AppCmd::LibraryUpdateProgress { .. } | AppCmd::LibraryUpdateDone { .. } | AppCmd::AutoUpdateFinished { .. } | AppCmd::ScheduleAutoUpdate { .. } | AppCmd::ScheduleAutoBackup { .. } | AppCmd::SetSecureDns { .. } => self.bg_cmd(cmd),
+                AppCmd::LibraryUpdateProgress { .. } | AppCmd::LibraryUpdateDone { .. } | AppCmd::AutoUpdateFinished { .. } | AppCmd::ScheduleAutoUpdate { .. } | AppCmd::ScheduleAutoBackup { .. } | AppCmd::SetSecureDns { .. } | AppCmd::SyncAiringAlerts(_) => self.bg_cmd(cmd),
+                AppCmd::DesktopServer(_) => {}
                 AppCmd::Haptic => ui.haptic(),
                 // The private library's lock: Face ID, and the cover in the task switcher (privacy.rs).
                 AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key, self.state.tr("Turn on unlock for your private library")),
@@ -2387,9 +2392,21 @@ pub fn background_task(kind: i32) {
     if kind == crate::bg::CONTINUED {
         with_app(|a| {
             a.bg_continued = true;
+            a.bg_continued_requested = false;
             a.sync_bg_pump();
+            crate::bg::remove("library-update-progress-manga");
+            crate::bg::remove("library-update-progress-anime");
             start_headless_loop();
             log::info!("iOS 26 BGContinuedProcessingTask active for library update");
+        });
+        return;
+    }
+    if kind == 14 {
+        with_app(|a| {
+            a.bg_continued_requested = false;
+            a.bg_continued = false;
+            a.sync_bg_pump();
+            log::warn!("iOS 27 BGContinuedProcessingTask async submission declined");
         });
         return;
     }
@@ -2479,8 +2496,14 @@ impl App {
         match cmd {
             AppCmd::LibraryUpdateProgress { done, total, title, anime } => {
                 let (head, body) = crate::bg::update_progress_text(&self.state, done, total, &title, anime);
-                if done == 0 && total > 0 && uikit::is_active() && self.bg_running.is_none() {
+                if !self.bg_continued
+                    && !self.bg_continued_requested
+                    && total > 0
+                    && uikit::is_active()
+                    && self.bg_running.is_none()
+                {
                     let rc = crate::bg::continue_begin(&head, &body, total);
+                    self.bg_continued_requested = rc == 0;
                     log::info!(
                         "BGContinuedProcessingTask request ({total} titles): {}",
                         match rc {
@@ -2490,25 +2513,31 @@ impl App {
                         }
                     );
                 }
-                let due = done == 0
+                let cont_due = done == 0
                     || (total > 0 && done >= total)
-                    || self.last_progress_note.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
-                if due {
-                    self.last_progress_note = Some(Instant::now());
+                    || self.last_continued_note.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+                if cont_due {
+                    self.last_continued_note = Some(Instant::now());
                     crate::bg::continue_progress(done, total, &head, &body);
-                    let id = if anime { "library-update-progress-anime" } else { "library-update-progress-manga" };
-                    crate::bg::post_quiet(id, &head, &body);
-                } else if self.bg_continued {
-                    // Keep iOS 26 BGContinuedProcessingTask's NSProgress advancing continuously so
-                    // the scheduler never mistakes a multi-hundred-title sync for a stalled task.
-                    crate::bg::continue_progress(done, total, &head, &body);
+                }
+                if !self.bg_continued {
+                    let due = done == 0
+                        || (total > 0 && done >= total)
+                        || self.last_progress_note.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                    if due {
+                        self.last_progress_note = Some(Instant::now());
+                        let id = if anime { "library-update-progress-anime" } else { "library-update-progress-manga" };
+                        crate::bg::post_quiet(id, &head, &body);
+                    }
                 }
             }
             AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
                 self.last_progress_note = None;
+                self.last_continued_note = None;
                 let clean = !stopped && !no_connection && unreached == 0;
                 crate::bg::continue_end(clean);
                 self.bg_continued = false;
+                self.bg_continued_requested = false;
                 self.sync_bg_pump();
                 crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
                 if let Some((head, body)) = crate::bg::update_text(&self.state, new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
@@ -2539,6 +2568,10 @@ impl App {
             }
             AppCmd::ScheduleAutoUpdate { .. } => self.reschedule(crate::bg::UPDATE),
             AppCmd::ScheduleAutoBackup { .. } => self.reschedule(crate::bg::BACKUP),
+            AppCmd::SyncAiringAlerts(alerts) => {
+                let json = serde_json::to_string(&alerts).unwrap_or_else(|_| "[]".into());
+                crate::bg::sync_airing_alerts(&json);
+            }
             _ => {}
         }
     }
@@ -2632,6 +2665,9 @@ impl App {
     fn bg_continued_expired(&mut self) {
         self.headless_step();
         self.bg_continued = false;
+        self.bg_continued_requested = false;
+        self.last_continued_note = None;
+        self.last_progress_note = None;
         self.bg_grace = false;
         self.bg_suspended = true;
         self.sync_bg_pump();
@@ -2937,10 +2973,12 @@ impl App {
             bg_running: None,
             bg_grace: false,
             bg_continued: false,
+            bg_continued_requested: false,
             bg_suspended: false,
             pending_bg_manual_resume: false,
             ask_gate: Default::default(),
             last_progress_note: None,
+            last_continued_note: None,
             secure_test: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--secure-test"),
             bio_test: u8::from(!cfg!(feature = "appstore") && args.iter().any(|a| a == "--bio-selftest")),
             db_on_file: false,
@@ -3156,6 +3194,51 @@ pub fn start() {
     }
     if args.iter().any(|a| a == "--bg-status") {
         log::info!("notifications: status {}, background requests pending {}", crate::bg::status(), crate::bg::pending());
+    }
+    #[cfg(not(feature = "appstore"))]
+    if args.iter().any(|a| a == "--bg-continue-test") {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1500));
+            extern "C" fn start_test() {
+                let rc = crate::bg::continue_begin("Updating library", "0 of 10 · Probe test", 10);
+                log::info!("bg-continue-test: begin rc={rc}, is_active={}", uikit::is_active());
+            }
+            crate::bg::main_async(start_test);
+            for i in 1..=10usize {
+                std::thread::sleep(Duration::from_secs(1));
+                static STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                STEP.store(i, std::sync::atomic::Ordering::SeqCst);
+                extern "C" fn step_test() {
+                    let i = STEP.load(std::sync::atomic::Ordering::SeqCst);
+                    let sub = format!("{i} of 10 · Probe test");
+                    crate::bg::continue_progress(i, 10, "Updating library", &sub);
+                    log::info!("bg-continue-test: progress {i}/10 active={}", crate::bg::continue_active());
+                }
+                crate::bg::main_async(step_test);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            extern "C" fn end_test() {
+                crate::bg::continue_end(true);
+                log::info!("bg-continue-test: ended cleanly active={}", crate::bg::continue_active());
+            }
+            crate::bg::main_async(end_test);
+        });
+    }
+    #[cfg(not(feature = "appstore"))]
+    if args.iter().any(|a| a == "--airing-test") {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1500));
+            extern "C" fn start_airing() {
+                let now_s = crate::bg::now_s();
+                let json = format!(
+                    r#"[{{"manga_id":1,"anilist_id":154587,"title":"Frieren: Beyond Journey's End","episode":7,"airing_at":{},"lead_mins":30}}]"#,
+                    now_s + 15 * 60
+                );
+                crate::bg::sync_airing_alerts(&json);
+                log::info!("airing-test: synced sample Live Activity for +15m");
+            }
+            crate::bg::main_async(start_airing);
+        });
     }
     // Test aid: `--probe-cover=URL` fetches one picture through the cover path and says what came.
     if let Some(url) = arg("--probe-cover=") {

@@ -31,6 +31,7 @@ mod sys {
         fn hn_post(id: *const c_char, title: *const c_char, body: *const c_char);
         fn hn_post_quiet(id: *const c_char, title: *const c_char, body: *const c_char);
         fn hn_remove(id: *const c_char);
+        fn hla_sync_airing(json: *const c_char);
     }
     fn c(s: &str) -> CString {
         CString::new(s.replace('\0', "")).unwrap_or_default()
@@ -90,6 +91,9 @@ mod sys {
     pub fn remove(id: &str) {
         unsafe { hn_remove(c(id).as_ptr()) }
     }
+    pub fn sync_airing_alerts(json: &str) {
+        unsafe { hla_sync_airing(c(json).as_ptr()) }
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -123,9 +127,10 @@ mod sys {
     pub fn post(_: &str, _: &str, _: &str) {}
     pub fn post_quiet(_: &str, _: &str, _: &str) {}
     pub fn remove(_: &str) {}
+    pub fn sync_airing_alerts(_: &str) {}
 }
 
-pub use sys::{cancel, continue_active, continue_begin, continue_end, continue_progress, finish, main_async, metered, pending, post, post_quiet, remove, status};
+pub use sys::{cancel, continue_active, continue_begin, continue_end, continue_progress, finish, main_async, metered, pending, post, post_quiet, remove, status, sync_airing_alerts};
 
 #[cfg(target_os = "ios")]
 extern "C" fn on_task(kind: i32) {

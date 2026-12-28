@@ -33,6 +33,23 @@ pub struct ServerConfig {
     /// Optional external `holo-sync` URL (e.g. Cloudflare Workers). When empty, `holo-server` syncs
     /// directly against its own embedded `holo-sync` vault (when a sync passphrase is configured).
     pub external_sync_url: String,
+    /// Optional public/remote URL pointing ONLY at the sync-only port (`extra_sync_bind`, e.g. `:8787`)
+    /// for Tailscale or Cloudflare Tunnel access. Keeps the Web Dashboard strictly LAN-only.
+    pub public_sync_url: String,
+    /// Embedded E2EE media cache backend: `"none"`, `"disk"`, or `"s3"`.
+    pub cache_backend: String,
+    /// Custom folder for NAS Local Disk E2EE cache (empty = `<data>/e2ee_cache`).
+    pub e2ee_cache_dir: String,
+    /// Storage cap for covers & manga pages in MiB (default `5120` = 5 GB).
+    pub e2ee_cache_cap_mb: u64,
+    /// Opt-in: cache anime HLS video segments in the E2EE media cache (separate cap).
+    pub hls_cache_enabled: bool,
+    /// Separate storage cap for HLS video segments in MiB (default `20480` = 20 GB).
+    pub hls_cache_cap_mb: u64,
+    /// Optional S3 / Cloudflare R2 configuration for `cache_backend = "s3"`.
+    pub s3_endpoint: String,
+    pub s3_bucket: String,
+    pub s3_region: String,
     /// Share covers, reader pages, manga downloads, and anime episodes on LAN / Tailscale (`TCP 48221`, `UDP 48220`).
     pub lan_cache_share: bool,
     /// Opt-in: populate and reuse personal zero-knowledge E2EE cloud cache (S3 / R2) via `external_sync_url`.
@@ -76,6 +93,15 @@ impl Default for ServerConfig {
             embedded_sync_allow_new_vaults: true,
             embedded_sync_max_vaults: 0,
             external_sync_url: String::new(),
+            public_sync_url: String::new(),
+            cache_backend: "none".to_string(),
+            e2ee_cache_dir: String::new(),
+            e2ee_cache_cap_mb: 5120,
+            hls_cache_enabled: false,
+            hls_cache_cap_mb: 20_480,
+            s3_endpoint: String::new(),
+            s3_bucket: String::new(),
+            s3_region: "auto".to_string(),
             lan_cache_share: true,
             cloud_cache_enabled: false,
             update_interval_mins: DEFAULT_UPDATE_INTERVAL_MINS,
@@ -126,6 +152,15 @@ pub fn admin_key_path(data_dir: &Path) -> PathBuf {
 /// Optional access key (`X-Holo-Access`) protecting the embedded `holo-sync` v1 server.
 pub fn embedded_sync_access_key_path(data_dir: &Path) -> PathBuf {
     data_dir.join("secrets").join("embedded_sync_access_key")
+}
+
+/// Secret keys for optional S3 / Cloudflare R2 E2EE media cache on `holo-server`.
+pub fn s3_access_key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets").join("s3_access_key")
+}
+
+pub fn s3_secret_key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets").join("s3_secret_key")
 }
 
 pub fn default_data_dir() -> PathBuf {

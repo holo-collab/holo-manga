@@ -510,7 +510,10 @@ impl IosExtra {
         if let Some(old) = slot.take() {
             old.shutdown();
         }
-        match holo_js_host::relay::Relay::start(self.relay_net.clone()) {
+        match holo_js_host::relay::Relay::start_with_cache(
+            self.relay_net.clone(),
+            Some(self.core.cloud_cache.clone()),
+        ) {
             Ok(r) => {
                 let r = Arc::new(r);
                 *slot = Some(r.clone());

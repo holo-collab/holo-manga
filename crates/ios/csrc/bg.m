@@ -20,6 +20,18 @@ static NSString *g_cont_pending_id = nil;
 static BGTask *g_continued_task = nil;
 static int64_t g_cont_total = 1;
 static int64_t g_cont_done = 0;
+static NSString *g_cont_title = nil;
+static NSString *g_cont_subtitle = nil;
+
+static dispatch_queue_t hb_bg_submit_queue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        q = dispatch_queue_create("hb.bg.submit", attr);
+    });
+    return q;
+}
 
 @interface HoloNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -113,21 +125,26 @@ void hb_finish(int kind, int ok) {
 // Ends any active or pending iOS 26+ BGContinuedProcessingTask cleanly.
 void hb_continue_end(int ok) {
     g_cont_active_seq++;
+    g_cont_title = nil;
+    g_cont_subtitle = nil;
     if (g_continued_task) {
         BGTask *t = g_continued_task;
         g_continued_task = nil;
         g_cont_pending_id = nil;
+        NSLog(@"[BGContinued] ending active task (ok=%d)", ok);
         [t setTaskCompletedWithSuccess:ok != 0];
     } else if (g_cont_pending_id) {
         NSString *pid = g_cont_pending_id;
         g_cont_pending_id = nil;
+        NSLog(@"[BGContinued] cancelling pending request %@", pid);
         [BGTaskScheduler.sharedScheduler cancelTaskRequestWithIdentifier:pid];
     }
 }
 
 // iOS 26+: starts a user-initiated BGContinuedProcessingTask so a foreground library update keeps
 // running for minutes after the user switches apps, with Live Activity / Dynamic Island progress.
-// Returns 0 on success, -1 on iOS < 26, or 1000 + error.code if iOS declined submission.
+// Returns 0 on success (or async submission queued on iOS 27+), -1 on iOS < 26, -2 if registration
+// failed, or 1000 + error.code if iOS declined synchronous submission.
 int hb_continue_begin(const char *title, const char *subtitle, int total) {
 #if defined(__IPHONE_26_0)
     if (@available(iOS 26.0, *)) {
@@ -140,6 +157,8 @@ int hb_continue_begin(const char *title, const char *subtitle, int total) {
         NSString *ident = [NSString stringWithFormat:@"%@.update.continue.%llu", NSBundle.mainBundle.bundleIdentifier, (unsigned long long)seq];
         NSString *nsTitle = (title && title[0]) ? [NSString stringWithUTF8String:title] : @"Updating library";
         NSString *nsSub = (subtitle && subtitle[0]) ? [NSString stringWithUTF8String:subtitle] : @"Checking...";
+        g_cont_title = [nsTitle copy];
+        g_cont_subtitle = [nsSub copy];
 
         BOOL reg = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *task) {
             if (seq != g_cont_active_seq) {
@@ -152,9 +171,12 @@ int hb_continue_begin(const char *title, const char *subtitle, int total) {
                 BGContinuedProcessingTask *ct = (BGContinuedProcessingTask *)task;
                 ct.progress.totalUnitCount = g_cont_total > 0 ? g_cont_total : 1;
                 ct.progress.completedUnitCount = g_cont_done < ct.progress.totalUnitCount ? g_cont_done : ct.progress.totalUnitCount;
+                [ct updateTitle:(g_cont_title ?: @"Updating library") subtitle:(g_cont_subtitle ?: @"")];
             }
+            NSLog(@"[BGContinued] launchHandler fired for %@ (%lld/%lld)", ident, (long long)g_cont_done, (long long)g_cont_total);
             task.expirationHandler = ^{
                 if (seq == g_cont_active_seq && g_cb) {
+                    NSLog(@"[BGContinued] expirationHandler fired for %@", ident);
                     g_cb(13);
                 } else {
                     [task setTaskCompletedWithSuccess:NO];
@@ -162,21 +184,53 @@ int hb_continue_begin(const char *title, const char *subtitle, int total) {
             };
             if (g_cb) g_cb(3);
         }];
-        if (!reg) return -2;
+        if (!reg) {
+            NSLog(@"[BGContinued] registerForTaskWithIdentifier FAILED for %@", ident);
+            g_cont_title = nil;
+            g_cont_subtitle = nil;
+            return -2;
+        }
 
         BGContinuedProcessingTaskRequest *req = [[BGContinuedProcessingTaskRequest alloc] initWithIdentifier:ident title:nsTitle subtitle:nsSub];
         req.strategy = BGContinuedProcessingTaskRequestSubmissionStrategyQueue;
         g_cont_pending_id = ident;
+#if defined(__IPHONE_27_0)
+        if (@available(iOS 27.0, *)) {
+            dispatch_async(hb_bg_submit_queue(), ^{
+                [BGTaskScheduler.sharedScheduler submitTaskRequest:req completionHandler:^(NSError * _Nullable err) {
+                    if (err) {
+                        NSLog(@"[BGContinued] submitTaskRequest FAILED for %@: domain=%@ code=%ld desc=%@",
+                              ident, err.domain, (long)err.code, err.localizedDescription);
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (seq == g_cont_active_seq) {
+                                g_cont_pending_id = nil;
+                                g_cont_active_seq++;
+                                if (g_cb) g_cb(14);
+                            }
+                        });
+                    } else {
+                        NSLog(@"[BGContinued] submitTaskRequest SUCCEEDED for %@", ident);
+                    }
+                }];
+            });
+            return 0;
+        }
+#endif
         NSError *e = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         BOOL ok = [BGTaskScheduler.sharedScheduler submitTaskRequest:req error:&e];
 #pragma clang diagnostic pop
         if (!ok) {
+            NSLog(@"[BGContinued] submitTaskRequest FAILED for %@: domain=%@ code=%ld desc=%@",
+                  ident, e.domain, (long)e.code, e.localizedDescription);
             g_cont_pending_id = nil;
             g_cont_active_seq++;
+            g_cont_title = nil;
+            g_cont_subtitle = nil;
             return (int)(1000 + e.code);
         }
+        NSLog(@"[BGContinued] submitTaskRequest SUCCEEDED (sync) for %@", ident);
         return 0;
     }
 #endif
@@ -189,15 +243,17 @@ int hb_continue_begin(const char *title, const char *subtitle, int total) {
 void hb_continue_progress(int done, int total, const char *title, const char *subtitle) {
     g_cont_done = done >= 0 ? done : 0;
     g_cont_total = total > 0 ? total : 1;
+    NSString *nsTitle = (title && title[0]) ? [NSString stringWithUTF8String:title] : @"Updating library";
+    NSString *nsSub = (subtitle && subtitle[0]) ? [NSString stringWithUTF8String:subtitle] : @"";
+    g_cont_title = [nsTitle copy];
+    g_cont_subtitle = [nsSub copy];
 #if defined(__IPHONE_26_0)
     if (@available(iOS 26.0, *)) {
         if (g_continued_task && [g_continued_task isKindOfClass:[BGContinuedProcessingTask class]]) {
             BGContinuedProcessingTask *ct = (BGContinuedProcessingTask *)g_continued_task;
             ct.progress.totalUnitCount = g_cont_total;
             ct.progress.completedUnitCount = g_cont_done <= g_cont_total ? g_cont_done : g_cont_total;
-            NSString *nsTitle = (title && title[0]) ? [NSString stringWithUTF8String:title] : @"Updating library";
-            NSString *nsSub = (subtitle && subtitle[0]) ? [NSString stringWithUTF8String:subtitle] : @"";
-            [ct updateTitle:nsTitle subtitle:nsSub];
+            [ct updateTitle:g_cont_title subtitle:g_cont_subtitle];
         }
     }
 #else

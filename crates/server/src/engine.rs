@@ -9,9 +9,10 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use holo_ext_js::engine::{Engine, Options};
@@ -36,8 +37,10 @@ use manga_core::ui::{OFFICIAL_ADULT_LIST, OFFICIAL_LIST};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    ServerConfig, admin_key_path, embedded_sync_access_key_path,
+    ServerConfig, admin_key_path, embedded_sync_access_key_path, s3_access_key_path,
+    s3_secret_key_path,
 };
+use crate::e2ee_cache::{E2eeBackend, PoolDir, S3Cfg};
 use crate::sync_srv::{EmbeddedSyncPolicy, EmbeddedSyncServer, EmbeddedSyncStats};
 
 const MAX_LOG_ENTRIES: usize = 120;
@@ -81,18 +84,32 @@ pub struct RuntimeState {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct SetupChecklistItem {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct ServerStatus {
     pub version: String,
     pub device_name: String,
     pub lan_ips: Vec<String>,
     pub http_bind: String,
     pub extra_sync_bind: String,
+    pub setup_uri: String,
+    pub setup_qr_svg: String,
+    pub setup_checklist: Vec<SetupChecklistItem>,
     pub config: ServerConfig,
     pub secrets: SecretsFlags,
     pub library: LibraryStats,
     pub storage: StorageStats,
     pub lan_cache: LanCacheStatusWire,
     pub cloud_cache: CloudCacheStatusWire,
+    pub e2ee_cache_caps: holo_sync_client::CacheCapabilitiesWire,
+    pub e2ee_media_used_bytes: u64,
+    pub e2ee_hls_used_bytes: u64,
     pub embedded_sync: EmbeddedSyncStats,
     pub runtime: RuntimeState,
     pub backups: Vec<BackupFileInfo>,
@@ -106,6 +123,7 @@ pub struct SecretsFlags {
     pub lan_cache_key_set: bool,
     pub embedded_sync_access_key_set: bool,
     pub admin_key_set: bool,
+    pub s3_keys_set: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -189,6 +207,8 @@ pub struct ConfigPatch {
     pub lan_cache_key: Option<String>,
     pub embedded_sync_access_key: Option<String>,
     pub admin_key: Option<String>,
+    pub s3_access_key: Option<String>,
+    pub s3_secret_key: Option<String>,
 }
 
 pub struct ServerEngine {
@@ -203,6 +223,9 @@ pub struct ServerEngine {
     update_lock: Mutex<()>,
     sync_lock: Mutex<()>,
     shutdown: AtomicBool,
+    shutdown_mu: Mutex<bool>,
+    shutdown_cv: Condvar,
+    bound_addrs: Mutex<Vec<SocketAddr>>,
 }
 
 impl ServerEngine {
@@ -233,14 +256,21 @@ impl ServerEngine {
             prefer_native: false,
         });
         let net: Arc<dyn Net> = route.clone();
-        let qjs = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
         let opts = Options {
             idle_limit: Duration::from_secs(5 * 60),
             ..Options::default()
         };
-        let engine = Engine::new(data_dir.join("extensions"), net, opts)
-            .with_js(qjs.clone())
-            .with_js_module(qjs);
+        let engine = Engine::new(data_dir.join("extensions"), net, opts);
+        #[cfg(target_os = "macos")]
+        let engine = {
+            let jsc = Arc::new(holo_ext_js::js::jsc::Jsc);
+            engine.with_js(jsc.clone()).with_js_module(jsc)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let engine = {
+            let qjs = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
+            engine.with_js(qjs.clone()).with_js_module(qjs)
+        };
         let video: Arc<dyn Client> = Arc::new(JarClient {
             agent: holo_js_host::video_agent(),
             jar: jar.clone(),
@@ -277,6 +307,9 @@ impl ServerEngine {
             update_lock: Mutex::new(()),
             sync_lock: Mutex::new(()),
             shutdown: AtomicBool::new(false),
+            shutdown_mu: Mutex::new(false),
+            shutdown_cv: Condvar::new(),
+            bound_addrs: Mutex::new(Vec::new()),
         });
 
         svc.apply_runtime_config();
@@ -284,9 +317,47 @@ impl ServerEngine {
         Ok(svc)
     }
 
-    #[allow(dead_code)]
+    pub fn register_listener(&self, addr: SocketAddr) {
+        self.bound_addrs.lock().unwrap_or_else(|e| e.into_inner()).push(addr);
+    }
+
     pub fn stop(&self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+        self.shutdown.store(true, Ordering::SeqCst);
+        {
+            let mut stopped = self.shutdown_mu.lock().unwrap_or_else(|e| e.into_inner());
+            *stopped = true;
+            self.shutdown_cv.notify_all();
+        }
+        // Release LAN cache sockets cleanly.
+        self.host.shared.configure_lan_cache(
+            false,
+            false,
+            String::new(),
+            false,
+            None,
+            false,
+            String::new(),
+            String::new(),
+            false,
+            String::new(),
+            false,
+            false,
+        );
+        // Wake blocking accept() loops immediately with a brief loopback connect.
+        let addrs: Vec<SocketAddr> = self.bound_addrs.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        for addr in addrs {
+            let wake_ip = if addr.ip().is_unspecified() {
+                if addr.is_ipv6() {
+                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                } else {
+                    IpAddr::V4(Ipv4Addr::LOCALHOST)
+                }
+            } else {
+                addr.ip()
+            };
+            let wake_addr = SocketAddr::new(wake_ip, addr.port());
+            let _ = TcpStream::connect_timeout(&wake_addr, Duration::from_millis(200));
+        }
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -322,6 +393,47 @@ impl ServerEngine {
             allow_new_vaults: cfg.embedded_sync_allow_new_vaults,
             max_vaults: cfg.embedded_sync_max_vaults,
         });
+        let e2ee_backend = match cfg.cache_backend.trim().to_ascii_lowercase().as_str() {
+            "disk" | "local" => {
+                let root = if cfg.e2ee_cache_dir.trim().is_empty() {
+                    self.data_dir.join("e2ee_cache")
+                } else {
+                    PathBuf::from(cfg.e2ee_cache_dir.trim())
+                };
+                let media_cap = cfg.e2ee_cache_cap_mb.saturating_mul(1024 * 1024);
+                let hls_cap = cfg.hls_cache_cap_mb.saturating_mul(1024 * 1024);
+                match (
+                    PoolDir::open(root.join("media"), media_cap),
+                    PoolDir::open(root.join("hls"), hls_cap),
+                ) {
+                    (Ok(m), Ok(h)) => E2eeBackend::Disk {
+                        media: Arc::new(m),
+                        hls: Arc::new(h),
+                        hls_enabled: cfg.hls_cache_enabled,
+                    },
+                    (Err(e), _) | (_, Err(e)) => {
+                        self.log_warn(format!("E2EE local disk cache unavailable: {e}"));
+                        E2eeBackend::None
+                    }
+                }
+            }
+            "s3" | "r2" => {
+                let ak = holo_sync_client::read_secret(&s3_access_key_path(&self.data_dir)).unwrap_or_default();
+                let sk = holo_sync_client::read_secret(&s3_secret_key_path(&self.data_dir)).unwrap_or_default();
+                match S3Cfg::new(&cfg.s3_endpoint, &cfg.s3_bucket, &cfg.s3_region, &ak, &sk) {
+                    Ok(s3) => E2eeBackend::S3 {
+                        cfg: Arc::new(s3),
+                        hls_enabled: cfg.hls_cache_enabled,
+                    },
+                    Err(e) => {
+                        self.log_warn(format!("E2EE S3/R2 cache config incomplete: {e}"));
+                        E2eeBackend::None
+                    }
+                }
+            }
+            _ => E2eeBackend::None,
+        };
+        self.embedded_sync.cache.set_backend(e2ee_backend);
         self.host.shared.set_lan_cache_context(self.data_dir.clone(), cfg.device_name.clone());
         self.host.shared.set_lan_allow_private(cfg.include_private);
         // Server acts as a LAN cache provider (share = cfg.lan_cache_share, reuse = false)
@@ -332,8 +444,13 @@ impl ServerEngine {
             String::new(),
             false,
             None,
-            cfg.cloud_cache_enabled,
+            cfg.cloud_cache_enabled && !cfg.external_sync_url.trim().is_empty(),
             cfg.external_sync_url.clone(),
+            String::new(),
+            false,
+            "none".to_string(),
+            false,
+            false,
         );
         if let Ok(db) = self.db.lock() {
             let _ = db.set_local_device_name(&cfg.device_name);
@@ -384,6 +501,12 @@ impl ServerEngine {
         }
         if let Some(k) = patch.admin_key {
             save_secret(&admin_key_path(&self.data_dir), k.trim()).map_err(|e| e.to_string())?;
+        }
+        if let Some(k) = patch.s3_access_key {
+            save_secret(&s3_access_key_path(&self.data_dir), k.trim()).map_err(|e| e.to_string())?;
+        }
+        if let Some(k) = patch.s3_secret_key {
+            save_secret(&s3_secret_key_path(&self.data_dir), k.trim()).map_err(|e| e.to_string())?;
         }
 
         let updated = {
@@ -451,11 +574,102 @@ impl ServerEngine {
             lan_cache_key_set: active_lan_cache_passphrase(&self.data_dir).is_some(),
             embedded_sync_access_key_set: secret_exists(&embedded_sync_access_key_path(&self.data_dir)),
             admin_key_set: secret_exists(&admin_key_path(&self.data_dir)),
+            s3_keys_set: secret_exists(&s3_access_key_path(&self.data_dir))
+                && secret_exists(&s3_secret_key_path(&self.data_dir)),
         };
 
         let lan_cache = LanCacheStatusWire::from(self.host.shared.lan_cache.status());
         let cloud_cache = CloudCacheStatusWire::from(self.host.shared.cloud_cache.status());
+        let e2ee_cache_caps = self.embedded_sync.cache.caps();
+        let (e2ee_media_used_bytes, e2ee_hls_used_bytes) = self.embedded_sync.cache.disk_usage();
         let embedded_sync = self.embedded_sync.stats();
+        let lan_ips = holo_sync_client::local_lan_ipv4s();
+        let sync_port = if !cfg.extra_sync_bind.trim().is_empty() {
+            cfg.extra_sync_bind.rsplit_once(':').map(|(_, p)| p).unwrap_or("8787")
+        } else {
+            cfg.http_bind.rsplit_once(':').map(|(_, p)| p).unwrap_or("48222")
+        };
+        let lan_url = format!(
+            "http://{}:{sync_port}",
+            lan_ips.first().map(String::as_str).unwrap_or("127.0.0.1")
+        );
+        let primary_url = if !cfg.public_sync_url.trim().is_empty() {
+            cfg.public_sync_url.trim().trim_end_matches('/').to_string()
+        } else {
+            lan_url.clone()
+        };
+        let emb_key = holo_sync_client::read_secret(&embedded_sync_access_key_path(&self.data_dir));
+        let setup_uri = holo_sync_client::SetupQrPayload {
+            url: primary_url.clone(),
+            lan_url: if primary_url != lan_url { lan_url.clone() } else { String::new() },
+            access_key: emb_key,
+        }
+        .encode()
+        .unwrap_or_default();
+        let setup_qr_svg = if setup_uri.is_empty() {
+            String::new()
+        } else {
+            holo_sync_client::render_qr_svg(&setup_uri).unwrap_or_default()
+        };
+        let setup_checklist = vec![
+            SetupChecklistItem {
+                id: "passphrase",
+                label: "Sync passphrase",
+                ok: secrets.sync_passphrase_set,
+                detail: if secrets.sync_passphrase_set {
+                    "Configured (E2EE active)".into()
+                } else {
+                    "Set >= 12 chars below to unlock sync & LAN sharing".into()
+                },
+            },
+            SetupChecklistItem {
+                id: "vault",
+                label: "Embedded sync vault",
+                ok: embedded_sync.enabled && embedded_sync.vaults > 0,
+                detail: if !embedded_sync.enabled {
+                    "Disabled".into()
+                } else if embedded_sync.vaults > 0 {
+                    format!("{} vault(s) · {} snap · {} deltas", embedded_sync.vaults, embedded_sync.snapshots, embedded_sync.deltas)
+                } else {
+                    "Waiting for first device sync".into()
+                },
+            },
+            SetupChecklistItem {
+                id: "cache",
+                label: "E2EE media cache",
+                ok: e2ee_cache_caps.enabled,
+                detail: match e2ee_cache_caps.backend.as_str() {
+                    "disk" => format!(
+                        "NAS Local Disk ({} GB manga{})",
+                        e2ee_cache_caps.cap_mb / 1024,
+                        if e2ee_cache_caps.hls_enabled {
+                            format!(" + {} GB HLS", e2ee_cache_caps.hls_cap_mb / 1024)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    "r2" => format!(
+                        "Cloudflare R2{}",
+                        if e2ee_cache_caps.hls_enabled { " + HLS" } else { "" }
+                    ),
+                    "s3" => format!(
+                        "S3 bucket{}",
+                        if e2ee_cache_caps.hls_enabled { " + HLS" } else { "" }
+                    ),
+                    _ => "Off (sync only — select Disk or S3/R2 below)".into(),
+                },
+            },
+            SetupChecklistItem {
+                id: "remote",
+                label: "Remote access",
+                ok: !cfg.public_sync_url.trim().is_empty() && !cfg.extra_sync_bind.trim().is_empty(),
+                detail: if !cfg.public_sync_url.trim().is_empty() && !cfg.extra_sync_bind.trim().is_empty() {
+                    format!("{} -> sync port {}", cfg.public_sync_url.trim(), cfg.extra_sync_bind.trim())
+                } else {
+                    format!("LAN only ({lan_url}) — set Remote Sync URL + :8787 for away access")
+                },
+            },
+        ];
         let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let backups = self.list_backups();
         let logs: Vec<LogEntry> = self
@@ -470,9 +684,12 @@ impl ServerEngine {
         ServerStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             device_name: cfg.device_name.clone(),
-            lan_ips: holo_sync_client::local_lan_ipv4s(),
+            lan_ips,
             http_bind: cfg.http_bind.clone(),
             extra_sync_bind: cfg.extra_sync_bind.clone(),
+            setup_uri,
+            setup_qr_svg,
+            setup_checklist,
             config: cfg.clone(),
             secrets,
             library: LibraryStats {
@@ -493,11 +710,36 @@ impl ServerEngine {
             },
             lan_cache,
             cloud_cache,
+            e2ee_cache_caps,
+            e2ee_media_used_bytes,
+            e2ee_hls_used_bytes,
             embedded_sync,
             runtime,
             backups,
             logs,
         }
+    }
+
+    pub fn test_e2ee_cache(&self) -> Result<String, String> {
+        let now_secs = (now_ms() / 1000).max(0) as u64;
+        self.embedded_sync.cache.test_probe(now_secs)
+    }
+
+    /// Resolves a pre-downloaded anime episode directory on `holo-server` for authenticated
+    /// `/v1/episodes/stream` playback (strictly hides Private Vault unless `include_private` is on).
+    pub fn resolve_downloaded_episode(&self, source_id: i64, chapter_url: &str) -> Option<PathBuf> {
+        let include_private = self.config.lock().unwrap_or_else(|e| e.into_inner()).include_private;
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let sql = if include_private {
+            "SELECT c.downloaded_path FROM chapters c JOIN manga m ON m.id = c.manga_id \
+             WHERE m.source_id = ?1 AND c.url = ?2 AND COALESCE(c.downloaded_path, '') != '' LIMIT 1"
+        } else {
+            "SELECT c.downloaded_path FROM chapters c JOIN manga m ON m.id = c.manga_id \
+             WHERE m.source_id = ?1 AND c.url = ?2 AND COALESCE(m.is_private, 0) = 0 AND COALESCE(c.downloaded_path, '') != '' LIMIT 1"
+        };
+        let path_str: String = db.conn().query_row(sql, rusqlite::params![source_id, chapter_url], |r| r.get(0)).ok()?;
+        let p = PathBuf::from(path_str);
+        p.exists().then_some(p)
     }
 
     pub fn list_backups(&self) -> Vec<BackupFileInfo> {
@@ -1201,8 +1443,17 @@ impl ServerEngine {
                 }
 
                 while !svc.is_stopped() {
-                    std::thread::sleep(Duration::from_secs(5));
-                    if svc.is_stopped() {
+                    let g = svc.shutdown_mu.lock().unwrap_or_else(|e| e.into_inner());
+                    if *g || svc.is_stopped() {
+                        break;
+                    }
+                    let (g, _) = svc
+                        .shutdown_cv
+                        .wait_timeout(g, Duration::from_secs(60))
+                        .unwrap_or_else(|e| e.into_inner());
+                    let stopped = *g || svc.is_stopped();
+                    drop(g);
+                    if stopped {
                         break;
                     }
                     let cfg = svc.config.lock().unwrap_or_else(|e| e.into_inner()).clone();

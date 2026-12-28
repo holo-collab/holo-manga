@@ -256,7 +256,15 @@ pub(crate) fn draw_airing_schedule(
                 crate::parts::draw_row_chevron(batch, pal, d, end);
 
                 let mut right_limit = end.x - 8.0 * d;
-                if in_library.is_some() {
+                if let Some(mid) = *in_library {
+                    let bell = st.airing_bell_rect(cell, y);
+                    let (bcx, bcy) = (bell.x + bell.w * 0.5, bell.y + bell.h * 0.5);
+                    if st.manga_airing_notify(mid) {
+                        crate::draw_ui::draw_tab_icon_filled_cached(gl, r, batch, manga_core::ui::MainTab::Updates, bcx, bcy, d, 18.0, Rgba::hex(pal.accent));
+                    } else {
+                        crate::draw_ui::draw_tab_icon(batch, manga_core::ui::MainTab::Updates, bcx, bcy - if pal.round { 11.0 } else { 8.0 } * d, d, Rgba::hex(pal.sub), pal.round);
+                    }
+                    right_limit = bell.x - 6.0 * d;
                     let bw_px = r.measure(&in_lib_lbl, bem, 120.0 * d, bw) + 14.0 * d;
                     let bh = 22.0 * d;
                     let badge = Rect::new(right_limit - bw_px, y + (cell.h - bh) * 0.5, bw_px, bh);

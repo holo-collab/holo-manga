@@ -1112,6 +1112,153 @@ impl AppState {
         }
         self.airing_schedule = Some(result);
         self.airing_matches_cache.borrow_mut().take();
+        self.sync_airing_alerts(db);
+    }
+
+    pub fn detail_airing_bell_shown(&self) -> bool {
+        self.settings.third_party_airing
+            && self
+                .detail_manga
+                .as_ref()
+                .is_some_and(|m| m.kind == 1 && m.in_library && !m.is_private)
+    }
+
+    pub fn detail_airing_bell_on(&self) -> bool {
+        self.detail_manga.as_ref().is_some_and(|m| m.airing_notify)
+    }
+
+    pub fn manga_airing_notify(&self, manga_id: i64) -> bool {
+        if let Some(m) = self.detail_manga.as_ref().filter(|m| m.id == manga_id) {
+            return m.airing_notify;
+        }
+        self.library
+            .iter()
+            .find(|m| m.id == manga_id)
+            .is_some_and(|m| m.airing_notify)
+    }
+
+    pub fn toggle_airing_notify(&mut self, manga_id: i64, db: &MangaDb) {
+        let next = !self.manga_airing_notify(manga_id);
+        if db.set_airing_notify(manga_id, next).is_err() {
+            return;
+        }
+        if let Some(m) = self.detail_manga.as_mut().filter(|m| m.id == manga_id) {
+            m.airing_notify = next;
+        }
+        for m in &mut self.library {
+            if m.id == manga_id {
+                m.airing_notify = next;
+            }
+        }
+        if next && self.settings.airing_alert_mins == 0 {
+            self.settings.airing_alert_mins = 30;
+            let _ = db.save_settings(&self.settings);
+        }
+        let msg = if next {
+            format!(
+                "{} · {}",
+                self.tr("Airing alert on"),
+                self.tr(airing_alert_label(self.settings.airing_alert_mins))
+            )
+        } else {
+            self.tr("Airing alert off").to_string()
+        };
+        self.toast(msg);
+        if next && self.airing_schedule.is_none() {
+            if let Some((ts, raw)) = db.get_third_party_cache("airing:7d") {
+                if let Ok(entries) = serde_json::from_str::<Vec<AiringEntry>>(&raw) {
+                    self.airing_schedule = Some(Ok(entries));
+                    self.airing_fetched_at = ts;
+                    self.airing_matches_cache.borrow_mut().take();
+                }
+            }
+            if self.airing_schedule.is_none() {
+                self.refresh_airing_schedule(false);
+            }
+        }
+        self.sync_airing_alerts(db);
+    }
+
+    /// Recomputes up to 8 upcoming airing alerts for opted-in library anime and emits
+    /// `AppCmd::SyncAiringAlerts` only when the payload actually changed.
+    /// Reads directly from SQLite so alerts stay synced regardless of whether Manga or Anime tab is active.
+    pub fn sync_airing_alerts(&mut self, db: &MangaDb) {
+        let lead_mins = self.settings.airing_alert_mins;
+        let alerts: Vec<AiringAlert> = if !self.settings.third_party_airing || lead_mins == 0 {
+            Vec::new()
+        } else {
+            let watched = db.list_airing_alert_anime().unwrap_or_default();
+            if watched.is_empty() {
+                Vec::new()
+            } else {
+                if self.airing_schedule.is_none() {
+                    if let Some((ts, raw)) = db.get_third_party_cache("airing:7d") {
+                        if let Ok(entries) = serde_json::from_str::<Vec<AiringEntry>>(&raw) {
+                            self.airing_schedule = Some(Ok(entries));
+                            self.airing_fetched_at = ts;
+                            self.airing_matches_cache.borrow_mut().take();
+                        }
+                    }
+                }
+                let mut exact: HashMap<String, (i64, &str)> = HashMap::with_capacity(watched.len());
+                for (id, title) in &watched {
+                    let norm = normalise(title);
+                    if !norm.is_empty() {
+                        exact.entry(norm).or_insert((*id, title.as_str()));
+                    }
+                }
+                let now_s = self.tracking_now() / 1000;
+                let entries = match self.airing_schedule.as_ref() {
+                    Some(Ok(v)) => v.as_slice(),
+                    _ => &[],
+                };
+                let mut list: Vec<AiringAlert> = entries
+                    .iter()
+                    .filter_map(|e| {
+                        if e.airing_at + 15 * 60 < now_s {
+                            return None;
+                        }
+                        let hit = exact
+                            .get(&normalise(&e.title))
+                            .copied()
+                            .or_else(|| e.alt_titles.iter().find_map(|a| exact.get(&normalise(a)).copied()))
+                            .or_else(|| {
+                                watched
+                                    .iter()
+                                    .find(|(_, mt)| {
+                                        title_match(&e.title, mt) >= 0.90
+                                            || e.alt_titles.iter().any(|a| title_match(a, mt) >= 0.90)
+                                    })
+                                    .map(|(id, mt)| (*id, mt.as_str()))
+                            })?;
+                        Some(AiringAlert {
+                            manga_id: hit.0,
+                            anilist_id: e.anilist_id,
+                            title: hit.1.to_string(),
+                            episode: e.episode,
+                            airing_at: e.airing_at,
+                            lead_mins,
+                        })
+                    })
+                    .collect();
+                list.sort_by_key(|a| (a.airing_at, a.anilist_id, a.episode));
+                list.dedup_by_key(|a| (a.anilist_id, a.episode));
+                list.truncate(8);
+                list
+            }
+        };
+        if self.last_airing_alerts.as_ref() != Some(&alerts) {
+            self.last_airing_alerts = Some(alerts.clone());
+            self.cmds.push(AppCmd::SyncAiringAlerts(alerts));
+        }
+    }
+
+    pub fn airing_bell_rect(&self, cell: &AiringCell, y: f32) -> Rect {
+        let d = self.density;
+        let end_w = gp::END_BOX_DP * d;
+        let size = 34.0 * d;
+        let end_x = cell.x + cell.w - end_w - 4.0 * d;
+        Rect::new(end_x - size - 4.0 * d, y + (cell.h - size) * 0.5, size, size)
     }
 
     /// Resolves and caches which airing entries match titles in the user's anime library.
@@ -1315,6 +1462,10 @@ impl AppState {
             if rect.contains(x, y) {
                 if let AiringRow::Item { idx, in_library } = cell.row {
                     if let Some(mid) = in_library {
+                        if self.airing_bell_rect(&cell, top + cell.y).contains(x, y) {
+                            self.toggle_airing_notify(mid, db);
+                            return;
+                        }
                         if let Ok(Some(m)) = db.get_manga_by_id(mid) {
                             self.open_manga_detail(m, db);
                             return;

@@ -41,6 +41,7 @@ struct Sessions {
 
 struct Inner {
     net: Arc<dyn Net>,
+    cloud_cache: Option<Arc<holo_sync_client::CloudCacheService>>,
     chunk: u64,
     port: u16,
     alive: AtomicBool,
@@ -79,14 +80,26 @@ impl Drop for Relay {
 
 impl Relay {
     pub fn start(net: Arc<dyn Net>) -> std::io::Result<Relay> {
-        Relay::start_with_chunk(net, CHUNK)
+        Relay::start_with_chunk(net, CHUNK, None)
     }
 
-    fn start_with_chunk(net: Arc<dyn Net>, chunk: u64) -> std::io::Result<Relay> {
+    pub fn start_with_cache(
+        net: Arc<dyn Net>,
+        cloud_cache: Option<Arc<holo_sync_client::CloudCacheService>>,
+    ) -> std::io::Result<Relay> {
+        Relay::start_with_chunk(net, CHUNK, cloud_cache)
+    }
+
+    fn start_with_chunk(
+        net: Arc<dyn Net>,
+        chunk: u64,
+        cloud_cache: Option<Arc<holo_sync_client::CloudCacheService>>,
+    ) -> std::io::Result<Relay> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let inner = Arc::new(Inner {
             net,
+            cloud_cache,
             chunk,
             port,
             alive: AtomicBool::new(true),
@@ -287,6 +300,15 @@ fn rewrite_playlist(text: &str, base: &str, to_local: &dyn Fn(&str) -> String) -
         out.push('\n');
     }
     out
+}
+
+fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
 }
 
 fn is_playlist(body: &[u8]) -> bool {
@@ -606,7 +628,7 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         return text(&mut s, 400, "GET only");
     }
     let raw_path = target.trim_start_matches('/');
-    let (id, url) = if let Some(after_b) = raw_path.strip_prefix("b/") {
+    let (raw_id, url) = if let Some(after_b) = raw_path.strip_prefix("b/") {
         let mut parts = after_b.splitn(3, '/');
         let id = parts.next().unwrap_or("");
         let enc_base = parts.next().unwrap_or("");
@@ -624,6 +646,10 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         };
         (id, u)
     };
+    let (id, hls_ep) = match raw_id.split_once('~') {
+        Some((sid, ep)) if !ep.is_empty() => (sid, Some(ep)),
+        _ => (raw_id, None),
+    };
     let session = inner.sessions.lock().unwrap().headers.get(id).cloned();
     let Some(mut session) = session else {
         return text(&mut s, 404, "unknown video");
@@ -631,6 +657,22 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
     let send_body = method == "GET";
     let to_local = |u: &str| local_url(inner.port, id, u);
     let to_base = |u: &str| local_base_url(inner.port, id, u);
+
+    // Optional zero-upload E2EE HLS video segment cache (holo-server Local Disk / opt-in R2/S3).
+    if send_body
+        && range.is_none()
+        && let Some(ep_hash) = hls_ep
+        && let Some(ref cc) = inner.cloud_cache
+        && cc.is_hls_active()
+        && let Some(bytes) = cc.fetch_hls_segment_or_tee(0, ep_hash, &url, &url, &session)
+    {
+        let h = vec![
+            ("Content-Type".to_string(), "application/octet-stream".to_string()),
+            ("Content-Length".to_string(), bytes.len().to_string()),
+            ("X-Holo-Cache".to_string(), "HIT".to_string()),
+        ];
+        return respond(&mut s, 200, &h, &bytes, true);
+    }
 
     if method == "HEAD" {
         let ans = match fetch(inner, id, "HEAD", &url, &mut session, range) {
@@ -703,7 +745,23 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
             }
         }
         let (text_body, mime) = if is_hls {
-            (rewrite_playlist(&String::from_utf8_lossy(&first.body), &first.url, &to_local), "application/vnd.apple.mpegurl")
+            let body_s = String::from_utf8_lossy(&first.body);
+            let is_media = body_s.contains("#EXTINF");
+            if is_media {
+                let ep_tag = fnv1a_hex(&first.url);
+                let seg_id = format!("{id}~{ep_tag}");
+                let to_seg = |u: &str| {
+                    let clean = u.split(['?', '#']).next().unwrap_or(u).to_ascii_lowercase();
+                    if clean.ends_with(".m3u8") || clean.ends_with(".m3u") {
+                        local_url(inner.port, id, u)
+                    } else {
+                        local_url(inner.port, &seg_id, u)
+                    }
+                };
+                (rewrite_playlist(&body_s, &first.url, &to_seg), "application/vnd.apple.mpegurl")
+            } else {
+                (rewrite_playlist(&body_s, &first.url, &to_local), "application/vnd.apple.mpegurl")
+            }
         } else {
             (rewrite_mpd(&String::from_utf8_lossy(&first.body), &first.url, &to_base, &to_local), "application/dash+xml")
         };
@@ -857,7 +915,7 @@ mod tests {
 
     fn relay(chunk: u64) -> (Relay, Arc<Fake>) {
         let fake = Arc::new(Fake::default());
-        (Relay::start_with_chunk(fake.clone(), chunk).unwrap(), fake)
+        (Relay::start_with_chunk(fake.clone(), chunk, None).unwrap(), fake)
     }
 
     fn session() -> Vec<(String, String)> {

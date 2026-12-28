@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 
 /**
@@ -28,7 +29,9 @@ class TranslateNotifier(private val activity: Activity) {
         // A new process has nothing running: drop progress bars left behind
         // when the app was closed in the middle of a translation.
         runCatching {
-            nm.activeNotifications.filter { it.notification.channelId == CH_RUNNING }.forEach { nm.cancel(it.id) }
+            nm.activeNotifications
+                .filter { it.notification.channelId == CH_RUNNING || it.notification.channelId == CH_RUNNING_LIVE }
+                .forEach { nm.cancel(it.id) }
         }
     }
 
@@ -39,6 +42,15 @@ class TranslateNotifier(private val activity: Activity) {
                     setShowBadge(false)
                 },
             )
+            if (Build.VERSION.SDK_INT >= 36) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CH_RUNNING_LIVE, uiText("Translation live progress"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        setSound(null, null)
+                        enableVibration(false)
+                        setShowBadge(false)
+                    },
+                )
+            }
             nm.createNotificationChannel(
                 NotificationChannel(CH_RESULT, uiText("Translation results"), NotificationManager.IMPORTANCE_DEFAULT),
             )
@@ -75,18 +87,33 @@ class TranslateNotifier(private val activity: Activity) {
         ensurePermission()
         val id = idFor(chapterId)
         if (active) {
-            // Android drops updates posted too often.
+            // Android drops updates posted too often; 1 Hz keeps Live Updates smooth without extra wakes.
             val now = SystemClock.elapsedRealtime()
-            if (done != 0 && done != total && now - (lastPost[chapterId] ?: 0L) < 400) return
+            if (done != 0 && !(total > 0 && done >= total) && now - (lastPost[chapterId] ?: 0L) < 1000L) return
             lastPost[chapterId] = now
-            val n = builder(CH_RUNNING)
+            val live = Build.VERSION.SDK_INT >= 36
+            val b = builder(if (live) CH_RUNNING_LIVE else CH_RUNNING)
                 .setContentTitle(title)
                 .setContentText(text)
-                .setProgress(total.coerceAtLeast(1), done, total == 0)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .build()
-            post(id, n)
+            if (Build.VERSION.SDK_INT >= 36) {
+                val style = Notification.ProgressStyle()
+                if (total > 0) {
+                    val max = total.coerceAtLeast(1)
+                    style.setStyledByProgress(true)
+                        .setProgressSegments(listOf(Notification.ProgressStyle.Segment(max).setColor(0xFF33B5E5.toInt())))
+                        .setProgress(done.coerceIn(0, max))
+                } else {
+                    style.setProgressIndeterminate(true)
+                }
+                b.setStyle(style)
+                    .setShortCriticalText(LibraryUpdateNotifier.compactChipText(done, total))
+                    .addExtras(Bundle().apply { putBoolean(LibraryUpdateNotifier.EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+            } else {
+                b.setProgress(total.coerceAtLeast(1), done, total == 0)
+            }
+            post(id, b.build())
         } else {
             lastPost.remove(chapterId)
             nm.cancel(id)
@@ -117,6 +144,7 @@ class TranslateNotifier(private val activity: Activity) {
     companion object {
         const val EXTRA_OPEN = "open_translations"
         private const val CH_RUNNING = "translate_progress"
+        private const val CH_RUNNING_LIVE = "translate_progress_live"
         private const val CH_RESULT = "translate_result"
         private const val REQ_OPEN = 4201
 

@@ -267,7 +267,7 @@ impl AppState {
     }
 
     /// True when the row does something when it is tapped: not About's first rows, which only
-    /// say what the app is, and not the Qualcomm row where the chip cannot be used.
+    /// say what the app is, not headings or info banners, and not the Qualcomm row where the chip cannot be used.
     pub fn settings_row_acts(&self, sec: SettingsSection, idx: usize) -> bool {
         let idx = self.listed_row_to_real(sec, idx);
         match sec {
@@ -276,9 +276,28 @@ impl AppState {
                 5 => !matches!(self.app_update, crate::app_update::AppUpdateState::Checking { .. } | crate::app_update::AppUpdateState::Installing(_)),
                 _ => true,
             },
+            SettingsSection::DiySync => !matches!(
+                idx,
+                crate::ui::ui_sync::SYNC_HEAD_SETUP_ROW
+                    | crate::ui::ui_sync::SYNC_STATUS_ROW
+                    | crate::ui::ui_sync::SYNC_HEAD_SYNC_ROW
+                    | crate::ui::ui_sync::SYNC_HEAD_CACHE_ROW
+                    | crate::ui::ui_sync::SYNC_HEAD_LAN_ROW
+                    | crate::ui::ui_sync::SYNC_HEAD_HOST_ROW
+            ),
             SettingsSection::Extension => self.ext_settings_row_acts(idx),
             SettingsSection::Reader if !self.desktop && !self.platform_lacks.contains(&crate::ui::Lacks::QualcommChip) && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
             _ => true,
+        }
+    }
+
+    /// True when a settings row should render visually dimmed (while still receiving taps so it can
+    /// explain why it is disabled).
+    pub fn listed_row_disabled(&self, sec: SettingsSection, idx: usize) -> bool {
+        let real = self.listed_row_to_real(sec, idx);
+        match sec {
+            SettingsSection::DiySync => self.sync_row_disabled(real),
+            _ => false,
         }
     }
 
@@ -314,6 +333,10 @@ impl AppState {
                 if self.platform_lacks.contains(&Lacks::SecureDns) {
                     gone.extend([10, 11]);
                 }
+                // Live updates (Android 16+ promoted ongoing notifications).
+                if !self.live_updates_supported {
+                    gone.push(12);
+                }
                 gone
             }
             SettingsSection::Reader => {
@@ -340,6 +363,9 @@ impl AppState {
                     gone.push(5);
                 }
                 gone
+            }
+            SettingsSection::Browse => {
+                if !self.settings.third_party_airing { vec![7] } else { Vec::new() }
             }
             SettingsSection::About if cfg!(feature = "appstore") => vec![5, 6],
             _ => Vec::new(),
@@ -378,15 +404,16 @@ impl AppState {
     /// The rows of a settings page, in order: the name, the grey line under it, and the end.
     /// Drawing, hover and clicks all read this one list.
     pub fn settings_rows(&self, sec: SettingsSection) -> Vec<(String, String, SetRowKind)> {
+        if sec == SettingsSection::DiySync {
+            return self.sync_rows();
+        }
         let translation = match sec {
             SettingsSection::AiService => self.ai_service_rows(),
-            SettingsSection::DiySync => self.sync_rows(),
             SettingsSection::LanTransfer => self.lan_transfer_rows(),
-            SettingsSection::LanCache => self.lan_cache_rows(),
             _ => self.translation_rows(),
         };
         let rows: Vec<(&str, String, SetRowKind)> = match sec {
-            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::DiySync | SettingsSection::LanTransfer | SettingsSection::LanCache => translation
+            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::LanTransfer => translation
                 .iter()
                 .map(|(t, s, end)| {
                     let k = match end {
@@ -397,6 +424,7 @@ impl AppState {
                     (t.as_str(), s.clone(), k)
                 })
                 .collect(),
+            SettingsSection::DiySync => unreachable!(),
             SettingsSection::Appearance => {
                 let mut rows = vec![
                     ("Library display mode", String::new(), SetRowKind::Value(self.tr(self.settings.library_display.label()).into())),
@@ -445,6 +473,11 @@ impl AppState {
                     SetRowKind::Value(self.tr(secure_dns_mode_label(self.settings.secure_dns_mode)).into()),
                 ),
                 ("Secure lookup service", String::new(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
+                (
+                    "Live updates",
+                    self.tr("Show update progress in the status bar and Live Alerts").into(),
+                    SetRowKind::Value(self.tr(if self.live_updates_enabled { "On" } else { "Off" }).into()),
+                ),
                 ];
                 if self.desktop {
                     rows.truncate(8);
@@ -556,6 +589,11 @@ impl AppState {
                 ("Title metadata & related", String::new(), SetRowKind::Toggle(self.settings.third_party_metadata)),
                 ("Anime airing schedule", String::new(), SetRowKind::Toggle(self.settings.third_party_airing)),
                 ("Discovery charts", String::new(), SetRowKind::Toggle(self.settings.third_party_discovery)),
+                (
+                    "Airing alerts",
+                    self.tr("Show a live countdown before library anime air").into(),
+                    SetRowKind::Value(self.tr(airing_alert_label(self.settings.airing_alert_mins)).into()),
+                ),
             ],
             // One row per DataRow, in its order: the taps read the same liself.
             SettingsSection::DataStorage => DataRow::ALL
@@ -611,9 +649,8 @@ impl AppState {
                         titles_label(self.private_count),
                         SetRowKind::Action("Clear"),
                     ),
-                    DataRow::DiySync => ("DIY cloud sync", self.diy_sync_summary(), SetRowKind::Action("")),
+                    DataRow::DiySync => ("Sync & cache", self.diy_sync_summary(), SetRowKind::Action("")),
                     DataRow::LanTransfer => ("Nearby & Wi-Fi transfer", self.lan_transfer_summary(), SetRowKind::Action("")),
-                    DataRow::LanCache => ("Local network cache", self.lan_cache_summary(), SetRowKind::Action("")),
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),
@@ -689,6 +726,7 @@ impl AppState {
             SettingsSection::DiySync => match raw {
                 SYNC_CHECK_ROW => self.sync_checking,
                 SYNC_NOW_ROW | SYNC_RESTORE_ROW => self.sync_busy,
+                crate::ui::ui_sync::SYNC_HOST_ENABLE_ROW => self.desktop_server.starting,
                 _ => false,
             },
             SettingsSection::LanTransfer => match raw {
@@ -739,16 +777,15 @@ impl AppState {
     fn settings_row_total(&self, sec: SettingsSection) -> usize {
         match sec {
             SettingsSection::Appearance => self.appearance_rows().len(),
-            SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
+            SettingsSection::Library => if self.desktop { 8 } else { 13 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => self.player_autoplay_row() + 1 - self.hidden_settings_rows(sec).len(),
-            SettingsSection::Browse => 7,
+            SettingsSection::Browse => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::DiySync => self.sync_rows().len(),
             SettingsSection::LanTransfer => self.lan_transfer_rows().len(),
-            SettingsSection::LanCache => self.lan_cache_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),

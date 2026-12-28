@@ -302,6 +302,7 @@ impl MangaDb {
         let s = self.load_settings();
         let cfg = SyncConfig {
             url: s.sync_url,
+            lan_url: s.sync_lan_url,
             device_id: self.sync_device_id(),
             include_private,
         };

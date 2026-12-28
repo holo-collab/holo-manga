@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::crypto::{CloudCacheKeys, open_cache_blob};
+use crate::http::{EffectiveEndpoint, is_private_or_tailscale_url};
+use crate::lan_cache::LanEpisodeHit;
 
 const MAX_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TRACKED_KEYS: usize = 2048;
@@ -38,9 +40,14 @@ const GET_TIMEOUT: Duration = Duration::from_secs(8);
 pub struct CloudCacheConfig {
     pub enabled: bool,
     pub base_url: String,
+    pub lan_url: String,
     pub access_key: Option<String>,
     pub keys: Option<CloudCacheKeys>,
     pub incognito: bool,
+    pub hls_enabled: bool,
+    pub server_cache_backend: String,
+    pub server_hls_supported: bool,
+    pub server_episodes_remote: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,17 +55,26 @@ pub struct CloudCacheStatus {
     pub enabled: bool,
     pub ready: bool,
     pub unsupported: bool,
+    pub backend: String,
+    pub via_lan: bool,
+    pub hls_active: bool,
+    pub hls_paused_cf_tunnel: bool,
     pub hits: u64,
-    /// Number of cache-miss tee-fetches populated into R2 by the Worker/server (0 bytes uploaded by client).
+    /// Number of cache-miss tee-fetches populated into R2/S3/Disk by the server (0 bytes uploaded by client).
     pub uploads: u64,
     pub bytes_fetched: u64,
     pub bytes_uploaded: u64,
+    pub hls_hits: u64,
+    pub hls_cached: u64,
+    pub hls_bytes_fetched: u64,
 }
 
 #[derive(Serialize)]
 struct TeeFetchBody<'a> {
     url: &'a str,
     headers: &'a [(String, String)],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'a str>,
 }
 
 struct InnerState {
@@ -73,20 +89,26 @@ struct InnerState {
 
 pub struct CloudCacheService {
     state: Mutex<InnerState>,
+    endpoint: EffectiveEndpoint,
     background: AtomicBool,
     hits: AtomicU64,
     tee_cached: AtomicU64,
     bytes_fetched: AtomicU64,
     bytes_tee_cached: AtomicU64,
+    hls_hits: AtomicU64,
+    hls_cached: AtomicU64,
+    hls_bytes_fetched: AtomicU64,
     get_agent: ureq::Agent,
     fetch_agent: ureq::Agent,
+    lan_get_agent: ureq::Agent,
+    lan_fetch_agent: ureq::Agent,
 }
 
-fn build_no_redirect_agent(timeout: Duration) -> ureq::Agent {
+fn build_no_redirect_agent(connect_timeout: Duration, timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_connect(Some(connect_timeout))
         .timeout_global(Some(timeout))
         .build()
         .into()
@@ -128,13 +150,19 @@ impl CloudCacheService {
                 blocked_hosts: HashMap::new(),
                 on_change: None,
             }),
+            endpoint: EffectiveEndpoint::default(),
             background: AtomicBool::new(false),
             hits: AtomicU64::new(0),
             tee_cached: AtomicU64::new(0),
             bytes_fetched: AtomicU64::new(0),
             bytes_tee_cached: AtomicU64::new(0),
-            get_agent: build_no_redirect_agent(GET_TIMEOUT),
-            fetch_agent: build_no_redirect_agent(FETCH_TIMEOUT),
+            hls_hits: AtomicU64::new(0),
+            hls_cached: AtomicU64::new(0),
+            hls_bytes_fetched: AtomicU64::new(0),
+            get_agent: build_no_redirect_agent(Duration::from_secs(4), GET_TIMEOUT),
+            fetch_agent: build_no_redirect_agent(Duration::from_secs(4), FETCH_TIMEOUT),
+            lan_get_agent: build_no_redirect_agent(Duration::from_millis(450), Duration::from_secs(5)),
+            lan_fetch_agent: build_no_redirect_agent(Duration::from_millis(450), FETCH_TIMEOUT),
         })
     }
 
@@ -148,10 +176,14 @@ impl CloudCacheService {
 
     pub fn reconfigure(&self, mut cfg: CloudCacheConfig) {
         cfg.base_url = cfg.base_url.trim().trim_end_matches('/').to_string();
+        cfg.lan_url = cfg.lan_url.trim().trim_end_matches('/').to_string();
+        self.endpoint.update(&cfg.base_url, &cfg.lan_url);
         let cb = {
             let mut st = self.state.lock().unwrap();
             let endpoint_changed = st.cfg.base_url != cfg.base_url
+                || st.cfg.lan_url != cfg.lan_url
                 || st.cfg.enabled != cfg.enabled
+                || st.cfg.server_cache_backend != cfg.server_cache_backend
                 || st.cfg.keys.as_ref().map(|k| &k.vault_id)
                     != cfg.keys.as_ref().map(|k| &k.vault_id);
             st.cfg = cfg;
@@ -173,21 +205,64 @@ impl CloudCacheService {
         self.active_snapshot().is_some()
     }
 
+    /// True when HLS video segment caching can run right now without violating Cloudflare Tunnel rules.
+    pub fn is_hls_active(&self) -> bool {
+        if self.background.load(Ordering::Relaxed) {
+            return false;
+        }
+        let st = self.state.lock().unwrap();
+        if !st.cfg.enabled
+            || !st.cfg.hls_enabled
+            || !st.cfg.server_hls_supported
+            || st.cfg.incognito
+            || st.unsupported
+            || st.cfg.keys.is_none()
+        {
+            return false;
+        }
+        let Some((active_url, _)) = self.endpoint.preferred() else {
+            return false;
+        };
+        if !is_valid_base_url(&active_url) {
+            return false;
+        }
+        !(st.cfg.server_cache_backend == "disk" && !is_private_or_tailscale_url(&active_url))
+    }
+
     pub fn status(&self) -> CloudCacheStatus {
         let st = self.state.lock().unwrap();
+        let pref = self.endpoint.preferred();
+        let via_lan = pref.as_ref().is_some_and(|(_, lan)| *lan);
+        let active_url = pref.map(|(u, _)| u).unwrap_or_default();
         let ready = st.cfg.enabled
             && !st.cfg.incognito
             && !st.unsupported
             && st.cfg.keys.is_some()
-            && is_valid_base_url(&st.cfg.base_url);
+            && is_valid_base_url(&active_url);
+        let hls_paused_cf_tunnel = ready
+            && st.cfg.hls_enabled
+            && st.cfg.server_hls_supported
+            && st.cfg.server_cache_backend == "disk"
+            && !is_private_or_tailscale_url(&active_url);
+        let hls_active = ready
+            && st.cfg.hls_enabled
+            && st.cfg.server_hls_supported
+            && !hls_paused_cf_tunnel;
         CloudCacheStatus {
             enabled: st.cfg.enabled,
             ready,
             unsupported: st.unsupported,
+            backend: st.cfg.server_cache_backend.clone(),
+            via_lan,
+            hls_active,
+            hls_paused_cf_tunnel,
             hits: self.hits.load(Ordering::Relaxed),
             uploads: self.tee_cached.load(Ordering::Relaxed),
             bytes_fetched: self.bytes_fetched.load(Ordering::Relaxed),
             bytes_uploaded: self.bytes_tee_cached.load(Ordering::Relaxed),
+            hls_hits: self.hls_hits.load(Ordering::Relaxed),
+            hls_cached: self.hls_cached.load(Ordering::Relaxed),
+            hls_bytes_fetched: self.hls_bytes_fetched.load(Ordering::Relaxed),
         }
     }
 
@@ -201,7 +276,7 @@ impl CloudCacheService {
         self.fetch_object_readonly("page", source_id, cache_key_url)
     }
 
-    /// Single-roundtrip R2 HIT or Worker tee-fetch for a cover (zero image bytes uploaded by client).
+    /// Single-roundtrip R2/S3/Disk HIT or server tee-fetch for a cover (zero image bytes uploaded by client).
     /// Returns `None` on upstream block/error so caller falls back cleanly to direct local fetch.
     pub fn fetch_cover_or_tee(
         &self,
@@ -209,10 +284,10 @@ impl CloudCacheService {
         target_url: &str,
         headers: &[(String, String)],
     ) -> Option<Vec<u8>> {
-        self.fetch_or_tee("cover", 0, cache_key_url, target_url, headers)
+        self.fetch_or_tee("cover", 0, cache_key_url, target_url, headers, None)
     }
 
-    /// Single-roundtrip R2 HIT or Worker tee-fetch for a manga page (zero image bytes uploaded by client).
+    /// Single-roundtrip R2/S3/Disk HIT or server tee-fetch for a manga page (zero image bytes uploaded by client).
     /// Returns `None` on upstream block/error so caller falls back cleanly to direct local fetch.
     pub fn fetch_page_or_tee(
         &self,
@@ -220,10 +295,101 @@ impl CloudCacheService {
         url: &str,
         headers: &[(String, String)],
     ) -> Option<Vec<u8>> {
-        self.fetch_or_tee("page", source_id, url, url, headers)
+        self.fetch_or_tee("page", source_id, url, url, headers, None)
     }
 
-    fn active_snapshot(&self) -> Option<(String, Option<String>, CloudCacheKeys, bool)> {
+    /// Single-roundtrip E2EE HLS video segment cache HIT or server tee-fetch.
+    /// Automatically bypassed when a home-disk cache is reached over a public Cloudflare Tunnel.
+    pub fn fetch_hls_segment_or_tee(
+        &self,
+        source_id: i64,
+        episode_url: &str,
+        seg_key: &str,
+        target_url: &str,
+        headers: &[(String, String)],
+    ) -> Option<Vec<u8>> {
+        if !self.is_hls_active() {
+            return None;
+        }
+        let norm_seg = normalize_hls_seg_key(seg_key);
+        let cache_key_url = format!("{episode_url}|{norm_seg}");
+        self.fetch_or_tee("hls", source_id, &cache_key_url, target_url, headers, Some("hls"))
+    }
+
+    /// Probes `holo-server`'s `/v1/episodes/stream` for a pre-downloaded episode over LAN or Tailscale.
+    /// Never routes home-disk video streams over public Cloudflare Tunnels.
+    pub fn find_remote_episode(&self, source_id: i64, chapter_url: &str) -> Option<LanEpisodeHit> {
+        if self.background.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (access_key, keys) = {
+            let st = self.state.lock().unwrap();
+            if !st.cfg.server_episodes_remote || st.cfg.incognito {
+                return None;
+            }
+            (st.cfg.access_key.clone(), st.cfg.keys.clone()?)
+        };
+        let encoded_url = pct_encode_query(chapter_url);
+        for (base_url, is_lan) in self.endpoint.candidates() {
+            if !is_valid_base_url(&base_url) || !is_private_or_tailscale_url(&base_url) {
+                continue;
+            }
+            let stream_url = format!("{base_url}/v1/episodes/stream?source={source_id}&url={encoded_url}");
+            let agent = if is_lan { &self.lan_get_agent } else { &self.get_agent };
+            let mut req = agent
+                .head(&stream_url)
+                .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
+                .header("X-Holo-Vault", &keys.vault_id)
+                .header("Authorization", &format!("Bearer {}", keys.auth_token));
+            if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                req = req.header("X-Holo-Access", ak.trim());
+            }
+            match req.call() {
+                Ok(resp) => {
+                    if is_lan {
+                        self.endpoint.mark_lan_up();
+                    }
+                    if resp.status().as_u16() == 200 {
+                        let ctype = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let size_bytes = resp
+                            .headers()
+                            .get("content-length")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or(0);
+                        let mut headers = vec![
+                            ("X-Holo-Vault".to_string(), keys.vault_id.clone()),
+                            ("Authorization".to_string(), format!("Bearer {}", keys.auth_token)),
+                        ];
+                        if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                            headers.push(("X-Holo-Access".to_string(), ak.trim().to_string()));
+                        }
+                        let label = if is_lan { "Holo Server · LAN" } else { "Holo Server · Tailscale" };
+                        return Some(LanEpisodeHit {
+                            url: stream_url,
+                            headers,
+                            peer_name: label.to_string(),
+                            is_hls: ctype.contains("mpegurl"),
+                            size_bytes,
+                        });
+                    }
+                }
+                Err(_) => {
+                    if is_lan {
+                        self.endpoint.mark_lan_down();
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn active_snapshot(&self) -> Option<(Vec<(String, bool)>, Option<String>, CloudCacheKeys, bool)> {
         if self.background.load(Ordering::Relaxed) {
             return None;
         }
@@ -236,16 +402,17 @@ impl CloudCacheService {
         {
             return None;
         }
-        if !is_valid_base_url(&st.cfg.base_url) {
+        let cands: Vec<(String, bool)> = self
+            .endpoint
+            .candidates()
+            .into_iter()
+            .filter(|(u, _)| is_valid_base_url(u))
+            .collect();
+        if cands.is_empty() {
             return None;
         }
         let keys = st.cfg.keys.clone()?;
-        Some((
-            st.cfg.base_url.clone(),
-            st.cfg.access_key.clone(),
-            keys,
-            st.tee_unsupported,
-        ))
+        Some((cands, st.cfg.access_key.clone(), keys, st.tee_unsupported))
     }
 
     fn fetch_or_tee(
@@ -255,13 +422,19 @@ impl CloudCacheService {
         cache_key_url: &str,
         target_url: &str,
         headers: &[(String, String)],
+        wire_kind: Option<&str>,
     ) -> Option<Vec<u8>> {
         if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
             return None;
         }
-        let (base_url, access_key, keys, tee_unsupported) = self.active_snapshot()?;
+        let is_hls = wire_kind == Some("hls");
+        let (candidates, access_key, keys, tee_unsupported) = self.active_snapshot()?;
         if tee_unsupported {
-            return self.fetch_object_readonly(kind, source_id, cache_key_url);
+            return if is_hls {
+                None
+            } else {
+                self.fetch_object_readonly(kind, source_id, cache_key_url)
+            };
         }
         let host = extract_host(target_url);
         if let Some(ref h) = host {
@@ -275,28 +448,46 @@ impl CloudCacheService {
         }
 
         let object_key = keys.object_key(kind, source_id, cache_key_url);
-        let endpoint = format!("{base_url}/v1/cache/{object_key}/fetch");
         let cache_key_hex = keys.enc_key_hex();
-        let mut req = self
-            .fetch_agent
-            .post(&endpoint)
-            .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
-            .header("X-Holo-Vault", &keys.vault_id)
-            .header("Authorization", &format!("Bearer {}", keys.auth_token))
-            .header("X-Holo-Cache-Key", &cache_key_hex);
-        if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
-            req = req.header("X-Holo-Access", ak.trim());
-        }
+        let payload = TeeFetchBody { url: target_url, headers, kind: wire_kind };
+        let backend = self.state.lock().unwrap().cfg.server_cache_backend.clone();
 
-        let payload = TeeFetchBody { url: target_url, headers };
-        let mut resp = match req.send_json(&payload) {
-            Ok(r) => r,
-            Err(e) => {
-                log::debug!("cloud_cache: tee-fetch network error: {e}");
-                self.note_network_backoff();
-                return None;
+        let mut resp_opt = None;
+        for (base_url, is_lan) in candidates {
+            if is_hls && backend == "disk" && !is_private_or_tailscale_url(&base_url) {
+                continue;
             }
-        };
+            let endpoint = format!("{base_url}/v1/cache/{object_key}/fetch");
+            let agent = if is_lan { &self.lan_fetch_agent } else { &self.fetch_agent };
+            let mut req = agent
+                .post(&endpoint)
+                .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
+                .header("X-Holo-Vault", &keys.vault_id)
+                .header("Authorization", &format!("Bearer {}", keys.auth_token))
+                .header("X-Holo-Cache-Key", &cache_key_hex);
+            if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                req = req.header("X-Holo-Access", ak.trim());
+            }
+            match req.send_json(&payload) {
+                Ok(r) => {
+                    if is_lan {
+                        self.endpoint.mark_lan_up();
+                    }
+                    resp_opt = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    log::debug!("cloud_cache: tee-fetch network error (lan={is_lan}): {e}");
+                    if is_lan {
+                        self.endpoint.mark_lan_down();
+                        continue;
+                    }
+                    self.note_network_backoff();
+                    return None;
+                }
+            }
+        }
+        let mut resp = resp_opt?;
 
         let status = resp.status().as_u16();
         match status {
@@ -309,13 +500,19 @@ impl CloudCacheService {
                 let enc = read_bounded(resp.body_mut(), MAX_DOWNLOAD_BYTES)?;
                 let plain = open_cache_blob(&keys, &object_key, &enc).ok()?;
                 if is_hit {
-                    self.hits.fetch_add(1, Ordering::Relaxed);
-                    self.bytes_fetched
-                        .fetch_add(plain.len() as u64, Ordering::Relaxed);
+                    if is_hls {
+                        self.hls_hits.fetch_add(1, Ordering::Relaxed);
+                        self.hls_bytes_fetched.fetch_add(plain.len() as u64, Ordering::Relaxed);
+                    } else {
+                        self.hits.fetch_add(1, Ordering::Relaxed);
+                        self.bytes_fetched.fetch_add(plain.len() as u64, Ordering::Relaxed);
+                    }
+                } else if is_hls {
+                    self.hls_cached.fetch_add(1, Ordering::Relaxed);
+                    self.hls_bytes_fetched.fetch_add(plain.len() as u64, Ordering::Relaxed);
                 } else {
                     self.tee_cached.fetch_add(1, Ordering::Relaxed);
-                    self.bytes_tee_cached
-                        .fetch_add(plain.len() as u64, Ordering::Relaxed);
+                    self.bytes_tee_cached.fetch_add(plain.len() as u64, Ordering::Relaxed);
                 }
                 self.notify_changed();
                 Some(plain)
@@ -338,14 +535,18 @@ impl CloudCacheService {
                 }
                 let enc = read_bounded(s3_resp.body_mut(), MAX_DOWNLOAD_BYTES)?;
                 let plain = open_cache_blob(&keys, &object_key, &enc).ok()?;
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                self.bytes_fetched
-                    .fetch_add(plain.len() as u64, Ordering::Relaxed);
+                if is_hls {
+                    self.hls_hits.fetch_add(1, Ordering::Relaxed);
+                    self.hls_bytes_fetched.fetch_add(plain.len() as u64, Ordering::Relaxed);
+                } else {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    self.bytes_fetched.fetch_add(plain.len() as u64, Ordering::Relaxed);
+                }
                 self.notify_changed();
                 Some(plain)
             }
             502 => {
-                // Upstream site blocked Cloudflare IP (e.g. cf_clearance) or returned non-image.
+                // Upstream site blocked server IP (e.g. cf_clearance) or returned non-media.
                 // Cool down ONLY this upstream host for 5 min and fall back to direct phone fetch!
                 if let Some(h) = host {
                     self.note_host_blocked(h);
@@ -355,10 +556,16 @@ impl CloudCacheService {
             404 | 405 => {
                 // Sync server doesn't implement /fetch yet (e.g. older OpenWrt binary); fall back to read-only GET.
                 self.state.lock().unwrap().tee_unsupported = true;
-                self.fetch_object_readonly(kind, source_id, cache_key_url)
+                if is_hls {
+                    None
+                } else {
+                    self.fetch_object_readonly(kind, source_id, cache_key_url)
+                }
             }
             501 => {
-                self.note_unsupported();
+                if !is_hls {
+                    self.note_unsupported();
+                }
                 None
             }
             401 | 403 | 429 | 500..=599 => {
@@ -370,7 +577,7 @@ impl CloudCacheService {
     }
 
     fn fetch_object_readonly(&self, kind: &str, source_id: i64, url: &str) -> Option<Vec<u8>> {
-        let (base_url, access_key, keys, _) = self.active_snapshot()?;
+        let (candidates, access_key, keys, _) = self.active_snapshot()?;
         let object_key = keys.object_key(kind, source_id, url);
 
         // Negative-miss fast path
@@ -384,25 +591,38 @@ impl CloudCacheService {
             }
         }
 
-        let endpoint = format!("{base_url}/v1/cache/{object_key}");
-        let mut req = self
-            .get_agent
-            .get(&endpoint)
-            .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
-            .header("X-Holo-Vault", &keys.vault_id)
-            .header("Authorization", &format!("Bearer {}", keys.auth_token));
-        if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
-            req = req.header("X-Holo-Access", ak.trim());
-        }
-
-        let mut resp = match req.call() {
-            Ok(r) => r,
-            Err(e) => {
-                log::debug!("cloud_cache: GET network error: {e}");
-                self.note_network_backoff();
-                return None;
+        let mut resp_opt = None;
+        for (base_url, is_lan) in candidates {
+            let endpoint = format!("{base_url}/v1/cache/{object_key}");
+            let agent = if is_lan { &self.lan_get_agent } else { &self.get_agent };
+            let mut req = agent
+                .get(&endpoint)
+                .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
+                .header("X-Holo-Vault", &keys.vault_id)
+                .header("Authorization", &format!("Bearer {}", keys.auth_token));
+            if let Some(ak) = access_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                req = req.header("X-Holo-Access", ak.trim());
             }
-        };
+            match req.call() {
+                Ok(r) => {
+                    if is_lan {
+                        self.endpoint.mark_lan_up();
+                    }
+                    resp_opt = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    log::debug!("cloud_cache: GET network error (lan={is_lan}): {e}");
+                    if is_lan {
+                        self.endpoint.mark_lan_down();
+                        continue;
+                    }
+                    self.note_network_backoff();
+                    return None;
+                }
+            }
+        }
+        let mut resp = resp_opt?;
 
         let status = resp.status().as_u16();
         let ciphertext = match status {
@@ -520,6 +740,58 @@ fn read_bounded(body: &mut ureq::Body, max_bytes: usize) -> Option<Vec<u8>> {
         return None;
     }
     Some(buf)
+}
+
+/// Strips volatile CDN auth/expiry query parameters so cached HLS segments still HIT across token rotation.
+pub fn normalize_hls_seg_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some((base, query)) = trimmed.split_once('?') else {
+        return trimmed.to_string();
+    };
+    let query = query.split('#').next().unwrap_or("");
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
+            !matches!(
+                key.as_str(),
+                "token"
+                    | "sig"
+                    | "signature"
+                    | "expires"
+                    | "exp"
+                    | "hdnts"
+                    | "auth"
+                    | "key"
+                    | "hash"
+                    | "t"
+                    | "e"
+                    | "md5"
+                    | "s"
+                    | "st"
+                    | "policy"
+                    | "key-pair-id"
+            ) && !key.is_empty()
+        })
+        .collect();
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    }
+}
+
+fn pct_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -650,8 +922,10 @@ mod tests {
             enabled: true,
             base_url: format!("http://{addr}"),
             access_key: None,
-            keys: Some(ck),
+            keys: Some(ck.clone()),
             incognito: false,
+            server_cache_backend: "disk".into(),
+            ..CloudCacheConfig::default()
         });
 
         let url = "https://cdn.example.com/ch1/page1.jpg";
@@ -671,14 +945,50 @@ mod tests {
         assert!(svc.fetch_page_or_tee(7, "https://blocked.example.com/2.jpg", &[]).is_none());
         assert_eq!(blocked_calls.load(Ordering::Relaxed), 1, "blocked host must cool down after first 502");
 
-        // 4. Incognito suppresses completely
+        // 4. Home disk cache over a public Cloudflare Tunnel URL automatically bypasses HLS caching!
+        svc.reconfigure(CloudCacheConfig {
+            enabled: true,
+            base_url: "https://sync.example.com".into(),
+            keys: Some(ck.clone()),
+            hls_enabled: true,
+            server_cache_backend: "disk".into(),
+            server_hls_supported: true,
+            ..CloudCacheConfig::default()
+        });
+        assert!(!svc.is_hls_active());
+        assert!(svc.status().hls_paused_cf_tunnel);
+
+        // Same home disk over LAN or Tailscale enables HLS caching.
+        svc.reconfigure(CloudCacheConfig {
+            enabled: true,
+            base_url: "https://sync.example.com".into(),
+            lan_url: format!("http://{addr}"),
+            keys: Some(ck.clone()),
+            hls_enabled: true,
+            server_cache_backend: "disk".into(),
+            server_hls_supported: true,
+            ..CloudCacheConfig::default()
+        });
+        assert!(svc.is_hls_active());
+        assert!(!svc.status().hls_paused_cf_tunnel);
+
+        // 5. Incognito suppresses completely
         svc.reconfigure(CloudCacheConfig {
             enabled: true,
             base_url: format!("http://{addr}"),
             access_key: None,
             keys: None,
             incognito: true,
+            ..CloudCacheConfig::default()
         });
         assert!(svc.fetch_page_or_tee(7, url, &[]).is_none());
+    }
+
+    #[test]
+    fn normalize_hls_seg_key_strips_volatile_tokens() {
+        let a = normalize_hls_seg_key("https://cdn.example/v/seg01.ts?token=abc&expires=111&q=1080");
+        let b = normalize_hls_seg_key("https://cdn.example/v/seg01.ts?token=xyz&expires=999&q=1080");
+        assert_eq!(a, b);
+        assert_eq!(a, "https://cdn.example/v/seg01.ts?q=1080");
     }
 }

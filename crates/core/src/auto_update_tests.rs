@@ -409,3 +409,24 @@ fn anime_update_errors_do_not_overwrite_manga_update_errors() {
     assert!(st.shows_update_errors_strip(), "manga errors must survive anime check");
     assert_eq!(st.update_errors_line(), "1 failed to update");
 }
+
+#[test]
+fn live_updates_row_hidden_by_default_and_opens_settings_when_supported() {
+    let (db, mut st) = state();
+    st.screen = Screen::SettingsSub(SettingsSection::Library);
+    assert!(st.settings_rows(SettingsSection::Library).iter().all(|r| r.0 != "Live updates"));
+
+    st.live_updates_supported = true;
+    st.live_updates_enabled = false;
+    let rows = st.settings_rows(SettingsSection::Library);
+    let idx = rows.iter().position(|r| r.0 == "Live updates").expect("Live updates row present");
+    assert_eq!(rows[idx].2, SetRowKind::Value("Off".into()));
+
+    st.live_updates_enabled = true;
+    let rows_on = st.settings_rows(SettingsSection::Library);
+    assert_eq!(rows_on[idx].2, SetRowKind::Value("On".into()));
+
+    st.cmds.clear();
+    st.settings_row_tap(SettingsSection::Library, idx, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenLiveUpdateSettings)));
+}

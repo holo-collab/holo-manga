@@ -266,6 +266,9 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
                 self.announce_secure_dns();
             }
+            12 if !self.desktop && self.live_updates_supported => {
+                self.cmds.push(AppCmd::OpenLiveUpdateSettings);
+            }
             _ => {}
         },
         SettingsSection::Reader => match idx {
@@ -352,10 +355,17 @@ impl AppState {
             5 => {
                 self.settings.third_party_airing = !self.settings.third_party_airing;
                 let _ = db.save_settings(&self.settings);
+                self.sync_airing_alerts(db);
             }
             6 => {
                 self.settings.third_party_discovery = !self.settings.third_party_discovery;
                 let _ = db.save_settings(&self.settings);
+            }
+            7 if self.settings.third_party_airing => {
+                let idx = AIRING_ALERT_MINS.iter().position(|&m| m == self.settings.airing_alert_mins).unwrap_or(2);
+                self.settings.airing_alert_mins = AIRING_ALERT_MINS[(idx + 1) % AIRING_ALERT_MINS.len()];
+                let _ = db.save_settings(&self.settings);
+                self.sync_airing_alerts(db);
             }
             _ => {}
         },
@@ -366,7 +376,6 @@ impl AppState {
         SettingsSection::Extension => self.on_ext_setting_row(idx),
         SettingsSection::DiySync => self.on_sync_row(idx, db),
         SettingsSection::LanTransfer => self.on_lan_transfer_row(idx, db),
-        SettingsSection::LanCache => self.on_lan_cache_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -392,12 +401,15 @@ impl AppState {
             Some(DataRow::CacheTtl) => self.cycle_cache_ttl_days(db),
             Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
             Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
-            Some(DataRow::DiySync) => self.push_screen(Screen::SettingsSub(SettingsSection::DiySync)),
-            Some(DataRow::LanTransfer) => self.push_screen(Screen::SettingsSub(SettingsSection::LanTransfer)),
-            Some(DataRow::LanCache) => {
-                self.push_screen(Screen::SettingsSub(SettingsSection::LanCache));
+            Some(DataRow::DiySync) => {
+                self.push_screen(Screen::SettingsSub(SettingsSection::DiySync));
                 self.cmds.push(AppCmd::RefreshCacheStatus);
+                if self.can_host_server {
+                    self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Probe));
+                }
+                self.maybe_auto_verify_sync(db);
             }
+            Some(DataRow::LanTransfer) => self.push_screen(Screen::SettingsSub(SettingsSection::LanTransfer)),
             Some(DataRow::ClearPrivate) => {
                 if self.private_count == 0 {
                     self.clear_private_armed = false;
@@ -747,7 +759,7 @@ impl AppState {
             PROMPT_TRANSLATE_ADDRESS | PROMPT_TRANSLATE_KEY | PROMPT_TRANSLATE_MODEL => {
                 self.on_translate_prompt(kind, trimmed, db);
             }
-            PROMPT_SYNC_URL | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY => {
+            PROMPT_SYNC_URL | PROMPT_SYNC_LAN_URL | PROMPT_SYNC_SETUP_LINK | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY => {
                 self.on_sync_prompt(kind, trimmed, db);
             }
             PROMPT_LAN_CODE => {

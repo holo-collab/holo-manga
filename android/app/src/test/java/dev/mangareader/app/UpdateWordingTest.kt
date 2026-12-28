@@ -124,4 +124,14 @@ class UpdateNotificationTextTest {
         assertEquals("Checked 5 of 10 · connection lost", t.title)
         assertEquals("The rest were not checked", t.collapsed)
     }
+
+    @Test fun compactChipTextAndLiveUpdateExtraMatchAndroid16Spec() {
+        assertEquals("android.requestPromotedOngoing", n.EXTRA_REQUEST_PROMOTED_ONGOING)
+        assertEquals("...", n.compactChipText(0, 0))
+        assertEquals("0/10", n.compactChipText(0, 10))
+        assertEquals("12/80", n.compactChipText(12, 80))
+        assertEquals("12%", n.compactChipText(123, 1000))
+        assertEquals("100%", n.compactChipText(1000, 1000))
+        assertEquals("100/100", n.compactChipText(120, 100))
+    }
 }

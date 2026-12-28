@@ -2,7 +2,7 @@
 
 use holo_sync_client::{
     CloudCacheStatus, Event, Job, LanCacheStatus, LanSyncSettings, LanTarget, LanTransferPayload,
-    SyncConfig, SyncSecret,
+    SetupQrPayload, SyncConfig, SyncSecret,
     crypto::{MIN_LAN_CACHE_KEY_LEN, MIN_PASSPHRASE_LEN},
     parse_lan_peer_addr,
     qr_fountain::QrFountainEncoder,
@@ -12,22 +12,52 @@ use crate::addons::is_torrentio_source;
 use crate::db::MangaDb;
 use crate::model::LOCAL_SOURCE_ID;
 use crate::ui::{
-    glass_parts as gp, AppCmd, AppState, MainTab, PROMPT_LAN_CACHE_KEY, PROMPT_LAN_CACHE_PEER,
-    PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY, PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd,
-    Screen, Secret, SettingsSection, ToastAction, OFFICIAL_ADULT_LIST, OFFICIAL_LIST,
+    glass_parts as gp, AppCmd, AppState, DesktopServerCmd, DesktopServerStatus, MainTab,
+    PROMPT_LAN_CACHE_KEY, PROMPT_LAN_CACHE_PEER, PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY,
+    PROMPT_SYNC_LAN_URL, PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_SETUP_LINK, PROMPT_SYNC_URL, RowEnd,
+    Screen, Secret, SetRowKind, SettingsSection, ToastAction, OFFICIAL_ADULT_LIST, OFFICIAL_LIST,
 };
 use crate::ui::ui_setup;
 use manga_draw::Rect;
 
-pub const SYNC_URL_ROW: usize = 0;
-pub const SYNC_PASSPHRASE_ROW: usize = 1;
-pub const SYNC_ACCESS_KEY_ROW: usize = 2;
-pub const SYNC_PRIVATE_ROW: usize = 3;
-pub const SYNC_AUTO_ROW: usize = 4;
-pub const SYNC_CHECK_ROW: usize = 5;
-pub const SYNC_NOW_ROW: usize = 6;
-pub const SYNC_RESTORE_ROW: usize = 7;
-pub const SYNC_ROW_COUNT: usize = 8;
+// Unified "Sync & cache" page rows (includes SetRowKind::Heading rows).
+pub const SYNC_HEAD_SETUP_ROW: usize = 0;
+pub const SYNC_STATUS_ROW: usize = 1;
+pub const SYNC_SCAN_QR_ROW: usize = 2;
+pub const SYNC_URL_ROW: usize = 3;
+pub const SYNC_LAN_URL_ROW: usize = 4;
+pub const SYNC_ACCESS_KEY_ROW: usize = 5;
+pub const SYNC_PASSPHRASE_ROW: usize = 6;
+pub const SYNC_CHECK_ROW: usize = 7;
+
+pub const SYNC_HEAD_SYNC_ROW: usize = 8;
+pub const SYNC_NOW_ROW: usize = 9;
+pub const SYNC_RESTORE_ROW: usize = 10;
+pub const SYNC_AUTO_ROW: usize = 11;
+pub const SYNC_PRIVATE_ROW: usize = 12;
+
+pub const SYNC_HEAD_CACHE_ROW: usize = 13;
+pub const SYNC_CLOUD_CACHE_ROW: usize = 14;
+pub const SYNC_HLS_CACHE_ROW: usize = 15;
+
+pub const SYNC_HEAD_LAN_ROW: usize = 16;
+pub const SYNC_LAN_SHARE_ROW: usize = 17;
+pub const SYNC_LAN_REUSE_ROW: usize = 18;
+pub const SYNC_LAN_KEY_ROW: usize = 19;
+pub const SYNC_LAN_PEER_ROW: usize = 20;
+pub const SYNC_LAN_SCAN_ROW: usize = 21;
+pub const SYNC_ROW_COUNT: usize = 22;
+
+// Desktop-only rows appended to "Sync & cache" when `AppState::can_host_server` is true.
+pub const SYNC_HEAD_HOST_ROW: usize = 22;
+pub const SYNC_HOST_ENABLE_ROW: usize = 23;
+pub const SYNC_HOST_AUTOSTART_ROW: usize = 24;
+pub const SYNC_HOST_CACHE_ROW: usize = 25;
+pub const SYNC_HOST_HLS_ROW: usize = 26;
+pub const SYNC_HOST_QR_ROW: usize = 27;
+pub const SYNC_HOST_COPY_ROW: usize = 28;
+pub const SYNC_HOST_WEB_ROW: usize = 29;
+pub const SYNC_DESKTOP_ROW_COUNT: usize = 30;
 
 pub const LAN_BLE_SEND_ROW: usize = 0;
 pub const LAN_BLE_RECV_ROW: usize = 1;
@@ -84,6 +114,10 @@ pub enum LanQrPhase {
         installing: usize,
     },
     Error(String),
+    /// Static QR pairing dialog showing a `holosync://setup?...` link for the PC-hosted Holo Server.
+    Setup {
+        lan_url: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -148,18 +182,90 @@ impl AppState {
     pub fn sync_config(&self, db: &MangaDb) -> SyncConfig {
         SyncConfig {
             url: self.settings.sync_url.trim().trim_end_matches('/').to_string(),
+            lan_url: self.settings.sync_lan_url.trim().trim_end_matches('/').to_string(),
             device_id: db.sync_device_id(),
             include_private: self.settings.sync_include_private,
+        }
+    }
+
+    pub fn sync_verify_dedup_key(&self) -> String {
+        format!(
+            "{}|{}|{}|{}",
+            self.settings.sync_url.trim().trim_end_matches('/'),
+            self.settings.sync_lan_url.trim().trim_end_matches('/'),
+            u8::from(self.sync_passphrase_set),
+            u8::from(self.sync_access_key_set),
+        )
+    }
+
+    /// Event-driven completion check: runs `/v1/verify` once per credential change (0% idle CPU).
+    pub fn maybe_auto_verify_sync(&mut self, db: &MangaDb) {
+        if self.settings.sync_url.trim().is_empty() || self.sync_checking {
+            return;
+        }
+        let key = self.sync_verify_dedup_key();
+        if self.sync_auto_verified_key == key {
+            return;
+        }
+        self.sync_auto_verified_key = key;
+        self.sync_checking = true;
+        self.cmds.push(AppCmd::Sync(Job::VerifySetup {
+            config: self.sync_config(db),
+            manual: false,
+        }));
+    }
+
+    pub fn server_cache_available(&self) -> bool {
+        self.sync_configured() && self.sync_verified && self.server_cache_caps.enabled
+    }
+
+    pub fn server_hls_available(&self) -> bool {
+        self.server_cache_available()
+            && self.settings.cloud_cache_enabled
+            && self.server_cache_caps.hls_enabled
+    }
+
+    pub fn sync_row_disabled(&self, idx: usize) -> bool {
+        match idx {
+            SYNC_NOW_ROW | SYNC_RESTORE_ROW => !self.sync_configured(),
+            SYNC_CLOUD_CACHE_ROW => !self.server_cache_available(),
+            SYNC_HLS_CACHE_ROW => !self.server_hls_available(),
+            SYNC_HOST_HLS_ROW => {
+                let b = self.desktop_server.cache_backend.as_str();
+                b.is_empty() || b == "none"
+            }
+            SYNC_HOST_QR_ROW | SYNC_HOST_COPY_ROW | SYNC_HOST_WEB_ROW => {
+                !self.desktop_server.running
+            }
+            _ => false,
+        }
+    }
+
+    fn cache_backend_label(backend: &str) -> &'static str {
+        match backend {
+            "r2" => "Cloudflare R2",
+            "s3" => "S3 bucket",
+            "disk" => "NAS local disk",
+            _ => "Server cache",
         }
     }
 
     pub fn diy_sync_summary(&self) -> String {
         let url = self.settings.sync_url.trim();
         if url.is_empty() {
+            if self.lan_cache_sharing && !self.lan_cache_listen_addr.is_empty() {
+                return format!("LAN sharing {}", self.lan_cache_listen_addr);
+            }
+            if !self.lan_cache_peers.is_empty() {
+                return format!("{} LAN peer(s)", self.lan_cache_peers.len());
+            }
             return self.tr("Off (optional)").into();
         }
         if self.sync_busy {
             return self.tr("Syncing...").into();
+        }
+        if self.sync_checking {
+            return self.tr("Verifying setup...").into();
         }
         if !self.settings.sync_last_err.is_empty() {
             return self.settings.sync_last_err.clone();
@@ -167,91 +273,292 @@ impl AppState {
         if !self.sync_passphrase_set {
             return self.tr("Set passphrase").into();
         }
+        if self.settings.cloud_cache_enabled && self.server_cache_caps.enabled {
+            return format!(
+                "{} · {} cache",
+                if self.settings.sync_last_ok_ms > 0 { "Ready" } else { "Verified" },
+                Self::cache_backend_label(&self.server_cache_caps.backend)
+            );
+        }
         if self.settings.sync_last_ok_ms > 0 {
             return self.tr("Ready · synced").into();
         }
         url.to_string()
     }
 
-    pub fn sync_rows(&self) -> Vec<(String, String, RowEnd)> {
+    pub fn sync_rows(&self) -> Vec<(String, String, SetRowKind)> {
         let s = &self.settings;
-        let url_note = if s.sync_url.trim().is_empty() {
-            self.tr("Off (optional)").into()
-        } else {
-            s.sync_url.trim().to_string()
-        };
-        let pass_note = if self.sync_passphrase_set {
-            self.tr("Set (encrypted on device)").into()
-        } else {
-            self.tr("Not set").into()
-        };
-        let key_note = if self.sync_access_key_set {
-            self.tr("Set").into()
-        } else {
-            self.tr("None").into()
-        };
-        let check_note = if self.sync_checking {
-            self.tr("Checking...").into()
+        let url_set = !s.sync_url.trim().is_empty();
+
+        // Setup checklist banner
+        let status_note = if self.sync_checking {
+            self.tr("Checking server, access key, vault & cache...").into()
+        } else if !url_set {
+            if self.can_host_server {
+                self.tr("Scan/paste a setup link, or enable Run Holo Server on this PC below").into()
+            } else {
+                self.tr("Scan a setup QR or enter your server address to start").into()
+            }
+        } else if !self.sync_passphrase_set {
+            self.tr("1 step left: Set your Sync passphrase (≥ 12 chars)").into()
+        } else if let Some(ref rep) = self.sync_verify_report {
+            if rep.ok {
+                format!("✓ {}", rep.message)
+            } else {
+                format!("! {}", rep.message)
+            }
         } else if !self.sync_health_note.is_empty() {
             self.sync_health_note.clone()
         } else {
-            String::new()
+            self.tr("Tap Verify setup to check your connection").into()
+        };
+
+        let url_note = if !url_set {
+            self.tr("○ Not set (remote or LAN URL)").into()
+        } else {
+            format!("✓ {}", s.sync_url.trim())
+        };
+        let lan_url_note = if s.sync_lan_url.trim().is_empty() {
+            self.tr("Auto fast-path when on home Wi-Fi (auto-filled by QR)").into()
+        } else if self.cloud_cache_via_lan {
+            format!("✓ {} (using LAN)", s.sync_lan_url.trim())
+        } else {
+            s.sync_lan_url.trim().to_string()
+        };
+        let key_note = match self.server_access_key_required {
+            Some(true) if self.sync_access_key_set => {
+                if self.sync_verify_report.as_ref().is_some_and(|r| r.access_key_ok) {
+                    self.tr("✓ Required · verified").into()
+                } else {
+                    self.tr("! Required · check key").into()
+                }
+            }
+            Some(true) => self.tr("! Required by server").into(),
+            Some(false) => self.tr("Not needed on this server").into(),
+            None if self.sync_access_key_set => self.tr("Set").into(),
+            None => self.tr("Optional (checked automatically)").into(),
+        };
+        let pass_note = if self.sync_passphrase_set {
+            self.tr("✓ Set (encrypted on device)").into()
+        } else {
+            self.tr("○ Required (≥ 12 chars, kept on device)").into()
+        };
+        let check_note = if self.sync_checking {
+            self.tr("Verifying...").into()
+        } else if self.sync_verified {
+            self.sync_health_note.clone()
+        } else {
+            self.tr("Runs authenticated check of URL, key, vault & cache").into()
         };
         let now_note = if self.sync_busy {
             self.tr("Syncing...").into()
         } else if !s.sync_last_err.is_empty() {
             s.sync_last_err.clone()
         } else if !self.sync_configured() {
-            self.tr("Set server address and passphrase").into()
+            self.tr("Complete Steps 1 & 3 above first").into()
         } else if s.sync_last_ok_ms > 0 {
             self.tr("Synced").into()
         } else {
             self.tr("Ready").into()
         };
 
-        let rows = vec![
+        // Server media cache (locked OFF when unconfigured on server or unverified)
+        let cache_avail = self.server_cache_available();
+        let cloud_on = cache_avail && s.cloud_cache_enabled;
+        let cloud_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if !self.sync_configured() {
+            self.tr("Complete Steps 1 & 3 above first").into()
+        } else if !self.sync_verified {
+            self.tr("Tap Verify setup to check server cache support").into()
+        } else if !self.server_cache_caps.enabled {
+            self.tr("Not configured on server (enable Local Disk or S3/R2 in holo-sync)").into()
+        } else if self.cloud_cache_hits > 0 || self.cloud_cache_uploads > 0 {
+            format!(
+                "{} · {} hits ({}) · {} cached",
+                Self::cache_backend_label(&self.server_cache_caps.backend),
+                self.cloud_cache_hits,
+                crate::disk_cache::format_bytes(self.cloud_cache_bytes_fetched),
+                self.cloud_cache_uploads,
+            )
+        } else if cloud_on {
+            format!(
+                "Ready · {} (zero-upload E2EE)",
+                Self::cache_backend_label(&self.server_cache_caps.backend)
+            )
+        } else {
+            format!(
+                "Available: {} (zero-upload E2EE covers & pages)",
+                Self::cache_backend_label(&self.server_cache_caps.backend)
+            )
+        };
+
+        let hls_avail = self.server_hls_available();
+        let hls_on = hls_avail && s.hls_cache_enabled;
+        let hls_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if !self.server_cache_caps.hls_enabled {
+            self.tr("Requires holo-server with HLS cache enabled").into()
+        } else if !cloud_on {
+            self.tr("Turn on encrypted server cache above first").into()
+        } else if self.hls_cache_paused_cf_tunnel {
+            self.tr("Paused on Cloudflare Tunnel — active on Wi-Fi & Tailscale").into()
+        } else if self.hls_cache_hits > 0 || self.hls_cache_cached > 0 {
+            format!(
+                "{} hits ({}) · {} cached",
+                self.hls_cache_hits,
+                crate::disk_cache::format_bytes(self.hls_cache_bytes_fetched),
+                self.hls_cache_cached
+            )
+        } else if hls_on {
+            self.tr("Ready · caches HLS video segments").into()
+        } else {
+            self.tr("Opt-in: cache anime HLS segments in separate pool").into()
+        };
+
+        // LAN peer sharing rows
+        let share_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if self.lan_cache_sharing && !self.lan_cache_listen_addr.is_empty() {
+            if self.lan_cache_hits_served > 0 {
+                format!(
+                    "{} · {} served ({})",
+                    self.lan_cache_listen_addr,
+                    self.lan_cache_hits_served,
+                    crate::disk_cache::format_bytes(self.lan_cache_bytes_served)
+                )
+            } else {
+                format!("{} · LAN only", self.lan_cache_listen_addr)
+            }
+        } else if s.lan_cache_share && !self.lan_cache_has_key() {
+            self.tr("Needs Sync passphrase or LAN key below").into()
+        } else {
+            self.tr("Serve cached covers, pages & downloads on Wi-Fi").into()
+        };
+        let reuse_note = if s.incognito_mode {
+            self.tr("Paused in Incognito").into()
+        } else if !self.lan_cache_peers.is_empty() {
+            self.lan_cache_peers.join(", ")
+        } else if !self.lan_cache_has_key() {
+            self.tr("Needs Sync passphrase or LAN key below").into()
+        } else {
+            self.tr("Stays on local network only (never uses Cloudflare)").into()
+        };
+        let lan_key_note = if self.sync_passphrase_set {
+            self.tr("Using Sync passphrase automatically").into()
+        } else if self.lan_cache_key_set {
+            self.tr("Standalone LAN key set").into()
+        } else {
+            self.tr("Not set (tap to set a LAN key)").into()
+        };
+        let peer_note = if s.lan_cache_peer.trim().is_empty() {
+            self.tr("Auto-discover on Wi-Fi (optional IP for Tailscale)").into()
+        } else {
+            s.lan_cache_peer.trim().to_string()
+        };
+        let stats_note = if self.lan_cache_hits_reused > 0 || self.lan_cache_hits_served > 0 {
+            format!(
+                "Reused {} ({}) · Served {} ({})",
+                self.lan_cache_hits_reused,
+                crate::disk_cache::format_bytes(self.lan_cache_bytes_reused),
+                self.lan_cache_hits_served,
+                crate::disk_cache::format_bytes(self.lan_cache_bytes_served),
+            )
+        } else {
+            self.tr("Probe LAN devices and update stats").into()
+        };
+
+        let mut rows = vec![
+            (self.tr("Setup checklist").into(), String::new(), SetRowKind::Heading),
+            (self.tr("Status").into(), status_note, SetRowKind::Info),
             (
-                self.tr("Server address").into(),
-                url_note,
-                RowEnd::Action(""),
+                self.tr("Scan setup QR").into(),
+                self.tr("Fills server address, Wi-Fi address & access key (never passphrase)").into(),
+                SetRowKind::Action(self.tr(if self.desktop { "Paste" } else { "Scan" })),
             ),
-            (
-                self.tr("Sync passphrase").into(),
-                pass_note,
-                RowEnd::Action(""),
-            ),
-            (
-                self.tr("Server access key (optional)").into(),
-                key_note,
-                RowEnd::Action(""),
-            ),
-            (
-                self.tr("Include Private Vault").into(),
-                String::new(),
-                RowEnd::Toggle(s.sync_include_private),
-            ),
-            (
-                self.tr("Sync automatically").into(),
-                String::new(),
-                RowEnd::Toggle(s.sync_auto),
-            ),
-            (
-                self.tr("Check connection").into(),
-                check_note,
-                RowEnd::Action(""),
-            ),
-            (
-                self.tr("Sync now").into(),
-                now_note,
-                RowEnd::Action("Sync"),
-            ),
+            (self.tr("1. Server address").into(), url_note, SetRowKind::Action("")),
+            (self.tr("Local Wi-Fi address (optional)").into(), lan_url_note, SetRowKind::Action("")),
+            (self.tr("2. Server access key").into(), key_note, SetRowKind::Action("")),
+            (self.tr("3. Sync passphrase").into(), pass_note, SetRowKind::Action("")),
+            (self.tr("Verify setup").into(), check_note, SetRowKind::Action(self.tr("Verify"))),
+            (self.tr("Server sync").into(), String::new(), SetRowKind::Heading),
+            (self.tr("Sync now").into(), now_note, SetRowKind::Action(self.tr("Sync"))),
             (
                 self.tr("Restore from server").into(),
                 self.tr("Merge remote library and history into this device").into(),
-                RowEnd::Action("Restore"),
+                SetRowKind::Action(self.tr("Restore")),
             ),
+            (self.tr("Sync automatically").into(), String::new(), SetRowKind::Toggle(s.sync_auto)),
+            (self.tr("Include Private Vault").into(), String::new(), SetRowKind::Toggle(s.sync_include_private)),
+            (self.tr("Server media cache (E2EE)").into(), String::new(), SetRowKind::Heading),
+            (self.tr("Use encrypted server cache").into(), cloud_note, SetRowKind::Toggle(cloud_on)),
+            (self.tr("Cache anime HLS video segments").into(), hls_note, SetRowKind::Toggle(hls_on)),
+            (self.tr("Wi-Fi peer sharing (LAN)").into(), String::new(), SetRowKind::Heading),
+            (self.tr("Share cache on Wi-Fi").into(), share_note, SetRowKind::Toggle(s.lan_cache_share)),
+            (self.tr("Reuse cache from Wi-Fi peers").into(), reuse_note, SetRowKind::Toggle(s.lan_cache_use)),
+            (self.tr("LAN cache key").into(), lan_key_note, SetRowKind::Action("")),
+            (self.tr("Manual Wi-Fi / Tailscale peer").into(), peer_note, SetRowKind::Action("")),
+            (self.tr("Scan Wi-Fi peers").into(), stats_note, SetRowKind::Action(self.tr("Scan"))),
         ];
-        debug_assert_eq!(rows.len(), SYNC_ROW_COUNT);
+        if self.can_host_server {
+            let ds = &self.desktop_server;
+            let host_note = if ds.starting {
+                self.tr("Starting local server...").into()
+            } else if !ds.error.is_empty() {
+                ds.error.clone()
+            } else if ds.running && !ds.lan_url.is_empty() {
+                format!("Running · {}", ds.lan_url)
+            } else if ds.running {
+                self.tr("Running on this PC").into()
+            } else {
+                self.tr("Turns this PC into a private sync & E2EE cache server").into()
+            };
+            let autostart_note = if ds.autostart {
+                self.tr("On — starts at login with no admin prompt").into()
+            } else {
+                self.tr("Stops when you close Holo Manga (no admin required)").into()
+            };
+            let host_cache_note = match (ds.cache_backend.as_str(), ds.cache_cap_mb) {
+                ("s3" | "r2", _) => self.tr("S3 / Cloudflare R2 (Web Dashboard)").into(),
+                ("disk", mb) if mb >= 51_200 => self.tr("Local Disk · 50 GB").into(),
+                ("disk", mb) if mb >= 20_480 => self.tr("Local Disk · 20 GB").into(),
+                ("disk", _) => self.tr("Local Disk · 5 GB").into(),
+                _ => self.tr("Off (Sync only)").into(),
+            };
+            let host_hls_note = if ds.cache_backend.is_empty() || ds.cache_backend == "none" {
+                self.tr("Select Local Disk or S3/R2 cache above first").into()
+            } else if ds.hls_cache_enabled {
+                self.tr("Enabled · separate 20 GB pool (LAN & Tailscale)").into()
+            } else {
+                self.tr("Opt-in: cache anime HLS segments on this PC").into()
+            };
+            let qr_note = if ds.running && !ds.lan_url.is_empty() {
+                format!("Scan on phone · {}", ds.lan_url)
+            } else {
+                self.tr("Start Holo Server above to generate QR").into()
+            };
+            let copy_note = if ds.running && !ds.setup_uri.is_empty() {
+                ds.setup_uri.clone()
+            } else {
+                self.tr("Copies holosync://setup link (no passphrase)").into()
+            };
+            let web_note = if ds.running && !ds.dashboard_url.is_empty() {
+                ds.dashboard_url.clone()
+            } else {
+                self.tr("Configure S3/R2, Tailscale, backups & scheduler").into()
+            };
+            rows.extend([
+                (self.tr("Host Holo Server on this PC").into(), String::new(), SetRowKind::Heading),
+                (self.tr("Run Holo Server on this PC").into(), host_note, SetRowKind::Toggle(ds.running || self.settings.desktop_server_enabled)),
+                (self.tr("Keep running in background & start at login").into(), autostart_note, SetRowKind::Toggle(ds.autostart)),
+                (self.tr("Server media cache").into(), host_cache_note, SetRowKind::Action("")),
+                (self.tr("Cache anime HLS video segments (20 GB)").into(), host_hls_note, SetRowKind::Toggle(ds.hls_cache_enabled)),
+                (self.tr("Pair phone with Setup QR").into(), qr_note, SetRowKind::Action(self.tr("Show QR"))),
+                (self.tr("Copy setup link").into(), copy_note, SetRowKind::Action(self.tr("Copy"))),
+                (self.tr("Open Web Dashboard").into(), web_note, SetRowKind::Action(self.tr("Open"))),
+            ]);
+        }
+        debug_assert_eq!(rows.len(), if self.can_host_server { SYNC_DESKTOP_ROW_COUNT } else { SYNC_ROW_COUNT });
         rows
     }
 
@@ -364,11 +671,29 @@ impl AppState {
 
     pub fn on_sync_row(&mut self, idx: usize, db: &MangaDb) {
         match idx {
+            SYNC_SCAN_QR_ROW => {
+                if self.desktop {
+                    self.cmds.push(AppCmd::ShowTextPrompt {
+                        kind: PROMPT_SYNC_SETUP_LINK,
+                        title: self.tr("Paste setup link").into(),
+                        hint: "holosync://setup?url=...".into(),
+                        initial: String::new(),
+                    });
+                } else {
+                    self.cmds.push(AppCmd::ScanQrCode);
+                }
+            }
             SYNC_URL_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_SYNC_URL,
                 title: self.tr("Server address").into(),
                 hint: "https://holo-sync.example.workers.dev".into(),
                 initial: self.settings.sync_url.clone(),
+            }),
+            SYNC_LAN_URL_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_SYNC_LAN_URL,
+                title: self.tr("Local Wi-Fi address (optional)").into(),
+                hint: "http://192.168.1.10:8787".into(),
+                initial: self.settings.sync_lan_url.clone(),
             }),
             SYNC_PASSPHRASE_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_SYNC_PASSPHRASE,
@@ -378,7 +703,7 @@ impl AppState {
             }),
             SYNC_ACCESS_KEY_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_SYNC_ACCESS_KEY,
-                title: self.tr("Server access key (optional)").into(),
+                title: self.tr("Server access key").into(),
                 hint: self.tr("Leave empty unless server sets SYNC_ACCESS_KEY").into(),
                 initial: String::new(),
             }),
@@ -401,8 +726,9 @@ impl AppState {
                 }
                 if !self.sync_checking {
                     self.sync_checking = true;
+                    self.sync_auto_verified_key = self.sync_verify_dedup_key();
                     self.sync_health_note.clear();
-                    self.cmds.push(AppCmd::Sync(Job::CheckHealth {
+                    self.cmds.push(AppCmd::Sync(Job::VerifySetup {
                         config: self.sync_config(db),
                         manual: true,
                     }));
@@ -413,29 +739,207 @@ impl AppState {
                 self.trigger_sync(db, true, false);
             }
             SYNC_RESTORE_ROW => self.trigger_restore(db),
+            SYNC_CLOUD_CACHE_ROW => {
+                if !self.server_cache_available() {
+                    let msg = if !self.sync_configured() {
+                        "Complete Steps 1 & 3 above first"
+                    } else if !self.sync_verified {
+                        "Tap Verify setup first to check if your server supports media cache"
+                    } else {
+                        "Media cache isn't configured on your sync server. Enable Local Disk or S3/R2 in holo-sync / holo-server, then tap Verify setup."
+                    };
+                    self.toast(self.tr(msg));
+                    return;
+                }
+                self.settings.cloud_cache_enabled = !self.settings.cloud_cache_enabled;
+                if !self.settings.cloud_cache_enabled {
+                    self.settings.hls_cache_enabled = false;
+                }
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+            }
+            SYNC_HLS_CACHE_ROW => {
+                if !self.server_hls_available() {
+                    let msg = if !self.server_cache_caps.hls_enabled {
+                        "HLS video segment cache requires holo-server with HLS cache enabled"
+                    } else {
+                        "Turn on encrypted server cache above first"
+                    };
+                    self.toast(self.tr(msg));
+                    return;
+                }
+                self.settings.hls_cache_enabled = !self.settings.hls_cache_enabled;
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+            }
+            SYNC_LAN_SHARE_ROW => self.on_lan_cache_row(LAN_CACHE_SHARE_ROW, db),
+            SYNC_LAN_REUSE_ROW => self.on_lan_cache_row(LAN_CACHE_REUSE_ROW, db),
+            SYNC_LAN_KEY_ROW => self.on_lan_cache_row(LAN_CACHE_KEY_ROW, db),
+            SYNC_LAN_PEER_ROW => self.on_lan_cache_row(LAN_CACHE_PEER_ROW, db),
+            SYNC_LAN_SCAN_ROW => self.on_lan_cache_row(LAN_CACHE_REFRESH_ROW, db),
+            SYNC_HOST_ENABLE_ROW if self.can_host_server => {
+                let want = !(self.desktop_server.running || self.settings.desktop_server_enabled);
+                self.settings.desktop_server_enabled = want;
+                let _ = db.save_settings(&self.settings);
+                self.desktop_server.error.clear();
+                if want {
+                    self.desktop_server.starting = true;
+                    self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Start {
+                        sync_passphrase: None,
+                    }));
+                } else {
+                    self.desktop_server.starting = false;
+                    self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Stop));
+                }
+            }
+            SYNC_HOST_AUTOSTART_ROW if self.can_host_server => {
+                let desired = !self.desktop_server.autostart;
+                self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::SetAutostart(desired)));
+            }
+            SYNC_HOST_CACHE_ROW => {}
+            SYNC_HOST_HLS_ROW if self.can_host_server => {
+                let b = self.desktop_server.cache_backend.as_str();
+                if b.is_empty() || b == "none" {
+                    self.toast(self.tr("Select Local Disk or S3/R2 cache above first"));
+                    return;
+                }
+                let next_hls = !self.desktop_server.hls_cache_enabled;
+                self.desktop_server.hls_cache_enabled = next_hls;
+                self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Configure {
+                    cache_backend: self.desktop_server.cache_backend.clone(),
+                    cache_cap_mb: self.desktop_server.cache_cap_mb,
+                    hls_cache_enabled: next_hls,
+                    sync_passphrase: None,
+                }));
+            }
+            SYNC_HOST_QR_ROW if self.can_host_server => {
+                if !self.desktop_server.running || self.desktop_server.setup_uri.is_empty() {
+                    self.toast(self.tr("Turn on Run Holo Server on this PC first"));
+                    return;
+                }
+                let uri = self.desktop_server.setup_uri.clone();
+                let lan_url = self.desktop_server.lan_url.clone();
+                match holo_sync_client::QrMatrix::encode(&uri) {
+                    Ok(m) => {
+                        self.lan_qr = Some(LanQrUiState {
+                            phase: LanQrPhase::Setup { lan_url: lan_url.clone() },
+                            qr_uri: uri,
+                            manual_code: lan_url,
+                            ips: Vec::new(),
+                            port: 0,
+                            qr_size: m.size,
+                            qr_modules: m.dark,
+                        });
+                        self.needs_redraw = true;
+                    }
+                    Err(e) => self.toast(format!("Couldn't build QR: {e}")),
+                }
+            }
+            SYNC_HOST_COPY_ROW if self.can_host_server => {
+                if !self.desktop_server.running || self.desktop_server.setup_uri.is_empty() {
+                    self.toast(self.tr("Turn on Run Holo Server on this PC first"));
+                    return;
+                }
+                self.cmds.push(AppCmd::CopyToClipboard {
+                    label: "Setup link".into(),
+                    text: self.desktop_server.setup_uri.clone(),
+                });
+                self.toast(self.tr("Setup link copied"));
+            }
+            SYNC_HOST_WEB_ROW if self.can_host_server => {
+                if !self.desktop_server.running || self.desktop_server.dashboard_url.is_empty() {
+                    self.toast(self.tr("Turn on Run Holo Server on this PC first"));
+                    return;
+                }
+                self.cmds.push(AppCmd::OpenInBrowser {
+                    url: Secret(self.desktop_server.dashboard_url.clone()),
+                });
+            }
             _ => {}
         }
+    }
+
+    pub fn apply_setup_qr(&mut self, raw: &str, db: &MangaDb) -> Result<(), String> {
+        let payload = SetupQrPayload::parse(raw)?;
+        let changed = self.settings.sync_url != payload.url;
+        self.settings.sync_url = payload.url.clone();
+        self.settings.sync_lan_url = payload.lan_url.clone();
+        self.settings.sync_last_err.clear();
+        self.sync_verified = false;
+        self.sync_verify_report = None;
+        self.sync_auto_verified_key.clear();
+        if changed {
+            db.reset_sync_cursor();
+            self.settings.sync_last_ok_ms = 0;
+            self.server_cache_caps = Default::default();
+            self.server_access_key_required = None;
+            self.server_episodes_remote = false;
+        }
+        let _ = db.save_settings(&self.settings);
+        if let Some(key) = payload.access_key.as_deref() {
+            self.sync_access_key_set = !key.is_empty();
+            self.cmds.push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(key.to_string()))));
+        }
+        self.emit_lan_cache_config(None);
+        if self.sync_passphrase_set {
+            self.toast(self.tr("Server setup imported — verifying..."));
+        } else {
+            self.toast(self.tr("Server setup imported — enter your Sync passphrase to finish"));
+        }
+        self.maybe_auto_verify_sync(db);
+        Ok(())
     }
 
     pub fn on_sync_prompt(&mut self, kind: i32, raw_text: String, db: &MangaDb) {
         let trimmed = raw_text.trim().to_string();
         match kind {
+            PROMPT_SYNC_SETUP_LINK => {
+                if let Err(e) = self.apply_setup_qr(&trimmed, db) {
+                    self.toast(e);
+                }
+            }
             PROMPT_SYNC_URL => {
                 let clean = trimmed.trim_end_matches('/').to_string();
                 let changed = self.settings.sync_url != clean;
                 self.settings.sync_url = clean.clone();
                 self.settings.sync_last_err.clear();
                 self.sync_health_note.clear();
+                self.sync_verified = false;
+                self.sync_verify_report = None;
+                self.sync_auto_verified_key.clear();
                 if changed {
                     db.reset_sync_cursor();
                     self.settings.sync_last_ok_ms = 0;
+                    self.server_cache_caps = Default::default();
+                    self.server_access_key_required = None;
+                    self.server_episodes_remote = false;
                 }
                 let _ = db.save_settings(&self.settings);
                 self.emit_lan_cache_config(None);
                 if clean.is_empty() {
-                    self.toast(self.tr("DIY sync disabled"));
+                    if self.settings.cloud_cache_enabled || self.settings.hls_cache_enabled {
+                        self.settings.cloud_cache_enabled = false;
+                        self.settings.hls_cache_enabled = false;
+                        let _ = db.save_settings(&self.settings);
+                        self.emit_lan_cache_config(None);
+                    }
+                    self.toast(self.tr("Sync server disabled"));
                 } else {
                     self.toast(self.tr("Sync server saved"));
+                    self.maybe_auto_verify_sync(db);
+                }
+            }
+            PROMPT_SYNC_LAN_URL => {
+                let clean = trimmed.trim_end_matches('/').to_string();
+                self.settings.sync_lan_url = clean.clone();
+                self.sync_auto_verified_key.clear();
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+                if clean.is_empty() {
+                    self.toast(self.tr("Local Wi-Fi address cleared"));
+                } else {
+                    self.toast(self.tr("Local Wi-Fi address saved"));
+                    self.maybe_auto_verify_sync(db);
                 }
             }
             PROMPT_SYNC_PASSPHRASE => {
@@ -445,18 +949,29 @@ impl AppState {
                 }
                 self.sync_passphrase_set = !trimmed.is_empty();
                 self.settings.sync_last_err.clear();
+                self.sync_auto_verified_key.clear();
                 let _ = db.save_settings(&self.settings);
                 self.cmds
                     .push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(trimmed))));
                 self.emit_lan_cache_config(None);
+                if self.sync_passphrase_set && self.can_host_server && self.desktop_server.running {
+                    self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Configure {
+                        cache_backend: self.desktop_server.cache_backend.clone(),
+                        cache_cap_mb: self.desktop_server.cache_cap_mb,
+                        hls_cache_enabled: self.desktop_server.hls_cache_enabled,
+                        sync_passphrase: None,
+                    }));
+                }
                 if self.sync_passphrase_set {
                     self.toast(self.tr("Sync passphrase saved"));
+                    self.maybe_auto_verify_sync(db);
                 } else {
                     self.toast(self.tr("Sync passphrase cleared"));
                 }
             }
             PROMPT_SYNC_ACCESS_KEY => {
                 self.sync_access_key_set = !trimmed.is_empty();
+                self.sync_auto_verified_key.clear();
                 self.cmds
                     .push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(trimmed))));
                 self.emit_lan_cache_config(None);
@@ -465,6 +980,7 @@ impl AppState {
                 } else {
                     self.toast(self.tr("Access key cleared"));
                 }
+                self.maybe_auto_verify_sync(db);
             }
             _ => {}
         }
@@ -545,6 +1061,44 @@ impl AppState {
                     self.sync_startup_done = true;
                     self.maybe_auto_sync(db);
                 }
+            }
+            Event::SetupVerified(report) => {
+                self.sync_checking = false;
+                self.sync_verified = true;
+                self.sync_health_note = report.message.clone();
+                self.server_access_key_required = Some(report.access_key_required);
+                self.server_episodes_remote = report.episodes_remote;
+                self.cloud_cache_via_lan = report.via_lan;
+                self.server_cache_caps = report.cache.clone();
+                let manual = report.manual;
+                let ok = report.ok;
+                let msg = report.message.clone();
+                let cache_enabled = report.cache.enabled;
+                let hls_supported = report.cache.hls_enabled;
+                self.sync_verify_report = Some(report);
+
+                // Auto-disable server media cache if switching to a server without cache configured.
+                let mut disabled_cache = false;
+                let mut changed_settings = false;
+                if !cache_enabled && (self.settings.cloud_cache_enabled || self.settings.hls_cache_enabled) {
+                    self.settings.cloud_cache_enabled = false;
+                    self.settings.hls_cache_enabled = false;
+                    disabled_cache = true;
+                    changed_settings = true;
+                } else if !hls_supported && self.settings.hls_cache_enabled {
+                    self.settings.hls_cache_enabled = false;
+                    changed_settings = true;
+                }
+                if changed_settings {
+                    let _ = db.save_settings(&self.settings);
+                }
+                self.emit_lan_cache_config(None);
+                if disabled_cache {
+                    self.toast(self.tr("Encrypted server cache disabled — this server has no cache configured"));
+                } else if manual {
+                    self.toast(if ok { msg } else { format!("Setup check: {msg}") });
+                }
+                self.needs_redraw = true;
             }
             Event::HealthChecked { ok, manual, message } => {
                 self.sync_checking = false;
@@ -779,6 +1333,37 @@ impl AppState {
         self.cmds.push(AppCmd::Sync(Job::LanReceiveStart));
     }
 
+    /// Applies a live status update reported by the desktop embedded `holo-server` manager.
+    pub fn on_desktop_server_status(&mut self, st: DesktopServerStatus, db: &MangaDb) {
+        let had_error = !st.error.is_empty();
+        let err_msg = st.error.clone();
+        self.desktop_server = st;
+        if had_error {
+            self.toast(err_msg);
+        }
+        if self.desktop_server.running && !self.desktop_server.dashboard_url.is_empty() {
+            let cur = self.settings.sync_url.trim();
+            if cur.is_empty() {
+                self.settings.sync_url = self.desktop_server.dashboard_url.clone();
+                self.settings.sync_last_err.clear();
+                self.sync_verified = false;
+                self.sync_verify_report = None;
+                self.sync_auto_verified_key.clear();
+                let _ = db.save_settings(&self.settings);
+                self.emit_lan_cache_config(None);
+                self.toast(self.tr("Holo Server running — connected automatically"));
+                self.maybe_auto_verify_sync(db);
+            } else if cur.starts_with("http://127.0.0.1")
+                || cur.starts_with("http://localhost")
+                || (!self.desktop_server.lan_url.is_empty() && cur == self.desktop_server.lan_url)
+            {
+                self.sync_auto_verified_key.clear();
+                self.maybe_auto_verify_sync(db);
+            }
+        }
+        self.needs_redraw = true;
+    }
+
     /// Closes the QR receiver modal if currently listening, stopping the listener and keeping Done states visible.
     pub fn close_lan_qr_if_listening(&mut self, db: &MangaDb) -> bool {
         if self
@@ -954,6 +1539,12 @@ impl AppState {
     pub fn on_qr_scanned(&mut self, raw: String, db: &MangaDb) {
         let trimmed = raw.trim().to_string();
         if trimmed.is_empty() {
+            return;
+        }
+        if SetupQrPayload::is_setup_uri(&trimmed) {
+            if let Err(msg) = self.apply_setup_qr(&trimmed, db) {
+                self.toast(msg);
+            }
             return;
         }
         if let Err(msg) = LanTarget::parse(&trimmed) {
@@ -1549,8 +2140,13 @@ impl AppState {
             manual_peer: self.settings.lan_cache_peer.clone(),
             incognito: self.settings.incognito_mode,
             set_key,
-            cloud_cache: self.settings.cloud_cache_enabled,
+            cloud_cache: self.settings.cloud_cache_enabled && self.server_cache_caps.enabled,
             sync_url: self.settings.sync_url.clone(),
+            sync_lan_url: self.settings.sync_lan_url.clone(),
+            hls_cache: self.settings.hls_cache_enabled && self.server_cache_caps.hls_enabled,
+            server_cache_backend: self.server_cache_caps.backend.clone(),
+            server_hls_supported: self.server_cache_caps.hls_enabled,
+            server_episodes_remote: self.server_episodes_remote,
         });
     }
 
@@ -1576,10 +2172,19 @@ impl AppState {
         self.lan_cache_bytes_reused = lan.bytes_reused;
         self.cloud_cache_ready = cloud.ready;
         self.cloud_cache_unsupported = cloud.unsupported;
+        if !cloud.backend.is_empty() {
+            self.cloud_cache_backend = cloud.backend;
+        }
+        self.cloud_cache_via_lan = cloud.via_lan;
         self.cloud_cache_hits = cloud.hits;
         self.cloud_cache_uploads = cloud.uploads;
         self.cloud_cache_bytes_fetched = cloud.bytes_fetched;
         self.cloud_cache_bytes_uploaded = cloud.bytes_uploaded;
+        self.hls_cache_active = cloud.hls_active;
+        self.hls_cache_paused_cf_tunnel = cloud.hls_paused_cf_tunnel;
+        self.hls_cache_hits = cloud.hls_hits;
+        self.hls_cache_cached = cloud.hls_cached;
+        self.hls_cache_bytes_fetched = cloud.hls_bytes_fetched;
         // When a LAN peer comes online (including right after cold start), clear failed covers
         // and mark any still-in-flight covers to retry without backoff if their remote fetch fails.
         if gained_peer {

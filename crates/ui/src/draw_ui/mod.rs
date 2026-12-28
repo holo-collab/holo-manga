@@ -35,8 +35,9 @@ pub(crate) use chrome::{
     draw_media_switch, draw_subpage_bar, draw_tab_badge, draw_tab_icon_filled_cached, sub_title_px,
     BAR_ICON_FILLED_DP,
 };
+pub(crate) use chrome::draw_tab_icon;
 #[cfg(test)]
-pub(crate) use chrome::{draw_tab_icon, draw_tab_icon_filled};
+pub(crate) use chrome::draw_tab_icon_filled;
 pub(crate) use player::fmt_ms;
 pub(crate) use settings::{
     draw_settings_row, settings_row_grid, settings_value_w, share_action_width,
@@ -513,6 +514,14 @@ fn draw_screen_body(
                     draw_refresh_icon(batch, pal, bx, by, d, glass::glass_ink(pal, false), Rgba::hex(glass_bg));
                 } else {
                     draw_sync_icon(batch, st.width - 28.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+                    if st.detail_airing_bell_shown() {
+                        let (cx, cy) = (st.width - 78.0 * d, st.top_ins + 27.0 * d);
+                        if st.detail_airing_bell_on() {
+                            draw_tab_icon_filled_cached(gl, r, batch, MainTab::Updates, cx, cy, d, 19.0, Rgba::hex(pal.accent));
+                        } else {
+                            draw_tab_icon(batch, MainTab::Updates, cx, cy - 8.0 * d, d, Rgba::hex(pal.sub), false);
+                        }
+                    }
                 }
             }
         }

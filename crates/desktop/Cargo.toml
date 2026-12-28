@@ -29,6 +29,7 @@ holo-sharpen = { path = "../sharpen" }
 holo-track = { path = "../track" }
 holo-sync-client = { path = "../sync" }
 holo-infer = { path = "../infer" }
+holo-server = { path = "../server" }
 winit = "0.30"
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
 pollster = "0.4"

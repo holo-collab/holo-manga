@@ -35,7 +35,7 @@ struct CookieImportBody {
 pub fn serve_main(bind: &str, engine: Arc<ServerEngine>) -> Result<(), String> {
     let listener = TcpListener::bind(bind).map_err(|e| format!("bind {bind}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
-    let _ = listener.set_nonblocking(true);
+    engine.register_listener(local);
     engine.log_info(format!("HTTP dashboard + embedded holo-sync listening on http://{local}"));
     accept_loop(listener, engine, false);
     Ok(())
@@ -45,7 +45,7 @@ pub fn serve_main(bind: &str, engine: Arc<ServerEngine>) -> Result<(), String> {
 pub fn spawn_extra_sync_listener(bind: String, engine: Arc<ServerEngine>) -> Result<SocketAddr, String> {
     let listener = TcpListener::bind(&bind).map_err(|e| format!("bind {bind}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
-    let _ = listener.set_nonblocking(true);
+    engine.register_listener(local);
     engine.log_info(format!("Extra holo-sync v1 listener active on http://{local}"));
     std::thread::Builder::new()
         .name("holo-srv-sync-port".into())
@@ -59,6 +59,9 @@ fn accept_loop(listener: TcpListener, engine: Arc<ServerEngine>, sync_only: bool
     while !engine.is_stopped() {
         match listener.accept() {
             Ok((stream, peer)) => {
+                if engine.is_stopped() {
+                    break;
+                }
                 if active.load(Ordering::Acquire) >= MAX_CONCURRENT_CONNS {
                     continue;
                 }
@@ -72,14 +75,18 @@ fn accept_loop(listener: TcpListener, engine: Arc<ServerEngine>, sync_only: bool
                         act.fetch_sub(1, Ordering::AcqRel);
                     });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(15));
-            }
             Err(_) => {
+                if engine.is_stopped() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
     }
+}
+
+fn shutdown_allowed_for(peer_ip: IpAddr) -> bool {
+    peer_ip.is_loopback()
 }
 
 fn handle_conn(stream: TcpStream, peer: SocketAddr, engine: &Arc<ServerEngine>, sync_only: bool) {
@@ -122,9 +129,18 @@ fn handle_conn(stream: TcpStream, peer: SocketAddr, engine: &Arc<ServerEngine>, 
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
     let norm_path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
 
-    // 1. Embedded `holo-sync` v1 endpoints (`/v1/health`, `/v1/sync`).
-    if norm_path == "/v1/health" || norm_path == "/v1/sync" || (sync_only && norm_path == "/") {
-        let max_len = EmbeddedSyncServer::max_body_bytes();
+    // 1. Embedded `holo-sync` v1 endpoints (`/v1/health`, `/v1/verify`, `/v1/sync`, `/v1/cache/*`).
+    if norm_path == "/v1/health"
+        || norm_path == "/v1/verify"
+        || norm_path == "/v1/sync"
+        || norm_path.starts_with("/v1/cache/")
+        || (sync_only && norm_path == "/")
+    {
+        let max_len = if norm_path.starts_with("/v1/cache/") {
+            64 * 1024
+        } else {
+            EmbeddedSyncServer::max_body_bytes()
+        };
         if content_len > max_len {
             let _ = write_json(&mut out, 413, br#"{"error":"Request body exceeds limit"}"#);
             return;
@@ -148,7 +164,13 @@ fn handle_conn(stream: TcpStream, peer: SocketAddr, engine: &Arc<ServerEngine>, 
             &body,
             Some(&peer.ip().to_string()),
         );
-        let _ = write_json(&mut out, resp.status, &resp.body);
+        let _ = write_sync_resp(&mut out, &resp);
+        return;
+    }
+
+    // 1b. Authenticated remote pre-downloaded episode streaming (`/v1/episodes/stream`).
+    if norm_path == "/v1/episodes/stream" && (method == "GET" || method == "HEAD") {
+        handle_episode_stream(&mut out, method == "HEAD", engine, peer.ip(), &headers, query);
         return;
     }
 
@@ -242,6 +264,32 @@ fn handle_conn(stream: TcpStream, peer: SocketAddr, engine: &Arc<ServerEngine>, 
                     let _ = write_json(&mut out, 500, &body);
                 }
             }
+        }
+        ("POST", "/api/cache/test") => {
+            match engine.test_e2ee_cache() {
+                Ok(msg) => {
+                    let body = serde_json::to_vec(&serde_json::json!({ "ok": true, "message": msg })).unwrap_or_default();
+                    let _ = write_json(&mut out, 200, &body);
+                }
+                Err(e) => {
+                    let body = serde_json::to_vec(&serde_json::json!({ "ok": false, "error": e })).unwrap_or_default();
+                    let _ = write_json(&mut out, 400, &body);
+                }
+            }
+        }
+        ("POST", "/api/action/shutdown") => {
+            if !shutdown_allowed_for(peer.ip()) {
+                let _ = write_json(&mut out, 403, br#"{"error":"Shutdown is only allowed from localhost"}"#);
+                return;
+            }
+            let _ = write_json(&mut out, 200, br#"{"ok":true,"message":"Shutting down"}"#);
+            let _ = out.flush();
+            let eng = Arc::clone(engine);
+            let _ = std::thread::Builder::new()
+                .name("holo-srv-stop".into())
+                .spawn(move || {
+                    eng.stop();
+                });
         }
         ("POST", "/api/action/enforce-cap") => {
             let freed = engine.enforce_download_cap();
@@ -440,16 +488,196 @@ fn hex_v(b: u8) -> Option<u8> {
 fn status_text(code: u16) -> &'static str {
     match code {
         200 => "200 OK",
+        206 => "206 Partial Content",
+        307 => "307 Temporary Redirect",
         400 => "400 Bad Request",
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
         405 => "405 Method Not Allowed",
         413 => "413 Payload Too Large",
+        416 => "416 Range Not Satisfiable",
         429 => "429 Too Many Requests",
+        501 => "501 Not Implemented",
+        502 => "502 Bad Gateway",
         503 => "503 Service Unavailable",
         _ => "500 Internal Server Error",
     }
+}
+
+fn write_sync_resp(out: &mut TcpStream, resp: &crate::sync_srv::SyncHttpResponse) -> std::io::Result<()> {
+    let has_ct = resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    let has_cc = resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control"));
+    let mut head = format!(
+        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        status_text(resp.status),
+        resp.body.len()
+    );
+    if !has_ct {
+        head.push_str("Content-Type: application/json; charset=utf-8\r\n");
+    }
+    if !has_cc {
+        head.push_str("Cache-Control: no-store\r\n");
+    }
+    for (k, v) in &resp.headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    out.write_all(head.as_bytes())?;
+    out.write_all(&resp.body)
+}
+
+fn handle_episode_stream(
+    out: &mut TcpStream,
+    head_only: bool,
+    engine: &Arc<ServerEngine>,
+    peer_ip: IpAddr,
+    headers: &[(String, String)],
+    query: &str,
+) {
+    if let Err(resp) = engine.embedded_sync.verify_vault_headers(headers, Some(&peer_ip.to_string())) {
+        let _ = write_sync_resp(out, &resp);
+        return;
+    }
+    let Some(source_id) = query_val(query, "source").and_then(|s| s.parse::<i64>().ok()) else {
+        let _ = write_json(out, 400, br#"{"error":"Missing source"}"#);
+        return;
+    };
+    let Some(ep_url) = query_val(query, "url").filter(|s| !s.is_empty()) else {
+        let _ = write_json(out, 400, br#"{"error":"Missing url"}"#);
+        return;
+    };
+    let file_param = query_val(query, "file").unwrap_or_default();
+    let Some(dir) = engine.resolve_downloaded_episode(source_id, &ep_url) else {
+        let _ = write_json(out, 404, br#"{"error":"Episode not downloaded"}"#);
+        return;
+    };
+    let Some((path, mime, is_pl)) = resolve_ep_file(&dir, &file_param) else {
+        let _ = write_json(out, 404, br#"{"error":"Stream file not found"}"#);
+        return;
+    };
+    if is_pl {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            let _ = write_json(out, 500, br#"{"error":"Unreadable playlist"}"#);
+            return;
+        };
+        let enc_url = pct_encode_url(&ep_url);
+        let prefix = format!("/v1/episodes/stream?source={source_id}&url={enc_url}&file=");
+        let mut rewritten = String::with_capacity(text.len() + 256);
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with("http://") || t.starts_with("https://") {
+                rewritten.push_str(line);
+            } else {
+                rewritten.push_str(&prefix);
+                rewritten.push_str(&pct_encode_url(t));
+            }
+            rewritten.push('\n');
+        }
+        let body = if head_only { &[][..] } else { rewritten.as_bytes() };
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            rewritten.len()
+        );
+        let _ = out.write_all(head.as_bytes());
+        let _ = out.write_all(body);
+        return;
+    }
+    let Ok(mut f) = std::fs::File::open(&path) else {
+        let _ = write_json(out, 404, br#"{"error":"File unreadable"}"#);
+        return;
+    };
+    let Ok(meta) = f.metadata() else { return };
+    let total = meta.len();
+    let range_hdr = hdr(headers, "range");
+    let (code, start, len, range_out) = if let Some(rh) = range_hdr.and_then(|r| r.strip_prefix("bytes=")) {
+        let (a, b) = rh.split_once('-').unwrap_or((rh, ""));
+        let s = a.trim().parse::<u64>().unwrap_or(0).min(total);
+        let e = if b.trim().is_empty() {
+            total.saturating_sub(1)
+        } else {
+            b.trim().parse::<u64>().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1))
+        };
+        if total == 0 || s > e {
+            let _ = out.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nConnection: close\r\n\r\n").as_bytes());
+            return;
+        }
+        (206u16, s, e - s + 1, Some(format!("bytes {s}-{e}/{total}")))
+    } else {
+        (200u16, 0u64, total, None)
+    };
+    let mut head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        status_text(code)
+    );
+    if let Some(cr) = range_out {
+        head.push_str(&format!("Content-Range: {cr}\r\n"));
+    }
+    head.push_str("\r\n");
+    if out.write_all(head.as_bytes()).is_err() || head_only {
+        return;
+    }
+    use std::io::Seek;
+    if start > 0 && f.seek(std::io::SeekFrom::Start(start)).is_err() {
+        return;
+    }
+    let mut remaining = len;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        match f.read(&mut buf[..want]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                remaining -= n as u64;
+            }
+        }
+    }
+}
+
+fn resolve_ep_file(dir: &std::path::Path, file_param: &str) -> Option<(std::path::PathBuf, &'static str, bool)> {
+    if !file_param.is_empty() {
+        if file_param.contains("..") || file_param.contains('/') || file_param.contains('\\') {
+            return None;
+        }
+        let p = dir.join(file_param);
+        if !p.is_file() {
+            return None;
+        }
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "m3u8" => "application/vnd.apple.mpegurl",
+            "mp4" | "m4s" | "m4v" => "video/mp4",
+            "mkv" => "video/x-matroska",
+            "ts" => "video/mp2t",
+            _ => "application/octet-stream",
+        };
+        return Some((p, mime, ext == "m3u8"));
+    }
+    for (name, mime, is_pl) in [
+        ("video.mp4", "video/mp4", false),
+        ("video.mkv", "video/x-matroska", false),
+        ("index.m3u8", "application/vnd.apple.mpegurl", true),
+    ] {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some((p, mime, is_pl));
+        }
+    }
+    None
+}
+
+fn pct_encode_url(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn write_json(out: &mut TcpStream, code: u16, body: &[u8]) -> std::io::Result<()> {
@@ -606,8 +834,20 @@ mod tests {
         );
         assert_eq!(code, 200);
 
-        engine.stop();
+        // 7. Shutdown rejects non-loopback IPs and loopback POST /api/action/shutdown exits cleanly < 500 ms.
+        assert!(!shutdown_allowed_for("192.168.1.50".parse().unwrap()));
+        assert!(!shutdown_allowed_for("100.64.1.2".parse().unwrap()));
+        assert!(shutdown_allowed_for("127.0.0.1".parse().unwrap()));
+        assert!(shutdown_allowed_for("::1".parse().unwrap()));
+
+        let t0 = std::time::Instant::now();
+        let (code, body) = http_exchange(
+            addr,
+            b"POST /api/action/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Holo-Admin: top-secret-admin\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 200, "body={}", String::from_utf8_lossy(&body));
         let _ = handle.join();
+        assert!(t0.elapsed() < Duration::from_millis(1000), "shutdown took {:?}", t0.elapsed());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

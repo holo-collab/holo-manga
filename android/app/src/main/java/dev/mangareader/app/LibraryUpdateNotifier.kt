@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 
 /**
  * The library update notification: a progress bar while the library is being
@@ -38,6 +40,17 @@ class LibraryUpdateNotifier(private val activity: Context) {
                     setShowBadge(false)
                 },
             )
+            if (Build.VERSION.SDK_INT >= 36) {
+                // Silent DEFAULT-importance channel for Android 16+ Live Updates (status-bar chip,
+                // ColorOS Live Alerts, Samsung Now Bar). New ID avoids stale cached LOW importance.
+                nm.createNotificationChannel(
+                    NotificationChannel(CH_PROGRESS_LIVE, uiText("Library update live progress"), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        setSound(null, null)
+                        enableVibration(false)
+                        setShowBadge(false)
+                    },
+                )
+            }
             nm.createNotificationChannel(
                 NotificationChannel(CH_DONE, uiText("New chapters"), NotificationManager.IMPORTANCE_DEFAULT),
             )
@@ -74,9 +87,9 @@ class LibraryUpdateNotifier(private val activity: Context) {
     fun progress(done: Int, total: Int, title: String, anime: Boolean) {
         if (done == 0) ensurePermission()
         last = Last(done, total, title, anime)
-        // Android drops updates posted too often; a few a second is plenty.
+        // Android drops updates posted too often; 1 Hz keeps status-bar Live Updates crisp without waking SystemUI.
         val now = SystemClock.elapsedRealtime()
-        if (done != 0 && done != total && now - lastPost < 400) return
+        if (done != 0 && !(total > 0 && done >= total) && now - lastPost < PROGRESS_THROTTLE_MS) return
         lastPost = now
         post(ID_PROGRESS, progressNotification(done, total, title, anime))
     }
@@ -88,12 +101,28 @@ class LibraryUpdateNotifier(private val activity: Context) {
     }
 
     private fun progressNotification(done: Int, total: Int, title: String, anime: Boolean): Notification {
-        val b = builder(CH_PROGRESS)
+        val live = Build.VERSION.SDK_INT >= 36
+        val b = builder(if (live) CH_PROGRESS_LIVE else CH_PROGRESS)
             .setContentTitle(if (total > 0) progressTitle(done, total, anime) else uiText("Checking for updates"))
             .setContentText(title)
-            .setProgress(total.coerceAtLeast(1), done, total <= 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+        if (Build.VERSION.SDK_INT >= 36) {
+            val style = Notification.ProgressStyle()
+            if (total > 0) {
+                val max = total.coerceAtLeast(1)
+                style.setStyledByProgress(true)
+                    .setProgressSegments(listOf(Notification.ProgressStyle.Segment(max).setColor(0xFF33B5E5.toInt())))
+                    .setProgress(done.coerceIn(0, max))
+            } else {
+                style.setProgressIndeterminate(true)
+            }
+            b.setStyle(style)
+                .setShortCriticalText(compactChipText(done, total))
+                .addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+        } else {
+            b.setProgress(total.coerceAtLeast(1), done, total <= 0)
+        }
         val stop = PendingIntent.getService(
             activity,
             1,
@@ -108,7 +137,14 @@ class LibraryUpdateNotifier(private val activity: Context) {
         }
         b.addAction(action)
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        return b.build()
+        val n = b.build()
+        if (Build.VERSION.SDK_INT >= 36 && done == 0) {
+            Log.i(
+                "LibraryUpdateNotifier",
+                "live update promotable=${n.hasPromotableCharacteristics()} canPostPromoted=${nm.canPostPromotedNotifications()}",
+            )
+        }
+        return n
     }
 
     fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false, unreached: Int = 0, total: Int = 0, stopped: Boolean = false, checked: Int = 0) {
@@ -249,11 +285,22 @@ class LibraryUpdateNotifier(private val activity: Context) {
             return DoneText(head, collapsed, lines)
         }
 
+        const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
         private const val CH_PROGRESS = "library_update_progress"
+        private const val CH_PROGRESS_LIVE = "library_update_live"
         private const val CH_DONE = "library_update_done"
+        private const val PROGRESS_THROTTLE_MS = 1000L
         const val ID_PROGRESS = 4101
         private const val ID_DONE = 4102
         private const val ID_DONE_ANIME = 4103
+
+        /** Compact status-bar chip text (<= 7 chars) for Android 16+ Live Updates. */
+        fun compactChipText(done: Int, total: Int): String {
+            if (total <= 0) return "..."
+            val clamped = done.coerceIn(0, total)
+            val ratio = "$clamped/$total"
+            return if (ratio.length <= 7) ratio else "${(clamped * 100) / total}%"
+        }
 
         /** Manga and anime summaries each keep their own notification. */
         fun doneId(anime: Boolean) = if (anime) ID_DONE_ANIME else ID_DONE

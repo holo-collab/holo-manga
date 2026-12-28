@@ -1211,3 +1211,97 @@ fn airing_schedule_labels_multi_day_headers_distinctly() {
         ]
     );
 }
+
+#[test]
+fn airing_alert_bell_settings_persistence_and_deduplicated_sync() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.settings.setup_done = true;
+    db.save_settings(&st.settings).unwrap();
+    let anime = db
+        .upsert_manga(&MangaItem {
+            source_id: 5,
+            url: "/a/frieren".into(),
+            title: "Frieren: Beyond Journey's End".into(),
+            in_library: true,
+            kind: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let manga = db
+        .upsert_manga(&MangaItem {
+            source_id: 5,
+            url: "/m/berserk".into(),
+            title: "Berserk".into(),
+            in_library: true,
+            kind: 0,
+            ..Default::default()
+        })
+        .unwrap();
+    st.load_from_db(&db);
+    st.clock_ms = 1_700_000_000_000;
+    st.tz_offset_ms = 0;
+
+    // Hidden when third_party_airing is off.
+    assert!(st.settings_rows(SettingsSection::Browse).iter().all(|r| r.0 != "Airing alerts"));
+    st.detail_manga = Some(anime.clone());
+    assert!(!st.detail_airing_bell_shown());
+
+    // Turn on airing schedule: row appears and bell appears only for in-library non-private anime.
+    st.settings.third_party_airing = true;
+    st.settings.airing_alert_mins = 0;
+    assert!(st.settings_rows(SettingsSection::Browse).iter().any(|r| r.0 == "Airing alerts"));
+    assert!(st.detail_airing_bell_shown());
+    st.detail_manga = Some(manga);
+    assert!(!st.detail_airing_bell_shown());
+    st.detail_manga = Some(anime.clone());
+
+    let now_s = st.tracking_now() / 1000;
+    st.on_airing_schedule_loaded(
+        st.airing_ticket,
+        Ok(vec![AiringEntry {
+            anilist_id: 154587,
+            mal_id: Some(52991),
+            title: "Frieren: Beyond Journey's End".into(),
+            alt_titles: vec![],
+            cover_url: String::new(),
+            episode: 7,
+            airing_at: now_s + 1800,
+            total_episodes: 28,
+            score: Some(93),
+            format: "TV".into(),
+        }]),
+        &db,
+    );
+
+    // Turning bell ON with lead=0 auto-enables default 30 min and emits SyncAiringAlerts.
+    st.cmds.clear();
+    st.toggle_airing_notify(anime.id, &db);
+    assert_eq!(st.settings.airing_alert_mins, 30);
+    assert!(db.get_manga_by_id(anime.id).unwrap().unwrap().airing_notify);
+    let synced: Vec<Vec<AiringAlert>> = st
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::SyncAiringAlerts(v) => Some(v.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].len(), 1);
+    assert_eq!(synced[0][0].episode, 7);
+    assert_eq!(synced[0][0].lead_mins, 30);
+
+    // Re-running sync with identical state emits nothing (deduplicated).
+    st.cmds.clear();
+    st.sync_airing_alerts(&db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SyncAiringAlerts(_))));
+
+    // Removing from library clears airing_notify in DB and emits empty alert list.
+    db.set_in_library(anime.id, false, 0).unwrap();
+    assert!(!db.get_manga_by_id(anime.id).unwrap().unwrap().airing_notify);
+    st.settings.third_party_airing = false;
+    st.cmds.clear();
+    st.sync_airing_alerts(&db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SyncAiringAlerts(v) if v.is_empty())));
+}

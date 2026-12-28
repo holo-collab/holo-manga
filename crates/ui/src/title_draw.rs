@@ -553,6 +553,18 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
             let b = h.boxes[0];
             crate::draw_ui::draw_refresh_icon(batch, pal, b.x + b.w * 0.5, b.y + b.h * 0.5, d, ink.with_alpha(more), Rgba::hex(crate::draw_ui::glass_over(pal, under)));
         }
+        if st.detail_airing_bell_shown() {
+            let bell_idx = if desk { 1 } else { 0 };
+            if bell_idx < h.n_boxes {
+                let bb = h.boxes[bell_idx];
+                let (cx, cy) = (bb.x + bb.w * 0.5, bb.y + bb.h * 0.5);
+                if st.detail_airing_bell_on() {
+                    crate::draw_ui::draw_tab_icon_filled_cached(gl, r, batch, manga_core::ui::MainTab::Updates, cx, cy, d, 20.0, Rgba::hex(pal.accent));
+                } else {
+                    crate::draw_ui::draw_tab_icon(batch, manga_core::ui::MainTab::Updates, cx, cy - 11.0 * d, d, ink.with_alpha(more), true);
+                }
+            }
+        }
     }
     if st.title_header_name().is_some() {
         let name = st.title_static().name.clone();

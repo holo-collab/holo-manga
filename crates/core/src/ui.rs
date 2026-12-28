@@ -55,6 +55,7 @@ pub use ui_reader::{
     chapter_failure_words, webtoon_by_tags_or_source, ChapterFailure, NextStripChapter, ReaderState,
 };
 pub(crate) use ui_reader::PAGE_REQUEST_TIMEOUT_MS;
+pub use ui_choices::{airing_alert_label, AIRING_ALERT_MINS};
 #[cfg(test)]
 pub(crate) use ui_reader::{format_page_key, PAGE_PICTURE_RELOAD_INTERVAL_MS};
 #[path = "ui_touch.rs"]
@@ -463,6 +464,8 @@ pub struct AppState {
     pub airing_fetched_at: i64,
     pub airing_ticket: u64,
     pub airing_loading: bool,
+    /// Last airing alerts payload emitted via `AppCmd::SyncAiringAlerts` (deduplicates host IPC).
+    pub last_airing_alerts: Option<Vec<AiringAlert>>,
     /// Opt-in Browse discovery chart state.
     pub discover: crate::ui::DiscoverState,
 
@@ -690,13 +693,30 @@ pub struct AppState {
     pub lan_cache_bytes_served: u64,
     pub lan_cache_hits_reused: u64,
     pub lan_cache_bytes_reused: u64,
-    /// Personal zero-knowledge E2EE cloud cache (S3/R2 via DIY sync server) live status.
+    /// Personal zero-knowledge E2EE server media cache (Disk / S3 / R2) + setup verification state.
     pub cloud_cache_ready: bool,
     pub cloud_cache_unsupported: bool,
+    pub cloud_cache_backend: String,
+    pub cloud_cache_via_lan: bool,
     pub cloud_cache_hits: u64,
     pub cloud_cache_uploads: u64,
     pub cloud_cache_bytes_fetched: u64,
     pub cloud_cache_bytes_uploaded: u64,
+    pub hls_cache_active: bool,
+    pub hls_cache_paused_cf_tunnel: bool,
+    pub hls_cache_hits: u64,
+    pub hls_cache_cached: u64,
+    pub hls_cache_bytes_fetched: u64,
+    pub sync_verified: bool,
+    pub sync_verify_report: Option<holo_sync_client::SetupVerifyReport>,
+    pub sync_auto_verified_key: String,
+    pub server_cache_caps: holo_sync_client::CacheCapabilitiesWire,
+    pub server_access_key_required: Option<bool>,
+    pub server_episodes_remote: bool,
+    /// Desktop only (non-App-Store): whether this build can host an embedded `holo-server`.
+    pub can_host_server: bool,
+    /// Live status of the embedded `holo-server` daemon (updated on events only).
+    pub desktop_server: DesktopServerStatus,
     /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
     pub lan_qr: Option<LanQrUiState>,
     /// Interactive crop overlay while saving a selected panel in the manga reader.
@@ -823,6 +843,9 @@ pub struct AppState {
     pub private_has_bio: bool,
     pub private_can_bio: bool,
     pub private_bio_busy: bool,
+    /// Android 16+ (API 36+): whether Live Updates / promoted ongoing notifications exist and are allowed.
+    pub live_updates_supported: bool,
+    pub live_updates_enabled: bool,
     pub private_count: usize,
     pub private_library: Vec<MangaItem>,
     /// The Library's Private chip is the chosen one. It is never saved, so the app starts on
@@ -1234,6 +1257,7 @@ impl AppState {
             airing_fetched_at: 0,
             airing_ticket: 0,
             airing_loading: false,
+            last_airing_alerts: None,
             discover: crate::ui::DiscoverState::default(),
             reader: None,
             player: None,
@@ -1350,10 +1374,25 @@ impl AppState {
             lan_cache_bytes_reused: 0,
             cloud_cache_ready: false,
             cloud_cache_unsupported: false,
+            cloud_cache_backend: "none".to_string(),
+            cloud_cache_via_lan: false,
             cloud_cache_hits: 0,
             cloud_cache_uploads: 0,
             cloud_cache_bytes_fetched: 0,
             cloud_cache_bytes_uploaded: 0,
+            hls_cache_active: false,
+            hls_cache_paused_cf_tunnel: false,
+            hls_cache_hits: 0,
+            hls_cache_cached: 0,
+            hls_cache_bytes_fetched: 0,
+            sync_verified: false,
+            sync_verify_report: None,
+            sync_auto_verified_key: String::new(),
+            server_cache_caps: holo_sync_client::CacheCapabilitiesWire::default(),
+            server_access_key_required: None,
+            server_episodes_remote: false,
+            can_host_server: false,
+            desktop_server: DesktopServerStatus::default(),
             lan_qr: None,
             reader_crop: None,
             offline_qr: None,
@@ -1421,6 +1460,8 @@ impl AppState {
             private_has_bio: false,
             private_can_bio: false,
             private_bio_busy: false,
+            live_updates_supported: false,
+            live_updates_enabled: false,
             private_count: 0,
             private_library: Vec::new(),
             private_chip: false,
@@ -1705,6 +1746,9 @@ impl AppState {
             self.private_library.clear();
         }
         self.clamp_lite_settings();
+        if self.settings.third_party_airing && self.settings.airing_alert_mins > 0 {
+            self.sync_airing_alerts(db);
+        }
     }
 
     pub fn resolve_source_info(&self, source_id: i64) -> Option<&SourceInfo> {

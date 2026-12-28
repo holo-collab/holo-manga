@@ -960,6 +960,7 @@ pub(crate) fn draw_lan_qr_layer(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st
             }
         }
         LanQrPhase::Error(e) => e.clone(),
+        LanQrPhase::Setup { .. } => st.tr("Open Sync & cache → Scan setup QR on your phone").into(),
     };
     let status_color = match &q.phase {
         LanQrPhase::Error(_) => 0xFF6B6B,
@@ -978,6 +979,7 @@ pub(crate) fn draw_lan_qr_layer(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st
 
     let btn_label = match &q.phase {
         LanQrPhase::Done { .. } => st.tr("Open Library"),
+        LanQrPhase::Setup { .. } => st.tr("Done"),
         _ => st.tr("Cancel"),
     };
     let focused = st

@@ -54,9 +54,9 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch | Screen::MigrateSearch => (HeaderKind::Opened, Trailing::TextIcon(text())),
             Screen::Languages | Screen::TranslateModels => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::MangaDetail if self.selecting_chapters() => (HeaderKind::Opened, Trailing::Text(text())),
-            // A computer's Modern title page: Refresh and More (a phone pulls the page down).
-            Screen::MangaDetail if self.desk_title() => (HeaderKind::Opened, Trailing::Icons(2)),
-            Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(1)),
+            // A computer's Modern title page: Refresh, optional Airing Bell, and More (a phone pulls the page down).
+            Screen::MangaDetail if self.desk_title() => (HeaderKind::Opened, Trailing::Icons(if self.detail_airing_bell_shown() { 3 } else { 2 })),
+            Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(if self.detail_airing_bell_shown() { 2 } else { 1 })),
             Screen::Extensions => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::Categories | Screen::MigrateList | Screen::MigrateSource => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Statistics if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(1)),

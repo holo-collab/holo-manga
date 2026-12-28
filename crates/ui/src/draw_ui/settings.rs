@@ -408,7 +408,7 @@ pub(super) fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch
             SettingsSection::Reader => LineIcon::Reader,
             SettingsSection::Player => LineIcon::Player,
             SettingsSection::Browse => LineIcon::Compass,
-            SettingsSection::DataStorage | SettingsSection::DiySync | SettingsSection::LanTransfer | SettingsSection::LanCache => LineIcon::Data,
+            SettingsSection::DataStorage | SettingsSection::DiySync | SettingsSection::LanTransfer => LineIcon::Data,
             SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
             SettingsSection::Tracking => LineIcon::Retry,
             SettingsSection::Torrentio | SettingsSection::Extension => LineIcon::Player,
@@ -480,7 +480,7 @@ pub(super) fn draw_settings_sub(
             continue;
         }
         let shown_i = if run_start[i] || (!modern && (i == 0 || is_heading(i - 1))) { 0 } else { i.max(1) };
-        let blocked = st.listed_row_blocked(sec, i).is_some();
+        let blocked = st.listed_row_blocked(sec, i).is_some() || st.listed_row_disabled(sec, i);
         let pick = st.listed_choice_at(sec, i).is_some();
         let loading = st.settings_row_loading(sec, i);
         draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, shown_i, title, sub, kind, blocked, pick, loading);
@@ -570,7 +570,13 @@ pub(crate) fn draw_settings_row(
     if let Some(e) = g.end {
         let value_w = settings_value_w(r, pal, d, kind);
         match kind {
-            SetRowKind::Toggle(on) => crate::parts::draw_switch(batch, pal, d, e, *on),
+            SetRowKind::Toggle(on) => {
+                if blocked {
+                    crate::parts::draw_switch_dimmed(batch, pal, d, e, *on);
+                } else {
+                    crate::parts::draw_switch(batch, pal, d, e, *on);
+                }
+            }
             SetRowKind::Value(v) => {
                 if loading {
                     let ph = st.spin_phase();
@@ -585,7 +591,7 @@ pub(crate) fn draw_settings_row(
                     r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
                 }
             }
-            SetRowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, e, a, ButtonKind::Tinted, false, loading),
+            SetRowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, e, a, ButtonKind::Tinted, blocked, loading),
             SetRowKind::Action(_) => {
                 if loading {
                     let ph = st.spin_phase();

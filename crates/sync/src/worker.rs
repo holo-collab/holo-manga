@@ -11,11 +11,11 @@ use crate::crypto::{
     VaultKeys, access_key_path, derive_vault_keys, open_delta_json, open_snapshot_json,
     passphrase_path, read_secret, save_secret, seal_delta_json, seal_snapshot_json, secret_exists,
 };
-use crate::http::{Transport, UreqTransport};
+use crate::http::{EffectiveEndpoint, Transport, UreqTransport};
 use crate::lan::{LanReceiver, LanSyncSettings, LanTransferPayload, send_lan_transfer};
 use crate::proto::{
-    Event, Job, OutboxRow, PushDeltaWire, PushSnapshotWire, PushSyncRequest, SnapshotPayload,
-    SyncConfig, SyncOp, SyncResponseWire,
+    CacheCapabilitiesWire, Event, Job, OutboxRow, PushDeltaWire, PushSnapshotWire, PushSyncRequest,
+    SetupVerifyReport, SnapshotPayload, SyncConfig, SyncOp, SyncResponseWire,
 };
 
 pub struct Lazy {
@@ -80,6 +80,7 @@ impl Lazy {
 #[derive(Default)]
 struct WorkerState {
     cached_passphrase: Option<(String, VaultKeys)>,
+    endpoint: EffectiveEndpoint,
 }
 
 impl WorkerState {
@@ -159,21 +160,15 @@ pub fn handle_job(
         }
         Job::ProbeSecrets => emit(secrets_status(data_dir)),
         Job::CheckHealth { config, manual } => {
-            let url = config.normalized_url();
-            let res = transport.health(&url);
-            match res {
-                Ok(h) => {
-                    let msg = if h.backend.is_empty() {
-                        "Connected to holo-sync".into()
-                    } else {
-                        format!("Connected ({})", h.backend)
-                    };
-                    emit(Event::HealthChecked { ok: true, manual, message: msg });
-                }
-                Err(err) => {
-                    emit(Event::HealthChecked { ok: false, manual, message: err });
-                }
-            }
+            let report = run_verify(data_dir, &mut state.0, transport, &config, manual);
+            let ok = report.ok;
+            let message = report.message.clone();
+            emit(Event::SetupVerified(report));
+            emit(Event::HealthChecked { ok, manual, message });
+        }
+        Job::VerifySetup { config, manual } => {
+            let report = run_verify(data_dir, &mut state.0, transport, &config, manual);
+            emit(Event::SetupVerified(report));
         }
         Job::Sync { config, since, outbox, snapshot, manual } => {
             let ev = run_sync(data_dir, &mut state.0, transport, &config, since, outbox, snapshot, manual, false);
@@ -252,6 +247,212 @@ fn decode_wire(keys: &VaultKeys, wire: SyncResponseWire) -> Result<(Option<(i64,
     Ok((snapshot, deltas, wire.head_seq))
 }
 
+fn run_verify(
+    data_dir: &PathBuf,
+    state: &mut WorkerState,
+    transport: &dyn Transport,
+    config: &SyncConfig,
+    manual: bool,
+) -> SetupVerifyReport {
+    let primary = config.normalized_url();
+    let lan = config.normalized_lan_url();
+    state.endpoint.update(&primary, &lan);
+    if manual {
+        state.endpoint.reset_lan_cooldown();
+    }
+    let candidates = state.endpoint.candidates();
+    if candidates.is_empty() {
+        return SetupVerifyReport {
+            manual,
+            message: "Enter a server address first".into(),
+            ..SetupVerifyReport::default()
+        };
+    }
+
+    let mut chosen: Option<(String, bool, crate::proto::HealthResponseWire)> = None;
+    let mut last_err = String::new();
+    for (url, is_lan) in candidates {
+        match transport.health_on(&url, is_lan) {
+            Ok(h) => {
+                if is_lan {
+                    state.endpoint.mark_lan_up();
+                }
+                chosen = Some((url, is_lan, h));
+                break;
+            }
+            Err(e) => {
+                if is_lan {
+                    state.endpoint.mark_lan_down();
+                }
+                last_err = e;
+            }
+        }
+    }
+    let Some((active_url, via_lan, health)) = chosen else {
+        return SetupVerifyReport {
+            manual,
+            message: if last_err.is_empty() {
+                "Could not reach sync server".into()
+            } else {
+                last_err
+            },
+            ..SetupVerifyReport::default()
+        };
+    };
+
+    let eff_cache = health.effective_cache();
+    let access_key = read_secret(&access_key_path(data_dir));
+    let keys = if secret_exists(&passphrase_path(data_dir)) {
+        state.keys_for(data_dir).ok()
+    } else {
+        None
+    };
+
+    // Call authenticated /v1/verify when available, falling back cleanly for older servers.
+    let v_res = transport.verify_on(&active_url, keys.as_ref(), access_key.as_deref(), via_lan);
+    match v_res {
+        Ok(v) => {
+            let eff_enabled = eff_cache.enabled;
+            let cache = if v.cache.enabled || v.cache.backend != "none" {
+                v.cache
+            } else {
+                eff_cache
+            };
+            let vault_status = if v.vault_status.is_empty() {
+                if keys.is_none() { "missing_passphrase".into() } else { "ready".into() }
+            } else {
+                v.vault_status
+            };
+            let ok = v.ok
+                && v.access_key_ok
+                && matches!(vault_status.as_str(), "ready" | "new_vault");
+            let msg = if !v.access_key_ok && v.access_key_required {
+                if access_key.is_none() {
+                    "Server access key required".into()
+                } else {
+                    "Invalid server access key".into()
+                }
+            } else {
+                match vault_status.as_str() {
+                    "missing_passphrase" => "Reachable — set Sync passphrase to finish setup".into(),
+                    "wrong_passphrase" => "Wrong sync passphrase for this vault".into(),
+                    "new_vault_disabled" => "Server disabled new vault creation".into(),
+                    "new_vault" | "ready" => {
+                        let via = if via_lan { " · LAN" } else { "" };
+                        let cache_note = if cache.enabled {
+                            if v.cache_status == "error" {
+                                format!(" · {} cache error", cache_label(&cache.backend))
+                            } else {
+                                format!(" · {} cache ready", cache_label(&cache.backend))
+                            }
+                        } else {
+                            " · sync only".into()
+                        };
+                        format!("Setup complete ({}{via}){cache_note}", v.backend)
+                    }
+                    _ => format!("Connected ({})", health.backend),
+                }
+            };
+            SetupVerifyReport {
+                ok,
+                manual,
+                via_lan,
+                active_url,
+                backend: if v.backend.is_empty() { health.backend } else { v.backend },
+                access_key_required: v.access_key_required || health.access_key_required,
+                access_key_ok: v.access_key_ok,
+                vault_status,
+                head_seq: v.head_seq,
+                cache,
+                cache_status: if v.cache_status.is_empty() {
+                    if eff_enabled { "ready".into() } else { "disabled".into() }
+                } else {
+                    v.cache_status
+                },
+                cache_error: v.cache_error,
+                episodes_remote: v.episodes_remote || health.episodes_remote,
+                message: msg,
+            }
+        }
+        Err(ref e) if e == "VERIFY_UNSUPPORTED" => {
+            // Older server without /v1/verify: probe auth via GET /v1/sync?since=0 when passphrase exists.
+            let mut access_key_ok = !health.access_key_required || access_key.is_some();
+            let mut vault_status = if keys.is_none() {
+                "missing_passphrase".to_string()
+            } else {
+                "ready".to_string()
+            };
+            let mut head_seq = 0i64;
+            let mut ok = keys.is_some();
+            let mut msg = if health.backend.is_empty() {
+                "Connected to holo-sync".into()
+            } else {
+                format!("Connected ({})", health.backend)
+            };
+            if let Some(ref k) = keys {
+                match transport.pull_on(&active_url, k, access_key.as_deref(), 0, &config.device_id, via_lan) {
+                    Ok(w) => {
+                        head_seq = w.head_seq;
+                        vault_status = if w.head_seq > 0 || w.snapshot.is_some() {
+                            "ready".into()
+                        } else {
+                            "new_vault".into()
+                        };
+                        access_key_ok = true;
+                        ok = true;
+                    }
+                    Err(err) => {
+                        ok = false;
+                        if err.contains("access key") {
+                            access_key_ok = false;
+                            vault_status = "access_key_invalid".into();
+                        } else if err.contains("passphrase") || err.contains("unauthorized") {
+                            vault_status = "wrong_passphrase".into();
+                        }
+                        msg = err;
+                    }
+                }
+            }
+            SetupVerifyReport {
+                ok,
+                manual,
+                via_lan,
+                active_url,
+                backend: health.backend,
+                access_key_required: health.access_key_required,
+                access_key_ok,
+                vault_status,
+                head_seq,
+                cache_status: if eff_cache.enabled { "ready".into() } else { "disabled".into() },
+                cache_error: String::new(),
+                cache: eff_cache,
+                episodes_remote: health.episodes_remote,
+                message: msg,
+            }
+        }
+        Err(e) => SetupVerifyReport {
+            ok: false,
+            manual,
+            via_lan,
+            active_url,
+            backend: health.backend,
+            access_key_required: health.access_key_required,
+            cache: CacheCapabilitiesWire::default(),
+            message: e,
+            ..SetupVerifyReport::default()
+        },
+    }
+}
+
+fn cache_label(backend: &str) -> &'static str {
+    match backend {
+        "r2" => "R2",
+        "s3" => "S3",
+        "disk" => "NAS disk",
+        _ => "no",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sync(
     data_dir: &PathBuf,
@@ -277,8 +478,11 @@ fn run_sync(
         error: Some(err),
     };
 
-    let url = config.normalized_url();
-    if url.is_empty() {
+    let primary = config.normalized_url();
+    let lan = config.normalized_lan_url();
+    state.endpoint.update(&primary, &lan);
+    let candidates = state.endpoint.candidates();
+    if candidates.is_empty() {
         return fail("Sync server address is not set".into());
     }
     let keys = match state.keys_for(data_dir) {
@@ -288,9 +492,30 @@ fn run_sync(
     let access_key = read_secret(&access_key_path(data_dir));
 
     if is_restore || (outbox.is_empty() && snapshot.is_none()) {
-        let wire = match transport.pull(&url, &keys, access_key.as_deref(), since, &config.device_id) {
-            Ok(w) => w,
-            Err(e) => return fail(e),
+        let mut last_err = String::new();
+        let mut got = None;
+        for (url, is_lan) in candidates {
+            match transport.pull_on(&url, &keys, access_key.as_deref(), since, &config.device_id, is_lan) {
+                Ok(w) => {
+                    if is_lan {
+                        state.endpoint.mark_lan_up();
+                    }
+                    got = Some(w);
+                    break;
+                }
+                Err(e) => {
+                    if is_lan && (e.contains("reach") || e.contains("timed out")) {
+                        state.endpoint.mark_lan_down();
+                        last_err = e;
+                        continue;
+                    }
+                    return fail(e);
+                }
+            }
+        }
+        let wire = match got {
+            Some(w) => w,
+            None => return fail(last_err),
         };
         if is_restore && wire.snapshot.is_none() && wire.deltas.is_empty() {
             return fail("Remote vault has no backup yet".into());
@@ -346,9 +571,30 @@ fn run_sync(
         deltas: wire_deltas,
         snapshot: wire_snap,
     };
-    let wire = match transport.push(&url, &keys, access_key.as_deref(), &req) {
-        Ok(w) => w,
-        Err(e) => return fail(e),
+    let mut last_err = String::new();
+    let mut got = None;
+    for (url, is_lan) in candidates {
+        match transport.push_on(&url, &keys, access_key.as_deref(), &req, is_lan) {
+            Ok(w) => {
+                if is_lan {
+                    state.endpoint.mark_lan_up();
+                }
+                got = Some(w);
+                break;
+            }
+            Err(e) => {
+                if is_lan && (e.contains("reach") || e.contains("timed out")) {
+                    state.endpoint.mark_lan_down();
+                    last_err = e;
+                    continue;
+                }
+                return fail(e);
+            }
+        }
+    }
+    let wire = match got {
+        Some(w) => w,
+        None => return fail(last_err),
     };
     match decode_wire(&keys, wire) {
         Ok((snap, deltas, head_seq)) => Event::Synced {

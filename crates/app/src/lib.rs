@@ -253,6 +253,10 @@ enum Msg {
         can_bio: bool,
         has_bio: bool,
     },
+    LiveUpdateStatus {
+        supported: bool,
+        enabled: bool,
+    },
     PrivateBioResult {
         kind: i32,
         key32: Option<Vec<u8>>,
@@ -423,6 +427,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::RestoreBackup { .. } => "RestoreBackup",
         Msg::CreateBackup { .. } => "CreateBackup",
         Msg::PrivateCapabilities { .. } => "PrivateCapabilities",
+        Msg::LiveUpdateStatus { .. } => "LiveUpdateStatus",
         Msg::PrivateBioResult { .. } => "PrivateBioResult",
         Msg::LockPrivateLibrary { .. } => "LockPrivateLibrary",
         Msg::LocalDirPicked { .. } => "LocalDirPicked",
@@ -2269,6 +2274,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.private_can_bio = can_bio;
                     state.private_has_bio = has_bio;
                     dirty = true;
+                }
+                Msg::LiveUpdateStatus { supported, enabled } => {
+                    if state.live_updates_supported != supported || state.live_updates_enabled != enabled {
+                        state.live_updates_supported = supported;
+                        state.live_updates_enabled = enabled;
+                        dirty = true;
+                    }
                 }
                 Msg::PrivateBioResult { kind, key32, err } => {
                     if let Some(d) = db.as_mut() {
@@ -4418,6 +4430,19 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_dire
                     &[JValue::Int(hours as i32), JValue::Bool(wifi_only), JValue::Bool(charging)],
                 )?;
             }
+            AppCmd::OpenLiveUpdateSettings => {
+                env.call_method(obj, jni_str!("onOpenLiveUpdateSettings"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::SyncAiringAlerts(alerts) => {
+                let json = serde_json::to_string(&alerts).unwrap_or_else(|_| "[]".into());
+                let jj = env.new_string(&json)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onSyncAiringAlerts"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(&jj)],
+                )?;
+            }
             AppCmd::ScheduleAutoBackup { hours, folder, keep } => {
                 let jf = env.new_string(folder)?;
                 env.call_method(
@@ -4430,8 +4455,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_dire
             AppCmd::PickAutoBackupFolder => {
                 env.call_method(obj, jni_str!("onPickAutoBackupFolder"), jni_sig!("()V"), &[])?;
             }
-            // The tracking and sync workers take their own commands.
-            AppCmd::Tracking(_) | AppCmd::Sync(_) => {}
+            // The tracking and sync workers take their own commands (desktop server is desktop-only).
+            AppCmd::Tracking(_) | AppCmd::Sync(_) | AppCmd::DesktopServer(_) => {}
             AppCmd::OpenInBrowser { url } => {
                 let ju = env.new_string(&url.0)?;
                 env.call_method(obj, jni_str!("onOpenInBrowser"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&ju)])?;
@@ -5356,6 +5381,16 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivateCapabi
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLiveUpdateStatus(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    supported: jboolean,
+    enabled: jboolean,
+) {
+    send(Msg::LiveUpdateStatus { supported, enabled });
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivateBioResult(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
@@ -6257,6 +6292,43 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLanCacheFetch
         if let Some(cc) = CLOUD_CACHE.get()
             && let Some(bytes) = cc.fetch_page(source_id, &u)
         {
+            out = env.byte_array_from_slice(&bytes)?.into_raw();
+        }
+        Ok(())
+    });
+    out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCloudCacheFetchHlsSegment(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    ep_url: JString<'_>,
+    seg_url: JString<'_>,
+    headers_flat: jni::objects::JObjectArray<'_, JString<'_>>,
+) -> jni::sys::jbyteArray {
+    let mut out: jni::sys::jbyteArray = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let Some(cc) = CLOUD_CACHE.get() else {
+            return Ok(());
+        };
+        if !cc.is_hls_active() {
+            return Ok(());
+        }
+        let ep = jstr(env, &ep_url);
+        let seg = jstr(env, &seg_url);
+        let len = headers_flat.len(env).unwrap_or(0);
+        let mut hdrs = Vec::with_capacity(len / 2);
+        let mut i = 0;
+        while i + 1 < len {
+            let k = headers_flat.get_element(env, i).ok().map(|s| jstr(env, &s)).unwrap_or_default();
+            let v = headers_flat.get_element(env, i + 1).ok().map(|s| jstr(env, &s)).unwrap_or_default();
+            if !k.is_empty() && !v.is_empty() {
+                hdrs.push((k, v));
+            }
+            i += 2;
+        }
+        if let Some(bytes) = cc.fetch_hls_segment_or_tee(0, &ep, &seg, &seg, &hdrs) {
             out = env.byte_array_from_slice(&bytes)?.into_raw();
         }
         Ok(())

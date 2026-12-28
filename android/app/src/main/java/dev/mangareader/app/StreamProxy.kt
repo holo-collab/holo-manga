@@ -30,6 +30,8 @@ class StreamProxy(
     private val readAheadRoot: File? = null,
     /** Called with a host whose answer was a web page: true when the next lookup will ask the secure service. */
     private val distrust: (String) -> Boolean = { false },
+    /** Optional zero-upload E2EE HLS segment cache hook (holo-server Disk / opt-in R2/S3). */
+    private val hlsCacheFetch: ((epUrl: String, segUrl: String, headers: Map<String, String>) -> ByteArray?)? = null,
 ) {
     /** The local address to play, or the plain words of why this address cannot be played. */
     class Prepared(val target: String, val problem: String?)
@@ -176,7 +178,18 @@ class StreamProxy(
 
     /** One piece as the player should get it: decrypted (with the audio label fixed) when the stream is locked. */
     private fun fetchPiece(url: String, key: Key?, s: Session): ByteArray {
-        val data = client.newCall(Request.Builder().url(url).headers(s.headers).build()).execute().use { r ->
+        val ep = s.aheadUrl
+        val fetchHook = hlsCacheFetch
+        val cached = if (ep != null && fetchHook != null) {
+            val hMap = LinkedHashMap<String, String>()
+            for (i in 0 until s.headers.size) {
+                hMap[s.headers.name(i)] = s.headers.value(i)
+            }
+            runCatching { fetchHook(ep, url, hMap) }.getOrNull()
+        } else {
+            null
+        }
+        val data = cached ?: client.newCall(Request.Builder().url(url).headers(s.headers).build()).execute().use { r ->
             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
             r.body.bytes()
         }

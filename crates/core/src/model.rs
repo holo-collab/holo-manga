@@ -310,6 +310,9 @@ pub struct MangaItem {
     /// 0 manga, 1 anime.
     #[serde(default)]
     pub kind: i32,
+    /// Opt-in per-anime airing alert bell (used when `settings.third_party_airing` is on).
+    #[serde(default)]
+    pub airing_notify: bool,
 }
 
 impl MangaItem {
@@ -827,6 +830,8 @@ pub struct AppSettings {
     pub third_party_metadata: bool,
     /// Optional 3rd-party API (AniList): show anime next-episode countdowns & weekly airing schedule.
     pub third_party_airing: bool,
+    /// Minutes before an opted-in anime airs to show the airing alert / Live Update (0 = off).
+    pub airing_alert_mins: u32,
     /// Optional 3rd-party API (AniList): show scraper-free Trending / Seasonal / Top Rated discovery in Browse.
     pub third_party_discovery: bool,
     pub downloaded_only: bool,
@@ -972,13 +977,15 @@ pub struct AppSettings {
     pub app_update_last_check: i64,
     /// Optional DIY E2EE sync server URL (empty = sync disabled / zero overhead).
     pub sync_url: String,
+    /// Optional local Wi-Fi fast-path URL (tries LAN first at home, falls back to `sync_url`).
+    pub sync_lan_url: String,
     /// Automatically sync when configured (startup pull & after reading).
     pub sync_auto: bool,
     /// Include Private Vault items in encrypted remote sync snapshots/deltas.
     pub sync_include_private: bool,
     /// Unix epoch ms when the last sync completed successfully.
     pub sync_last_ok_ms: i64,
-    /// Last sync error shown on the DIY Sync settings page (cleared on success).
+    /// Last sync error shown on the Sync & cache settings page (cleared on success).
     pub sync_last_err: String,
     /// Dedicated persistent cache pool size limit in MiB (`0` = unlimited).
     pub cache_pool_mb: u32,
@@ -990,8 +997,12 @@ pub struct AppSettings {
     pub lan_cache_use: bool,
     /// Optional explicit LAN / Tailscale peer IP:port (strictly local/private IPs only; never Cloudflare).
     pub lan_cache_peer: String,
-    /// Opt-in: personal zero-knowledge E2EE cloud cache (S3 / Cloudflare R2 via user's DIY holo-sync server).
+    /// Opt-in: personal zero-knowledge E2EE server media cache (Disk / S3 / R2 via holo-sync / holo-server).
     pub cloud_cache_enabled: bool,
+    /// Opt-in: cache anime HLS video segments when connected to a `holo-server` with HLS cache enabled.
+    pub hls_cache_enabled: bool,
+    /// Desktop only: run embedded `holo-server` on this PC (starts on launch when enabled).
+    pub desktop_server_enabled: bool,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -1051,6 +1062,7 @@ impl Default for AppSettings {
             tracking_pull_progress: false,
             third_party_metadata: false,
             third_party_airing: false,
+            airing_alert_mins: 30,
             third_party_discovery: false,
             downloaded_only: false,
             keep_screen_on: true,
@@ -1122,6 +1134,7 @@ impl Default for AppSettings {
             app_update_prerelease: false,
             app_update_last_check: 0,
             sync_url: String::new(),
+            sync_lan_url: String::new(),
             sync_auto: true,
             sync_include_private: true,
             sync_last_ok_ms: 0,
@@ -1132,6 +1145,8 @@ impl Default for AppSettings {
             lan_cache_use: true,
             lan_cache_peer: String::new(),
             cloud_cache_enabled: false,
+            hls_cache_enabled: false,
+            desktop_server_enabled: false,
         }
     }
 }

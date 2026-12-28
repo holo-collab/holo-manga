@@ -138,6 +138,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>UIFileSharingEnabled</key><true/>
 <key>UIBackgroundModes</key><array><string>processing</string><string>fetch</string></array>
 <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string><string>$id.refresh</string><string>$id.update.continue.*</string></array>
+<key>NSSupportsLiveActivities</key><true/>
 <key>NSFaceIDUsageDescription</key><string>Unlock your private library with Face ID.</string>
 <key>NSCameraUsageDescription</key><string>Scan a QR code to transfer your library to another device on your local network.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Transfer your library with another device on your local Wi-Fi network.</string>
@@ -208,6 +209,65 @@ PY
 [ -n "$icon_partial" ] && rm -f "$icon_partial"
 # iOS reads permission prompts in the device language, independently of the app picker.
 python3 "$root/tools/ios-permissions.py" "$app" "$root/translations"
+# Build & embed the ActivityKit Live Activity WidgetKit extension (PlugIns/HoloLiveActivity.appex).
+# For App Store builds, only embed when IOS_WIDGET_PROVISION_PROFILE is supplied so builds without
+# a dedicated widget profile continue to succeed.
+build_la=0
+if [ -d "$root/ios/LiveActivity" ]; then
+    if [ "$appstore" != "1" ] || { [ -n "${IOS_WIDGET_PROVISION_PROFILE:-}" ] && [ -f "$IOS_WIDGET_PROVISION_PROFILE" ]; }; then
+        build_la=1
+    fi
+fi
+if [ "$build_la" = "1" ]; then
+    echo "== building HoloLiveActivity.appex ($sdk_platform)"
+    sdk_path=$(xcrun --sdk "$sdk_platform" --show-sdk-path)
+    case $kind in
+        sim) swift_target="arm64-apple-ios16.1-simulator" ;;
+        device) swift_target="arm64-apple-ios16.1" ;;
+    esac
+    ext_dir="$app/PlugIns/HoloLiveActivity.appex"
+    ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/HoloLiveActivity.XXXXXX")
+    mkdir -p "$ext_dir"
+    xcrun swiftc -O -target "$swift_target" -sdk "$sdk_path" \
+        -application-extension \
+        -module-name HoloAiringShared \
+        -emit-module -emit-object -parse-as-library \
+        -emit-module-path "$ext_tmp/HoloAiringShared.swiftmodule" \
+        "$root/ios/LiveActivity/HoloAiringAttributes.swift" \
+        -o "$ext_tmp/HoloAiringAttributes.o"
+    xcrun swiftc -O -target "$swift_target" -sdk "$sdk_path" \
+        -application-extension \
+        -module-name HoloLiveActivity \
+        -I "$ext_tmp" \
+        -parse-as-library \
+        "$root/ios/LiveActivity/HoloLiveActivityWidget.swift" \
+        "$ext_tmp/HoloAiringAttributes.o" \
+        -framework SwiftUI -framework WidgetKit -framework ActivityKit \
+        -Xlinker -rpath -Xlinker /usr/lib/swift \
+        -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+        -Xlinker -rpath -Xlinker @executable_path/../../Frameworks \
+        -o "$ext_dir/HoloLiveActivity"
+    rm -rf "$ext_tmp"
+    cat > "$ext_dir/Info.plist" <<EXTPLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleDisplayName</key><string>Holo Live Activity</string>
+<key>CFBundleExecutable</key><string>HoloLiveActivity</string>
+<key>CFBundleIdentifier</key><string>$id.liveactivity</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleName</key><string>HoloLiveActivity</string>
+<key>CFBundlePackageType</key><string>XPC!</string>
+<key>CFBundleShortVersionString</key><string>$short_ver</string>
+<key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
+<key>CFBundleVersion</key><string>$build_ver</string>
+<key>MinimumOSVersion</key><string>16.1</string>
+<key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
+</dict></plist>
+EXTPLIST
+    command -v plutil >/dev/null 2>&1 && plutil -lint "$ext_dir/Info.plist" >/dev/null
+fi
 # What an LGPL relink needs, kept beside the build output (never in git): the static libraries this build linked,
 # their checksums, the certificate list, and how to build the app again with a changed copy of any of them.
 if [ -n "${HOLO_FFMPEG_IOS_DIR:-}" ] && [ -f "$ff_ios_dir/libholo_ffmpeg.a" ]; then
@@ -318,10 +378,26 @@ PY
         command -v plutil >/dev/null 2>&1 && plutil -lint "$tmp_ent" >/dev/null
         ios_ent="$tmp_ent"
     fi
+    if [ -d "$app/PlugIns/HoloLiveActivity.appex" ] && [ -n "${IOS_WIDGET_PROVISION_PROFILE:-}" ] && [ -f "$IOS_WIDGET_PROVISION_PROFILE" ]; then
+        ext_app="$app/PlugIns/HoloLiveActivity.appex"
+        cp "$IOS_WIDGET_PROVISION_PROFILE" "$ext_app/embedded.mobileprovision"
+        ext_ent=$(mktemp "${TMPDIR:-/tmp}/HoloLiveActivity.entitlements.XXXXXX")
+        python3 - "$IOS_WIDGET_PROVISION_PROFILE" "$ext_ent" <<'PY'
+import plistlib, subprocess, sys
+cms = subprocess.check_output(["security", "cms", "-D", "-i", sys.argv[1]], stderr=subprocess.DEVNULL)
+pent = plistlib.loads(cms).get("Entitlements", {})
+out = {k: pent[k] for k in ("application-identifier", "com.apple.developer.team-identifier", "beta-reports-active", "get-task-allow") if k in pent}
+with open(sys.argv[2], "wb") as f:
+    plistlib.dump(out, f, fmt=plistlib.FMT_XML)
+PY
+        codesign --force --sign "$sign_id" --entitlements "$ext_ent" --timestamp=none "$ext_app"
+        rm -f "$ext_ent"
+    fi
     codesign --force --sign "$sign_id" --entitlements "$ios_ent" --timestamp=none "$app"
     [ -n "$tmp_ent" ] && rm -f "$tmp_ent"
 else
     # No signing identity: an ad-hoc signature is all the Simulator needs.
+    [ -d "$app/PlugIns/HoloLiveActivity.appex" ] && codesign --force --sign - "$app/PlugIns/HoloLiveActivity.appex" >/dev/null 2>&1 || true
     codesign --force --sign - "$app" >/dev/null 2>&1 || true
 fi
 if [ "$appstore" = "1" ] && [ "$kind" = "device" ]; then

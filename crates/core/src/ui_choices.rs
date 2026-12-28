@@ -28,11 +28,10 @@ pub enum DataRow {
     ClearPrivate,
     DiySync,
     LanTransfer,
-    LanCache,
 }
 
 impl DataRow {
-    pub const ALL: [DataRow; 16] = [
+    pub const ALL: [DataRow; 15] = [
         DataRow::CreateBackup,
         DataRow::PrivateBackup,
         DataRow::RestoreBackup,
@@ -48,7 +47,6 @@ impl DataRow {
         DataRow::ClearPrivate,
         DataRow::DiySync,
         DataRow::LanTransfer,
-        DataRow::LanCache,
     ];
 
     /// Where the row is on the page.
@@ -67,6 +65,19 @@ impl DataRow {
 }
 
 /// A settings row that opens a list.
+pub const AIRING_ALERT_MINS: [u32; 5] = [0, 15, 30, 60, 120];
+
+pub fn airing_alert_label(mins: u32) -> &'static str {
+    match mins {
+        0 => "Off",
+        15 => "15 minutes before",
+        30 => "30 minutes before",
+        60 => "1 hour before",
+        120 => "2 hours before",
+        _ => "30 minutes before",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     Language,
@@ -77,6 +88,7 @@ pub enum Choice {
     LibrarySort,
     SortDirection,
     AutoUpdate,
+    AiringAlertMins,
     SecureDnsMode,
     SecureDnsProvider,
     ReaderMode,
@@ -97,6 +109,7 @@ pub enum Choice {
     AutoBackupKeep,
     CacheLimit,
     CacheTtl,
+    DesktopServerCache,
     /// The Torrentio add-on's page: how much kept videos may take, and the upload limit.
     TorrentioStore,
     TorrentioUpload,
@@ -585,11 +598,19 @@ impl AppState {
                 _ => None,
             },
             SettingsSection::Tracking => self.tracking_choice_at(idx),
+            SettingsSection::Browse => match idx {
+                7 if self.settings.third_party_airing => Some(Choice::AiringAlertMins),
+                _ => None,
+            },
             SettingsSection::DataStorage => match DataRow::from_index(idx) {
                 Some(DataRow::AutoBackup) => Some(Choice::AutoBackup),
                 Some(DataRow::BackupKeep) => Some(Choice::AutoBackupKeep),
                 Some(DataRow::CacheLimit) => Some(Choice::CacheLimit),
                 Some(DataRow::CacheTtl) => Some(Choice::CacheTtl),
+                _ => None,
+            },
+            SettingsSection::DiySync => match idx {
+                ui_sync::SYNC_HOST_CACHE_ROW if self.can_host_server => Some(Choice::DesktopServerCache),
                 _ => None,
             },
             SettingsSection::Torrentio => self.torrentio_choice_at(idx),
@@ -695,6 +716,10 @@ impl AppState {
                 AUTO_UPDATE_HOURS.iter().map(|&h| self.tr(auto_update_label(h)).to_string()).collect(),
                 pos(AUTO_UPDATE_HOURS.iter().position(|&h| h == s.auto_update_hours)),
             ),
+            Choice::AiringAlertMins => (
+                AIRING_ALERT_MINS.iter().map(|&m| self.tr(airing_alert_label(m)).to_string()).collect(),
+                pos(AIRING_ALERT_MINS.iter().position(|&m| m == s.airing_alert_mins)),
+            ),
             Choice::SecureDnsMode => (
                 [0u8, 1, 2].iter().map(|&m| self.tr(secure_dns_mode_label(m)).to_string()).collect(),
                 usize::from(s.secure_dns_mode.min(2)),
@@ -779,6 +804,26 @@ impl AppState {
                 CACHE_TTL_DAYS_CHOICES.iter().map(|&d| self.tr(cache_ttl_label(d)).to_string()).collect(),
                 pos(CACHE_TTL_DAYS_CHOICES.iter().position(|&d| d == s.cache_ttl_days)),
             ),
+            Choice::DesktopServerCache => {
+                let ds = &self.desktop_server;
+                let cur = match (ds.cache_backend.as_str(), ds.cache_cap_mb) {
+                    ("none" | "", _) => 0,
+                    ("s3" | "r2", _) => 4,
+                    ("disk", mb) if mb >= 51_200 => 3,
+                    ("disk", mb) if mb >= 20_480 => 2,
+                    _ => 1,
+                };
+                (
+                    vec![
+                        self.tr("Off (Sync only)").into(),
+                        self.tr("Local Disk · 5 GB").into(),
+                        self.tr("Local Disk · 20 GB").into(),
+                        self.tr("Local Disk · 50 GB").into(),
+                        self.tr("S3 / Cloudflare R2 (Web Dashboard)").into(),
+                    ],
+                    cur,
+                )
+            }
         }
     }
 
@@ -1020,6 +1065,12 @@ impl AppState {
                 self.set_auto_update_hours(AUTO_UPDATE_HOURS[i.min(AUTO_UPDATE_HOURS.len() - 1)], db);
                 return;
             }
+            Choice::AiringAlertMins => {
+                self.settings.airing_alert_mins = AIRING_ALERT_MINS[i.min(AIRING_ALERT_MINS.len() - 1)];
+                let _ = db.save_settings(&self.settings);
+                self.sync_airing_alerts(db);
+                return;
+            }
             Choice::SecureDnsMode => {
                 self.settings.secure_dns_mode = i.min(2) as u8;
                 let _ = db.save_settings(&self.settings);
@@ -1105,6 +1156,36 @@ impl AppState {
             }
             Choice::CacheTtl => {
                 self.set_cache_ttl_days(CACHE_TTL_DAYS_CHOICES[i.min(CACHE_TTL_DAYS_CHOICES.len() - 1)], db);
+                return;
+            }
+            Choice::DesktopServerCache => {
+                let (backend, cap_mb) = match i {
+                    0 => ("none", 0),
+                    1 => ("disk", 5120),
+                    2 => ("disk", 20_480),
+                    3 => ("disk", 51_200),
+                    4 => {
+                        if self.desktop_server.running && !self.desktop_server.dashboard_url.is_empty() {
+                            self.cmds.push(AppCmd::OpenInBrowser {
+                                url: Secret(self.desktop_server.dashboard_url.clone()),
+                            });
+                        } else {
+                            self.toast(self.tr("Turn on Run Holo Server on this PC first to configure S3 / R2"));
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+                let hls = if backend == "none" { false } else { self.desktop_server.hls_cache_enabled };
+                self.desktop_server.cache_backend = backend.into();
+                self.desktop_server.cache_cap_mb = cap_mb;
+                self.desktop_server.hls_cache_enabled = hls;
+                self.cmds.push(AppCmd::DesktopServer(DesktopServerCmd::Configure {
+                    cache_backend: backend.into(),
+                    cache_cap_mb: cap_mb,
+                    hls_cache_enabled: hls,
+                    sync_passphrase: None,
+                }));
                 return;
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => {}

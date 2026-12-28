@@ -714,6 +714,7 @@ impl AppState {
             m.category_id = cat;
             if !next {
                 m.is_private = false;
+                m.airing_notify = false;
             }
             self.reload_library(db);
             if self.private_unlocked {
@@ -721,6 +722,7 @@ impl AppState {
             }
             self.private_count = db.count_private_library(self.kind());
             self.refresh_secure_screen();
+            self.sync_airing_alerts(db);
             self.toast(if next { self.tr("Added to Library") } else { self.tr("Removed from Library") });
             if next {
                 self.tracking_after_library_add(id, db);

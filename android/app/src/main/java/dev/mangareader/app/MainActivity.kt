@@ -2,6 +2,7 @@ package dev.mangareader.app
 
 import android.app.Activity
 import android.app.Dialog
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -523,6 +524,7 @@ class MainActivity : Activity() {
         sendSystemLook(resources.configuration)
         sendReduceMotion()
         nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
+        sendLiveUpdateStatus()
         nativeInitNpu(
             applicationInfo.nativeLibraryDir,
             NpuRuntime.npuDir(this).absolutePath,
@@ -574,6 +576,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Test aid (debuggable builds only, see [DebugHooks]): posts a 10-step live update progress notification. */
+    fun debugSampleLiveUpdate() {
+        if (!isDebuggableBuild()) return
+        Thread {
+            for (i in 0..10) {
+                main.post {
+                    libraryNotifier.progress(i, 10, "Sample Manga #$i", false)
+                }
+                Thread.sleep(1200)
+            }
+            main.post {
+                libraryNotifier.done(2, 1, 0, "2\tSample Manga #10", false)
+            }
+        }.start()
+    }
+
     /** Test aid (see [DebugHooks]): fill the Update errors page with sample causes (nothing is saved). */
     fun debugSampleErrors() = nativeDebugSampleErrors()
     fun debugPlayUrl(url: String) = nativeDebugPlayUrl(url)
@@ -589,6 +607,7 @@ class MainActivity : Activity() {
         sendReduceMotion()
         // Biometric hardware enrollment or keystore state can change while the app is away.
         nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
+        sendLiveUpdateStatus()
         // A package removed or updated in Android's settings while the app was away.
         onCheckExtensions()
         askForTopRefreshRate()
@@ -1396,6 +1415,56 @@ class MainActivity : Activity() {
         ioPool.execute { AutoUpdate.schedule(applicationContext, hours, wifiOnly, charging) }
     }
 
+    fun onSyncAiringAlerts(json: String) {
+        ioPool.execute { AiringAlertScheduler.sync(applicationContext, json) }
+    }
+
+    /** Test aid (debuggable builds only, see [DebugHooks]): posts a sample anime airing countdown. */
+    fun debugSampleAiringAlert() {
+        if (!isDebuggableBuild()) return
+        val nowSec = System.currentTimeMillis() / 1000L
+        val sample = AiringAlertScheduler.Alert(
+            mangaId = 1L,
+            anilistId = 154587L,
+            title = "Frieren: Beyond Journey's End",
+            episode = 7,
+            airingAtSec = nowSec + 15 * 60L,
+            leadMins = 30,
+        )
+        main.post { AiringAlertScheduler.showNotification(this, sample) }
+    }
+
+    private fun sendLiveUpdateStatus() {
+        val supported = Build.VERSION.SDK_INT >= 36
+        val enabled = if (supported) {
+            runCatching {
+                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).canPostPromotedNotifications()
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        nativeLiveUpdateStatus(supported, enabled)
+    }
+
+    fun onOpenLiveUpdateSettings() {
+        main.post {
+            val primary = if (Build.VERSION.SDK_INT >= 36) {
+                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+            } else {
+                null
+            }
+            val fallback = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+            try {
+                startActivity(primary ?: fallback)
+            } catch (_: Throwable) {
+                runCatching { startActivity(fallback) }
+                    .onFailure { nativeToast(uiText("Cannot open notification settings")) }
+            }
+        }
+    }
+
     fun onAutoUpdateFinished(retry: Boolean) = AutoUpdate.finished(retry)
 
     fun onFetchRepoIndex(repoUrl: String) {
@@ -1537,6 +1606,14 @@ class MainActivity : Activity() {
                 .build(),
             java.io.File(cacheDir, "read-ahead"),
             distrust = { host -> SecureDns.dns.distrust(host) },
+            hlsCacheFetch = { ep, seg, hdrs ->
+                val flat = ArrayList<String>(hdrs.size * 2)
+                for ((k, v) in hdrs) {
+                    flat.add(k)
+                    flat.add(v)
+                }
+                nativeCloudCacheFetchHlsSegment(ep, seg, flat.toTypedArray())
+            },
         )
     }
 
@@ -3454,6 +3531,7 @@ class MainActivity : Activity() {
 
     private external fun nativeInit(activity: MainActivity, dataDir: String, density: Float, textScale: Float)
     private external fun nativePrivateCapabilities(canBio: Boolean, hasBio: Boolean)
+    private external fun nativeLiveUpdateStatus(supported: Boolean, enabled: Boolean)
     private external fun nativePrivateBioResult(kind: Int, key32: ByteArray?, err: String)
     private external fun nativeLockPrivateLibrary()
     private external fun nativeInitNpu(
@@ -3523,6 +3601,7 @@ class MainActivity : Activity() {
     private external fun nativeToast(msg: String)
     external fun nativeLanCacheFetchCover(url: String, key: String): ByteArray?
     external fun nativeLanCacheFetchPage(sourceId: Long, url: String): ByteArray?
+    external fun nativeCloudCacheFetchHlsSegment(epUrl: String, segUrl: String, headersFlat: Array<String>): ByteArray?
 }
 
 /** Where a list's `repo.json` is: beside its index (same rule as the engine's repo_base). */

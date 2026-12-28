@@ -22,27 +22,28 @@ pub use ble::{
 };
 pub use nearby_lan::{NEARBY_LAN_UDP_PORT, NearbyLanEvent, NearbyLanHandle};
 
-pub use cloud_cache::{CloudCacheConfig, CloudCacheService, CloudCacheStatus};
+pub use cloud_cache::{CloudCacheConfig, CloudCacheService, CloudCacheStatus, normalize_hls_seg_key};
 pub use crypto::{
     CloudCacheKeys, LanCacheKeys, MIN_LAN_CACHE_KEY_LEN, VaultKeys, access_key_path,
     active_lan_cache_passphrase, derive_lan_cache_keys, derive_vault_keys, lan_cache_key_path,
     open_cache_blob, open_delta_json, open_snapshot_json, passphrase_path, read_secret, save_secret,
-    seal_cache_blob, seal_delta_json, seal_snapshot_json, secret_exists,
+    seal_cache_blob, seal_cache_blob_v2, seal_delta_json, seal_snapshot_json, secret_exists,
 };
 pub use lan_cache::{
     LAN_CACHE_TCP_PORT, LAN_CACHE_UDP_PORT, LanCacheConfig, LanCachePaths, LanCacheService,
     LanCacheStatus, LanEpisodeHit, is_private_lan_ip, parse_lan_peer_addr,
 };
-pub use http::{Transport, UreqTransport, config_ready};
+pub use http::{EffectiveEndpoint, Transport, UreqTransport, config_ready, is_private_or_tailscale_url};
 pub use lan::{
     LanMode, LanReceiver, LanSessionInfo, LanSyncSettings, LanTarget, LanTransferPayload,
     QrMatrix, local_lan_ipv4s, open_lan_payload, seal_lan_payload, send_lan_transfer,
 };
 pub use proto::{
-    Event, HealthResponseWire, Job, OutboxRow, PushDeltaWire, PushSnapshotWire, PushSyncRequest,
-    RemoteDeltaWire, RemoteSnapshotWire, SnapshotCategory, SnapshotChapter, SnapshotManga,
-    SnapshotPayload, SnapshotRepo, SnapshotSource, SnapshotTrack, SyncConfig, SyncOp,
-    SyncResponseWire, SyncSecret, SyncTombstone,
+    CacheCapabilitiesWire, Event, HealthResponseWire, Job, OutboxRow, PushDeltaWire,
+    PushSnapshotWire, PushSyncRequest, RemoteDeltaWire, RemoteSnapshotWire, SetupQrPayload,
+    SetupVerifyReport, SnapshotCategory, SnapshotChapter, SnapshotManga, SnapshotPayload,
+    SnapshotRepo, SnapshotSource, SnapshotTrack, SyncConfig, SyncOp, SyncResponseWire, SyncSecret,
+    SyncTombstone, VerifyResponseWire, render_qr_svg, render_qr_terminal,
 };
 pub use store::{
     ApplyReport, apply_remote, create_tables, enqueue_op, ensure_device_id, export_snapshot,

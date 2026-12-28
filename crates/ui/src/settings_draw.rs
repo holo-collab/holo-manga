@@ -451,7 +451,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             if rr.y + rr.h < hb || rr.y > bottom {
                 continue;
             }
-            let blocked = st.listed_row_blocked(b.sec, k).is_some();
+            let blocked = st.listed_row_blocked(b.sec, k).is_some() || st.listed_row_disabled(b.sec, k);
             let pick = st.listed_choice_at(b.sec, k).is_some();
             let loading = st.settings_row_loading(b.sec, k);
             crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, blocked, pick, loading);
@@ -468,7 +468,7 @@ fn section_line_icon(sec: manga_core::ui::SettingsSection) -> LineIcon {
         S::Reader => LineIcon::Reader,
         S::Player => LineIcon::Player,
         S::Browse => LineIcon::Compass,
-        S::DataStorage | S::DiySync | S::LanTransfer | S::LanCache => LineIcon::Data,
+        S::DataStorage | S::DiySync | S::LanTransfer => LineIcon::Data,
         S::Translation | S::AiService => LineIcon::Translate,
         S::Tracking => LineIcon::Retry,
         S::Torrentio | S::Extension => LineIcon::Player,

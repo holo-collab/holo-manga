@@ -17,6 +17,8 @@ impl std::fmt::Debug for SyncSecret {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
     pub url: String,
+    #[serde(default)]
+    pub lan_url: String,
     pub device_id: String,
     pub include_private: bool,
 }
@@ -25,6 +27,289 @@ impl SyncConfig {
     pub fn normalized_url(&self) -> String {
         self.url.trim().trim_end_matches('/').to_string()
     }
+
+    pub fn normalized_lan_url(&self) -> String {
+        self.lan_url.trim().trim_end_matches('/').to_string()
+    }
+}
+
+/// Capabilities advertised by a `holo-sync` / `holo-server` media cache backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheCapabilitiesWire {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_cache_backend")]
+    pub backend: String,
+    #[serde(default)]
+    pub tee_fetch: bool,
+    #[serde(default)]
+    pub hls_enabled: bool,
+    #[serde(default)]
+    pub max_object_bytes: usize,
+    #[serde(default)]
+    pub cap_mb: u64,
+    #[serde(default)]
+    pub hls_cap_mb: u64,
+}
+
+fn default_cache_backend() -> String {
+    "none".to_string()
+}
+
+impl Default for CacheCapabilitiesWire {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backend: "none".to_string(),
+            tee_fetch: false,
+            hls_enabled: false,
+            max_object_bytes: 0,
+            cap_mb: 0,
+            hls_cap_mb: 0,
+        }
+    }
+}
+
+/// Authenticated setup verification response (`GET /v1/verify`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyResponseWire {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub backend: String,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub access_key_required: bool,
+    #[serde(default)]
+    pub access_key_ok: bool,
+    #[serde(default)]
+    pub vault_status: String,
+    #[serde(default)]
+    pub head_seq: i64,
+    #[serde(default)]
+    pub cache: CacheCapabilitiesWire,
+    #[serde(default)]
+    pub cache_status: String,
+    #[serde(default)]
+    pub cache_error: String,
+    #[serde(default)]
+    pub episodes_remote: bool,
+}
+
+/// Structured result emitted to the UI after running `Job::VerifySetup`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupVerifyReport {
+    pub ok: bool,
+    pub manual: bool,
+    pub via_lan: bool,
+    pub active_url: String,
+    pub backend: String,
+    pub access_key_required: bool,
+    pub access_key_ok: bool,
+    pub vault_status: String,
+    pub head_seq: i64,
+    pub cache: CacheCapabilitiesWire,
+    pub cache_status: String,
+    pub cache_error: String,
+    pub episodes_remote: bool,
+    pub message: String,
+}
+
+/// Setup QR link payload (`holosync://setup?url=...&lan=...&key=...`).
+/// Intentionally NEVER includes the user's private Sync Passphrase.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct SetupQrPayload {
+    #[zeroize(skip)]
+    pub url: String,
+    #[zeroize(skip)]
+    pub lan_url: String,
+    pub access_key: Option<String>,
+}
+
+impl std::fmt::Debug for SetupQrPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupQrPayload")
+            .field("url", &self.url)
+            .field("lan_url", &self.lan_url)
+            .field("access_key", &self.access_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl SetupQrPayload {
+    pub fn is_setup_uri(raw: &str) -> bool {
+        raw.trim().starts_with("holosync://setup")
+    }
+
+    pub fn encode(&self) -> Result<String, String> {
+        let url = validate_setup_http_url(&self.url)?;
+        let mut parts = vec![format!("url={}", pct_encode_qr(&url))];
+        let lan = self.lan_url.trim().trim_end_matches('/');
+        if !lan.is_empty() {
+            let valid_lan = validate_setup_http_url(lan)?;
+            parts.push(format!("lan={}", pct_encode_qr(&valid_lan)));
+        }
+        if let Some(key) = self.access_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            if key.contains('\r') || key.contains('\n') {
+                return Err("Access key contains invalid control characters".into());
+            }
+            parts.push(format!("key={}", pct_encode_qr(key)));
+        }
+        Ok(format!("holosync://setup?{}", parts.join("&")))
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let t = raw.trim();
+        if t.contains('\r') || t.contains('\n') {
+            return Err("Invalid setup QR link".into());
+        }
+        let rest = t
+            .strip_prefix("holosync://setup")
+            .ok_or_else(|| "Not a holosync://setup link".to_string())?;
+        let query = rest
+            .strip_prefix('?')
+            .or_else(|| rest.strip_prefix("/?"))
+            .ok_or_else(|| "Setup QR link is missing parameters".to_string())?;
+        let mut url = String::new();
+        let mut lan_url = String::new();
+        let mut access_key = None;
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k, v) = pair
+                .split_once('=')
+                .ok_or_else(|| "Malformed setup QR parameter".to_string())?;
+            let decoded = pct_decode_qr(v)?;
+            match k {
+                "url" => url = decoded,
+                "lan" => lan_url = decoded,
+                "key" => {
+                    if !decoded.is_empty() {
+                        access_key = Some(decoded);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let url = validate_setup_http_url(&url)?;
+        let lan_url = if lan_url.trim().is_empty() {
+            String::new()
+        } else {
+            validate_setup_http_url(&lan_url)?
+        };
+        Ok(Self { url, lan_url, access_key })
+    }
+}
+
+fn validate_setup_http_url(raw: &str) -> Result<String, String> {
+    let clean = raw.trim().trim_end_matches('/');
+    if clean.is_empty() {
+        return Err("Setup URL is empty".into());
+    }
+    if clean.contains('\r') || clean.contains('\n') || clean.contains(' ') {
+        return Err("Setup URL contains invalid characters".into());
+    }
+    if !clean.starts_with("https://") && !clean.starts_with("http://") {
+        return Err("Setup URL must start with https:// or http://".into());
+    }
+    Ok(clean.to_string())
+}
+
+fn pct_encode_qr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn pct_decode_qr(s: &str) -> Result<String, String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                match (hi, lo) {
+                    (Some(h), Some(l)) => {
+                        out.push(((h << 4) | l) as u8);
+                        i += 3;
+                    }
+                    _ => return Err("Invalid percent-encoding in setup QR".into()),
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| "Invalid UTF-8 in setup QR".into())
+}
+
+/// Renders `text` as a compact UTF-8 half-block QR code for terminals.
+pub fn render_qr_terminal(text: &str) -> Result<String, String> {
+    let m = crate::lan::QrMatrix::encode(text)?;
+    let quiet = 2usize;
+    let total = m.size + quiet * 2;
+    let is_dark = |x: usize, y: usize| -> bool {
+        if x < quiet || y < quiet || x >= quiet + m.size || y >= quiet + m.size {
+            false
+        } else {
+            m.dark[(y - quiet) * m.size + (x - quiet)]
+        }
+    };
+    let mut out = String::new();
+    let mut y = 0;
+    while y < total {
+        for x in 0..total {
+            // Invert for dark terminals so the quiet zone and light modules are white blocks.
+            let top_light = !is_dark(x, y);
+            let bot_light = if y + 1 < total { !is_dark(x, y + 1) } else { true };
+            out.push(match (top_light, bot_light) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            });
+        }
+        out.push('\n');
+        y += 2;
+    }
+    Ok(out)
+}
+
+/// Renders `text` as a crisp self-contained inline SVG QR code (safe for dark/light web dashboards).
+pub fn render_qr_svg(text: &str) -> Result<String, String> {
+    let m = crate::lan::QrMatrix::encode(text)?;
+    let quiet = 3usize;
+    let total = m.size + quiet * 2;
+    let mut d = String::with_capacity(m.size * m.size * 6);
+    for y in 0..m.size {
+        for x in 0..m.size {
+            if m.dark[y * m.size + x] {
+                d.push_str(&format!("M{} {}h1v1h-1z", x + quiet, y + quiet));
+            }
+        }
+    }
+    Ok(format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" shape-rendering="crispEdges" role="img" aria-label="Holo Sync setup QR code"><rect width="{total}" height="{total}" fill="#ffffff"/><path d="{d}" fill="#0c0e12"/></svg>"##
+    ))
 }
 
 /// Full library + progress + history + settings-adjacent snapshot encrypted as one E2EE blob.
@@ -401,6 +686,33 @@ pub struct HealthResponseWire {
     pub version: u32,
     #[serde(default)]
     pub cloud_cache: bool,
+    #[serde(default)]
+    pub access_key_required: bool,
+    #[serde(default)]
+    pub cache: CacheCapabilitiesWire,
+    #[serde(default)]
+    pub episodes_remote: bool,
+}
+
+impl HealthResponseWire {
+    /// Returns normalized cache capabilities, mapping legacy servers that only advertise `cloud_cache: true`.
+    pub fn effective_cache(&self) -> CacheCapabilitiesWire {
+        if self.cache.enabled || self.cache.backend != "none" {
+            return self.cache.clone();
+        }
+        if self.cloud_cache {
+            return CacheCapabilitiesWire {
+                enabled: true,
+                backend: "r2".to_string(),
+                tee_fetch: true,
+                hls_enabled: false,
+                max_object_bytes: 16 * 1024 * 1024,
+                cap_mb: 0,
+                hls_cap_mb: 0,
+            };
+        }
+        CacheCapabilitiesWire::default()
+    }
 }
 
 /// Commands queued from UI / app state to the non-blocking background sync worker.
@@ -410,6 +722,10 @@ pub enum Job {
     SetAccessKey(SyncSecret),
     ProbeSecrets,
     CheckHealth {
+        config: SyncConfig,
+        manual: bool,
+    },
+    VerifySetup {
         config: SyncConfig,
         manual: bool,
     },
@@ -450,6 +766,7 @@ pub enum Event {
         manual: bool,
         message: String,
     },
+    SetupVerified(SetupVerifyReport),
     Synced {
         ok: bool,
         manual: bool,

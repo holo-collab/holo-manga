@@ -400,18 +400,38 @@ impl AppState {
             Screen::MangaDetail if self.desk_title() => {
                 if self.header_box_hit(0, x, y, false) {
                     self.refresh_detail_manga();
+                } else if self.detail_airing_bell_shown() {
+                    if self.header_box_hit(1, x, y, false) {
+                        if let Some(mid) = self.detail_manga.as_ref().map(|m| m.id) {
+                            self.toggle_airing_notify(mid, db);
+                        }
+                    } else if self.header_box_hit(2, x, y, false) {
+                        self.open_more_menu(db);
+                    }
                 } else if self.header_box_hit(1, x, y, false) {
                     self.open_more_menu(db);
                 }
             }
             Screen::MangaDetail if self.title_flow_on() => {
-                if self.header_box_hit(0, x, y, false) {
+                if self.detail_airing_bell_shown() {
+                    if self.header_box_hit(0, x, y, false) {
+                        if let Some(mid) = self.detail_manga.as_ref().map(|m| m.id) {
+                            self.toggle_airing_notify(mid, db);
+                        }
+                    } else if self.header_box_hit(1, x, y, false) {
+                        self.open_more_menu(db);
+                    }
+                } else if self.header_box_hit(0, x, y, false) {
                     self.open_more_menu(db);
                 }
             }
             Screen::MangaDetail => {
                 if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
                     self.refresh_detail_manga();
+                } else if self.detail_airing_bell_shown() && x > self.width - 108.0 * d && x <= self.width - 60.0 * d {
+                    if let Some(mid) = self.detail_manga.as_ref().map(|m| m.id) {
+                        self.toggle_airing_notify(mid, db);
+                    }
                 }
             }
             Screen::Extensions => {

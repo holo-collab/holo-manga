@@ -465,7 +465,10 @@ pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let pad = gp::DIALOG_PAD_DP * d;
     let room = (b.w - 2.0 * pad).max(40.0);
     let tem = pal.px(Role::Heading, d);
-    let title = st.tr("Import (show QR and code)");
+    let title = match &q.phase {
+        LanQrPhase::Setup { .. } => st.tr("Pair phone with this PC"),
+        _ => st.tr("Import (show QR and code)"),
+    };
     let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
     r.text(
         gl,
@@ -493,6 +496,7 @@ pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch
         LanQrPhase::Waiting => st.tr("Use Export with QR or Export with Code on the same Wi-Fi").into(),
         LanQrPhase::Done { titles, history, .. } => format!("Imported {titles} titles · {history} history"),
         LanQrPhase::Error(e) => e.clone(),
+        LanQrPhase::Setup { .. } => st.tr("Open Sync & cache → Scan setup QR on your phone").into(),
     };
     let bem = pal.px(Role::Body, d);
     let lines = crate::draw_ui::wrap_lines(r, &status_txt, bem, room, 2, pal.weight(Role::Body));
@@ -537,6 +541,7 @@ pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch
 
     let btn_label = match &q.phase {
         LanQrPhase::Done { .. } => st.tr("Open Library"),
+        LanQrPhase::Setup { .. } => st.tr("Done"),
         _ => st.tr("Cancel"),
     };
     if pal.round {

@@ -145,20 +145,18 @@ pub enum SettingsSection {
     Torrentio,
     /// One extension's own settings (named by `ext_settings`); never in `HUB`.
     Extension,
-    /// Optional zero-knowledge DIY sync setup and controls; opened from Data and storage.
+    /// Unified Sync & Cache hub (setup checklist, E2EE sync, server media cache, LAN peer sharing).
     DiySync,
     /// Ephemeral local Wi-Fi QR/code transfer; opened from Data and storage.
     LanTransfer,
-    /// Direct local-network (LAN / Tailscale) cache & download reuse; opened from Data and storage.
-    LanCache,
     About,
 }
 
 impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
-    /// page): the AI service form, the Torrentio add-on's page, DIY cloud sync, and Wi-Fi transfer.
+    /// page): the AI service form, the Torrentio add-on's page, Sync & cache, and Wi-Fi transfer.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync | SettingsSection::LanTransfer | SettingsSection::LanCache)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync | SettingsSection::LanTransfer)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -191,9 +189,8 @@ impl SettingsSection {
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::Extension => "Extension settings",
-            SettingsSection::DiySync => "DIY cloud sync",
+            SettingsSection::DiySync => "Sync & cache",
             SettingsSection::LanTransfer => "Nearby & Wi-Fi transfer",
-            SettingsSection::LanCache => "Local network cache",
             SettingsSection::About => "About",
         }
     }
@@ -317,6 +314,19 @@ pub enum Lacks {
     ModernLook,
     /// Video upscaler row and shader options (hidden in Lite builds).
     VideoUpscaling,
+}
+
+/// One opted-in upcoming anime episode airing countdown synced to the host OS.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiringAlert {
+    pub manga_id: i64,
+    pub anilist_id: i64,
+    pub title: String,
+    pub episode: i32,
+    /// Airing timestamp in Unix seconds.
+    pub airing_at: i64,
+    /// Lead time in minutes before `airing_at` to display the alert / Live Update.
+    pub lead_mins: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -637,7 +647,7 @@ pub enum AppCmd {
         pool_mb: u32,
         ttl_days: u32,
     },
-    /// Live-reconfigure direct LAN cache sharing/reuse and optional E2EE cloud cache (S3/R2 via holo-sync).
+    /// Live-reconfigure direct LAN cache sharing/reuse and optional E2EE server media cache.
     ConfigureLanCache {
         share: bool,
         reuse: bool,
@@ -646,6 +656,11 @@ pub enum AppCmd {
         set_key: Option<Secret>,
         cloud_cache: bool,
         sync_url: String,
+        sync_lan_url: String,
+        hls_cache: bool,
+        server_cache_backend: String,
+        server_hls_supported: bool,
+        server_episodes_remote: bool,
     },
     /// Ask host for live cache pool usage + LAN cache peer/hit status (and trigger a LAN probe).
     RefreshCacheStatus,
@@ -664,6 +679,10 @@ pub enum AppCmd {
         wifi_only: bool,
         charging: bool,
     },
+    /// Android 16+: open the system's Live Updates / promoted ongoing notifications settings screen.
+    OpenLiveUpdateSettings,
+    /// Sync upcoming opted-in anime airing alerts to the platform scheduler (Android Live Alerts / iOS Live Activity + local reminder).
+    SyncAiringAlerts(Vec<AiringAlert>),
     /// The automatic check is over on both sides (or had nothing to do).
     /// `retry`: the run could not start for lack of a network; ask the system to try again later.
     AutoUpdateFinished { retry: bool },
@@ -762,6 +781,8 @@ pub enum AppCmd {
     RestartForAppUpdate,
     /// Optional non-blocking DIY cloud sync job.
     Sync(holo_sync_client::Job),
+    /// Desktop only: manage the embedded `holo-server` daemon (`holo-desktop --server-only`).
+    DesktopServer(DesktopServerCmd),
     /// Mobile: launch camera QR scanner (`on_qr_scanned` / `open_lan_code_prompt`). Desktop: opens code prompt.
     ScanQrCode,
     /// Secure BLE Nearby Transfer: advertise GATT service and accept one incoming sender.
@@ -775,6 +796,38 @@ pub enum AppCmd {
     /// Secure BLE Nearby Transfer: stop scanning, advertising, and disconnect any active BLE session.
     BleStop,
     ExitApp,
+}
+
+/// Commands emitted to the desktop host to manage the embedded `holo-server` daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopServerCmd {
+    Probe,
+    Start {
+        sync_passphrase: Option<String>,
+    },
+    Stop,
+    SetAutostart(bool),
+    Configure {
+        cache_backend: String,
+        cache_cap_mb: u64,
+        hls_cache_enabled: bool,
+        sync_passphrase: Option<String>,
+    },
+}
+
+/// Live status of the desktop-hosted `holo-server` daemon (refreshed on events, never polled).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesktopServerStatus {
+    pub running: bool,
+    pub starting: bool,
+    pub autostart: bool,
+    pub dashboard_url: String,
+    pub lan_url: String,
+    pub setup_uri: String,
+    pub cache_backend: String,
+    pub cache_cap_mb: u64,
+    pub hls_cache_enabled: bool,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -856,6 +909,10 @@ pub const PROMPT_LAN_CODE: i32 = 24;
 pub const PROMPT_LAN_CACHE_KEY: i32 = 25;
 /// Optional explicit LAN / Tailscale peer IP:port (strictly private/local IPs; never Cloudflare).
 pub const PROMPT_LAN_CACHE_PEER: i32 = 26;
+/// Optional local Wi-Fi fast-path URL for Holo Sync / Holo Server.
+pub const PROMPT_SYNC_LAN_URL: i32 = 27;
+/// Pasted `holosync://setup?...` link on Desktop (or manual fallback).
+pub const PROMPT_SYNC_SETUP_LINK: i32 = 28;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 pub(crate) const STOP_NOT_TAP: f32 = 150.0;

@@ -21,7 +21,7 @@ const MANGA_SELECT: &str = "SELECT m.id, m.source_id, m.url, m.title, m.author, 
         COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
         COALESCE(MAX(c.date_upload), 0),
         COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0),
-        m.is_private, m.kind
+        m.is_private, m.kind, m.airing_notify
  FROM manga m
  LEFT JOIN chapters c ON c.manga_id = m.id";
 
@@ -190,6 +190,7 @@ impl MangaDb {
                 reader_mode TEXT,
                 last_updated INTEGER NOT NULL DEFAULT 0,
                 date_added INTEGER NOT NULL DEFAULT 0,
+                airing_notify INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source_id, url)
             );
 
@@ -258,6 +259,8 @@ impl MangaDb {
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0", []);
         // Anime support: 0 manga, 1 anime. Old rows are manga.
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN kind INTEGER NOT NULL DEFAULT 0", []);
+        // Opt-in per-anime airing countdown alert bell.
+        let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN airing_notify INTEGER NOT NULL DEFAULT 0", []);
         // Which sides a list serves, learnt when it loads: 1 manga, 2 anime, 0 not known yet.
         let _ = self.conn.execute("ALTER TABLE repos ADD COLUMN sides INTEGER NOT NULL DEFAULT 0", []);
         // Where an episode was left off, and its length (milliseconds).
@@ -539,12 +542,30 @@ impl MangaDb {
         self.conn.execute(
             "UPDATE manga SET in_library = ?1, category_id = ?2,
              is_private = CASE WHEN ?1 = 0 THEN 0 ELSE is_private END,
+             airing_notify = CASE WHEN ?1 = 0 THEN 0 ELSE airing_notify END,
              date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN strftime('%s','now') * 1000 ELSE date_added END
              WHERE id = ?3",
             params![if in_library { 1 } else { 0 }, category_id, manga_id],
         )?;
         self.queue_manga_sync(manga_id);
         Ok(())
+    }
+
+    pub fn set_airing_notify(&self, manga_id: i64, on: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE manga SET airing_notify = ?1 WHERE id = ?2",
+            params![if on { 1 } else { 0 }, manga_id],
+        )?;
+        Ok(())
+    }
+
+    /// Returns `(id, title)` for every non-private library anime with airing alerts enabled.
+    pub fn list_airing_alert_anime(&self) -> rusqlite::Result<Vec<(i64, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, title FROM manga WHERE in_library = 1 AND is_private = 0 AND kind = 1 AND airing_notify = 1 ORDER BY LOWER(title) ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
     }
 
     pub fn set_manga_private(&self, manga_id: i64, in_library: bool, is_private: bool) -> rusqlite::Result<()> {
@@ -744,7 +765,7 @@ impl MangaDb {
                    COALESCE(h.max_read, 0),
                    COALESCE(c.max_upload, 0),
                    COALESCE(c.started, 0),
-                   m.is_private, m.kind
+                   m.is_private, m.kind, m.airing_notify
             FROM manga m
             LEFT JOIN ch_agg c ON c.manga_id = m.id
             LEFT JOIN h_agg h ON h.manga_id = m.id
@@ -1674,6 +1695,7 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
         has_started: r.get::<_, i32>(18)? != 0,
         is_private: r.get::<_, i32>(19)? != 0,
         kind: r.get(20)?,
+        airing_notify: r.get::<_, i32>(21)? != 0,
     })
 }
 

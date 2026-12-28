@@ -740,6 +740,7 @@ impl SharedCore {
         self.send(HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn configure_lan_cache(
         &self,
         share: bool,
@@ -749,6 +750,11 @@ impl SharedCore {
         set_key: Option<manga_core::ui::Secret>,
         cloud_cache: bool,
         sync_url: String,
+        sync_lan_url: String,
+        hls_cache: bool,
+        server_cache_backend: String,
+        server_hls_supported: bool,
+        server_episodes_remote: bool,
     ) {
         let (data_dir, device_name) = self.lan_ctx.lock().unwrap().clone();
         if let Some(secret) = set_key {
@@ -773,14 +779,17 @@ impl SharedCore {
                 allow_private: self.lan_allow_private.load(Ordering::Relaxed),
             },
         });
-        let cloud_keys = if cloud_cache && !incognito && !sync_url.trim().is_empty() {
+        let need_vault_keys = (cloud_cache || server_episodes_remote)
+            && !incognito
+            && (!sync_url.trim().is_empty() || !sync_lan_url.trim().is_empty());
+        let cloud_keys = if need_vault_keys {
             holo_sync_client::read_secret(&holo_sync_client::passphrase_path(&data_dir))
                 .and_then(|pass| holo_sync_client::derive_vault_keys(&pass).ok())
                 .map(|vk| vk.cloud_cache_keys())
         } else {
             None
         };
-        let access_key = if cloud_cache && !incognito {
+        let access_key = if need_vault_keys {
             holo_sync_client::read_secret(&holo_sync_client::access_key_path(&data_dir))
         } else {
             None
@@ -788,9 +797,14 @@ impl SharedCore {
         self.cloud_cache.reconfigure(holo_sync_client::CloudCacheConfig {
             enabled: cloud_cache,
             base_url: sync_url,
+            lan_url: sync_lan_url,
             access_key,
             keys: cloud_keys,
             incognito,
+            hls_enabled: hls_cache,
+            server_cache_backend,
+            server_hls_supported,
+            server_episodes_remote,
         });
         if reuse && !incognito {
             self.lan_cache.probe_now();
@@ -1949,10 +1963,36 @@ impl HostCore {
                     s2.send_cache_status();
                 })
             }
-            AppCmd::ConfigureLanCache { share, reuse, manual_peer, incognito, set_key, cloud_cache, sync_url } => {
+            AppCmd::ConfigureLanCache {
+                share,
+                reuse,
+                manual_peer,
+                incognito,
+                set_key,
+                cloud_cache,
+                sync_url,
+                sync_lan_url,
+                hls_cache,
+                server_cache_backend,
+                server_hls_supported,
+                server_episodes_remote,
+            } => {
                 let s2 = s.clone();
                 self.lists.run(move || {
-                    s2.configure_lan_cache(share, reuse, manual_peer, incognito, set_key, cloud_cache, sync_url);
+                    s2.configure_lan_cache(
+                        share,
+                        reuse,
+                        manual_peer,
+                        incognito,
+                        set_key,
+                        cloud_cache,
+                        sync_url,
+                        sync_lan_url,
+                        hls_cache,
+                        server_cache_backend,
+                        server_hls_supported,
+                        server_episodes_remote,
+                    );
                 })
             }
             AppCmd::RefreshCacheStatus => {
@@ -1985,7 +2025,10 @@ impl HostCore {
             }
             AppCmd::FetchVideos { source_id, episode_url } => self.playback.run(move || {
                 let t = Instant::now();
-                let lan_hit = s.lan_cache.find_episode(source_id, &episode_url);
+                let lan_hit = s
+                    .lan_cache
+                    .find_episode(source_id, &episode_url)
+                    .or_else(|| s.cloud_cache.find_remote_episode(source_id, &episode_url));
                 let got = s.engine.videos(source_id, &episode_url);
                 log::info!("videos {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |_| "ok".into()), t.elapsed().as_millis());
                 let lan_server = lan_hit.map(|hit| {

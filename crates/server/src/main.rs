@@ -7,21 +7,15 @@
 //! - Direct LAN Cache Peer (`UDP 48220` + `TCP 48221`) sharing downloads, covers & pages on local Wi-Fi / Tailscale
 //! - Minimal LAN Web Dashboard (`http://<lan-ip>:48222`)
 
-mod config;
-mod engine;
-mod http;
-mod sync_srv;
-mod web;
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use holo_sync_client::{LAN_CACHE_TCP_PORT, local_lan_ipv4s, save_secret};
-
-use crate::config::{
+use holo_server::config::{
     ServerConfig, admin_key_path, default_data_dir, embedded_sync_access_key_path,
 };
-use crate::engine::ServerEngine;
+use holo_server::engine::ServerEngine;
+use holo_server::run_headless;
+use holo_sync_client::save_secret;
 
 struct SimpleLogger;
 
@@ -156,9 +150,14 @@ fn main() -> ExitCode {
     }
 
     // One-shot subcommands don't need LAN cache server port binding.
-    if subcmd.is_some() {
-        cfg.lan_cache_share = false;
+    if subcmd.is_none() {
+        if let Err(e) = run_headless(data_dir, Some(cfg.http_bind), Some(cfg.extra_sync_bind)) {
+            eprintln!("Server error: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
     }
+    cfg.lan_cache_share = false;
 
     let engine = match ServerEngine::start(data_dir.clone(), cfg.clone()) {
         Ok(e) => e,
@@ -251,29 +250,6 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        _ => {
-            let _ = cfg.save(&data_dir);
-            engine.spawn_scheduler();
-
-            if !cfg.extra_sync_bind.trim().is_empty()
-                && let Err(e) = http::spawn_extra_sync_listener(cfg.extra_sync_bind.clone(), engine.clone())
-            {
-                eprintln!("Warning: extra sync bind failed: {e}");
-            }
-
-            let lan_ip = local_lan_ipv4s().into_iter().next().unwrap_or_else(|| "127.0.0.1".into());
-            let port = cfg.http_bind.rsplit(':').next().unwrap_or("48222");
-            eprintln!("Holo Server v{}", env!("CARGO_PKG_VERSION"));
-            eprintln!("  Data dir       : {}", data_dir.display());
-            eprintln!("  Web Dashboard  : http://{lan_ip}:{port}/");
-            eprintln!("  holo-sync URL  : http://{lan_ip}:{port}  (embedded={})", cfg.embedded_sync_enabled);
-            eprintln!("  LAN Cache Peer : {lan_ip}:{LAN_CACHE_TCP_PORT}  (sharing={})", cfg.lan_cache_share);
-
-            if let Err(e) = http::serve_main(&cfg.http_bind, engine) {
-                eprintln!("Server error: {e}");
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
+        _ => unreachable!(),
     }
 }
