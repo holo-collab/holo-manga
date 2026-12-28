@@ -110,7 +110,7 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
     );
     let modern = pal.round;
     if modern {
-        crate::parts::draw_list_card_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET, (top, bottom));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, ms) in list.iter().enumerate() {
@@ -177,7 +177,7 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
     let modern = pal.round;
     if modern {
-        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb + all_h - st.scroll_y, items.len(), row_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb + all_h - st.scroll_y, items.len(), row_h, CARD_INSET, (hb, bar_top));
     }
     for (i, item) in items.iter().enumerate() {
         let y = hb + all_h + i as f32 * row_h - st.scroll_y;
@@ -222,7 +222,7 @@ pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     let half = (st.width - 72.0 * d - 2.0 * sh) * 0.5;
     if modern {
-        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, bulk.items.len(), row_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, bulk.items.len(), row_h, CARD_INSET, (hb, bar_top));
     }
     for (i, it) in bulk.items.iter().enumerate() {
         let y = hb + i as f32 * row_h - st.scroll_y;
@@ -305,7 +305,7 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 {
                     count += 1;
                 }
-                crate::parts::draw_list_card_at(batch, pal, d, cx, cw, start_y, count, row_h, CARD_INSET);
+                crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, start_y, count, row_h, CARD_INSET, (hb, bar_top));
                 i += count;
             } else {
                 i += 1;

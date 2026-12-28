@@ -858,17 +858,23 @@ fn draw_more_tab(
         }
         flush(batch, run);
     }
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
+    let bot = st.content_bottom();
     let (mut prev_end, mut prev_fx) = (top, 0.0_f32);
     for info in more.iter() {
         let (ry, rh, row) = (info.y, info.h, info.row);
         let new_group = if wide { (ry - prev_end).abs() > 0.5 || info.fx != prev_fx } else { ry > prev_end + 0.5 };
         let (cx, cw) = (info.fx, info.fw);
-        if new_group && !modern && !wide {
-            batch.rect(Rect::new(cx, page_top + prev_end + 5.0 * d, cw, d), Rgba::hex(pal.div), 0.0);
-        }
+        let group_gap_y = prev_end;
         prev_end = ry + rh;
         prev_fx = info.fx;
         let y = page_top + ry;
+        if y + rh < cull || y > bot {
+            continue;
+        }
+        if new_group && !modern && !wide {
+            batch.rect(Rect::new(cx, page_top + group_gap_y + 5.0 * d, cw, d), Rgba::hex(pal.div), 0.0);
+        }
         if modern && !new_group && ry > top + 0.5 {
             let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
             crate::parts::draw_card_divider_from(batch, pal, d, card, y, st.more_row_grid(info).text_x);
@@ -1111,12 +1117,18 @@ fn draw_manga_list(
     let row_h = 68.0 * d;
     st.max_scroll = (items.len() as f32 * row_h + if pal.round { st.scroll_bottom_gap() } else { 0.0 } - view_h).max(0.0);
     let modern = pal.round;
+    let cull = if st.rows_under_header() { 0.0 } else { top };
+    let bot = st.content_bottom();
+    let list_y0 = top - st.scroll_y;
     if modern && !items.is_empty() {
-        crate::parts::draw_list_card_at(batch, pal, d, cx, cw, top - st.scroll_y, items.len(), row_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, list_y0, items.len(), row_h, CARD_INSET, (cull, bot));
     }
-    for (i, item) in items.iter().enumerate() {
-        let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < if st.rows_under_header() { 0.0 } else { top } || y > st.content_bottom() {
+    let first = ((cull - list_y0) / row_h.max(1.0)).floor().max(0.0) as usize;
+    let last = (((bot - list_y0) / row_h.max(1.0)).ceil().max(0.0) as usize + 1).min(items.len());
+    for i in first.min(last)..last {
+        let item = &items[i];
+        let y = list_y0 + i as f32 * row_h;
+        if y + row_h < cull || y > bot {
             continue;
         }
         crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, row_h, i > 0, 56.0, CARD_INSET);

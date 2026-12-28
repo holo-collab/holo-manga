@@ -364,7 +364,7 @@ fn draw_detail_chapters(
 
     let modern = pal.round;
     if modern && !visible_chs.is_empty() {
-        crate::parts::draw_list_card_at(batch, pal, d, ch_x, ch_w, ch_list_top_y, visible_chs.len(), ch_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, ch_x, ch_w, ch_list_top_y, visible_chs.len(), ch_h, CARD_INSET, (ch_clip_top, st.height));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     let wide_cols = two_pane && st.title_cols().0 > 1;
