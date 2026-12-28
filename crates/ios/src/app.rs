@@ -508,6 +508,10 @@ pub fn activity(on: bool) {
             app.refresh_biometrics(true);
             app.dirty = true;
             app.catch_up();
+            // If an auto-update started silently in background (`BGProcessingTask` / `BGAppRefreshTask`)
+            // and is still running when the user opens the app, promote it to iOS 26's Dynamic Island
+            // (`BGContinuedProcessingTask`) immediately so progress shows live if they switch away.
+            app.promote_sync_to_continued();
         } else {
             // Cancel any half-started touch (e.g. pulling down Notification Center / Control Center
             // from the top status bar) so stale drags never linger or trigger stray taps on return.
@@ -2498,6 +2502,37 @@ impl App {
         }
     }
 
+    /// Requests iOS 26's `BGContinuedProcessingTask` (Dynamic Island / Live Activity progress)
+    /// for an in-progress library update whenever the app is active in the foreground — including
+    /// auto-updates that began silently in background and are still running when the user opens the app.
+    fn promote_sync_to_continued(&mut self) {
+        if self.bg_continued || self.bg_continued_requested || !uikit::is_active() {
+            return;
+        }
+        let Some(sync) = self.state.lib_sync.as_ref() else {
+            return;
+        };
+        if sync.total == 0 {
+            return;
+        }
+        let (done, total, title, anime) = (sync.done, sync.total, sync.last_title.clone(), sync.anime);
+        let (head, body) = crate::bg::update_progress_text(&self.state, done, total, &title, anime);
+        let rc = crate::bg::continue_begin(&head, &body, total);
+        self.bg_continued_requested = rc == 0;
+        if rc == 0 && done > 0 {
+            crate::bg::continue_progress(done, total, &head, &body);
+        }
+        log::info!(
+            "BGContinuedProcessingTask request ({done}/{total} titles, bg_running={:?}): {}",
+            self.bg_running,
+            match rc {
+                0 => "submitted".to_string(),
+                -1 => "unavailable (iOS < 26)".to_string(),
+                other => format!("declined ({other})"),
+            }
+        );
+    }
+
     /// What the library check and the schedules ask of the host.
     fn bg_cmd(&mut self, cmd: AppCmd) {
         match cmd {
@@ -2507,12 +2542,12 @@ impl App {
                     && !self.bg_continued_requested
                     && total > 0
                     && uikit::is_active()
-                    && self.bg_running.is_none()
                 {
                     let rc = crate::bg::continue_begin(&head, &body, total);
                     self.bg_continued_requested = rc == 0;
                     log::info!(
-                        "BGContinuedProcessingTask request ({total} titles): {}",
+                        "BGContinuedProcessingTask request ({total} titles, bg_running={:?}): {}",
+                        self.bg_running,
                         match rc {
                             0 => "submitted".to_string(),
                             -1 => "unavailable (iOS < 26)".to_string(),
@@ -2542,10 +2577,15 @@ impl App {
                 self.last_progress_note = None;
                 self.last_continued_note = None;
                 let clean = !stopped && !no_connection && unreached == 0;
-                crate::bg::continue_end(clean);
-                self.bg_continued = false;
-                self.bg_continued_requested = false;
-                self.sync_bg_pump();
+                // Keep the Dynamic Island / BGContinuedProcessingTask alive seamlessly when an
+                // auto-update immediately transitions from Phase 1 (Manga/Novels) to Phase 2 (Anime).
+                let continuing_next_phase = self.state.lib_sync.is_some() || self.state.auto_update.is_some();
+                if !continuing_next_phase {
+                    crate::bg::continue_end(clean);
+                    self.bg_continued = false;
+                    self.bg_continued_requested = false;
+                    self.sync_bg_pump();
+                }
                 crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
                 if let Some((head, body)) = crate::bg::update_text(&self.state, new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
                     crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
@@ -2562,6 +2602,12 @@ impl App {
                 }
             }
             AppCmd::AutoUpdateFinished { retry } => {
+                if (self.bg_continued || self.bg_continued_requested) && self.state.lib_sync.is_none() {
+                    crate::bg::continue_end(!retry);
+                    self.bg_continued = false;
+                    self.bg_continued_requested = false;
+                    self.sync_bg_pump();
+                }
                 if matches!(self.bg_running, Some(crate::bg::UPDATE | crate::bg::REFRESH)) {
                     self.bg_end(!retry);
                 } else if retry {
