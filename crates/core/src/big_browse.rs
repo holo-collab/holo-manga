@@ -81,7 +81,7 @@ impl AppState {
                 if let Some(site) = site {
                     // A site of the other side: the whole app moves to that side first.
                     if site.kind != self.kind() {
-                        self.set_media_kind(if site.kind == 1 { MediaKind::Anime } else { MediaKind::Manga }, db);
+                        self.set_media_kind(MediaKind::from_i32(site.kind), db);
                     }
                     self.open_source(site);
                 }

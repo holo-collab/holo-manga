@@ -39,7 +39,8 @@ impl AppState {
         let Screen::Main(tab) = self.screen else { return false };
         let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
         let title_w = ((self.tr(tab.label()).chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
-        let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
+        let w = if self.has_novel_presence() { 300.0 * d } else { DESK_SWITCH_W_DP * d };
+        let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + w + glass_parts::HEADER_GAP_DP * d;
         self.content_left() + need > right
     }
 

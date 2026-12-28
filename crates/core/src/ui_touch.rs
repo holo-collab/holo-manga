@@ -1286,13 +1286,15 @@ impl AppState {
         match kind {
             SegDragKind::MediaSwitch => {
                 let p = self.media_switch_rect();
-                let step = p.w * 0.5;
-                Some((p.x + step * 0.5, step, 2))
+                let n = self.available_media_kinds().len();
+                let step = p.w / n as f32;
+                Some((p.x + step * 0.5, step, n))
             }
             SegDragKind::ExtKindTabs => {
                 let p = self.ext_kind_tabs_rect()?;
-                let step = p.w * 0.5;
-                Some((p.x + step * 0.5, step, 2))
+                let n = self.available_media_kinds().len();
+                let step = p.w / n as f32;
+                Some((p.x + step * 0.5, step, n))
             }
             SegDragKind::SourceFeed => {
                 let (pop, lat, _) = self.browse_bar_parts();
@@ -1351,7 +1353,8 @@ impl AppState {
         let idx = (((x - start_x) / step.max(1.0)).floor().max(0.0) as usize).min(count - 1);
         match kind {
             SegDragKind::MediaSwitch | SegDragKind::ExtKindTabs => {
-                let m = if idx == 0 { MediaKind::Manga } else { MediaKind::Anime };
+                let kinds = self.available_media_kinds();
+                let m = kinds[idx.min(kinds.len() - 1)];
                 if m != self.media_kind() {
                     self.set_media_kind(m, db);
                 }

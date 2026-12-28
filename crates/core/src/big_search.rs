@@ -149,7 +149,14 @@ impl AppState {
             }
         };
         let other_library = if site.is_none() {
-            library_list(db, 1 - self.kind(), self.settings.dedup_chapters, false)
+            let cur = self.kind();
+            let mut out = Vec::new();
+            for k in [0, 1, 2] {
+                if k != cur {
+                    out.extend(library_list(db, k, self.settings.dedup_chapters, false));
+                }
+            }
+            out
         } else {
             Vec::new()
         };

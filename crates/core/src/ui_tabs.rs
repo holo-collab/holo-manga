@@ -300,7 +300,7 @@ impl AppState {
         if self.tab_stash.iter().any(|(k, _)| *k == self.tab_place_key(tab)) {
             return None;
         }
-        self.tab_stash.iter().find(|((t, _), _)| *t == tab).map(|((_, k), _)| if *k == 0 { MediaKind::Manga } else { MediaKind::Anime })
+        self.tab_stash.iter().find(|((t, _), _)| *t == tab).map(|((_, k), _)| MediaKind::from_i32(*k))
     }
 
     /// The tab's kept place is dropped (its first page is shown instead).

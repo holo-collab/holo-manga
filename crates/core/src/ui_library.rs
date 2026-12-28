@@ -1450,7 +1450,9 @@ impl AppState {
         let picking = self.selecting_titles();
         if !picking {
             if let Some(sw) = f.switch.filter(|r| self.media_switch_tappable() && r.contains(x, y)) {
-                let kind = if x < sw.x + sw.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+                let kinds = self.available_media_kinds();
+                let idx = (((x - sw.x) / sw.w.max(1.0) * kinds.len() as f32).floor().max(0.0) as usize).min(kinds.len() - 1);
+                let kind = kinds[idx];
                 if kind != self.media_kind() {
                     self.set_media_kind(kind, db);
                 }
@@ -1515,8 +1517,7 @@ impl AppState {
             self.browse_subtab = BrowseSubTab::Sources;
             self.open_main_tab_fresh(MainTab::Browse, db);
         } else if e.second.contains(x, y) {
-            if self.other_side_count > 0 {
-                let other = if self.kind() == 1 { MediaKind::Manga } else { MediaKind::Anime };
+            if let Some((other, _)) = self.other_library_kind() {
                 self.set_media_kind(other, db);
             } else {
                 self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false });

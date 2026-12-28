@@ -487,9 +487,13 @@ pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch
 pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, p: Rect, fade: f32) {
     let pal = palette(st);
     let d = st.density;
-    let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
+    let kinds = st.available_media_kinds();
+    let n = kinds.len();
+    let cur = kinds.iter().position(|&k| k == st.media_kind()).unwrap_or(0);
+    let labels3 = [st.tr("Manga"), st.tr("Anime"), st.tr("Novels")];
+    let labels_slice: &[&str] = if n == 3 { &labels3 } else { &labels3[..2] };
     if pal.round {
-        let seg = gp::segmented(p.x, p.y, p.w, 2, d);
+        let seg = gp::segmented(p.x, p.y, p.w, n, d);
         let same_rect = |a: Rect, b: Rect| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5;
         let (drag_place, held) = if same_rect(st.media_switch_rect(), p) {
             st.seg_drag_state(manga_core::ui::SegDragKind::MediaSwitch)
@@ -498,23 +502,23 @@ pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, ba
         } else {
             (None, false)
         };
-        let target = drag_place.unwrap_or(anime as usize as f32);
+        let target = drag_place.unwrap_or(cur as f32);
         let sticky_bar = same_rect(st.media_switch_rect(), p) && !st.media_switch_below();
         if sticky_bar {
-            glass::draw_segmented_sticky(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))), seg.track);
+            glass::draw_segmented_sticky(gl, r, batch, pal, d, &seg, labels_slice, Some(target), fade, held, Some((bar_glass(st), bg(st))), seg.track);
         } else {
-            glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, &[st.tr("Manga"), st.tr("Anime")], Some(target), fade, held, Some((bar_glass(st), bg(st))));
+            glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, labels_slice, Some(target), fade, held, Some((bar_glass(st), bg(st))));
         }
         return;
     }
-    let half = p.w * 0.5;
-    let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
+    let part = p.w / n as f32;
+    let on = Rect::new(p.x + part * cur as f32, p.y, part, p.h);
     batch.rect(on, Rgba::hex(pal.accent), 0.0);
     batch.outline(p, Rgba::hex(pal.accent), 0.0, 1.0 * d);
-    for (i, lbl) in [st.tr("Manga").to_uppercase(), st.tr("Anime").to_uppercase()].into_iter().enumerate() {
-        let active = (i == 1) == anime;
+    for (i, lbl) in labels_slice.iter().enumerate() {
+        let active = i == cur;
         let col = if active { Rgba::hex(pal.on_accent) } else { Rgba::hex(pal.sub) };
-        draw_centered_text(gl, r, batch, &lbl, p.x + i as f32 * half, half, p.y + p.h * 0.5 + 4.5 * d, pal.px(Role::TabLabel, d), half, col, pal.weight(Role::TabLabel));
+        draw_centered_text(gl, r, batch, &lbl.to_uppercase(), p.x + i as f32 * part, part, p.y + p.h * 0.5 + 4.5 * d, pal.px(Role::TabLabel, d), part, col, pal.weight(Role::TabLabel));
     }
 }
 

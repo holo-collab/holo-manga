@@ -574,18 +574,25 @@ impl AppState {
                 p = Rect::new(p.x, hb, p.w, p.y + p.h - hb);
             }
         }
-        let anime = self.media_kind() == MediaKind::Anime;
-        let half = if anime { 0 } else { 1 };
-        let rect = if self.modern() && p.h >= glass_parts::SEG_H_DP * d - 0.5 && p.y >= self.header_bottom() - 0.5 * d || self.modern() && !scrolls {
-            glass_parts::segmented(p.x, p.y, p.w, 2, d).thumbs[half]
-        } else if self.modern() {
-            let h = glass_parts::segmented(p.x, p.y, p.w, 2, d).thumbs[half];
-            Rect::new(h.x, h.y.max(p.y), h.w, (h.y + h.h).min(p.y + p.h) - h.y.max(p.y))
-        } else {
-            Rect::new(p.x + p.w * 0.5 * half as f32, p.y, p.w * 0.5, p.h)
-        };
-        if rect.h > 1.0 {
-            out.push(HoverSpot { rect, tip: "" });
+        let kinds = self.available_media_kinds();
+        let n = kinds.len();
+        let cur = kinds.iter().position(|&k| k == self.media_kind()).unwrap_or(0);
+        for idx in 0..n {
+            if idx == cur {
+                continue;
+            }
+            let rect = if self.modern() && p.h >= glass_parts::SEG_H_DP * d - 0.5 && p.y >= self.header_bottom() - 0.5 * d || self.modern() && !scrolls {
+                glass_parts::segmented(p.x, p.y, p.w, n, d).thumbs[idx]
+            } else if self.modern() {
+                let h = glass_parts::segmented(p.x, p.y, p.w, n, d).thumbs[idx];
+                Rect::new(h.x, h.y.max(p.y), h.w, (h.y + h.h).min(p.y + p.h) - h.y.max(p.y))
+            } else {
+                let seg_w = p.w / n as f32;
+                Rect::new(p.x + seg_w * idx as f32, p.y, seg_w, p.h)
+            };
+            if rect.h > 1.0 {
+                out.push(HoverSpot { rect, tip: "" });
+            }
         }
     }
 
@@ -1190,14 +1197,19 @@ impl AppState {
             match row {
                 ExtRow::KindTabs => {
                     let (x, w) = (cx + 16.0 * d, cw - 32.0 * d);
-                    let anime = self.media_kind() == MediaKind::Anime;
-                    let half_idx = if anime { 0 } else { 1 };
-                    if self.modern() {
-                        self.push_clipped(out, glass_parts::segmented(x, y, w, 2, d).thumbs[half_idx], "");
-                    } else {
-                        let half = w * 0.5;
-                        let rx = if anime { x } else { x + half };
-                        self.push_clipped(out, Rect::new(rx, y, half, rh), "");
+                    let kinds = self.available_media_kinds();
+                    let n = kinds.len();
+                    let cur = kinds.iter().position(|&k| k == self.media_kind()).unwrap_or(0);
+                    for idx in 0..n {
+                        if idx == cur {
+                            continue;
+                        }
+                        if self.modern() {
+                            self.push_clipped(out, glass_parts::segmented(x, y, w, n, d).thumbs[idx], "");
+                        } else {
+                            let seg_w = w / n as f32;
+                            self.push_clipped(out, Rect::new(x + seg_w * idx as f32, y, seg_w, rh), "");
+                        }
                     }
                 }
                 ExtRow::RepoCard => self.push_clipped(out, Rect::new(cx, y, cw, rh), ""),

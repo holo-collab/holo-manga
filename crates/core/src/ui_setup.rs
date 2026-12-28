@@ -1507,6 +1507,7 @@ impl AppState {
                 let (code, title, hint) = match kind {
                     MediaKind::Manga => (PROMPT_SETUP_MANGA_LIST, self.tr("Manga list"), self.tr("Paste a manga list address")),
                     MediaKind::Anime => (PROMPT_SETUP_ANIME_LIST, self.tr("Anime list"), self.tr("Paste an anime list address")),
+                    MediaKind::Novel => return,
                 };
                 let initial = self.setup_list_url(kind).to_string();
                 self.cmds.push(AppCmd::ShowTextPrompt { kind: code, title: title.into(), hint: hint.into(), initial });

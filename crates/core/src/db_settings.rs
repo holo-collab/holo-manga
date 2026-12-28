@@ -189,6 +189,13 @@ impl MangaDb {
                         "cloud_cache_enabled" => s.cloud_cache_enabled = v == "1",
                         "hls_cache_enabled" => s.hls_cache_enabled = v == "1",
                         "desktop_server_enabled" => s.desktop_server_enabled = v == "1",
+                        "novel_mode" if matches!(v.as_str(), "scroll" | "paged") => s.novel_mode = v,
+                        "novel_theme" if matches!(v.as_str(), "auto" | "light" | "sepia" | "dark" | "amoled") => s.novel_theme = v,
+                        "novel_font" if matches!(v.as_str(), "serif" | "sans") => s.novel_font = v,
+                        "novel_font_size_sp" => s.novel_font_size_sp = v.parse::<f32>().unwrap_or(18.0).clamp(12.0, 32.0),
+                        "novel_line_height" => s.novel_line_height = v.parse::<f32>().unwrap_or(1.6).clamp(1.2, 2.2),
+                        "novel_margin_dp" => s.novel_margin_dp = v.parse::<f32>().unwrap_or(20.0).clamp(8.0, 64.0),
+                        "novel_para_spacing_em" => s.novel_para_spacing_em = v.parse::<f32>().unwrap_or(0.75).clamp(0.2, 2.0),
                         _ => {}
                     }
                 }
@@ -339,6 +346,13 @@ impl MangaDb {
             put("cloud_cache_enabled", bool_str(s.cloud_cache_enabled))?;
             put("hls_cache_enabled", bool_str(s.hls_cache_enabled))?;
             put("desktop_server_enabled", bool_str(s.desktop_server_enabled))?;
+            put("novel_mode", &s.novel_mode)?;
+            put("novel_theme", &s.novel_theme)?;
+            put("novel_font", &s.novel_font)?;
+            put("novel_font_size_sp", &s.novel_font_size_sp.clamp(12.0, 32.0).to_string())?;
+            put("novel_line_height", &s.novel_line_height.clamp(1.2, 2.2).to_string())?;
+            put("novel_margin_dp", &s.novel_margin_dp.clamp(8.0, 64.0).to_string())?;
+            put("novel_para_spacing_em", &s.novel_para_spacing_em.clamp(0.2, 2.0).to_string())?;
 
             crate::disk_cache::set_cache_policy_from_settings(s.cache_pool_mb, s.cache_ttl_days);
             self.set_sync_active(!s.sync_url.trim().is_empty());

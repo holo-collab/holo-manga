@@ -36,7 +36,9 @@ impl AppState {
         if !p.contains(x, y) {
             return false;
         }
-        let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+        let kinds = self.available_media_kinds();
+        let idx = (((x - p.x) / p.w.max(1.0) * kinds.len() as f32).floor().max(0.0) as usize).min(kinds.len() - 1);
+        let kind = kinds[idx];
         if kind != self.media_kind() {
             self.set_media_kind(kind, db);
         }
@@ -1134,7 +1136,9 @@ impl AppState {
             match row {
                 ExtRow::KindTabs => {
                     let (cx, cw) = (self.content_left() + 16.0 * d, self.content_width() - 32.0 * d);
-                    let kind = if x < cx + cw * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+                    let kinds = self.available_media_kinds();
+                    let idx = (((x - cx) / cw.max(1.0) * kinds.len() as f32).floor().max(0.0) as usize).min(kinds.len() - 1);
+                    let kind = kinds[idx];
                     if kind != self.media_kind() {
                         self.set_media_kind(kind, db);
                     }

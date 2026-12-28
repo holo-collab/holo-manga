@@ -75,9 +75,12 @@ impl AppState {
         let far = dx.abs() >= SWIPE_DP * d;
         let quick = dx.abs() >= FLICK_DP * d && self.touch.vel_x.abs() >= FLICK_SPEED_DP * d && self.touch.vel_x.signum() == dx.signum();
         if (far || quick) && dx.abs() > SIDEWAYS_RATIO * dy.abs() && self.media_swipe_open() {
-            let to = if dx < 0.0 { MediaKind::Anime } else { MediaKind::Manga };
-            if to != self.media_kind() {
-                self.set_media_kind(to, db);
+            let kinds = self.available_media_kinds();
+            let cur = kinds.iter().position(|&k| k == self.media_kind()).unwrap_or(0) as i32;
+            let step = if dx < 0.0 { 1 } else { -1 };
+            let next = cur + step;
+            if next >= 0 && (next as usize) < kinds.len() {
+                self.set_media_kind(kinds[next as usize], db);
             }
         }
         true

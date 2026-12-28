@@ -406,7 +406,7 @@ impl AppState {
             }
         }
         self.tracking.pending_import = Some(item.clone());
-        let want_kind = if item.media == 1 { MediaKind::Anime } else { MediaKind::Manga };
+        let want_kind = MediaKind::from_i32(item.media as i32);
         if self.settings.media_kind != want_kind {
             self.settings.media_kind = want_kind;
             let _ = db.save_settings(&self.settings);
@@ -1044,13 +1044,13 @@ impl AppState {
     /// opens it directly if already in the user's library, otherwise launches global search across
     /// installed extensions on the matching Manga/Anime side.
     pub fn open_third_party_title(&mut self, title: String, media: u8, db: &MangaDb) {
-        let kind_i32 = if media == 1 { 1 } else { 0 };
+        let kind_i32 = media as i32;
         let lib = db.list_library(None, "", kind_i32).unwrap_or_default();
         if let Some(m) = lib.into_iter().find(|m| title_match(&title, &m.title) >= 0.92) {
             self.open_manga_detail(m, db);
             return;
         }
-        let want_kind = if media == 1 { MediaKind::Anime } else { MediaKind::Manga };
+        let want_kind = MediaKind::from_i32(kind_i32);
         if self.settings.media_kind != want_kind {
             self.settings.media_kind = want_kind;
             let _ = db.save_settings(&self.settings);

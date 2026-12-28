@@ -894,6 +894,12 @@ pub struct AppState {
     pub(crate) tab_stash: Vec<((MainTab, i32), ui_tabs::TabStash)>,
     /// Titles in the library on the other side (anime when showing manga, and back).
     pub other_side_count: usize,
+    /// Counts across all three media kinds (`[manga, anime, novel]`) in the open library.
+    pub library_kind_counts: [usize; 3],
+    /// Counts across all three media kinds (`[manga, anime, novel]`) in the private library.
+    pub private_kind_counts: [usize; 3],
+    /// Number of local novel files/folders discovered under the local folder.
+    pub local_novel_count: usize,
     /// A site's failure page shows the raw error.
     pub browse_error_details_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
@@ -1492,6 +1498,9 @@ impl AppState {
             tab_scroll: Vec::new(),
             tab_stash: Vec::new(),
             other_side_count: 0,
+            library_kind_counts: [0; 3],
+            private_kind_counts: [0; 3],
+            local_novel_count: 0,
             browse_error_details_open: false,
             title_menu: None,
             dl_snapshot: None,
@@ -1784,7 +1793,7 @@ impl AppState {
     }
 
     pub fn has_installed_source(&self, source_id: i64) -> bool {
-        source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
+        source_id == LOCAL_SOURCE_ID || source_id == crate::model::LOCAL_NOVEL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
     }
 
     pub(crate) fn repo_source_entry(&self, source_id: i64) -> Option<(String, String)> {
@@ -1797,7 +1806,7 @@ impl AppState {
     /// An error from a title's site, in words: when the site isn't installed that is the
     /// whole story, whatever the helper said.
     pub fn site_error(&self, source_id: i64, err: String) -> String {
-        if source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
+        if source_id == LOCAL_SOURCE_ID || source_id == crate::model::LOCAL_NOVEL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
             return plain_module_error(&err);
         }
         // One of the add-on's sources while the add-on is not here: Torrentio is what is needed.
@@ -1816,7 +1825,7 @@ impl AppState {
     }
 
     pub fn source_display_name(&self, source_id: i64) -> String {
-        if source_id == LOCAL_SOURCE_ID {
+        if source_id == LOCAL_SOURCE_ID || source_id == crate::model::LOCAL_NOVEL_SOURCE_ID {
             return "Local source".into();
         }
         if let Some(s) = self.resolve_source_info(source_id) {
@@ -2464,12 +2473,18 @@ impl AppState {
         self.sources_loaded = true;
         let prev_ids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         // The add-on's sources are ours to add, only while it is here: never taken from the host's list.
-        self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID && !is_torrentio_source(s.id)).collect();
+        self.sources = list
+            .into_iter()
+            .filter(|s| s.id != LOCAL_SOURCE_ID && s.id != crate::model::LOCAL_NOVEL_SOURCE_ID && !is_torrentio_source(s.id))
+            .collect();
         if self.torrentio_ready {
             self.sources.extend(torrentio_sources());
         }
         if !self.settings.local_dir.is_empty() {
             self.add_local_source();
+            if self.local_novel_count > 0 {
+                self.add_local_novel_source();
+            }
         }
         self.sync_installed_flags();
         let newly_loaded: HashSet<i64> = self
@@ -2520,6 +2535,27 @@ impl AppState {
                     is_local: true,
                     base_url: String::new(),
                     ..Default::default()
+                },
+            );
+        }
+    }
+
+    pub fn add_local_novel_source(&mut self) {
+        let id = crate::model::LOCAL_NOVEL_SOURCE_ID;
+        if !self.sources.iter().any(|s| s.id == id) {
+            self.sources.insert(
+                0,
+                SourceInfo {
+                    id,
+                    name: "Local novels".into(),
+                    lang: "local".into(),
+                    pkg_name: "local.novel".into(),
+                    supports_latest: false,
+                    is_nsfw: false,
+                    is_local: true,
+                    base_url: String::new(),
+                    kind: MediaKind::Novel.as_i32(),
+                    configurable: false,
                 },
             );
         }

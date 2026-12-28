@@ -63,6 +63,7 @@ pub enum BigLayer {
 pub enum BigTab {
     Manga,
     Anime,
+    Novels,
     Updates,
     Browse,
 }
@@ -202,7 +203,8 @@ pub const KEPT_DP_AT_800: f32 = 1.65;
 /// Shown when a first controller press turns the mode on by itself.
 pub const BIG_ON_NOTE: &str = "Big-screen mode is on";
 
-const TABS: [BigTab; 4] = [BigTab::Manga, BigTab::Anime, BigTab::Updates, BigTab::Browse];
+const TABS_2: [BigTab; 4] = [BigTab::Manga, BigTab::Anime, BigTab::Updates, BigTab::Browse];
+const TABS_3: [BigTab; 5] = [BigTab::Manga, BigTab::Anime, BigTab::Novels, BigTab::Updates, BigTab::Browse];
 
 impl AppState {
     pub fn big_on(&self) -> bool {
@@ -257,11 +259,16 @@ impl AppState {
         }
     }
 
+    pub fn big_tabs(&self) -> &'static [BigTab] {
+        if self.has_novel_presence() { &TABS_3 } else { &TABS_2 }
+    }
+
     fn big_home_tab(&self, s: &Screen) -> Option<BigTab> {
         match s {
             Screen::Main(MainTab::Library) => Some(match self.settings.media_kind {
                 MediaKind::Manga => BigTab::Manga,
                 MediaKind::Anime => BigTab::Anime,
+                MediaKind::Novel => BigTab::Novels,
             }),
             Screen::Main(MainTab::Updates) => Some(BigTab::Updates),
             Screen::Main(MainTab::Browse) | Screen::SourceBrowse => Some(BigTab::Browse),
@@ -417,8 +424,9 @@ impl AppState {
     /// Walks Manga, Anime, Updates, Browse; no wrap. False at either end.
     pub fn big_switch_tab(&mut self, delta: i32, db: &MangaDb) -> bool {
         let Some(cur) = self.big_tab() else { return false };
-        let i = TABS.iter().position(|t| *t == cur).unwrap_or(0) as i32 + delta;
-        if i < 0 || i >= TABS.len() as i32 {
+        let tabs = self.big_tabs();
+        let i = tabs.iter().position(|t| *t == cur).unwrap_or(0) as i32 + delta;
+        if i < 0 || i >= tabs.len() as i32 {
             return false;
         }
         // HOLO_TAB_LOG=1 prints how long each part of a switch took on the interface thread.
@@ -430,12 +438,15 @@ impl AppState {
             f(me);
             t.elapsed().as_secs_f64() * 1000.0
         };
-        match TABS[i as usize] {
+        match tabs[i as usize] {
             BigTab::Manga => {
                 kind_ms = step(self, &mut |s| s.switch_main_tab_of_kind(MainTab::Library, MediaKind::Manga, db));
             }
             BigTab::Anime => {
                 kind_ms = step(self, &mut |s| s.switch_main_tab_of_kind(MainTab::Library, MediaKind::Anime, db));
+            }
+            BigTab::Novels => {
+                kind_ms = step(self, &mut |s| s.switch_main_tab_of_kind(MainTab::Library, MediaKind::Novel, db));
             }
             BigTab::Updates => {
                 match self.tab_kept_kind(MainTab::Updates) {
@@ -450,7 +461,7 @@ impl AppState {
             },
         }
         if log {
-            eprintln!("tab switch to {:?}: {:.1} ms in all, {:.1} ms of it choosing manga or anime", TABS[i as usize], t0.elapsed().as_secs_f64() * 1000.0, kind_ms);
+            eprintln!("tab switch to {:?}: {:.1} ms in all, {:.1} ms of it choosing media kind", tabs[i as usize], t0.elapsed().as_secs_f64() * 1000.0, kind_ms);
         }
         true
     }

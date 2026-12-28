@@ -19,6 +19,7 @@ pub mod local;
 pub mod motion;
 pub mod i18n;
 pub mod model;
+pub mod novel;
 pub mod npu_paths;
 pub mod player;
 pub mod security;
