@@ -556,7 +556,24 @@ impl Engine {
             drop(map);
             drop(evicted);
             evicted = Vec::new();
-            let code = Code::map(&self.store.module(pkg))?;
+            let mod_path = self.store.module(pkg);
+            let code = if pkg.starts_with("lnreader.") {
+                if let Ok(bytes) = std::fs::read(&mod_path)
+                    && let Some(fresh) = crate::lnreader::refresh_wrapped_js(&bytes)
+                {
+                    let tmp = mod_path.with_extension("js.tmp");
+                    if std::fs::write(&tmp, &fresh).and_then(|_| std::fs::rename(&tmp, &mod_path)).is_ok() {
+                        let _ = std::fs::remove_file(self.store.bytecode_cache(pkg));
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    Code::Owned(fresh)
+                } else {
+                    Code::map(&mod_path)?
+                }
+            } else {
+                Code::map(&mod_path)?
+            };
             let r = Arc::new(Running {
                 inst: Instance::start(self.setup(pkg, code))?,
                 last_used: Mutex::new(Instant::now()),

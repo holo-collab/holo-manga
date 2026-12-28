@@ -14,6 +14,33 @@ pub fn wrap_plugin_js(raw_js: &str, id: &str, name: &str, lang: &str, site: &str
     format!("{LNREADER_SHIM_HEAD}\nvar __HOLO_LN_META = {meta};\n(function(module, exports, require) {{\n{raw_js}\n}})(__holoLnModule, __holoLnModule.exports, __holoLnRequire);\n{LNREADER_SHIM_TAIL}")
 }
 
+/// Re-wraps an already-installed LNReader `.js` module with the current `LNREADER_SHIM_HEAD` and
+/// `LNREADER_SHIM_TAIL` if it was installed by an older app build. Returns `None` when the module
+/// already matches the current shim (preserving the zero-copy mmap fast path) or is not an
+/// LNReader wrapper.
+pub fn refresh_wrapped_js(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(LNREADER_SHIM_HEAD.as_bytes()) && bytes.ends_with(LNREADER_SHIM_TAIL.as_bytes()) {
+        return None;
+    }
+    const META_MARKER: &str = "\nvar __HOLO_LN_META = ";
+    const WRAP_START: &str = ";\n(function(module, exports, require) {\n";
+    const WRAP_END: &str = "\n})(__holoLnModule, __holoLnModule.exports, __holoLnRequire);";
+    let text = std::str::from_utf8(bytes).ok()?;
+    let meta_pos = text.find(META_MARKER)?;
+    let wrap_start_pos = text[meta_pos..].find(WRAP_START)? + meta_pos;
+    let body_start = wrap_start_pos + WRAP_START.len();
+    let wrap_end_pos = text.rfind(WRAP_END)?;
+    if wrap_end_pos < body_start {
+        return None;
+    }
+    let meta_line = &text[meta_pos + 1..wrap_start_pos]; // "var __HOLO_LN_META = {...}"
+    let raw_js = &text[body_start..wrap_end_pos];
+    let rebuilt = format!(
+        "{LNREADER_SHIM_HEAD}\n{meta_line}{WRAP_START}{raw_js}{WRAP_END}\n{LNREADER_SHIM_TAIL}"
+    );
+    Some(rebuilt.into_bytes())
+}
+
 const LNREADER_SHIM_HEAD: &str = r#"
 (function() {
 var __holoLnModule = { exports: {} };
@@ -132,24 +159,32 @@ function __utf8Encode(str) {
 function __utf8Decode(bytes) {
     if (!bytes) return '';
     var arr = (bytes instanceof Uint8Array) ? bytes : new Uint8Array(bytes.buffer || bytes);
-    var out = '';
-    for (var i = 0; i < arr.length;) {
+    var len = arr.length;
+    if (len === 0) return '';
+    var chunks = [];
+    var codes = [];
+    for (var i = 0; i < len;) {
         var b0 = arr[i++];
         if (b0 < 0x80) {
-            out += String.fromCharCode(b0);
-        } else if ((b0 & 0xe0) === 0xc0 && i < arr.length) {
-            out += String.fromCharCode(((b0 & 0x1f) << 6) | (arr[i++] & 0x3f));
-        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < arr.length) {
-            out += String.fromCharCode(((b0 & 0x0f) << 12) | ((arr[i++] & 0x3f) << 6) | (arr[i++] & 0x3f));
-        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < arr.length) {
+            codes.push(b0);
+        } else if ((b0 & 0xe0) === 0xc0 && i < len) {
+            codes.push(((b0 & 0x1f) << 6) | (arr[i++] & 0x3f));
+        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < len) {
+            codes.push(((b0 & 0x0f) << 12) | ((arr[i++] & 0x3f) << 6) | (arr[i++] & 0x3f));
+        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < len) {
             var cp = ((b0 & 0x07) << 18) | ((arr[i++] & 0x3f) << 12) | ((arr[i++] & 0x3f) << 6) | (arr[i++] & 0x3f);
             cp -= 0x10000;
-            out += String.fromCharCode(0xd800 | (cp >> 10), 0xdc00 | (cp & 0x3ff));
+            codes.push(0xd800 | (cp >> 10), 0xdc00 | (cp & 0x3ff));
         } else {
-            out += '\ufffd';
+            codes.push(0xfffd);
+        }
+        if (codes.length >= 4096) {
+            chunks.push(String.fromCharCode.apply(null, codes));
+            codes.length = 0;
         }
     }
-    return out;
+    if (codes.length > 0) chunks.push(String.fromCharCode.apply(null, codes));
+    return chunks.length === 1 ? chunks[0] : chunks.join('');
 }
 
 if (typeof globalThis.TextEncoder === 'undefined') {
@@ -482,18 +517,25 @@ function __encodeHeaders(h) {
     return pairs;
 }
 
-function __parseHttpResp(raw) {
-    if (!raw) return { status: 0, statusText: 'No response', headers: {}, body: '' };
-    var pos = 0;
+function __urlOrigin(u) {
+    var m = String(u || '').match(/^(https?:\/\/[^\/?#]+)/i);
+    return m ? m[1].toLowerCase() : '';
+}
+
+function __parseHttpRespBytes(buf) {
+    if (!buf || !buf.length) return { status: 0, statusText: 'No response', headers: {}, bodyBytes: new Uint8Array(0) };
+    var pos = 0, len = buf.length;
     function line() {
-        var nl = raw.indexOf('\n', pos);
-        if (nl < 0) return null;
-        var s = raw.slice(pos, nl);
+        if (pos >= len) return null;
+        var nl = pos;
+        while (nl < len && buf[nl] !== 10) nl++;
+        if (nl >= len) return null;
+        var s = __utf8Decode(buf.subarray(pos, nl));
         pos = nl + 1;
         return s;
     }
     var statusStr = line();
-    if (statusStr === null) return { status: 0, statusText: raw, headers: {}, body: '' };
+    if (statusStr === null) return { status: 0, statusText: __utf8Decode(buf), headers: {}, bodyBytes: new Uint8Array(0) };
     var status = parseInt(statusStr, 10) || 0;
     var reason = line() || '';
     line(); // sent_ms
@@ -506,8 +548,7 @@ function __parseHttpResp(raw) {
         if (k === null || v === null) break;
         headers[k.trim().toLowerCase()] = v;
     }
-    var body = raw.slice(pos);
-    return { status: status, statusText: reason || String(status), headers: headers, body: body };
+    return { status: status, statusText: reason || String(status), headers: headers, bodyBytes: buf.subarray(pos) };
 }
 
 function __makeHeaders(map) {
@@ -525,6 +566,30 @@ function __makeHeaders(map) {
 }
 
 var __lastHttpStatus = 0;
+var __lastBodyBytes = null;
+
+function __sendHttpOnce(method, reqUrl, headers, bodyStr) {
+    var lines = [method, reqUrl, String(headers.length)];
+    for (var i = 0; i < headers.length; i++) {
+        lines.push(headers[i][0].replace(/[\r\n]/g, ''));
+        lines.push(headers[i][1].replace(/[\r\n]/g, ''));
+    }
+    var utf8Len = 0;
+    for (var c = 0; c < bodyStr.length; c++) {
+        var code = bodyStr.charCodeAt(c);
+        if (code < 0x80) utf8Len += 1;
+        else if (code < 0x800) utf8Len += 2;
+        else if (code >= 0xD800 && code <= 0xDBFF) { utf8Len += 4; c++; }
+        else utf8Len += 3;
+    }
+    lines.push(String(utf8Len));
+    var req = lines.join('\n') + '\n' + bodyStr;
+    var rlen = holoHost.http(req);
+    if (rlen < 0) return null;
+    var rawBuf = new Uint8Array(rlen);
+    if (!holoHost.take(rawBuf, rlen)) return null;
+    return __parseHttpRespBytes(rawBuf);
+}
 
 function __fetchApi(url, init) {
     try {
@@ -563,51 +628,71 @@ function __fetchApi(url, init) {
                 bodyStr = (typeof opts.body === 'string') ? opts.body : String(opts.body);
             }
         }
-        var lines = [method, reqUrl, String(headers.length)];
-        for (var i = 0; i < headers.length; i++) {
-            lines.push(headers[i][0].replace(/[\r\n]/g, ''));
-            lines.push(headers[i][1].replace(/[\r\n]/g, ''));
+        var followRedirects = opts.redirect !== 'manual';
+        var curUrl = reqUrl;
+        var curMethod = method;
+        var curHeaders = headers;
+        var curBody = bodyStr;
+        var parsed = null;
+        var hops = 0;
+        for (var attempt = 0; attempt <= 10; attempt++) {
+            parsed = __sendHttpOnce(curMethod, curUrl, curHeaders, curBody);
+            if (!parsed) return Promise.reject(new Error('HTTP request failed'));
+            var st = parsed.status;
+            var loc = parsed.headers['location'];
+            if (followRedirects && loc && (st === 301 || st === 302 || st === 303 || st === 307 || st === 308) && attempt < 10) {
+                var nextUrl = __absUrl(curUrl, loc);
+                if (!nextUrl || nextUrl === curUrl) break;
+                var crossOrigin = __urlOrigin(nextUrl) !== __urlOrigin(curUrl);
+                if (st === 303 || ((st === 301 || st === 302) && curMethod === 'POST')) {
+                    curMethod = 'GET';
+                    curBody = '';
+                    curHeaders = curHeaders.filter(function(h) { return h[0].toLowerCase() !== 'content-type'; });
+                }
+                if (crossOrigin) {
+                    curHeaders = curHeaders.filter(function(h) {
+                        var lk = h[0].toLowerCase();
+                        return lk !== 'authorization' && lk !== 'cookie';
+                    });
+                }
+                curUrl = nextUrl;
+                hops++;
+                continue;
+            }
+            break;
         }
-        // byte length of UTF-8 body
-        var utf8Len = 0;
-        for (var c = 0; c < bodyStr.length; c++) {
-            var code = bodyStr.charCodeAt(c);
-            if (code < 0x80) utf8Len += 1;
-            else if (code < 0x800) utf8Len += 2;
-            else if (code >= 0xD800 && code <= 0xDBFF) { utf8Len += 4; c++; }
-            else utf8Len += 3;
-        }
-        lines.push(String(utf8Len));
-        var req = lines.join('\n') + '\n' + bodyStr;
-        var rlen = holoHost.http(req);
-        if (rlen < 0) return Promise.reject(new Error('HTTP request failed'));
-        var raw = holoHost.takeText(rlen);
-        var parsed = __parseHttpResp(raw);
         __lastHttpStatus = parsed.status || 0;
+        __lastBodyBytes = parsed.bodyBytes;
         var ok = parsed.status >= 200 && parsed.status < 300;
         var respHeaders = __makeHeaders(parsed.headers);
+        var finalUrl = parsed.headers['x-final-url'] || curUrl;
+        var bodyBytes = parsed.bodyBytes;
+        var decodedText = null;
+        function getText() {
+            if (decodedText === null) decodedText = __utf8Decode(bodyBytes);
+            return decodedText;
+        }
         var respObj = {
             ok: ok,
             status: parsed.status,
             statusText: parsed.statusText,
-            url: parsed.headers['x-final-url'] || reqUrl,
-            redirected: !!(parsed.headers['x-final-url'] && parsed.headers['x-final-url'] !== reqUrl),
+            url: finalUrl,
+            redirected: hops > 0 || !!(parsed.headers['x-final-url'] && parsed.headers['x-final-url'] !== reqUrl),
             headers: respHeaders,
-            text: function() { return Promise.resolve(parsed.body); },
+            text: function() { return Promise.resolve(getText()); },
             json: function() {
-                try { return Promise.resolve(JSON.parse(parsed.body)); }
+                try { return Promise.resolve(JSON.parse(getText())); }
                 catch (e) { return Promise.reject(e); }
             },
             arrayBuffer: function() {
-                return Promise.resolve(__utf8Encode(parsed.body).buffer);
+                return Promise.resolve(bodyBytes.slice().buffer);
             },
             blob: function() {
-                var body = parsed.body;
                 return Promise.resolve({
-                    size: body.length,
+                    size: bodyBytes.byteLength,
                     type: parsed.headers['content-type'] || 'application/octet-stream',
-                    text: function() { return Promise.resolve(body); },
-                    arrayBuffer: function() { return Promise.resolve(__utf8Encode(body).buffer); }
+                    text: function() { return Promise.resolve(getText()); },
+                    arrayBuffer: function() { return Promise.resolve(bodyBytes.slice().buffer); }
                 });
             },
             clone: function() { return respObj; }
@@ -628,12 +713,14 @@ function __fetchText(url, init) {
 var HI_SELECT_FIRST = 0, HI_PARENT = 1, HI_NEXT_ELEM_SIB = 2, HI_PREV_ELEM_SIB = 3,
     HI_BODY = 4, HI_CLOSEST = 9, HI_HAS_ATTR = 11, HI_HAS_CLASS = 12, HI_IS_SELECTOR = 14,
     HI_ELEM_SIB_INDEX = 16, HI_REMOVE = 17, HI_EMPTY = 18, HI_REMOVE_ATTR = 19,
-    HI_ADD_CLASS = 20, HI_REMOVE_CLASS = 21;
+    HI_ADD_CLASS = 20, HI_REMOVE_CLASS = 21, HI_UNWRAP = 23;
 var HL_SELECT = 0, HL_CHILDREN = 1, HL_PARENTS = 2, HL_PREV_ELEM_SIBS = 3,
     HL_NEXT_ELEM_SIBS = 4, HL_SIBLING_ELEMS = 5;
 var HS_ATTR = 0, HS_TEXT = 2, HS_INNER_HTML = 7, HS_OUTER_HTML = 8, HS_TAG_NAME = 9,
     HS_VAL = 13, HS_SET_ATTR = 17, HS_SET_TEXT = 18, HS_SET_HTML = 19,
-    HS_APPEND_HTML = 20, HS_PREPEND_HTML = 21, HS_BEFORE_HTML = 22, HS_AFTER_HTML = 23;
+    HS_APPEND_HTML = 20, HS_PREPEND_HTML = 21, HS_BEFORE_HTML = 22, HS_AFTER_HTML = 23,
+    HS_ATTRS_SERIALIZED = 24, HS_CHILD_NODES_SERIALIZED = 25,
+    HS_NEXT_SIBLING_SERIALIZED = 26, HS_PREV_SIBLING_SERIALIZED = 27;
 
 function __htmlIds(doc, node, op, a) {
     var arr = holoHost.htmlIds(doc, node, op, a || '');
@@ -651,26 +738,195 @@ function __htmlStr(doc, node, op, a, b) {
     return (s === null || s === undefined) ? undefined : s;
 }
 
-function __cheerioLoad(html) {
-    var doc = holoHost.htmlParse(String(html || ''), 0, -1, __HOLO_LN_META.site || '', 0);
+function __parseLenPrefixed(s) {
+    var out = [];
+    if (!s) return out;
+    var pos = 0, len = s.length;
+    while (pos < len) {
+        var colon = s.indexOf(':', pos);
+        if (colon < 0) break;
+        var n = parseInt(s.slice(pos, colon), 10);
+        if (!(n >= 0)) break;
+        var start = colon + 1;
+        out.push(s.slice(start, start + n));
+        pos = start + n;
+    }
+    return out;
+}
+
+function __cheerioLoad(html, opts) {
+    var src = String(html || '');
+    if (opts && opts.xmlMode) {
+        // html5ever treats non-void self-closing tags like `<item .../>` as open tags;
+        // expand them so XML documents (EPUB OPF/container.xml, RSS) preserve sibling structure.
+        src = src.replace(/<([A-Za-z][A-Za-z0-9:._-]*)(\s[^>]*?)?\s*\/>/g, function(_, tag, attrs) {
+            return '<' + tag + (attrs || '') + '></' + tag + '>';
+        });
+    }
+    var doc = holoHost.htmlParse(src, 0, -1, __HOLO_LN_META.site || '', 0);
     var root = holoHost.htmlInt(doc, 0, HI_BODY, '');
     if (root < 0) root = 0;
 
-    function wrap(ids) {
+    // Canonical per-document Element wrapper cache so `new Set(toArray()).has(el)` preserves identity
+    // while giving plugins real Cheerio/domhandler Element properties (`tagName`, `name`, `attribs`,
+    // `nodeType`, `parent`, `next`, `prev`, `children`).
+    var __nodes = {};
+    function parseNodeRef(ref) {
+        if (!ref) return null;
+        var kind = ref.charAt(0);
+        var rest = ref.slice(1);
+        if (kind === 'E') {
+            var nid = parseInt(rest, 10);
+            return nid >= 0 ? nodeObj(nid) : null;
+        }
+        if (kind === 'T' || kind === 'D') {
+            return { _holoText: rest, type: 'text', nodeType: 3, data: rest };
+        }
+        if (kind === 'C') {
+            return { _holoComment: rest, type: 'comment', nodeType: 8, data: rest };
+        }
+        return null;
+    }
+
+    var __elemProto = {};
+    Object.defineProperties(__elemProto, {
+        type: { value: 'tag', enumerable: true },
+        nodeType: { value: 1, enumerable: true },
+        tagName: {
+            enumerable: true,
+            get: function() { return (__htmlStr(doc, this._holoNodeId, HS_TAG_NAME, '', '') || '').toLowerCase(); }
+        },
+        name: {
+            enumerable: true,
+            get: function() { return (__htmlStr(doc, this._holoNodeId, HS_TAG_NAME, '', '') || '').toLowerCase(); }
+        },
+        attribs: {
+            enumerable: true,
+            get: function() {
+                var raw = __htmlStr(doc, this._holoNodeId, HS_ATTRS_SERIALIZED, '', '') || '';
+                var parts = __parseLenPrefixed(raw);
+                var map = {};
+                for (var i = 0; i + 1 < parts.length; i += 2) map[parts[i]] = parts[i + 1];
+                return map;
+            }
+        },
+        parent: {
+            enumerable: true,
+            get: function() {
+                var p = holoHost.htmlInt(doc, this._holoNodeId, HI_PARENT, '');
+                return p > 0 ? nodeObj(p) : null;
+            }
+        },
+        parentNode: {
+            enumerable: true,
+            get: function() { return this.parent; }
+        },
+        next: {
+            enumerable: true,
+            get: function() {
+                return parseNodeRef(__htmlStr(doc, this._holoNodeId, HS_NEXT_SIBLING_SERIALIZED, '', ''));
+            }
+        },
+        nextSibling: {
+            enumerable: true,
+            get: function() { return this.next; }
+        },
+        prev: {
+            enumerable: true,
+            get: function() {
+                return parseNodeRef(__htmlStr(doc, this._holoNodeId, HS_PREV_SIBLING_SERIALIZED, '', ''));
+            }
+        },
+        previousSibling: {
+            enumerable: true,
+            get: function() { return this.prev; }
+        },
+        nextElementSibling: {
+            enumerable: true,
+            get: function() {
+                var n = holoHost.htmlInt(doc, this._holoNodeId, HI_NEXT_ELEM_SIB, '');
+                return n >= 0 ? nodeObj(n) : null;
+            }
+        },
+        previousElementSibling: {
+            enumerable: true,
+            get: function() {
+                var n = holoHost.htmlInt(doc, this._holoNodeId, HI_PREV_ELEM_SIB, '');
+                return n >= 0 ? nodeObj(n) : null;
+            }
+        },
+        children: {
+            enumerable: true,
+            get: function() {
+                var raw = __htmlStr(doc, this._holoNodeId, HS_CHILD_NODES_SERIALIZED, '', '') || '';
+                var parts = __parseLenPrefixed(raw);
+                var out = [];
+                for (var i = 0; i < parts.length; i++) {
+                    var node = parseNodeRef(parts[i]);
+                    if (node) out.push(node);
+                }
+                return out;
+            }
+        },
+        childNodes: {
+            enumerable: true,
+            get: function() { return this.children; }
+        },
+        firstChild: {
+            enumerable: true,
+            get: function() { var c = this.children; return c.length ? c[0] : null; }
+        },
+        lastChild: {
+            enumerable: true,
+            get: function() { var c = this.children; return c.length ? c[c.length - 1] : null; }
+        }
+    });
+
+    function nodeObj(id) {
+        var existing = __nodes[id];
+        if (existing) return existing;
+        var el = Object.create(__elemProto);
+        el._holoNodeId = id;
+        __nodes[id] = el;
+        return el;
+    }
+
+    function itemNodeId(it) {
+        if (typeof it === 'number') return it >= 0 ? it : -1;
+        if (it && typeof it._holoNodeId === 'number') return it._holoNodeId;
+        return -1;
+    }
+
+    function wrap(rawItems, prevObj) {
+        var items = [];
         var uniq = [];
         var seen = {};
-        for (var i = 0; i < ids.length; i++) {
-            var id = ids[i];
-            if (typeof id === 'number' && id >= 0 && !seen[id]) {
-                seen[id] = true;
-                uniq.push(id);
+        for (var i = 0; i < rawItems.length; i++) {
+            var it = rawItems[i];
+            if (typeof it === 'number') {
+                if (it >= 0 && !seen[it]) {
+                    seen[it] = true;
+                    uniq.push(it);
+                    items.push(nodeObj(it));
+                }
+            } else if (it && typeof it._holoNodeId === 'number') {
+                var id = it._holoNodeId;
+                if (id >= 0 && !seen[id]) {
+                    seen[id] = true;
+                    uniq.push(id);
+                    items.push(nodeObj(id));
+                }
+            } else if (it && typeof it === 'object' && (it._holoText !== undefined || it._holoComment !== undefined)) {
+                items.push(it);
             }
         }
         var obj = {
             _ids: uniq,
-            length: uniq.length
+            _items: items,
+            _prev: prevObj || null,
+            length: items.length
         };
-        for (var j = 0; j < uniq.length; j++) obj[j] = uniq[j];
+        for (var j = 0; j < items.length; j++) obj[j] = items[j];
 
         obj.find = function(sel) {
             var out = [];
@@ -678,7 +934,7 @@ function __cheerioLoad(html) {
                 var sub = __htmlIds(doc, uniq[k], HL_SELECT, String(sel));
                 for (var m = 0; m < sub.length; m++) out.push(sub[m]);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.text = function(val) {
             if (val !== undefined) {
@@ -686,9 +942,14 @@ function __cheerioLoad(html) {
                 return obj;
             }
             var parts = [];
-            for (var k = 0; k < uniq.length; k++) {
-                var t = __htmlStr(doc, uniq[k], HS_TEXT, '', '');
-                if (t) parts.push(t);
+            for (var k = 0; k < items.length; k++) {
+                var it = items[k];
+                if (it._holoText !== undefined) {
+                    if (it._holoText) parts.push(it._holoText);
+                } else if (typeof it._holoNodeId === 'number') {
+                    var t = __htmlStr(doc, it._holoNodeId, HS_TEXT, '', '');
+                    if (t) parts.push(t);
+                }
             }
             return parts.join('');
         };
@@ -702,6 +963,18 @@ function __cheerioLoad(html) {
             return h === undefined ? '' : h;
         };
         obj.attr = function(k, v) {
+            if (k === undefined) {
+                return uniq.length ? nodeObj(uniq[0]).attribs : undefined;
+            }
+            if (typeof k === 'object' && k !== null) {
+                var ks = Object.keys(k);
+                for (var i = 0; i < uniq.length; i++) {
+                    for (var ki = 0; ki < ks.length; ki++) {
+                        __htmlStr(doc, uniq[i], HS_SET_ATTR, String(ks[ki]), String(k[ks[ki]]));
+                    }
+                }
+                return obj;
+            }
             if (v !== undefined) {
                 for (var i = 0; i < uniq.length; i++) __htmlStr(doc, uniq[i], HS_SET_ATTR, String(k), String(v));
                 return obj;
@@ -724,7 +997,19 @@ function __cheerioLoad(html) {
             return obj;
         };
         obj.data = function(k) {
-            if (k === undefined) return {};
+            if (k === undefined) {
+                if (!uniq.length) return {};
+                var a = nodeObj(uniq[0]).attribs;
+                var d = {};
+                var ks = Object.keys(a);
+                for (var i = 0; i < ks.length; i++) {
+                    if (ks[i].indexOf('data-') === 0) {
+                        var camel = ks[i].slice(5).replace(/-([a-z])/g, function(_, ch) { return ch.toUpperCase(); });
+                        d[camel] = a[ks[i]];
+                    }
+                }
+                return d;
+            }
             var dk = 'data-' + String(k).replace(/([A-Z])/g, '-$1').toLowerCase();
             return obj.attr(dk);
         };
@@ -732,6 +1017,9 @@ function __cheerioLoad(html) {
             if (k === 'tagName' || k === 'nodeName') {
                 return uniq.length ? (__htmlStr(doc, uniq[0], HS_TAG_NAME, '', '') || '').toUpperCase() : undefined;
             }
+            if (k === 'outerHTML') return uniq.length ? (__htmlStr(doc, uniq[0], HS_OUTER_HTML, '', '') || '') : undefined;
+            if (k === 'innerHTML') return obj.html();
+            if (k === 'innerText' || k === 'textContent') return obj.text();
             return obj.attr(k, v);
         };
         obj.val = function() {
@@ -739,31 +1027,40 @@ function __cheerioLoad(html) {
             return __htmlStr(doc, uniq[0], HS_VAL, '', '');
         };
         obj.each = function(fn) {
-            for (var i = 0; i < uniq.length; i++) {
-                if (fn.call(uniq[i], i, uniq[i]) === false) break;
+            for (var i = 0; i < items.length; i++) {
+                if (fn.call(items[i], i, items[i]) === false) break;
             }
             return obj;
         };
         obj.map = function(fn) {
             var res = [];
-            for (var i = 0; i < uniq.length; i++) {
-                var v = fn.call(uniq[i], i, uniq[i]);
-                if (v !== null && v !== undefined) res.push(v);
+            for (var i = 0; i < items.length; i++) {
+                var v = fn.call(items[i], i, items[i]);
+                if (v !== null && v !== undefined) {
+                    if (Array.isArray(v)) {
+                        for (var vi = 0; vi < v.length; vi++) res.push(v[vi]);
+                    } else {
+                        res.push(v);
+                    }
+                }
             }
-            res.get = function() { return res; };
-            res.toArray = function() { return res; };
+            res.get = function(idx) {
+                if (idx === undefined) return res.slice();
+                return idx < 0 ? res[res.length + idx] : res[idx];
+            };
+            res.toArray = function() { return res.slice(); };
             return res;
         };
         obj.get = function(i) {
-            if (i === undefined) return uniq.slice();
-            return i < 0 ? uniq[uniq.length + i] : uniq[i];
+            if (i === undefined) return items.slice();
+            return i < 0 ? items[items.length + i] : items[i];
         };
-        obj.toArray = function() { return uniq.slice(); };
-        obj.first = function() { return wrap(uniq.length ? [uniq[0]] : []); };
-        obj.last = function() { return wrap(uniq.length ? [uniq[uniq.length - 1]] : []); };
+        obj.toArray = function() { return items.slice(); };
+        obj.first = function() { return wrap(items.length ? [items[0]] : [], obj); };
+        obj.last = function() { return wrap(items.length ? [items[items.length - 1]] : [], obj); };
         obj.eq = function(i) {
-            var idx = i < 0 ? uniq.length + i : i;
-            return wrap((idx >= 0 && idx < uniq.length) ? [uniq[idx]] : []);
+            var idx = i < 0 ? items.length + i : i;
+            return wrap((idx >= 0 && idx < items.length) ? [items[idx]] : [], obj);
         };
         obj.children = function(sel) {
             var out = [];
@@ -773,15 +1070,23 @@ function __cheerioLoad(html) {
                     if (!sel || holoHost.htmlInt(doc, cs[c], HI_IS_SELECTOR, String(sel)) === 1) out.push(cs[c]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
-        obj.parent = function() {
+        obj.contents = function() {
+            var out = [];
+            for (var i = 0; i < uniq.length; i++) {
+                var cs = nodeObj(uniq[i]).children;
+                for (var c = 0; c < cs.length; c++) out.push(cs[c]);
+            }
+            return wrap(out, obj);
+        };
+        obj.parent = function(sel) {
             var out = [];
             for (var i = 0; i < uniq.length; i++) {
                 var p = holoHost.htmlInt(doc, uniq[i], HI_PARENT, '');
-                if (p >= 0) out.push(p);
+                if (p >= 0 && (!sel || holoHost.htmlInt(doc, p, HI_IS_SELECTOR, String(sel)) === 1)) out.push(p);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.parents = function(sel) {
             var out = [];
@@ -791,7 +1096,18 @@ function __cheerioLoad(html) {
                     if (!sel || holoHost.htmlInt(doc, ps[p], HI_IS_SELECTOR, String(sel)) === 1) out.push(ps[p]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
+        };
+        obj.parentsUntil = function(sel, filterSel) {
+            var out = [];
+            for (var i = 0; i < uniq.length; i++) {
+                var ps = __htmlIds(doc, uniq[i], HL_PARENTS, '');
+                for (var p = 0; p < ps.length; p++) {
+                    if (sel && holoHost.htmlInt(doc, ps[p], HI_IS_SELECTOR, String(sel)) === 1) break;
+                    if (!filterSel || holoHost.htmlInt(doc, ps[p], HI_IS_SELECTOR, String(filterSel)) === 1) out.push(ps[p]);
+                }
+            }
+            return wrap(out, obj);
         };
         obj.next = function(sel) {
             var out = [];
@@ -799,7 +1115,7 @@ function __cheerioLoad(html) {
                 var n = holoHost.htmlInt(doc, uniq[i], HI_NEXT_ELEM_SIB, '');
                 if (n >= 0 && (!sel || holoHost.htmlInt(doc, n, HI_IS_SELECTOR, String(sel)) === 1)) out.push(n);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.prev = function(sel) {
             var out = [];
@@ -807,7 +1123,7 @@ function __cheerioLoad(html) {
                 var n = holoHost.htmlInt(doc, uniq[i], HI_PREV_ELEM_SIB, '');
                 if (n >= 0 && (!sel || holoHost.htmlInt(doc, n, HI_IS_SELECTOR, String(sel)) === 1)) out.push(n);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.siblings = function(sel) {
             var out = [];
@@ -817,7 +1133,7 @@ function __cheerioLoad(html) {
                     if (!sel || holoHost.htmlInt(doc, ss[s], HI_IS_SELECTOR, String(sel)) === 1) out.push(ss[s]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.closest = function(sel) {
             var out = [];
@@ -825,10 +1141,18 @@ function __cheerioLoad(html) {
                 var c = holoHost.htmlInt(doc, uniq[i], HI_CLOSEST, String(sel));
                 if (c >= 0) out.push(c);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
-        obj.remove = function() {
-            for (var i = 0; i < uniq.length; i++) holoHost.htmlInt(doc, uniq[i], HI_REMOVE, '');
+        obj.remove = function(sel) {
+            for (var i = 0; i < uniq.length; i++) {
+                if (!sel || holoHost.htmlInt(doc, uniq[i], HI_IS_SELECTOR, String(sel)) === 1) {
+                    holoHost.htmlInt(doc, uniq[i], HI_REMOVE, '');
+                }
+            }
+            return obj;
+        };
+        obj.unwrap = function() {
+            for (var i = 0; i < uniq.length; i++) holoHost.htmlInt(doc, uniq[i], HI_UNWRAP, '');
             return obj;
         };
         obj.empty = function() {
@@ -839,37 +1163,67 @@ function __cheerioLoad(html) {
             return uniq.length > 0 && holoHost.htmlInt(doc, uniq[0], HI_HAS_CLASS, String(c)) === 1;
         };
         obj.is = function(sel) {
+            if (typeof sel === 'function') {
+                for (var i = 0; i < items.length; i++) {
+                    if (sel.call(items[i], i, items[i])) return true;
+                }
+                return false;
+            }
             return uniq.length > 0 && holoHost.htmlInt(doc, uniq[0], HI_IS_SELECTOR, String(sel)) === 1;
+        };
+        obj.has = function(sel) {
+            var out = [];
+            var s = String(sel || '');
+            for (var i = 0; i < uniq.length; i++) {
+                var sub = __htmlIds(doc, uniq[i], HL_SELECT, s);
+                if (sub.length > 0) out.push(uniq[i]);
+            }
+            return wrap(out, obj);
         };
         obj.filter = function(selOrFn) {
             var out = [];
-            for (var i = 0; i < uniq.length; i++) {
-                var keep = (typeof selOrFn === 'function')
-                    ? !!selOrFn.call(uniq[i], i, uniq[i])
-                    : holoHost.htmlInt(doc, uniq[i], HI_IS_SELECTOR, String(selOrFn)) === 1;
-                if (keep) out.push(uniq[i]);
+            for (var i = 0; i < items.length; i++) {
+                var it = items[i];
+                var keep;
+                if (typeof selOrFn === 'function') {
+                    keep = !!selOrFn.call(it, i, it);
+                } else {
+                    var nid = itemNodeId(it);
+                    keep = nid >= 0 && holoHost.htmlInt(doc, nid, HI_IS_SELECTOR, String(selOrFn)) === 1;
+                }
+                if (keep) out.push(it);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.not = function(sel) {
             var out = [];
-            for (var i = 0; i < uniq.length; i++) {
-                var skip = (typeof sel === 'function')
-                    ? !!sel.call(uniq[i], i, uniq[i])
-                    : holoHost.htmlInt(doc, uniq[i], HI_IS_SELECTOR, String(sel)) === 1;
-                if (!skip) out.push(uniq[i]);
+            for (var i = 0; i < items.length; i++) {
+                var it = items[i];
+                var skip;
+                if (typeof sel === 'function') {
+                    skip = !!sel.call(it, i, it);
+                } else {
+                    var nid = itemNodeId(it);
+                    skip = nid >= 0 && holoHost.htmlInt(doc, nid, HI_IS_SELECTOR, String(sel)) === 1;
+                }
+                if (!skip) out.push(it);
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
-        obj.contents = function() { return obj.children(); };
-        obj.slice = function(start, end) { return wrap(uniq.slice(start, end)); };
-        obj.clone = function() { return wrap(uniq.slice()); };
+        obj.end = function() { return obj._prev || wrap([], null); };
+        obj.addBack = function(sel) {
+            var prev = obj._prev ? (sel ? obj._prev.filter(sel)._items : obj._prev._items) : [];
+            return wrap(items.concat(prev), obj);
+        };
+        obj.andSelf = obj.addBack;
+        obj.slice = function(start, end) { return wrap(items.slice(start, end), obj); };
+        obj.clone = function() { return wrap(items.slice(), obj); };
         obj.index = function() {
             return uniq.length ? holoHost.htmlInt(doc, uniq[0], HI_ELEM_SIB_INDEX, '') : -1;
         };
         obj.add = function(sel) {
-            var extra = $(sel)._ids || [];
-            return wrap(uniq.concat(extra));
+            var extra = $(sel)._items || [];
+            return wrap(items.concat(extra), obj);
         };
         obj.nextAll = function(sel) {
             var out = [];
@@ -879,7 +1233,7 @@ function __cheerioLoad(html) {
                     if (!sel || holoHost.htmlInt(doc, ns[j], HI_IS_SELECTOR, String(sel)) === 1) out.push(ns[j]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.prevAll = function(sel) {
             var out = [];
@@ -889,52 +1243,52 @@ function __cheerioLoad(html) {
                     if (!sel || holoHost.htmlInt(doc, ps[j], HI_IS_SELECTOR, String(sel)) === 1) out.push(ps[j]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
-        obj.nextUntil = function(sel) {
+        obj.nextUntil = function(sel, filterSel) {
             var out = [];
             for (var i = 0; i < uniq.length; i++) {
                 var ns = __htmlIds(doc, uniq[i], HL_NEXT_ELEM_SIBS, '');
                 for (var j = 0; j < ns.length; j++) {
                     if (sel && holoHost.htmlInt(doc, ns[j], HI_IS_SELECTOR, String(sel)) === 1) break;
-                    out.push(ns[j]);
+                    if (!filterSel || holoHost.htmlInt(doc, ns[j], HI_IS_SELECTOR, String(filterSel)) === 1) out.push(ns[j]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
-        obj.prevUntil = function(sel) {
+        obj.prevUntil = function(sel, filterSel) {
             var out = [];
             for (var i = 0; i < uniq.length; i++) {
                 var ps = __htmlIds(doc, uniq[i], HL_PREV_ELEM_SIBS, '');
                 for (var j = 0; j < ps.length; j++) {
                     if (sel && holoHost.htmlInt(doc, ps[j], HI_IS_SELECTOR, String(sel)) === 1) break;
-                    out.push(ps[j]);
+                    if (!filterSel || holoHost.htmlInt(doc, ps[j], HI_IS_SELECTOR, String(filterSel)) === 1) out.push(ps[j]);
                 }
             }
-            return wrap(out);
+            return wrap(out, obj);
         };
         obj.append = function(h) {
-            var s = (h && h._ids) ? $.html(h) : String(h || '');
+            var s = (h && h._items) ? $.html(h) : String(h || '');
             for (var i = 0; i < uniq.length; i++) __htmlStr(doc, uniq[i], HS_APPEND_HTML, s, '');
             return obj;
         };
         obj.prepend = function(h) {
-            var s = (h && h._ids) ? $.html(h) : String(h || '');
+            var s = (h && h._items) ? $.html(h) : String(h || '');
             for (var i = 0; i < uniq.length; i++) __htmlStr(doc, uniq[i], HS_PREPEND_HTML, s, '');
             return obj;
         };
         obj.before = function(h) {
-            var s = (h && h._ids) ? $.html(h) : String(h || '');
+            var s = (h && h._items) ? $.html(h) : String(h || '');
             for (var i = 0; i < uniq.length; i++) __htmlStr(doc, uniq[i], HS_BEFORE_HTML, s, '');
             return obj;
         };
         obj.after = function(h) {
-            var s = (h && h._ids) ? $.html(h) : String(h || '');
+            var s = (h && h._items) ? $.html(h) : String(h || '');
             for (var i = 0; i < uniq.length; i++) __htmlStr(doc, uniq[i], HS_AFTER_HTML, s, '');
             return obj;
         };
         obj.replaceWith = function(h) {
-            var s = (h && h._ids) ? $.html(h) : String(h || '');
+            var s = (h && h._items) ? $.html(h) : String(h || '');
             for (var i = 0; i < uniq.length; i++) {
                 __htmlStr(doc, uniq[i], HS_BEFORE_HTML, s, '');
                 holoHost.htmlInt(doc, uniq[i], HI_REMOVE, '');
@@ -945,27 +1299,45 @@ function __cheerioLoad(html) {
     }
 
     function $(sel, ctx) {
-        if (sel === null || sel === undefined || sel === '') return wrap([]);
-        if (typeof sel === 'number') return wrap([sel]);
-        if (typeof sel === 'object' && sel._ids) return sel;
-        if (typeof sel !== 'string') return wrap([]);
+        if (sel === null || sel === undefined || sel === '') return wrap([], null);
+        if (typeof sel === 'number') return wrap([sel], null);
+        if (typeof sel === 'object') {
+            if (sel._items) return sel;
+            if (typeof sel._holoNodeId === 'number' || sel._holoText !== undefined || sel._holoComment !== undefined) {
+                return wrap([sel], null);
+            }
+            if (Array.isArray(sel)) return wrap(sel, null);
+            return wrap([], null);
+        }
+        if (typeof sel !== 'string') return wrap([], null);
         // Search from document root (0) by default so $("body"), $("head"), $("title"), and $("meta") all match.
         var base = 0;
         if (typeof ctx === 'number') base = ctx;
+        else if (ctx && typeof ctx._holoNodeId === 'number') base = ctx._holoNodeId;
         else if (ctx && ctx._ids && ctx._ids.length) base = ctx._ids[0];
         else if (typeof ctx === 'string') {
             var ctxIds = __htmlIds(doc, 0, HL_SELECT, ctx);
             if (ctxIds.length) base = ctxIds[0];
         }
-        return wrap(__htmlIds(doc, base, HL_SELECT, sel));
+        return wrap(__htmlIds(doc, base, HL_SELECT, sel), null);
     }
     $.html = function(el) {
         if (el === undefined) return __htmlStr(doc, root, HS_INNER_HTML, '', '') || '';
-        var id = (typeof el === 'number') ? el : (el && el._ids ? el._ids[0] : -1);
-        return (id >= 0 ? __htmlStr(doc, id, HS_OUTER_HTML, '', '') : '') || '';
+        if (typeof el === 'number') return (el >= 0 ? __htmlStr(doc, el, HS_OUTER_HTML, '', '') : '') || '';
+        if (el && typeof el._holoNodeId === 'number') return __htmlStr(doc, el._holoNodeId, HS_OUTER_HTML, '', '') || '';
+        if (el && el._holoText !== undefined) return el._holoText;
+        if (el && el._items) {
+            var out = '';
+            for (var i = 0; i < el._items.length; i++) out += $.html(el._items[i]);
+            return out;
+        }
+        return '';
     };
-    $.root = function() { return wrap([root]); };
-    $.text = function() { return __htmlStr(doc, root, HS_TEXT, '', '') || ''; };
+    $.root = function() { return wrap([root], null); };
+    $.text = function(el) {
+        if (el !== undefined) return $(el).text();
+        return __htmlStr(doc, root, HS_TEXT, '', '') || '';
+    };
     $.load = __cheerioLoad;
     return $;
 }
@@ -1425,12 +1797,20 @@ function __handleCmd(rawCmd) {
     if (word === 'chapter_html') {
         var chPath = sp.slice(2).join(' ');
         __lastHttpStatus = 0;
+        __lastBodyBytes = null;
         return Promise.resolve(__plugin.parseChapter(chPath)).then(function(html) {
             var body = String(html || '');
             if (body.trim().length === 0) {
-                return (__lastHttpStatus >= 400)
-                    ? ('ERROR This chapter could not be loaded (HTTP ' + __lastHttpStatus + ').\n')
-                    : 'ERROR This chapter page is empty or unavailable on the site.\n';
+                if (__lastHttpStatus >= 400) {
+                    return 'ERROR This chapter could not be loaded (HTTP ' + __lastHttpStatus + ').\n';
+                }
+                if (__lastBodyBytes && __lastBodyBytes.byteLength > 0 && __lastBodyBytes.byteLength < 16384) {
+                    var hint = __utf8Decode(__lastBodyBytes);
+                    if (/"locked"\s*:\s*true/i.test(hint)) {
+                        return 'ERROR This chapter is locked on the site (early access or account required).\n';
+                    }
+                }
+                return 'ERROR This chapter page is empty or unavailable on the site.\n';
             }
             return 'OK\n' + body;
         });
@@ -1802,6 +2182,135 @@ mod tests {
         assert!(img_info.contains("url\thttps://cdn.example/art.png"), "{img_info}");
         assert!(img_info.contains("header\tReferer\thttps://novel.example/"), "{img_info}");
         assert!(img_info.contains("intercept\t0"), "{img_info}");
+    }
+
+    #[test]
+    fn cheerio_element_objects_methods_xml_mode_and_redirects_work() {
+        struct RedirectBinNet;
+        impl Net for RedirectBinNet {
+            fn send(&self, req: &Request) -> Result<Response, String> {
+                if req.url == "https://novel.example/old-list" {
+                    return Ok(Response {
+                        status: 302,
+                        headers: vec![("Location".into(), "/new-list?m=1".into())],
+                        body: Vec::new(),
+                        ..Default::default()
+                    });
+                }
+                if req.url == "https://novel.example/new-list?m=1" {
+                    return Ok(Response {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "text/html".into())],
+                        body: br#"<html><body><div class="entry"><h2>Vol 1</h2><a href="/ch/1" data-k="v1">Ch 1</a><span class="keep"><b>bold</b></span><p>alpha<span>mid</span>omega</p></div></body></html>"#.to_vec(),
+                        ..Default::default()
+                    });
+                }
+                if req.url == "https://novel.example/bin" {
+                    return Ok(Response {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                        body: vec![0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00, 0x80],
+                        ..Default::default()
+                    });
+                }
+                if req.url == "https://novel.example/locked" {
+                    return Ok(Response {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "application/json".into())],
+                        body: br#"{"body":"","locked":true,"lock_reason":"early_access"}"#.to_vec(),
+                        ..Default::default()
+                    });
+                }
+                Ok(Response { status: 404, headers: Vec::new(), body: Vec::new(), ..Default::default() })
+            }
+        }
+
+        let plugin = r#"
+            const { fetchApi } = require('@libs/fetch');
+            const { load } = require('cheerio');
+            class CompatPlugin {
+                constructor() {
+                    this.id = "compat";
+                    this.name = "Compat";
+                    this.site = "https://novel.example";
+                }
+                async popularNovels() {
+                    const res = await fetchApi("https://novel.example/old-list");
+                    if (!res.ok || !res.redirected || res.url !== "https://novel.example/new-list?m=1") {
+                        throw new Error("redirect failed: " + res.status + " " + res.url);
+                    }
+                    const html = await res.text();
+                    const $ = load(html);
+                    // 1) Element properties (CClaw + Madara pattern)
+                    const tags = [];
+                    $(".entry").find("h2, a").each((_, el) => {
+                        tags.push(el.tagName + ":" + el.name + ":" + el.nodeType);
+                        if (el.tagName === "a") {
+                            if (el.attribs.href !== "/ch/1" || el.attribs["data-k"] !== "v1") {
+                                throw new Error("attribs mismatch: " + JSON.stringify(el.attribs));
+                            }
+                            if ($(el).prop("tagName") !== "A") throw new Error("prop tagName not upper");
+                        }
+                    });
+                    if (tags.join(",") !== "h2:h2:1,a:a:1") throw new Error("tags: " + tags.join(","));
+                    // 2) Canonical identity for Set(toArray()).has(el) (Skythewood pattern)
+                    const links = new Set($(".entry a").toArray());
+                    let matched = 0;
+                    $(".entry").find("*").each((_, el) => { if (links.has(el)) matched++; });
+                    if (matched !== 1) throw new Error("Set identity broken: " + matched);
+                    // 3) .has(), .end(), .addBack(), .contents() text nodes
+                    if ($(".entry span").has("b").length !== 1) throw new Error("has() broken");
+                    if ($(".entry").find("h2").end().hasClass("entry") !== true) throw new Error("end() broken");
+                    if ($(".entry").find("h2").addBack().length !== 2) throw new Error("addBack() broken");
+                    const texts = $(".entry p").contents().filter((_, n) => n.nodeType === 3).map((_, n) => $(n).text()).get();
+                    if (texts.join("|") !== "alpha|omega") throw new Error("contents() text nodes: " + texts.join("|"));
+                    // 4) xmlMode self-closing tags (Bunkobon OPF pattern)
+                    const $x = load('<package><manifest><item id="a" href="1.xhtml"/><item id="b" href="2.xhtml"/></manifest></package>', { xmlMode: true });
+                    if ($x("manifest > item").length !== 2) throw new Error("xmlMode items: " + $x("manifest > item").length);
+                    // 5) Lossless binary arrayBuffer
+                    const binRes = await fetchApi("https://novel.example/bin");
+                    const bytes = new Uint8Array(await binRes.arrayBuffer());
+                    if (bytes.length !== 8 || bytes[0] !== 0x50 || bytes[4] !== 0xff || bytes[6] !== 0x00 || bytes[7] !== 0x80) {
+                        throw new Error("binary bytes corrupted: " + Array.from(bytes).join(","));
+                    }
+                    return [{ name: "Compat OK", path: "/ok", cover: "" }];
+                }
+                async parseChapter(path) {
+                    const res = await fetchApi("https://novel.example" + path);
+                    const j = await res.json();
+                    return j.body || "";
+                }
+            }
+            exports.default = new CompatPlugin();
+        "#;
+
+        let wrapped = wrap_plugin_js(plugin, "compat", "Compat", "en", "https://novel.example", 555);
+        // Verify refresh_wrapped_js skips current shim and upgrades legacy shim.
+        assert!(refresh_wrapped_js(wrapped.as_bytes()).is_none());
+        let old_wrapped = format!(
+            "// OLD SHIM\nvar __HOLO_LN_META = {{\"id\":\"compat\",\"name\":\"Compat\",\"lang\":\"en\",\"site\":\"https://novel.example\",\"sourceId\":555}};\n(function(module, exports, require) {{\n{plugin}\n}})(__holoLnModule, __holoLnModule.exports, __holoLnRequire);\n// OLD TAIL\n"
+        );
+        let refreshed = refresh_wrapped_js(old_wrapped.as_bytes()).expect("should refresh old shim");
+        assert!(refresh_wrapped_js(&refreshed).is_none());
+
+        let inst = Instance::start(Setup {
+            name: "compat".into(),
+            code: Arc::new(Code::Owned(refreshed)),
+            limits: Default::default(),
+            net: Arc::new(RedirectBinNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+
+        let pop = inst.ask("popular en 1", Duration::from_secs(10)).unwrap();
+        assert!(pop.contains("Compat OK"), "{pop}");
+        let locked_err = inst.ask("chapter_html en /locked", Duration::from_secs(10)).unwrap_err();
+        assert!(locked_err.contains("locked"), "unexpected locked err: {locked_err}");
     }
 
     #[test]
