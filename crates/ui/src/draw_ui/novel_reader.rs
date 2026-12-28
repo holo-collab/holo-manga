@@ -325,17 +325,6 @@ pub(super) fn draw_novel_reader_screen(
         }
     }
 
-    // Subtle always-visible bottom footer caption when HUD is hidden.
-    if !hud_visible && !loading && error_msg.is_none() {
-        let foot_y = h - st.bot_ins - 14.0 * d;
-        let pad_x = 18.0 * d;
-        let em = 11.0 * d;
-        let right_w = r.measure(&prog_label, em, w * 0.35, Weight::Medium);
-        let left_max = (w - 2.0 * pad_x - right_w - 12.0 * d).max(40.0 * d);
-        r.text(gl, batch, &ch_title, pad_x, foot_y, em, left_max, sub.with_alpha(0.75), Weight::Regular);
-        r.text(gl, batch, &prog_label, w - pad_x - right_w, foot_y, em, right_w + 2.0, sub.with_alpha(0.85), Weight::Medium);
-    }
-
     r.draw(gl, batch, screen);
 
     // ---- Pass 2: Inline illustrations (strictly above background, strictly below HUD/sheets) ----
@@ -343,8 +332,23 @@ pub(super) fn draw_novel_reader_screen(
         page_pass.draw(gl, screen_u, key, *rect, 1.0);
     }
 
-    // ---- Pass 3: Overlays (spinner, error, selection pill, HUD, Aa sheet, chapter picker, toast) ----
+    // ---- Pass 3: Overlays (footer strip, spinner, error, selection pill, HUD, Aa sheet, chapter picker, toast) ----
     batch.clear();
+
+    // Subtle always-visible bottom footer caption when HUD is hidden, backed by an opaque bg strip
+    // so scrolled text and inline illustrations never collide with the caption.
+    if !hud_visible && !loading && error_msg.is_none() {
+        let strip_h = st.bot_ins + 30.0 * d;
+        let strip_top = h - strip_h;
+        batch.rect(Rect::new(0.0, strip_top, w, strip_h), bg, 0.0);
+        let foot_y = h - st.bot_ins - 11.0 * d;
+        let pad_x = 18.0 * d;
+        let em = 11.0 * d;
+        let right_w = r.measure(&prog_label, em, w * 0.35, Weight::Medium);
+        let left_max = (w - 2.0 * pad_x - right_w - 12.0 * d).max(40.0 * d);
+        r.text(gl, batch, &ch_title, pad_x, foot_y, em, left_max, sub.with_alpha(0.75), Weight::Regular);
+        r.text(gl, batch, &prog_label, w - pad_x - right_w, foot_y, em, right_w + 2.0, sub.with_alpha(0.85), Weight::Medium);
+    }
 
     if loading {
         let mut anim = st.spinner_drawn;

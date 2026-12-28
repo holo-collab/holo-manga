@@ -106,6 +106,31 @@ fn browse_with_only_local_source_offers_import_and_add_source() {
 }
 
 #[test]
+fn browse_with_only_local_novels_places_empty_state_below_card() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    st.width = 1080.0;
+    st.height = 2160.0;
+    st.density = 3.0;
+    st.set_media_kind(MediaKind::Novel, &db);
+    st.sources = vec![SourceInfo {
+        id: crate::model::LOCAL_NOVEL_SOURCE_ID,
+        name: "Local novels".into(),
+        is_local: true,
+        kind: MediaKind::Novel.as_i32(),
+        ..Default::default()
+    }];
+    let list_h = st.source_cells_cached().iter().map(|c| c.y + c.h).fold(0.0f32, f32::max);
+    let card_bottom = st.sources_list_top() + list_h;
+    let p = st.browse_empty_page().expect("local novel empty page");
+    assert_eq!(p.title, "Import your novels");
+    assert!(
+        p.layout.icon.y >= card_bottom,
+        "empty state icon y={} overlaps local novels card bottom={card_bottom}",
+        p.layout.icon.y
+    );
+}
+
+#[test]
 fn empty_local_source_explains_import_and_manual_rescan() {
     for look in [Look::Modern, Look::Classic] {
         let (_db, mut st) = phone(look, MainTab::Browse);

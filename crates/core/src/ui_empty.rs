@@ -203,28 +203,49 @@ impl AppState {
             } else {
                 (self.tr("Import your comics"), self.tr("Copy CBZ or ZIP comics into your local manga folder, then rescan."))
             };
-            return Some(self.empty_page(EmptyIcon::Book, title, body, Some(import), Some(self.tr("Add source"))));
+            let d = self.density;
+            let (left, width) = self.empty_column();
+            let lines = empty_text_lines(body, width - 4.0 * gp::SIDE_DP * d, d);
+            let btn_h = button_h_dp(ButtonSize::Standard, self.modern());
+            let list_h = self.source_cells_read().iter().map(|c| c.y + c.h).fold(0.0f32, f32::max);
+            let top_after_card = (self.sources_list_top() + list_h + 16.0 * d).max(self.page_top());
+            let layout = self.empty_build(left, width, top_after_card + 96.0 * d, lines, btn_h, btn_h);
+            return Some(EmptyPage {
+                icon: EmptyIcon::Book,
+                title: title.into(),
+                text: body.into(),
+                button: Some(import.into()),
+                second_button: Some(self.tr("Add source").into()),
+                layout,
+            });
         }
         if !visible.is_empty() { return None; }
         Some(self.empty_page(EmptyIcon::Compass, self.tr("No sources yet"), "", Some(self.tr("Extensions")), Some(self.tr("Read my own files"))))
     }
 
-    /// Local source with no comics: offer import and a refresh after files were copied manually.
+    /// Local source with no comics or novels: offer import and a refresh after files were copied manually.
     pub fn local_empty_page(&self) -> Option<EmptyPage> {
+        let sid = self.active_source.as_ref().map(|s| s.id);
+        let is_local_novel = sid == Some(crate::model::LOCAL_NOVEL_SOURCE_ID);
         if self.screen != Screen::SourceBrowse
-            || self.active_source.as_ref().map(|s| s.id) != Some(LOCAL_SOURCE_ID)
+            || (!is_local_novel && sid != Some(LOCAL_SOURCE_ID))
             || self.browse_loading || self.browse_error.is_some() || !self.browse_items.is_empty()
         {
             return None;
         }
         let import = if cfg!(target_os = "ios") { self.tr("Import files") } else { self.tr("Choose folder") };
-        Some(self.empty_page(EmptyIcon::Book, self.tr("No comics here yet"), self.tr("Import CBZ or ZIP files, or copy them into your local manga folder and rescan."), Some(import), Some(self.tr("Rescan"))))
+        let (title, body) = if is_local_novel {
+            (self.tr("No novels here yet"), self.tr("Import EPUB or TXT files, or copy them into your local folder and rescan."))
+        } else {
+            (self.tr("No comics here yet"), self.tr("Import CBZ or ZIP files, or copy them into your local manga folder and rescan."))
+        };
+        Some(self.empty_page(EmptyIcon::Book, title, body, Some(import), Some(self.tr("Rescan"))))
     }
 
     /// A non-local source feed (e.g. search or filtered browse) that returned no titles cleanly.
     pub fn source_empty_page(&self) -> Option<EmptyPage> {
         if self.screen != Screen::SourceBrowse
-            || self.active_source.as_ref().is_none_or(|s| s.id == LOCAL_SOURCE_ID)
+            || self.active_source.as_ref().is_none_or(|s| s.id == LOCAL_SOURCE_ID || s.id == crate::model::LOCAL_NOVEL_SOURCE_ID)
             || self.browse_loading
             || self.browse_error.is_some()
             || !self.browse_items.is_empty()

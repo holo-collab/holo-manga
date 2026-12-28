@@ -1491,7 +1491,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             if let Some(d) = db.as_ref() {
                                 state.on_page_size(&key, index, w, h, d);
                             }
-                            if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
+                            if state.reader.is_some() && state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                                 let prio = (index - cur_pg).abs() <= 2;
                                 #[cfg(feature = "upscale")]
                                 let epoch = upscale::reader_epoch();
@@ -2051,7 +2051,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     last_activity = std::time::Instant::now();
                     if let Some(d) = db.as_ref() {
                         state.handle_back(d);
-                        if state.reader.is_none() {
+                        if state.reader.is_none() && state.novel_reader.is_none() {
                             if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                                 pp.clear_all(g.gl());
                             }
@@ -2152,7 +2152,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Records the size; may switch a long-strip manga to webtoon mode.
                         state.on_page_size(&page_key, page_index, w, h, d);
                     }
-                    if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
+                    if state.reader.is_some() && state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                         let prio = (page_index - cur_pg).abs() <= 2;
                         #[cfg(feature = "upscale")]
                         let epoch = upscale::reader_epoch();
@@ -2310,7 +2310,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.lock_private_library(d);
                         state.close_lan_qr_if_listening(d);
                         if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                            if state.reader.is_none() {
+                            if state.reader.is_none() && state.novel_reader.is_none() {
                                 pp.clear_all(g.gl());
                             }
                         }
@@ -2591,9 +2591,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         // spreads and newly loaded Webtoon strips appear immediately without stalling 120 Hz scroll.
         if !pending_pages.is_empty() {
             if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                pending_pages.retain(|(k, _, _, _, _)| state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+                pending_pages.retain(|(k, _, _, _, _)| state.wants_page_key(k));
                 let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-                let dual = state.is_dual_page_active();
                 let scrolling = state.is_actively_scrolling();
                 let budget_start = std::time::Instant::now();
                 let mut uploaded = 0usize;
@@ -2605,7 +2604,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         break;
                     };
                     if let Some((key, _, w, h, rgba)) = pending_pages.swap_remove_front(best_i) {
-                        pp.set_reader_pages(state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
+                        pp.set_reader_pages(state.protected_page_keys());
                         pp.upload_rgba(g.gl(), key, w, h, &rgba);
                         dirty = true;
                         uploaded += 1;

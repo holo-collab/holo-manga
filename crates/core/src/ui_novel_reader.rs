@@ -1198,6 +1198,9 @@ impl AppState {
         let Some(ch) = chapters.get(chapter_idx) else { return };
         self.close_jump_list();
         self.reader_sheet_open = false;
+        self.toast_msg.clear();
+        self.toast_until = None;
+        self.toast_action = None;
         let finished = ch.read || (ch.total_pages > 0 && ch.last_page_read >= ch.total_pages - 1);
         let pending_permille = if finished || ch.last_page_read <= 0 {
             None
@@ -2359,6 +2362,21 @@ impl AppState {
             self.save_novel_progress(now_ms, db);
             self.needs_redraw = true;
             true
+        }
+    }
+
+    pub fn wants_page_key(&self, key: &str) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.wants_page_key(key))
+            || self.novel_reader.as_ref().is_some_and(|nr| nr.image_urls.contains_key(key))
+    }
+
+    pub fn protected_page_keys(&self) -> Vec<String> {
+        if let Some(r) = self.reader.as_ref() {
+            r.protected_page_keys(self.is_dual_page_active())
+        } else if let Some(nr) = self.novel_reader.as_ref() {
+            nr.image_urls.keys().cloned().collect()
+        } else {
+            Vec::new()
         }
     }
 

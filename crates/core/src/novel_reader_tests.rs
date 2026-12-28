@@ -320,3 +320,19 @@ fn typography_sheet_and_chapter_picker_and_idle_vram_gate() {
     assert!(exit_cmds.iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
     assert!(exit_cmds.iter().any(|c| matches!(c, AppCmd::SetKeepScreenOn(false))));
 }
+
+#[test]
+fn novel_inline_images_are_wanted_and_protected_while_open() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, manga, chapters) = setup_state(&db);
+    st.toast("Tip: hold a chapter to select several");
+    st.open_reader(manga.clone(), chapters, 1);
+    assert!(st.active_toast().is_none(), "opening novel reader should clear lingering detail toast");
+    st.on_novel_chapter_loaded(manga.source_id, "ch1".into(), Some(rich_doc()), None);
+    let key = st.novel_reader.as_ref().unwrap().page_key_for(0);
+    assert!(st.wants_page_key(&key), "inline novel image key must be retained during upload");
+    assert!(st.protected_page_keys().contains(&key), "inline novel image key must be protected from eviction");
+    st.handle_back(&db);
+    assert!(!st.wants_page_key(&key), "inline novel image key must be released on exit");
+    assert!(st.protected_page_keys().is_empty());
+}

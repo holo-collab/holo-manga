@@ -2021,7 +2021,7 @@ impl App {
                 st.on_page_arrived(&key, index);
                 st.on_page_size(&key, index, w, h, db);
                 // Sharpening while reading, pages near the one shown first.
-                if st.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !st.reader_chapter_presharpened() {
+                if st.reader.is_some() && st.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !st.reader_chapter_presharpened() {
                     let near = st.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
                     let model = sharpen_model(st, st.settings.npu_model_realesrgan);
                     self.sharpen.add(sharpen::Job::Page { key: key.clone(), index, w, h, rgba: rgba.clone(), model }, near);
@@ -2315,9 +2315,8 @@ impl App {
         self.sync_host();
         let Some(g) = self.gfx.as_mut() else { return };
         if !self.pending_pages.is_empty() {
-            self.pending_pages.retain(|(k, _, _, _, _)| self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+            self.pending_pages.retain(|(k, _, _, _, _)| self.state.wants_page_key(k));
             let cur_pg = self.state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-            let dual = self.state.is_dual_page_active();
             let scrolling = self.state.is_actively_scrolling();
             let budget_start = Instant::now();
             let mut uploaded = 0usize;
@@ -2329,7 +2328,7 @@ impl App {
                     break;
                 };
                 if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
-                    g.pages.set_reader_pages(self.state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
+                    g.pages.set_reader_pages(self.state.protected_page_keys());
                     g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
                     uploaded += 1;
                 }
@@ -2342,7 +2341,7 @@ impl App {
         } else {
             g.pages.clear_pending_upload_keys();
         }
-        if self.state.reader.is_none() && self.state.player.is_none() && !g.pages.is_empty() {
+        if self.state.reader.is_none() && self.state.novel_reader.is_none() && self.state.player.is_none() && !g.pages.is_empty() {
             g.pages.clear_all(&g.gl);
         }
         if !self.pending_covers.is_empty() && !self.state.is_actively_scrolling() {
