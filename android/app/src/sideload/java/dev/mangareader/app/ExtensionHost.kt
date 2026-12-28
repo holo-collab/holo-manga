@@ -1496,7 +1496,7 @@ class ExtensionHost(private val context: Context) {
     /**
      * Decodes a reader page at the size `fit_page` in manga-core picks: ordinary
      * pages fit in 2400 x 2400; long webtoon strips keep their width (up to 1440,
-     * under 16 million pixels). Fitting a strip's height into 2400 left it a few
+     * under 8 million pixels on mobile to match `crates/core/src/avif.rs`). Fitting a strip's height into 2400 left it a few
      * hundred pixels wide and blurry on screen.
      */
     private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? =
@@ -1558,7 +1558,7 @@ class ExtensionHost(private val context: Context) {
         val wf = w.toDouble()
         val hf = h.toDouble()
         if (hf > 2.0 * wf) {
-            val scale = minOf(1440.0 / wf, Math.sqrt(16_000_000.0 / (wf * hf)), 1.0)
+            val scale = minOf(1440.0 / wf, Math.sqrt(8_000_000.0 / (wf * hf)), 1.0)
             return Pair((wf * scale).toInt().coerceAtLeast(1), (hf * scale).toInt().coerceAtLeast(1))
         }
         val scale = minOf(2400.0 / maxOf(wf, hf), 1.0)

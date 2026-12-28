@@ -2541,6 +2541,14 @@ impl AppState {
         }
     }
 
+    pub fn priority_page_keys(&self) -> Vec<String> {
+        if let Some(r) = self.reader.as_ref() {
+            r.priority_page_keys(self.is_dual_page_active())
+        } else {
+            self.protected_page_keys()
+        }
+    }
+
     pub fn novel_hold_pending(&self) -> bool {
         self.screen == Screen::NovelReader
             && self

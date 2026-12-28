@@ -342,15 +342,20 @@ pub fn list_local_pages(chapter_path: &Path) -> Vec<PageInfo> {
 /// The size a page is decoded at. Ordinary pages fit in 2400 x 2400. Long
 /// webtoon strips (over twice as tall as wide) keep their width, up to 1440,
 /// because fitting their height into 2400 left them a few hundred pixels wide
-/// and blurry; the whole picture stays under 16 million pixels (64 MB).
+/// and blurry; the whole picture stays under 8 million pixels (32 MB) on mobile
+/// to match `crates/core/src/avif.rs`, or 16 million pixels (64 MB) on desktop.
 pub fn fit_page(w: u32, h: u32) -> (u32, u32) {
     if w == 0 || h == 0 {
         return (w, h);
     }
     let (wf, hf) = (w as f64, h as f64);
     if hf > 2.0 * wf {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let max_pixels = 8_000_000.0;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let max_pixels = 16_000_000.0;
         // rounded down, so the pixel limit holds
-        let scale = (1440.0 / wf).min((16_000_000.0 / (wf * hf)).sqrt()).min(1.0);
+        let scale = (1440.0 / wf).min((max_pixels / (wf * hf)).sqrt()).min(1.0);
         return (((wf * scale) as u32).max(1), ((hf * scale) as u32).max(1));
     }
     let scale = (2400.0 / wf.max(hf)).min(1.0);

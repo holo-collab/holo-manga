@@ -2600,11 +2600,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
                         break;
                     }
-                    let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                    let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| ((idx - cur_pg).abs(), *idx < cur_pg)) else {
                         break;
                     };
                     if let Some((key, _, w, h, rgba)) = pending_pages.swap_remove_front(best_i) {
                         pp.set_reader_pages(state.protected_page_keys());
+                        pp.set_reader_priority_pages(state.priority_page_keys());
                         pp.upload_rgba(g.gl(), key, w, h, &rgba);
                         dirty = true;
                         uploaded += 1;

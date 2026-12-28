@@ -2033,8 +2033,8 @@ impl App {
                 let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                 if wanted {
                     if let Some(g) = self.gfx.as_mut() {
-                        let dual = st.is_dual_page_active();
-                        g.pages.set_reader_pages(st.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
+                        g.pages.set_reader_pages(st.protected_page_keys());
+                        g.pages.set_reader_priority_pages(st.priority_page_keys());
                         g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                     }
                     if let Some(r) = st.reader.as_mut() {
@@ -2324,11 +2324,12 @@ impl App {
                 if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
                     break;
                 }
-                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| ((idx - cur_pg).abs(), *idx < cur_pg)) else {
                     break;
                 };
                 if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
                     g.pages.set_reader_pages(self.state.protected_page_keys());
+                    g.pages.set_reader_priority_pages(self.state.priority_page_keys());
                     g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
                     uploaded += 1;
                 }

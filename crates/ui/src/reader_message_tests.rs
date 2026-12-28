@@ -226,6 +226,45 @@ fn constrained_picture_caches_keep_the_current_page_without_fetch_ping_pong() {
 }
 
 #[test]
+fn priority_order_protects_next_page_under_tight_page_pass_budget() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    // Fits 3 pages of 2x2 RGBA (16 bytes each = 48 bytes total).
+    let mut pictures = PagePass::with_budget(&gl, 10, 48);
+    let (db, mut st) = crate::pages_screen_tests::base(true, Look::Modern);
+    st.open_reader(
+        MangaItem { source_id: 5, url: "/m".into(), ..Default::default() },
+        vec![ChapterItem { url: "/c".into(), ..Default::default() }],
+        0,
+    );
+    st.on_page_list_loaded(
+        5,
+        "/c",
+        (0..6)
+            .map(|index| manga_core::model::PageInfo { index, url: format!("/page/{index}"), image_url: String::new() })
+            .collect(),
+        None,
+        0,
+        &db,
+    );
+    let keys: Vec<String> = (0..6).map(|i| st.reader.as_ref().unwrap().page_key(i)).collect();
+    pictures.set_reader_pages(st.protected_page_keys());
+    pictures.set_reader_priority_pages(st.priority_page_keys());
+    for k in &keys[0..5] {
+        pictures.upload_rgba(&gl, k.clone(), 2, 2, &[255; 16]);
+    }
+    assert!(pictures.has(&keys[0]) && pictures.has(&keys[1]) && pictures.has(&keys[2]));
+    assert!(!pictures.has(&keys[3]) && !pictures.has(&keys[4]));
+
+    // Advance to page 1: page 3 should now evict page 0, keeping 1, 2, 3 hot.
+    st.reader.as_mut().unwrap().current_page = 1;
+    pictures.set_reader_pages(st.protected_page_keys());
+    pictures.set_reader_priority_pages(st.priority_page_keys());
+    pictures.upload_rgba(&gl, keys[3].clone(), 2, 2, &[255; 16]);
+    assert!(pictures.has(&keys[1]) && pictures.has(&keys[2]) && pictures.has(&keys[3]));
+    assert!(!pictures.has(&keys[0]));
+}
+
+#[test]
 fn webtoon_strip_draws_transition_footer_and_next_chapter_continuously() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut renderer = Renderer::new(&gl, RendererConfig::LAUNCHER);

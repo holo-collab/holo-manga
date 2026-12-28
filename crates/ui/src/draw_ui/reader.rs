@@ -20,7 +20,7 @@ struct ReaderPillKey {
 
 thread_local! {
     static READER_PILL_CACHE: RefCell<Option<ReaderPillKey>> = const { RefCell::new(None) };
-    static LAST_RECONCILE_KEY: RefCell<Option<(i64, usize, usize, bool, usize)>> = const { RefCell::new(None) };
+    static LAST_RECONCILE_KEY: RefCell<Option<(i64, i64, usize, u64, usize, bool, usize)>> = const { RefCell::new(None) };
     static LAST_PAGE_MISSING: RefCell<bool> = const { RefCell::new(true) };
 }
 
@@ -399,11 +399,18 @@ pub(super) fn draw_reader_screen(
     let (w, h) = (st.width, st.height);
 
     let dual_active = st.is_dual_page_active();
-    let reconcile_key = st.reader.as_ref().map(|rd| (rd.manga.id, rd.chapter_idx, rd.current_page, dual_active, rd.pages.len()));
-    let need_reconcile = LAST_PAGE_MISSING.with(|m| *m.borrow())
-        || LAST_RECONCILE_KEY.with(|k| *k.borrow() != reconcile_key);
+    let reconcile_key = st.reader.as_ref().map(|rd| {
+        let ch_hash = label_hash(rd.chapter().map(|c| c.url.as_str()).unwrap_or(""));
+        (rd.manga.source_id, rd.manga.id, rd.chapter_idx, ch_hash, rd.current_page, dual_active, rd.pages.len())
+    });
+    let nav_changed = LAST_RECONCILE_KEY.with(|k| *k.borrow() != reconcile_key);
+    let need_reconcile = LAST_PAGE_MISSING.with(|m| *m.borrow()) || nav_changed;
     if need_reconcile {
-        page_pass.set_reader_pages(st.reader.as_ref().map(|r| r.protected_page_keys(dual_active)).unwrap_or_default());
+        page_pass.set_reader_pages(st.protected_page_keys());
+        page_pass.set_reader_priority_pages(st.priority_page_keys());
+        if nav_changed {
+            st.warm_reader_next_pages(|key| page_pass.has_or_pending(key));
+        }
         st.reconcile_reader_pictures(|key| page_pass.has_or_pending(key));
         LAST_RECONCILE_KEY.with(|k| *k.borrow_mut() = reconcile_key);
     }

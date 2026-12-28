@@ -201,6 +201,37 @@ impl ReaderState {
         out
     }
 
+    /// Reading-direction priority order for `PagePass` eviction/admission (index 0 = highest).
+    pub fn priority_page_keys(&self, dual_active: bool) -> Vec<String> {
+        let mut out = Vec::with_capacity(11);
+        if self.pages.is_empty() {
+            return out;
+        }
+        let cur = self.current_page.min(self.pages.len() - 1);
+        let len = self.pages.len();
+        let offsets: &[isize] = if dual_active && self.mode != ReaderMode::Webtoon {
+            &[0, 1, 2, 3, -2, -1, 4, 5]
+        } else {
+            &[0, 1, 2, -1, 3, 4, -2]
+        };
+        for &off in offsets {
+            let Some(idx) = cur.checked_add_signed(off) else { continue };
+            if idx < len {
+                out.push(self.page_key(idx));
+            }
+        }
+        if self.mode == ReaderMode::Webtoon
+            && let Some(next) = self.next_chapter.as_ref().filter(|n| !n.pages.is_empty())
+        {
+            let vis = next.visible_page.min(next.pages.len() - 1);
+            let hi = (vis + 2).min(next.pages.len() - 1);
+            for n in vis..=hi {
+                out.push(next.page_key(self.manga.source_id, n));
+            }
+        }
+        out
+    }
+
     pub fn record_page_size(&mut self, key: &str, idx: usize, w: u32, h: u32) {
         if self.pages.get(idx).is_some() && self.page_key(idx) == key {
             self.page_sizes.insert(idx, (w, h));
@@ -580,6 +611,7 @@ impl AppState {
     }
 
     pub fn queue_reader_preloads(&mut self) {
+        let dual_active = self.is_dual_page_active();
         let Some(r) = self.reader.as_mut() else { return };
         if r.pages.is_empty() {
             return;
@@ -588,10 +620,14 @@ impl AppState {
         let len = r.pages.len();
         // Reading-direction priority: current page first, immediate forward spread/strip next,
         // then previous page, then deeper forward lookahead, then remaining backward cache.
-        const OFFSETS: [isize; 7] = [0, 1, 2, -1, 3, 4, -2];
+        let offsets: &[isize] = if dual_active && r.mode != ReaderMode::Webtoon {
+            &[0, 1, 2, 3, -2, -1, 4, 5]
+        } else {
+            &[0, 1, 2, -1, 3, 4, -2]
+        };
         let source_id = r.manga.source_id;
         let mut to_fetch = Vec::new();
-        for off in OFFSETS {
+        for &off in offsets {
             let Some(idx) = cur.checked_add_signed(off) else { continue };
             if idx >= len {
                 continue;
@@ -617,6 +653,46 @@ impl AppState {
         self.cmds.extend(to_fetch);
         self.ensure_webtoon_next_chapter();
         self.queue_next_chapter_preloads();
+    }
+
+    /// One-shot navigation warm-up: if immediate forward lookahead pages were previously fetched
+    /// but evicted from the bounded picture cache, re-queue them once upon arriving on a new page.
+    /// Never called in a stationary loop so idle frames and rate-limited `reconcile_reader_pictures`
+    /// behavior remain untouched.
+    pub fn warm_reader_next_pages(&mut self, mut has: impl FnMut(&str) -> bool) {
+        let dual_active = self.is_dual_page_active();
+        let Some(r) = self.reader.as_mut() else { return };
+        if r.pages.is_empty() {
+            return;
+        }
+        let len = r.pages.len();
+        let cur = r.current_page.min(len - 1);
+        let range = match r.mode {
+            ReaderMode::Webtoon => (cur + 1)..=(cur + 3).min(len - 1),
+            _ if dual_active => (cur + 2)..=(cur + 3).min(len - 1),
+            _ => (cur + 1)..=(cur + 2).min(len - 1),
+        };
+        let mut any = false;
+        for idx in range {
+            if idx >= len {
+                continue;
+            }
+            if !r.page_pending.contains_key(&idx)
+                && !r.page_errors.contains_key(&idx)
+                && !r.page_retry_at.contains_key(&idx)
+                && r.page_reload_after.get(&idx).is_none_or(|at| self.clock_ms >= *at)
+            {
+                let key = r.page_key(idx);
+                if r.requested_pages.contains(&key) && !has(&key) {
+                    r.requested_pages.remove(&key);
+                    r.page_reload_after.insert(idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.queue_reader_preloads();
+        }
     }
 
     /// Cancels in-flight page requests (e.g. after a large scrubber jump) while keeping already

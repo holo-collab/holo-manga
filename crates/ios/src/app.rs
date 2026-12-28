@@ -1837,11 +1837,12 @@ impl App {
                 if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
                     break;
                 }
-                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| ((idx - cur_pg).abs(), *idx < cur_pg)) else {
                     break;
                 };
                 if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
                     g.pages.set_reader_pages(self.state.protected_page_keys());
+                    g.pages.set_reader_priority_pages(self.state.priority_page_keys());
                     g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
                     uploaded += 1;
                 }

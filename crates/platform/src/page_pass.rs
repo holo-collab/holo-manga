@@ -42,6 +42,7 @@ pub struct PagePass {
     tick: u64,
     tile_rows: u32,
     protected_pages: Vec<String>,
+    priority_pages: Vec<String>,
     pending_upload_keys: HashSet<String>,
     max_pages: usize,
     max_bytes: usize,
@@ -89,6 +90,7 @@ impl PagePass {
             tick: 0,
             tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)),
             protected_pages: Vec::new(),
+            priority_pages: Vec::new(),
             pending_upload_keys: HashSet::new(),
             max_pages: max_pages.max(1),
             max_bytes,
@@ -129,8 +131,19 @@ impl PagePass {
         self.protected_pages = keys;
     }
 
+    /// Sets reading-direction priority order (index 0 = highest priority, e.g. `[cur, cur+1, cur+2, cur-1, ...]`).
+    /// Pages outside this list have rank `usize::MAX` and are evicted first; lower-priority
+    /// lookahead pages never evict strictly higher-priority cached pages.
+    pub fn set_reader_priority_pages(&mut self, keys: Vec<String>) {
+        self.priority_pages = keys;
+    }
+
     fn is_protected(&self, key: &str) -> bool {
         self.protected_pages.iter().any(|k| k == key)
+    }
+
+    fn priority_rank(&self, key: &str) -> usize {
+        self.priority_pages.iter().position(|k| k == key).unwrap_or(usize::MAX)
     }
 
     pub fn set_pending_upload_keys<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
@@ -206,17 +219,19 @@ impl PagePass {
             return;
         }
         let need = w as usize * h as usize * 4;
-        if !self.is_protected(&key) {
-            let protected_bytes: usize = self
-                .protected_pages
-                .iter()
-                .filter_map(|k| self.pages.get(k))
-                .map(PageTex::bytes)
-                .sum();
-            let protected_count = self.protected_pages.iter().filter(|k| self.pages.contains_key(*k)).count();
-            if protected_count > 0
-                && (protected_count >= self.max_pages || protected_bytes.saturating_add(need) > self.max_bytes)
-            {
+        let incoming_protected = self.is_protected(&key);
+        let incoming_rank = self.priority_rank(&key);
+        if !incoming_protected {
+            if !can_admit_unprotected(
+                self.pages.iter().map(|(k, p)| (k.as_str(), p.bytes())),
+                &self.protected_pages,
+                &self.priority_pages,
+                &key,
+                incoming_rank,
+                need,
+                self.max_pages,
+                self.max_bytes,
+            ) {
                 return;
             }
         }
@@ -230,21 +245,22 @@ impl PagePass {
         if let Some(old) = self.pages.remove(&key) {
             Self::delete(gl, old);
         }
-        // Evict only unprotected pages. Protected visible pages may temporarily exceed budget together.
+        // Evict out-of-window / lower-priority unprotected pages first, breaking ties by oldest last_used.
+        // Protected visible pages may temporarily exceed budget together.
         while !self.pages.is_empty()
             && (self.pages.len() >= self.max_pages
                 || self.pages.values().map(PageTex::bytes).sum::<usize>().saturating_add(need) > self.max_bytes)
         {
-            let Some(oldest) = self
-                .pages
-                .iter()
-                .filter(|(k, _)| !self.is_protected(k))
-                .min_by_key(|(_, p)| p.last_used)
-                .map(|(k, _)| k.clone())
-            else {
+            let Some(victim) = pick_eviction_victim(
+                self.pages.iter().map(|(k, p)| (k.as_str(), p.last_used)),
+                &self.protected_pages,
+                &self.priority_pages,
+                incoming_protected,
+                incoming_rank,
+            ) else {
                 break;
             };
-            if let Some(evicted) = self.pages.remove(&oldest) {
+            if let Some(evicted) = self.pages.remove(&victim) {
                 Self::delete(gl, evicted);
             }
         }
@@ -436,6 +452,7 @@ impl PagePass {
             Self::delete(gl, p);
         }
         self.protected_pages.clear();
+        self.priority_pages.clear();
         #[cfg(feature = "wgpu")]
         {
             self.video.up = None;
@@ -532,5 +549,198 @@ impl PagePass {
             self.pass.draw(gl, screen, &tiles, alpha);
         }
         true
+    }
+}
+
+fn rank_in_priority(priority_pages: &[String], key: &str) -> usize {
+    priority_pages.iter().position(|k| k == key).unwrap_or(usize::MAX)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn can_admit_unprotected<'a>(
+    entries: impl Iterator<Item = (&'a str, usize)>,
+    protected_pages: &[String],
+    priority_pages: &[String],
+    incoming_key: &str,
+    incoming_rank: usize,
+    need: usize,
+    max_pages: usize,
+    max_bytes: usize,
+) -> bool {
+    let mut keep_bytes = 0usize;
+    let mut keep_count = 0usize;
+    for (k, bytes) in entries {
+        if k == incoming_key {
+            continue;
+        }
+        if protected_pages.iter().any(|pk| pk == k) || rank_in_priority(priority_pages, k) < incoming_rank {
+            keep_bytes = keep_bytes.saturating_add(bytes);
+            keep_count += 1;
+        }
+    }
+    !(keep_count > 0 && (keep_count >= max_pages || keep_bytes.saturating_add(need) > max_bytes))
+}
+
+fn pick_eviction_victim<'a>(
+    entries: impl Iterator<Item = (&'a str, u64)>,
+    protected_pages: &[String],
+    priority_pages: &[String],
+    incoming_protected: bool,
+    incoming_rank: usize,
+) -> Option<String> {
+    entries
+        .filter(|(k, _)| !protected_pages.iter().any(|pk| pk == k))
+        .filter_map(|(k, last_used)| {
+            let r = rank_in_priority(priority_pages, k);
+            if !incoming_protected && r < incoming_rank {
+                return None;
+            }
+            Some(((r, std::cmp::Reverse(last_used)), k))
+        })
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, k)| k.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct SimCache {
+        pages: HashMap<String, (usize, u64)>,
+        tick: u64,
+        protected: Vec<String>,
+        priority: Vec<String>,
+        max_pages: usize,
+        max_bytes: usize,
+    }
+
+    impl SimCache {
+        fn new(max_pages: usize, max_bytes: usize) -> Self {
+            Self { pages: HashMap::new(), tick: 0, protected: vec![], priority: vec![], max_pages, max_bytes }
+        }
+        fn upload(&mut self, key: &str, bytes: usize) -> bool {
+            let incoming_protected = self.protected.iter().any(|k| k == key);
+            let incoming_rank = rank_in_priority(&self.priority, key);
+            if !incoming_protected
+                && !can_admit_unprotected(
+                    self.pages.iter().map(|(k, (b, _))| (k.as_str(), *b)),
+                    &self.protected,
+                    &self.priority,
+                    key,
+                    incoming_rank,
+                    bytes,
+                    self.max_pages,
+                    self.max_bytes,
+                )
+            {
+                return false;
+            }
+            self.tick += 1;
+            self.pages.remove(key);
+            while !self.pages.is_empty()
+                && (self.pages.len() >= self.max_pages
+                    || self.pages.values().map(|(b, _)| *b).sum::<usize>().saturating_add(bytes) > self.max_bytes)
+            {
+                let Some(v) = pick_eviction_victim(
+                    self.pages.iter().map(|(k, (_, t))| (k.as_str(), *t)),
+                    &self.protected,
+                    &self.priority,
+                    incoming_protected,
+                    incoming_rank,
+                ) else {
+                    break;
+                };
+                self.pages.remove(&v);
+            }
+            self.pages.insert(key.to_string(), (bytes, self.tick));
+            true
+        }
+        fn touch(&mut self, key: &str) {
+            self.tick += 1;
+            if let Some(e) = self.pages.get_mut(key) {
+                e.1 = self.tick;
+            }
+        }
+        fn has(&self, key: &str) -> bool {
+            self.pages.contains_key(key)
+        }
+    }
+
+    fn keys(nums: &[usize]) -> Vec<String> {
+        nums.iter().map(|n| format!("p{n}")).collect()
+    }
+
+    #[test]
+    fn tight_3_page_budget_keeps_0_1_2_and_skips_3_4() {
+        const MB: usize = 1 << 20;
+        let mut c = SimCache::new(10, 96 * MB);
+        c.protected = keys(&[0]);
+        c.priority = keys(&[0, 1, 2, 3, 4]);
+        assert!(c.upload("p0", 28 * MB));
+        assert!(c.upload("p1", 28 * MB));
+        assert!(c.upload("p2", 28 * MB));
+        assert!(!c.upload("p3", 28 * MB));
+        assert!(!c.upload("p4", 28 * MB));
+        assert!(c.has("p0") && c.has("p1") && c.has("p2"));
+        assert!(!c.has("p3") && !c.has("p4"));
+    }
+
+    #[test]
+    fn six_page_budget_evicts_cur_minus_2_not_cur_plus_1() {
+        const MB: usize = 1 << 20;
+        let mut c = SimCache::new(10, 96 * MB);
+        c.protected = keys(&[2]);
+        c.priority = keys(&[2, 3, 4, 1, 5, 6, 0]);
+        for k in ["p0", "p1", "p2", "p3", "p4", "p5"] {
+            assert!(c.upload(k, 14 * MB));
+        }
+        // Simulate 0, 1, 2 being drawn recently (higher last_used than preloaded 3, 4).
+        c.touch("p0");
+        c.touch("p1");
+        c.touch("p2");
+        assert!(c.upload("p6", 14 * MB));
+        assert!(!c.has("p0"), "cur-2 must be evicted before cur+1");
+        assert!(c.has("p3") && c.has("p4") && c.has("p6"));
+    }
+
+    #[test]
+    fn out_of_order_higher_priority_evicts_lower_priority_lookahead() {
+        const MB: usize = 1 << 20;
+        let mut c = SimCache::new(10, 96 * MB);
+        c.protected = keys(&[0]);
+        c.priority = keys(&[0, 1, 2, 3, 4]);
+        assert!(c.upload("p0", 28 * MB));
+        assert!(c.upload("p3", 28 * MB));
+        assert!(c.upload("p4", 28 * MB));
+        assert!(c.upload("p1", 28 * MB));
+        assert!(c.has("p0") && c.has("p1") && c.has("p3"));
+        assert!(!c.has("p4"));
+    }
+
+    #[test]
+    fn advancing_current_page_evicts_cur_minus_1_for_new_lookahead() {
+        const MB: usize = 1 << 20;
+        let mut c = SimCache::new(10, 96 * MB);
+        c.protected = keys(&[1]);
+        c.priority = keys(&[1, 2, 3, 0, 4, 5]);
+        assert!(c.upload("p0", 28 * MB));
+        assert!(c.upload("p1", 28 * MB));
+        assert!(c.upload("p2", 28 * MB));
+        assert!(c.upload("p3", 28 * MB));
+        assert!(c.has("p1") && c.has("p2") && c.has("p3"));
+        assert!(!c.has("p0"));
+    }
+
+    #[test]
+    fn empty_priority_preserves_pure_lru() {
+        let mut c = SimCache::new(3, 1000);
+        assert!(c.upload("a", 10));
+        assert!(c.upload("b", 10));
+        assert!(c.upload("c", 10));
+        c.touch("a");
+        assert!(c.upload("d", 10));
+        assert!(!c.has("b"), "oldest entry b should be evicted under pure LRU");
+        assert!(c.has("a") && c.has("c") && c.has("d"));
     }
 }
