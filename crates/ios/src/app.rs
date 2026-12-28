@@ -1686,6 +1686,7 @@ impl App {
                     }
                 }
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
+                Msg::NovelChapter { source_id, url, doc, err } => self.state.on_novel_chapter_loaded(source_id, url, doc, err),
                 Msg::Page { key, index, w, h, rgba } => {
                     self.state.on_page_arrived(&key, index);
                     self.state.on_page_size(&key, index, w, h, &self.db);

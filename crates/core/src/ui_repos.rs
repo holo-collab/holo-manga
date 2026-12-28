@@ -104,6 +104,9 @@ impl AppState {
 
     /// Whether `ext` is a QuickJS/JSC `.js` or `.js.gz` module package.
     pub fn is_js_ext(ext: &RepoExtension) -> bool {
+        if ext.pkg.starts_with("lnreader.") {
+            return true;
+        }
         let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
         path.ends_with(".js") || path.ends_with(".js.gz")
     }

@@ -210,6 +210,11 @@ pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
     lines(text)
         .filter_map(|l| {
             let f = fields(l);
+            let (anime, kind) = match f.get(6).map(String::as_str) {
+                Some("anime") => (true, 1),
+                Some("novel") => (false, 2),
+                _ => (false, 0),
+            };
             Some(SourceDesc {
                 id: f.first()?.parse().ok()?,
                 lang: f.get(1)?.clone(),
@@ -217,7 +222,8 @@ pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
                 latest: f.get(3).is_some_and(|v| v == "true"),
                 site: f.get(4).cloned().unwrap_or_default(),
                 settings: f.get(5).is_some_and(|v| v == "true"),
-                anime: f.get(6).is_some_and(|v| v == "anime"),
+                anime,
+                kind,
             })
         })
         .collect()
@@ -386,7 +392,7 @@ impl Engine {
 
     /// Whether [build] is supported by this engine.
     pub fn supports_build(&self, build: &str) -> bool {
-        build == index::BUILD_JSC && self.opts.js_module.is_some()
+        (build == index::BUILD_JSC || build == index::BUILD_LNREADER) && self.opts.js_module.is_some()
     }
 
     pub fn store(&self) -> &Store {
@@ -762,6 +768,21 @@ impl Engine {
     /// Whether the source lists anime (as its module said when it was installed).
     pub fn is_anime(&self, source: i64) -> bool {
         self.store.find_source(source).is_some_and(|(_, _, anime)| anime)
+    }
+
+    /// Media kind of an installed source (`0` manga, `1` anime, `2` novel).
+    pub fn source_kind(&self, source: i64) -> i32 {
+        self.store.find_source_kind(source).map_or(0, |(_, _, k)| k)
+    }
+
+    /// Base site URL reported by an installed source.
+    pub fn source_site(&self, source: i64) -> Option<String> {
+        self.store.source_site(source)
+    }
+
+    /// Fetches the raw HTML of a Light Novel chapter (LNReader `chapter_html` command).
+    pub fn chapter_html(&self, source: i64, chapter_url: &str) -> Result<String, String> {
+        self.ask(source, "chapter_html", chapter_url)
     }
 
     /// An episode's servers and their videos as the module's JSON array (see the module

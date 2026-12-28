@@ -30,6 +30,7 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
         st.settings.local_dir = local;
         let _ = db.save_settings(&st.settings);
     }
+    st.refresh_local_novels();
     st.local_dir_label = "Files > Holo Manga > Local".into();
     // Automatic backups go to the app's own backups folder (seen in the Files app); nothing for the person to pick.
     if st.settings.auto_backup_folder.is_empty() {

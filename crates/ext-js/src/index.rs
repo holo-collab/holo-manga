@@ -51,6 +51,8 @@ pub const MAX_RUNTIME: u32 = 5;
 pub const BUILD: &str = "exnref";
 /// JavaScript bundle target run through QuickJS / Apple JavaScriptCore.
 pub const BUILD_JSC: &str = "jsc";
+/// LNReader v3.0.0 CommonJS plugin bundle (wrapped with Holo's JS adapter on download).
+pub const BUILD_LNREADER: &str = "lnreader";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexSource {
@@ -131,9 +133,139 @@ struct Index {
     extensions: Vec<serde_json::Value>,
 }
 
-/// Whether [bytes] look like this kind of list (rather than a Mihon repo's).
+/// Whether [bytes] look like an LNReader v3.0.0 `plugins.min.json` repository manifest.
+pub fn is_lnreader_index(bytes: &[u8]) -> bool {
+    let Ok(serde_json::Value::Array(arr)) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    let Some(first) = arr.first().and_then(|v| v.as_object()) else {
+        return false;
+    };
+    if first.contains_key("pkg") || first.contains_key("apk") {
+        return false;
+    }
+    ["id", "name", "site", "lang", "version", "url"]
+        .iter()
+        .all(|k| first.get(*k).is_some_and(|v| v.is_string()))
+}
+
+/// Whether [bytes] look like a Holo converted extension list OR an LNReader plugin manifest.
 pub fn is_index(bytes: &[u8]) -> bool {
+    if is_lnreader_index(bytes) {
+        return true;
+    }
     serde_json::from_slice::<serde_json::Value>(bytes).ok().is_some_and(|v| v["format"].as_str() == Some(FORMAT))
+}
+
+/// Deterministic positive 63-bit source id for an LNReader plugin id.
+pub fn lnreader_source_id(plugin_id: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in b"lnreader:".iter().chain(plugin_id.trim().as_bytes()) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    ((h & 0x7fff_ffff_ffff_ffff) as i64).max(1)
+}
+
+fn lnreader_lang_code(raw: &str) -> String {
+    let t = raw.trim();
+    match t.to_ascii_lowercase().as_str() {
+        "english" | "en" => "en".into(),
+        "indonesian" | "bahasa indonesia" | "id" => "id".into(),
+        "japanese" | "ja" => "ja".into(),
+        "chinese" | "zh" | "zh-cn" | "zh-tw" => "zh".into(),
+        "korean" | "ko" => "ko".into(),
+        "spanish" | "español" | "espanol" | "es" => "es".into(),
+        "french" | "français" | "francais" | "fr" => "fr".into(),
+        "russian" | "русский" | "ru" => "ru".into(),
+        "vietnamese" | "tiếng việt" | "tieng viet" | "vi" => "vi".into(),
+        "arabic" | "العربية" | "ar" => "ar".into(),
+        "portuguese" | "português" | "portugues" | "pt" | "pt-br" => "pt".into(),
+        "german" | "deutsch" | "de" => "de".into(),
+        "turkish" | "türkçe" | "turkce" | "tr" => "tr".into(),
+        "thai" | "ไทย" | "th" => "th".into(),
+        "multi" | "all" => "all".into(),
+        _ if t == "日本語" => "ja".into(),
+        _ if t == "中文" => "zh".into(),
+        _ if t == "한국어" => "ko".into(),
+        _ if t == "Русский" => "ru".into(),
+        _ if t == "العربية" => "ar".into(),
+        _ if t == "ไทย" => "th".into(),
+        other => other.to_string(),
+    }
+}
+
+fn lnreader_version_code(ver: &str) -> i64 {
+    let mut parts = ver
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['.', '-', '+'])
+        .filter_map(|p| p.parse::<i64>().ok());
+    let major = parts.next().unwrap_or(0).clamp(0, 999);
+    let minor = parts.next().unwrap_or(0).clamp(0, 999);
+    let patch = parts.next().unwrap_or(0).clamp(0, 999);
+    (major * 1_000_000 + minor * 1_000 + patch).max(1)
+}
+
+fn lnreader_absolute(list_url: &str, base: &str, addr: &str) -> String {
+    let trimmed = addr.trim();
+    if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    let rel = trimmed.trim_start_matches("./").trim_start_matches('/');
+    if (rel.starts_with("dist/") || rel.starts_with("plugins/") || rel.starts_with(".dist/"))
+        && let Some((parent, _)) = list_url.split_once("/.dist/")
+    {
+        return format!("{}/{}", parent.trim_end_matches('/'), rel);
+    }
+    absolute(base, trimmed)
+}
+
+fn parse_lnreader(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
+    let arr: Vec<serde_json::Value> = serde_json::from_slice(bytes).map_err(|e| format!("the list isn't readable: {e}"))?;
+    let base = base_of(list_url);
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let Some(obj) = v.as_object() else { continue };
+        let str_of = |k: &str| obj.get(k).and_then(|x| x.as_str()).map(str::trim).unwrap_or("");
+        let id = str_of("id");
+        let name = str_of("name");
+        let version = str_of("version");
+        let lang_raw = str_of("lang");
+        let url = str_of("url");
+        let icon = str_of("iconUrl");
+        let site = str_of("site");
+        if id.is_empty() || name.is_empty() || url.is_empty() {
+            continue;
+        }
+        let lang = lnreader_lang_code(lang_raw);
+        let source_id = lnreader_source_id(id);
+        out.push(Entry {
+            name: name.to_string(),
+            pkg: format!("lnreader.{id}"),
+            version: if version.is_empty() { "1.0.0".into() } else { version.to_string() },
+            code: lnreader_version_code(version),
+            lang: lang.clone(),
+            nsfw: 0,
+            kind: "novel".into(),
+            module: lnreader_absolute(list_url, &base, url),
+            sha256: String::new(),
+            size: 0,
+            encoding: String::new(),
+            unpacked_sha256: String::new(),
+            unpacked_size: 0,
+            icon: lnreader_absolute(list_url, &base, icon),
+            runtime: 3,
+            build: BUILD_LNREADER.into(),
+            sources: vec![IndexSource {
+                id: source_id,
+                name: if site.is_empty() { name.to_string() } else { name.to_string() },
+                lang,
+            }],
+            list: list_url.to_string(),
+        });
+    }
+    Ok(out)
 }
 
 /// The folder a list file is in: where its relative addresses start.
@@ -182,6 +314,9 @@ fn is_hex64(s: &str) -> bool {
 /// Reads a list fetched from [list_url]. An entry that is incomplete is left out (and logged); a
 /// file that is not such a list at all is an error.
 pub fn parse(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
+    if is_lnreader_index(bytes) {
+        return parse_lnreader(bytes, list_url);
+    }
     let index: Index = serde_json::from_slice(bytes).map_err(|e| format!("the list isn't readable: {e}"))?;
     if index.format != FORMAT {
         return Err("the list isn't a list of converted extensions".into());
@@ -272,5 +407,46 @@ mod tests {
         assert_eq!(base_of("http://127.0.0.1:8000/index.json"), "http://127.0.0.1:8000");
         assert_eq!(base_of("https://a.example/x/"), "https://a.example/x");
         assert_eq!(base_of("https://a.example/x/list.json?v=2"), "https://a.example/x");
+    }
+
+    #[test]
+    fn lnreader_plugins_min_json_is_auto_detected_and_parsed() {
+        let bytes = br#"[
+            {
+                "id": "royalroad",
+                "name": "Royal Road",
+                "site": "https://www.royalroad.com/",
+                "lang": "English",
+                "version": "1.2.3",
+                "url": "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/public/static/en/royalroad/royalroad.js",
+                "iconUrl": "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/public/static/src/en/royalroad/icon.png"
+            },
+            {
+                "id": "baca-id",
+                "name": "Baca Light Novel",
+                "site": "https://bacalightnovel.co/",
+                "lang": "Bahasa Indonesia",
+                "version": "2.0.1",
+                "url": "dist/id/baca.js",
+                "iconUrl": "icons/baca.png"
+            }
+        ]"#;
+        assert!(is_lnreader_index(bytes));
+        assert!(is_index(bytes));
+        let entries = parse(bytes, "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/.dist/plugins.min.json").unwrap();
+        assert_eq!(entries.len(), 2);
+        let rr = &entries[0];
+        assert_eq!(rr.pkg, "lnreader.royalroad");
+        assert_eq!(rr.lang, "en");
+        assert_eq!(rr.kind, "novel");
+        assert_eq!(rr.build, BUILD_LNREADER);
+        assert_eq!(rr.code, 1_002_003);
+        assert!(rr.sources[0].id > 0);
+        assert_eq!(rr.sources[0].id, lnreader_source_id("royalroad"));
+        assert_eq!(rr.sources[0].lang, "en");
+        let id = &entries[1];
+        assert_eq!(id.lang, "id");
+        assert_eq!(id.module, "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/dist/id/baca.js");
+        assert_eq!(id.icon, "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/.dist/icons/baca.png");
     }
 }

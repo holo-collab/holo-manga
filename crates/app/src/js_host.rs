@@ -320,13 +320,14 @@ impl AndroidJsHost {
             | AppCmd::FetchMangaDetails { source_id, .. }
             | AppCmd::FetchChapters { source_id, .. }
             | AppCmd::FetchPageList { source_id, .. }
+            | AppCmd::FetchNovelChapter { source_id, .. }
             | AppCmd::FetchPageImage { source_id, .. }
             | AppCmd::FetchCoverImage { source_id, .. }
             | AppCmd::OpenTitleWebsite { source_id, .. }
             | AppCmd::DownloadChapter { source_id, .. }
             | AppCmd::FetchVideos { source_id, .. }
             | AppCmd::OpenSourceSettings { source_id } => {
-                if *source_id != LOCAL_SOURCE_ID && js_sources.contains(source_id) {
+                if *source_id != LOCAL_SOURCE_ID && *source_id != manga_core::model::LOCAL_NOVEL_SOURCE_ID && js_sources.contains(source_id) {
                     let _ = self.core.handle_common(cmd.clone());
                     CmdRoute::Consumed
                 } else {

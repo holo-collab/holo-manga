@@ -756,6 +756,7 @@ impl AppState {
             }
             PROMPT_SETUP_MANGA_LIST => self.setup_add_list(MediaKind::Manga, trimmed, db),
             PROMPT_SETUP_ANIME_LIST => self.setup_add_list(MediaKind::Anime, trimmed, db),
+            PROMPT_SETUP_NOVEL_LIST => self.setup_add_list(MediaKind::Novel, trimmed, db),
             PROMPT_TRANSLATE_ADDRESS | PROMPT_TRANSLATE_KEY | PROMPT_TRANSLATE_MODEL => {
                 self.on_translate_prompt(kind, trimmed, db);
             }

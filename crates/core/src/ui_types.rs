@@ -416,6 +416,11 @@ pub enum AppCmd {
         source_id: i64,
         chapter_url: String,
     },
+    /// Fetches a Light Novel chapter's parsed rich-text document (local EPUB/TXT or LNReader JS plugin).
+    FetchNovelChapter {
+        source_id: i64,
+        chapter_url: String,
+    },
     LoadDownloadedPages {
         source_id: i64,
         chapter_url: String,
@@ -913,6 +918,7 @@ pub const PROMPT_LAN_CACHE_PEER: i32 = 26;
 pub const PROMPT_SYNC_LAN_URL: i32 = 27;
 /// Pasted `holosync://setup?...` link on Desktop (or manual fallback).
 pub const PROMPT_SYNC_SETUP_LINK: i32 = 28;
+pub const PROMPT_SETUP_NOVEL_LIST: i32 = 29;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 pub(crate) const STOP_NOT_TAP: f32 = 150.0;

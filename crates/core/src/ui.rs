@@ -900,6 +900,10 @@ pub struct AppState {
     pub private_kind_counts: [usize; 3],
     /// Number of local novel files/folders discovered under the local folder.
     pub local_novel_count: usize,
+    /// Active Light Novel chapter fetch / parsed document (ready for GPU Novel Reader).
+    pub novel_chapter_loading: Option<String>,
+    pub novel_chapter_doc: Option<crate::novel::NovelDocument>,
+    pub novel_chapter_err: Option<String>,
     /// A site's failure page shows the raw error.
     pub browse_error_details_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
@@ -1501,6 +1505,9 @@ impl AppState {
             library_kind_counts: [0; 3],
             private_kind_counts: [0; 3],
             local_novel_count: 0,
+            novel_chapter_loading: None,
+            novel_chapter_doc: None,
+            novel_chapter_err: None,
             browse_error_details_open: false,
             title_menu: None,
             dl_snapshot: None,
@@ -1742,6 +1749,7 @@ impl AppState {
         }
         self.backup_source_names = db.list_source_names();
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        self.refresh_local_novels();
         self.private_vault_exists = security::has_vault(db);
         self.private_count = db.count_private_library(self.kind());
         if let Some(cid) = self.active_category {
@@ -2466,6 +2474,23 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
         self.toast(self.tr("Local manga folder updated"));
         self.add_local_source();
+        self.refresh_local_novels();
+    }
+
+    pub fn refresh_local_novels(&mut self) {
+        let dir = self.settings.local_dir.trim();
+        if dir.is_empty() || dir.starts_with("content://") {
+            self.local_novel_count = 0;
+            self.sources.retain(|s| s.id != crate::model::LOCAL_NOVEL_SOURCE_ID);
+            return;
+        }
+        let count = crate::novel::scan_local_novels(std::path::Path::new(dir)).len();
+        self.local_novel_count = count;
+        if count > 0 {
+            self.add_local_novel_source();
+        } else {
+            self.sources.retain(|s| s.id != crate::model::LOCAL_NOVEL_SOURCE_ID);
+        }
     }
 
     /// The installed extensions' sources, with the local folder's in front when one is chosen.
@@ -2482,9 +2507,7 @@ impl AppState {
         }
         if !self.settings.local_dir.is_empty() {
             self.add_local_source();
-            if self.local_novel_count > 0 {
-                self.add_local_novel_source();
-            }
+            self.refresh_local_novels();
         }
         self.sync_installed_flags();
         let newly_loaded: HashSet<i64> = self
@@ -2538,6 +2561,27 @@ impl AppState {
                 },
             );
         }
+    }
+
+    /// Handles a loaded Light Novel chapter (local EPUB/TXT or online LNReader JS plugin).
+    pub fn on_novel_chapter_loaded(
+        &mut self,
+        _source_id: i64,
+        chapter_url: String,
+        doc: Option<crate::novel::NovelDocument>,
+        error: Option<String>,
+    ) {
+        if self.novel_chapter_loading.as_deref() == Some(chapter_url.as_str()) {
+            self.novel_chapter_loading = None;
+        }
+        if let Some(d) = doc {
+            self.novel_chapter_doc = Some(d);
+            self.novel_chapter_err = None;
+        } else {
+            self.novel_chapter_doc = None;
+            self.novel_chapter_err = error.or_else(|| Some("Couldn't load chapter".into()));
+        }
+        self.needs_redraw = true;
     }
 
     pub fn add_local_novel_source(&mut self) {

@@ -577,7 +577,23 @@ impl JsModuleRunner for QuickJsEngine {
             if let Err(err) = eval_cached_module_js(&ctx, script, name, cache_path) {
                 return Ok(Some(err));
             }
-            Ok(eval_module_js(&ctx, "if (typeof holoMain === 'function') { holoMain([], function(){}); }", name).err())
+            let mut run_err = eval_module_js(&ctx, "if (typeof holoMain === 'function') { holoMain([], function(){}); }", name).err();
+            if run_err.is_none() {
+                // Safety: `context.with` holds the runtime lock and `ctx` stays alive for this entire scope.
+                let rt_ptr = unsafe { qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) };
+                while !timed_out.get() {
+                    let mut job_ctx: *mut qjs::JSContext = std::ptr::null_mut();
+                    let status = unsafe { qjs::JS_ExecutePendingJob(rt_ptr, &mut job_ctx) };
+                    if status == 0 {
+                        break;
+                    }
+                    if status < 0 {
+                        run_err = Some(format_exception(&ctx));
+                        break;
+                    }
+                }
+            }
+            Ok(run_err)
         })?;
         drop(_guard);
 
@@ -973,6 +989,57 @@ mod tests {
         assert_eq!(run_ver(&js_path), "v2");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn js_module_drains_async_promise_microtasks() {
+        use crate::instance::{Code, Instance, Prefs, Setup};
+        use crate::net::{Net, Request, Response};
+        use std::sync::Arc;
+
+        struct NoNet;
+        impl Net for NoNet {
+            fn send(&self, _: &Request) -> Result<Response, String> {
+                Err("offline".into())
+            }
+        }
+
+        let script = r#"
+            function holoMain() {
+                function pump() {
+                    var n = holoHost.nextCmd();
+                    if (n < 0) return;
+                    var cmd = holoHost.takeText(n);
+                    Promise.resolve(cmd).then(function(c) {
+                        return Promise.resolve("async:" + c);
+                    }).then(function(val) {
+                        holoHost.result("OK\n" + val + "\n");
+                        pump();
+                    }).catch(function(e) {
+                        holoHost.result("ERROR " + String(e) + "\n");
+                        pump();
+                    });
+                }
+                pump();
+            }
+        "#;
+
+        let inst = Instance::start(Setup {
+            name: "async_test".into(),
+            code: Arc::new(Code::Owned(script.as_bytes().to_vec())),
+            limits: Default::default(),
+            net: Arc::new(NoNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+
+        assert_eq!(inst.ask("one", Duration::from_secs(10)).unwrap().trim(), "async:one");
+        assert_eq!(inst.ask("two", Duration::from_secs(10)).unwrap().trim(), "async:two");
     }
 
     #[test]

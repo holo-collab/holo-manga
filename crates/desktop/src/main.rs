@@ -2016,6 +2016,7 @@ impl App {
                 }
             }
             Msg::PageList { source_id, url, pages, err } => st.on_page_list_loaded(source_id, &url, pages, err, now as i64, db),
+            Msg::NovelChapter { source_id, url, doc, err } => st.on_novel_chapter_loaded(source_id, url, doc, err),
             Msg::Page { key, index, w, h, rgba } => {
                 st.on_page_arrived(&key, index);
                 st.on_page_size(&key, index, w, h, db);
