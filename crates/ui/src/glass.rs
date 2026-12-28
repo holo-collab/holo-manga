@@ -24,6 +24,7 @@ pub(crate) use holo_glass::glass::{
     draw_header_edge, draw_header_row_solid, draw_lens_rect, draw_lens_rect_blur, draw_lock,
     draw_mark, draw_menu_frame_live, draw_menu_rule, draw_message_pill_lines, draw_nested_body,
     draw_scrim, draw_search_field, draw_sheet_frame, draw_square_switch, draw_tab_lens_overlay,
+    draw_tab_lens_shadow,
     glass_ink, glass_rgba,
     glass_surface, glass_surface_live, is_dark, knob_shadow, lens_body, lens_body_on_glass,
     lifted_shadow, live, nested_fill, on_fill, rim_colour, shadow, shadow_a, shadow_parts,
@@ -195,6 +196,9 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             let rest_fade = if use_overlay { fade * (1.0 - manga_core::motion::sstep(0.0, 0.25, lift)) } else { fade };
             if rest_fade > 0.003 {
                 batch.rect(thumb, chosen_capsule(pal).with_alpha(rest_fade), thumb.h * 0.5);
+            }
+            if use_overlay {
+                draw_tab_lens_shadow(batch, pal, d, thumb, lift, fade);
             }
         }
     }

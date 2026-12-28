@@ -70,12 +70,14 @@ fn draw_flat_glass_panel(
     }
 }
 
-/// Draws the resting active-tab capsule behind icons/labels and returns a `NavLensState` if the
-/// lifted refractive Liquid Glass droplet should be drawn over them afterwards.
+/// Draws the resting active-tab capsule and under-lens shadow behind icons/labels, returning a
+/// `NavLensState` if the lifted refractive Liquid Glass droplet should be drawn over them afterwards.
 #[allow(clippy::too_many_arguments)]
 fn prepare_nav_lens(
     batch: &mut Batch,
     st: &AppState,
+    pal: &Palette,
+    d: f32,
     container: Rect,
     mark: Rect,
     rest_color: Rgba,
@@ -87,7 +89,12 @@ fn prepare_nav_lens(
     if rest_a > 0.003 {
         batch.rect(mark, rest_color.with_alpha(rest_color.0[3] * rest_a), rest_radius);
     }
-    (lift > glass::MARK_LIFT_MIN).then_some(NavLensState { mark, lift, fade })
+    if lift > glass::MARK_LIFT_MIN {
+        glass::draw_tab_lens_shadow(batch, pal, d, mark, lift, fade);
+        Some(NavLensState { mark, lift, fade })
+    } else {
+        None
+    }
 }
 
 fn finish_nav_lens(batch: &mut Batch, pal: &Palette, d: f32, lens: Option<NavLensState>) {
@@ -830,7 +837,7 @@ pub(super) fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let stretch = st.tab_mark_stretch_dp(item_h / d) * d;
         let mark = Rect::new(r0.x, r0.y + place * item_h - stretch * 0.5, r0.w, r0.h + stretch);
         let lens = if glass_on(st) && manga_core::motion::lens_on() {
-            prepare_nav_lens(batch, st, glass_panel, mark, glass::chosen_capsule(pal), mark.h * 0.5, 1.0)
+            prepare_nav_lens(batch, st, pal, d, glass_panel, mark, glass::chosen_capsule(pal), mark.h * 0.5, 1.0)
         } else {
             batch.rect(mark, glass::chosen_capsule(pal), mark.h * 0.5);
             None
@@ -931,7 +938,7 @@ pub(super) fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     mark.h += stretch;
     let lens = if glass_on(st) && manga_core::motion::lens_on() {
         let rest_col = Rgba::hex(0x000000).with_alpha(glass::rail_mark_shade(pal));
-        prepare_nav_lens(batch, st, panel, mark, rest_col, mark.w.min(mark.h) * 0.5, 1.0)
+        prepare_nav_lens(batch, st, pal, d, panel, mark, rest_col, mark.w.min(mark.h) * 0.5, 1.0)
     } else {
         glass::draw_rail_mark(batch, pal, d, mark, panel, st.tab_mark_travelling());
         None
@@ -1039,7 +1046,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
         if a > 0.003 {
             if pal.round && !pal.square && manga_core::motion::lens_on() {
-                lens = prepare_nav_lens(batch, st, bar, mark, glass::chosen_capsule(pal), mark.h * 0.5, a);
+                lens = prepare_nav_lens(batch, st, pal, d, bar, mark, glass::chosen_capsule(pal), mark.h * 0.5, a);
             } else {
                 glass::draw_tab_mark(batch, pal, d, mark, bar, a, st.tab_mark_travelling());
             }
