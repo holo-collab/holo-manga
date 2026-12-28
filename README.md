@@ -15,7 +15,8 @@ Cross-platform manga reader and anime player for **Android**, **iOS / iPadOS**, 
 | Guide | Covers |
 | --- | --- |
 | [Features](docs/features.md) | Themes, Liquid Glass, adaptive layouts, reader, one-click deep links, Private Vault, Statistics, opt-in Discovery, and `holo-player` |
-| [Sync, Backups, Transfer & Trackers](docs/sync-and-transfer.md) | `.tachibk` backups, Nearby/Wi-Fi/Offline-QR transfer, **DIY Cloud Sync setup with screenshot demo**, and 12 supported trackers |
+| [Sync & cache, Backups, Transfer & Trackers](docs/sync-and-transfer.md) | `.tachibk` backups, Nearby/Wi-Fi/Offline-QR transfer, unified **Sync & cache** hub with Setup QR & `/v1/verify`, and 12 supported trackers |
+| [Holo Server (Desktop & Headless)](docs/holo-server.md) | One-click **Host Holo Server on this PC** (zero-admin autostart, `--server-only`), standalone/Docker server, E2EE Disk/S3/R2 & HLS segment cache |
 | [Translation & AI Upscaling](docs/translation-and-upscaling.md) | `holo-translate` pipeline, model comparison samples, NPU/GPU upscalers, and motion interpolation |
 | [Interface Languages](docs/languages.md) | 7 bundled UI languages, community contributions, and `tools/translations.py` workflow |
 | [Building from Source](docs/building.md) | Desktop, Android (`full` / `lite` / `play`), iOS & Mac App Store builds, Windows NSIS installer, and license generation |

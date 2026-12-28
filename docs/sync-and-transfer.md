@@ -17,7 +17,8 @@ Recorded live side-by-side on **Sharp SH-04H (Sender)** and **Sony Xperia XZ2 Co
 | Mechanism | Best For | Network Needed | Encryption | Includes Private Vault? |
 | --- | --- | --- | --- | --- |
 | **[1. Manual, Private & Auto Backups (`.tachibk`)](#1-manual-private--automatic-backups-tachibk)** | Local archive, Mihon/Aniyomi migration, scheduled snapshots | None | Standard or private-marked vault | Separate **Create private backup** |
-| **[2. DIY Cloud Sync (`holo-sync`)](#2-diy-cloud-sync-holo-sync)** | Continuous multi-device sync & cloud restore | LAN / Tailscale / Internet | Zero-knowledge E2EE (`Argon2id` + `XChaCha20-Poly1305`) | Optional toggle |
+| **[2. Unified `Sync & cache` (`holo-sync`)](#2-sync--cache-hub-holo-sync)** | Continuous multi-device sync, E2EE media cache & cloud restore | LAN / Tailscale / Internet | Zero-knowledge E2EE (`Argon2id` + `XChaCha20-Poly1305` / `HCC2` `AES-256-GCM`) | Optional toggle |
+| **[Holo Server (Desktop or Headless)](holo-server.md)** | One-click PC hosting, 24/7 auto-downloads, `.tachibk` snapshots, HLS segment cache & remote episode streaming | LAN / Tailscale / Optional Tunnel | Same zero-knowledge E2EE (`holo-sync` v1 built in) | Optional toggle (off by default) |
 | **[3. AirDrop-Style Nearby Transfer](#3-airdrop-style-nearby-transfer-ble--wi-fi)** | Fastest phone ↔ phone / phone ↔ PC migration | Local Wi-Fi or Bluetooth LE | SPAKE2 + 6-digit SAS + `XChaCha20-Poly1305` (`HLN2`) | Optional toggle (+ Sync settings) |
 | **[4. Local Wi-Fi QR & Pairing Code](#4-local-wi-fi-qr--pairing-code-transfer-hln2)** | Direct LAN migration with QR scan or manual code | Same Wi-Fi / LAN | SPAKE2 PAKE + `XChaCha20-Poly1305` (`HLN2`) | Optional toggle (+ Sync settings) |
 | **[5. Offline Animated Multi-QR Fountain](#5-offline-animated-multi-qr-fountain-transfer)** | Air-gapped camera-to-screen transfer | **None** (zero Wi-Fi / BT) | Local screen-to-camera | Standard library |
@@ -48,39 +49,46 @@ Recorded live side-by-side on **Sharp SH-04H (Sender)** and **Sony Xperia XZ2 Co
 
 ---
 
-## 2. DIY Cloud Sync (`holo-sync`)
+## 2. `Sync & cache` Hub (`holo-sync`)
 
-Optional, zero-knowledge end-to-end encrypted sync (`Argon2id` + `XChaCha20-Poly1305`) hosted on your own [`holo-sync`](https://github.com/holo-collab/holo-sync) server. Your server only ever stores opaque ciphertext.
+Optional, zero-knowledge end-to-end encrypted sync (`Argon2id` + `XChaCha20-Poly1305`) and zero-upload `HCC2` (`AES-256-GCM`) media cache hosted on your own [`holo-sync`](https://github.com/holo-collab/holo-sync) or **[Holo Server](holo-server.md)** instance. Your server only ever stores opaque ciphertext.
 
-### Step 0: Host Your Server (One Command or Cloudflare Free Tier)
+All sync and caching controls live in one unified 4-section page under **More → Settings → Data and storage → Sync & cache**:
+1. **Setup checklist** — Status banner, **Scan setup QR** (or **Paste** link on desktop), **1. Server address**, **Local Wi-Fi address (optional)**, **2. Server access key**, **3. Sync passphrase**, and **Verify setup** (`/v1/verify`).
+2. **Server sync** — **Sync now**, **Restore from server**, **Sync automatically**, and **Include Private Vault**.
+3. **Server media cache (E2EE)** — **Use encrypted server cache** (zero-upload Disk / S3 / R2) and **Cache anime HLS video segments** (`holo-server`). Automatically dimmed/locked OFF when the server has no cache configured or isn't verified yet, and auto-disables with a toast if you switch to a cacheless server.
+4. **Wi-Fi peer sharing (LAN)** — **Share cache on Wi-Fi**, **Reuse cache from Wi-Fi peers** (`UDP 48220` / `TCP 48221`), **LAN cache key**, **Manual Wi-Fi / Tailscale peer**, and **Scan Wi-Fi peers**.
+5. **Host Holo Server on this PC** *(direct desktop builds only)* — One-click toggle to turn your PC/Mac into a Holo Server with zero-admin background autostart and an in-app **Show QR** pairing dialog. See [Holo Server Guide](holo-server.md).
 
-Run the interactive installer on Linux, macOS, Termux, or an OpenWrt router (choose LAN-only, Tailscale, or Cloudflare Tunnel):
+### Step 0: Pick Your Server
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/holo-collab/holo-sync/main/install.sh | sh
-```
+- **Easiest (PC/Mac):** Open **Holo Manga Desktop → More → Settings → Data and storage → Sync & cache → Run Holo Server on this PC** — see [Holo Server Guide](holo-server.md#option-1-one-click-hosting-in-holo-desktop-easiest).
+- **Standalone `holo-sync` (Linux, macOS, Termux, OpenWrt):** One-command guided 3-step installer (unified Tailscale + Cloudflare Tunnel binary on Linux/macOS/Android, small variants on OpenWrt `mipsel_24kc`):
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/holo-collab/holo-sync/main/install.sh | sh
+  ```
+- **Cloudflare Free Tier (Workers + D1 + optional R2 cache):** Run `cd worker && npm install && npm run setup` (see [`holo-sync/README.md`](https://github.com/holo-collab/holo-sync#readme)).
+- **Always-on NAS / Docker / Raspberry Pi:** See [Holo Server Guide](holo-server.md#option-2-standalone-headless-binary-linux-macos-windows-pi).
 
-Or deploy free on **Cloudflare Workers + D1** or **Docker** — see [`holo-sync/README.md`](https://github.com/holo-collab/holo-sync#readme).
-
-### Steps 1–2: Enter Server Address & E2EE Passphrase
+### Steps 1–2: Pair with Setup QR or Enter Server Details
 
 ![DIY Cloud Sync server address and passphrase setup](../.github/readme/sync/diy-sync-configure.png)
 
-1. Open **More → Settings → Data and storage → DIY cloud sync**.
-2. Tap **Server address** and enter your server URL (LAN IP like `http://192.168.1.10:8787`, Tailscale IP, or your HTTPS Worker / Tunnel URL), then tap **OK**.
-3. Tap **Sync passphrase** and enter a strong passphrase (**at least 12 characters**), then tap **OK**. This passphrase derives both your vault identifier and encryption key locally on-device.
-4. *(Optional)* Tap **Server access key (optional)** if you configured `SYNC_ACCESS_KEY` on your server.
-5. Toggle **Include Private Vault** if you want encrypted Private Library entries synced, and leave **Sync automatically** on for automatic delta sync.
+1. Open **More → Settings → Data and storage → Sync & cache**.
+2. Tap **Scan setup QR** (phone) or **Paste** (desktop) to load a `holosync://setup?...` link generated by `holo-desktop`, `holo-server`, `holo-sync-server --qr`, or `worker/setup.sh`. This fills **Server address**, optional **Local Wi-Fi address** (450 ms fast-path at home with 60 s negative cache away from home), and **Server access key** — *never* your passphrase. *(Or enter them manually.)*
+3. Tap **3. Sync passphrase** and enter a strong passphrase (**at least 12 characters**), then tap **OK**. This derives both your vault identifier and encryption key locally on-device.
+4. Toggle **Include Private Vault** if you want encrypted Private Library entries synced, and leave **Sync automatically** on for automatic delta sync.
 
-### Steps 3–4: Verify, Sync on Device A & Restore on Device B
+### Steps 3–4: Verify Setup, Sync on Device A & Restore on Device B
 
 ![DIY Cloud Sync check connection, sync, and restore on a second device](../.github/readme/sync/diy-sync-connect-restore.png)
 
-6. On **Device A**, tap **Check connection** and confirm it reports **Connected** (for example `Connected (sqlite-rust)` or Cloudflare D1).
-7. Tap **Sync** next to **Sync now** to upload your initial encrypted vault (`Synced with server`).
-8. On **Device B** (a new phone, tablet, or computer), enter the **exact same Server address, Sync passphrase, and Access key**, verify **Check connection**, and tap **Restore** next to **Restore from server** (*panel 4 above*) to merge your remote library, progress, history, categories, statistics, and repos into Device B.
+5. **Verify setup** runs automatically once per credential change (event-driven, `0.0%` idle CPU) and checks your URL, access key, vault, and server media cache capabilities. Tap **Verify** anytime to re-check.
+6. On **Device A**, tap **Sync** next to **Sync now** to upload your initial encrypted vault (`Synced`).
+7. On **Device B** (a new phone, tablet, or computer), scan the same **Setup QR** (or enter the same address), enter the **exact same Sync passphrase**, confirm **Verify setup** passes, and tap **Restore** next to **Restore from server** (*panel 4 above*) to merge your remote library, progress, history, categories, statistics, and repos into Device B.
+8. *(Optional)* If your server reports a configured **Local Disk** or **S3 / Cloudflare R2** cache, toggle **Use encrypted server cache** (and **Cache anime HLS video segments** for `holo-server`). On a cacheless server, these toggles remain dimmed/locked OFF.
 
-> **Shortcut for Device B:** Instead of typing your sync URL, passphrase, and access key again, toggle **Include Sync settings** inside **Nearby & Wi-Fi transfer** when transferring from Device A to Device B.
+> **Shortcut for Device B:** Instead of entering your sync URL, passphrase, and access key again, toggle **Include Sync settings** inside **Nearby & Wi-Fi transfer** when transferring from Device A to Device B.
 
 ---
 
@@ -152,6 +160,7 @@ Sign in under **More → Settings → Tracking** to keep external lists in sync:
 
 ## Related Guides
 
+- [Holo Server (Desktop & Headless)](holo-server.md)
 - [Features](features.md)
 - [Translation & AI Upscaling](translation-and-upscaling.md)
 - [Interface Languages](languages.md)
