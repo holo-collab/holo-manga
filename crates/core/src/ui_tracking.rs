@@ -69,7 +69,11 @@ pub struct TrackingState {
 }
 
 pub(crate) fn media_of(m: &MangaItem) -> Media {
-    if m.kind == 1 { Media::Anime } else { Media::Manga }
+    match m.kind {
+        1 => Media::Anime,
+        2 => Media::Novel,
+        _ => Media::Manga,
+    }
 }
 
 pub(crate) fn tracker_name(id: i32) -> &'static str {

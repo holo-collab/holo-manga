@@ -88,6 +88,9 @@ const LINK_EPISODE_OFFSET: u32 = 1000;
 /// Episode fields inside an anime entry's chapter message.
 const EP_POSITION: u32 = 1000;
 const EP_DURATION: u32 = 1001;
+/// Holo's media kind inside a `PbManga` entry (0 = Manga, 1 = Anime, 2 = Novel).
+/// Mihon/TachiyomiSY skip unknown field numbers so backups stay backward-compatible.
+const HOLO_MEDIA_KIND: u32 = 1000;
 /// Compact Holo usage daily & habit records (Mihon skips fields >= 1000).
 const HOLO_USAGE_DAILY: u32 = 1020;
 const HOLO_USAGE_HABIT: u32 = 1021;
@@ -252,6 +255,7 @@ fn parse_manga(buf: &[u8], aniyomi_anime: bool) -> PbManga {
         // Mihon's field, and Aniyomi's too: its anime links use the same layout and ids.
         (18, 2) => m.tracks.push(parse_track(b)),
         (HOLO_ANIME_LINKS, 2) if aniyomi_anime => holo_links.push(parse_track(b)),
+        (HOLO_MEDIA_KIND, 0) if !aniyomi_anime => m.kind = v as i32,
         (104, 2) => m.history.push(parse_history(b)),
         _ => {}
     });
@@ -871,6 +875,7 @@ pub fn create_tachibk_bytes_with(
 
     let mut library = db.list_library_filtered(is_private, None, "", 0).map_err(|e| e.to_string())?;
     library.extend(db.list_library_filtered(is_private, None, "", 1).map_err(|e| e.to_string())?);
+    library.extend(db.list_library_filtered(is_private, None, "", 2).map_err(|e| e.to_string())?);
 
     let (cat_orders, anime_cat_orders) = write_categories(&mut pb, db, &library, is_private, &mut stats)?;
     let hist_by_manga: HashMap<i64, Vec<(String, i64, i64)>> = if is_private || compact {
@@ -982,6 +987,9 @@ fn write_library_entry(
         write_i64(&mut mb, 13, m.date_added);
     }
     write_i64(&mut mb, 100, 1);
+    if !anime && m.kind == 2 {
+        write_i64(&mut mb, HOLO_MEDIA_KIND, 2);
+    }
 
     if let Some(&ord) = cat_orders.get(&m.category_id) {
         write_tag(&mut mb, 17, 0);

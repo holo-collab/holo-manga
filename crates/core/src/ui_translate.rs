@@ -301,7 +301,12 @@ impl AppState {
 
     /// Whether translate buttons work, or the first thing missing.
     pub fn translate_ready(&self) -> Result<(), String> {
-        if self.translate_pack.is_empty() {
+        self.translate_ready_for(false)
+    }
+
+    /// Like `translate_ready`, but Light Novels skip the OCR/ONNX model pack requirement.
+    pub fn translate_ready_for(&self, is_novel: bool) -> Result<(), String> {
+        if !is_novel && self.translate_pack.is_empty() {
             return Err(Addon::TranslationPack.needs_line());
         }
         self.service_filled_in()?;
@@ -451,8 +456,8 @@ impl AppState {
             self.toast(crate::i18n::interpolate(self.tr("{what} · tap again to cancel"), &[("what", &what)]));
             return;
         }
-        if let Err(why) = self.translate_ready() {
-            let action = if self.translate_pack.is_empty() { ToastAction::Addons } else { ToastAction::TranslateSettings };
+        if let Err(why) = self.translate_ready_for(manga.kind == 2) {
+            let action = if manga.kind != 2 && self.translate_pack.is_empty() { ToastAction::Addons } else { ToastAction::TranslateSettings };
             self.toast_with(why, action);
             return;
         }
@@ -588,14 +593,24 @@ impl AppState {
         if ok && self.reader.as_ref().and_then(|r| r.chapter()).is_some_and(|c| c.id == chapter_id) {
             self.reload_open_download();
         }
+        if ok && self.novel_reader.as_ref().and_then(|r| r.chapter()).is_some_and(|c| c.id == chapter_id) {
+            self.refresh_open_novel_translation();
+        }
     }
 }
 
 impl AppState {
-    /// Chapter rows get a translate circle once the pack is downloaded, even
-    /// before the service is set up, so a tap can say what is missing.
+    /// Chapter rows get a translate circle once the pack is downloaded (or immediately for Light
+    /// Novels, which use LLM text translation directly without OCR model packs).
     pub fn shows_translate_circle(&self) -> bool {
-        !self.translate_pack.is_empty() && self.detail_manga.as_ref().is_some_and(|m| m.kind != 1)
+        let Some(m) = self.detail_manga.as_ref() else { return false };
+        if m.kind == 1 {
+            return false;
+        }
+        if m.kind == 2 {
+            return self.translate_key_set || !self.settings.translate_kind.is_empty() || !self.translate_pack.is_empty();
+        }
+        !self.translate_pack.is_empty()
     }
 
     /// `chapter_is_translated`, remembered so drawing a list doesn't read the disk every frame.

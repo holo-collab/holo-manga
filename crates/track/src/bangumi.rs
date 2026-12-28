@@ -28,12 +28,16 @@ fn parse(body: &str) -> Result<Value, TrackError> {
 
 /// The site's type number for a title: books are 1, anime 2.
 fn subject_type(m: Media) -> i64 {
-    if m == Media::Manga { 1 } else { 2 }
+    if m == Media::Anime { 2 } else { 1 }
 }
 
-/// A comic as the site writes it: no platform, or the comics platform. Anime is not filtered.
+/// A comic as the site writes it (漫画), a novel (小说), or anime (unfiltered).
 fn wanted(subject: &Value, m: Media) -> bool {
-    m == Media::Anime || subject["platform"].as_str().is_none_or(|p| p == "漫画")
+    match m {
+        Media::Anime => true,
+        Media::Manga => subject["platform"].as_str().is_none_or(|p| p == "漫画"),
+        Media::Novel => subject["platform"].as_str().is_none_or(|p| p == "小说"),
+    }
 }
 
 fn found_of(s: &Value, m: Media) -> Option<Found> {
@@ -47,6 +51,7 @@ fn found_of(s: &Value, m: Media) -> Option<Found> {
     let alt_titles = dedup_alt_titles(&title, [html_decode(orig), html_decode(cn)]);
     let kind = match (m, s["platform"].as_str()) {
         (Media::Manga, _) => "Manga".to_string(),
+        (Media::Novel, _) => "Novel".to_string(),
         (Media::Anime, Some(p)) if !p.is_empty() => p.to_string(),
         (Media::Anime, _) => "Anime".to_string(),
     };

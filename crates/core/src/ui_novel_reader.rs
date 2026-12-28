@@ -280,6 +280,7 @@ pub struct NovelHudTop {
     pub bar: Rect,
     pub back: Rect,
     pub chapters: Rect,
+    pub tl_btn: Option<Rect>,
     pub title_x: f32,
     pub title_w: f32,
 }
@@ -317,6 +318,8 @@ pub struct NovelReaderState {
     pub sheet_open: bool,
     pub chapters_open: bool,
     pub chapters_scroll: f32,
+    pub has_translation: bool,
+    pub showing_translated: bool,
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub scroll_vel: f32,
@@ -1154,6 +1157,38 @@ impl AppState {
         !self.settings.novel_font.eq_ignore_ascii_case("sans")
     }
 
+    pub fn load_downloaded_novel_doc(dl_path: &str, prefer_translated: bool) -> Option<(NovelDocument, bool, bool)> {
+        if dl_path.is_empty() {
+            return None;
+        }
+        let dir = std::path::Path::new(dl_path);
+        let tl_path = dir.join(".tl").join("novel.json");
+        let orig_path = dir.join("novel.json");
+        let has_tl = tl_path.is_file();
+        if prefer_translated && has_tl {
+            if let Ok(bytes) = std::fs::read(&tl_path) {
+                if let Ok(doc) = serde_json::from_slice::<NovelDocument>(&bytes) {
+                    return Some((doc, true, true));
+                }
+            }
+        }
+        if orig_path.is_file() {
+            if let Ok(bytes) = std::fs::read(&orig_path) {
+                if let Ok(doc) = serde_json::from_slice::<NovelDocument>(&bytes) {
+                    return Some((doc, false, has_tl));
+                }
+            }
+        }
+        if has_tl {
+            if let Ok(bytes) = std::fs::read(&tl_path) {
+                if let Ok(doc) = serde_json::from_slice::<NovelDocument>(&bytes) {
+                    return Some((doc, true, true));
+                }
+            }
+        }
+        None
+    }
+
     pub fn open_novel_reader(
         &mut self,
         manga: MangaItem,
@@ -1173,6 +1208,7 @@ impl AppState {
         };
         let source_id = manga.source_id;
         let ch_url = ch.url.clone();
+        let offline = Self::load_downloaded_novel_doc(&ch.downloaded_path, self.settings.show_translated);
         self.usage_tracker.start_reader_session(
             ui_player::wall_ms(),
             manga.id,
@@ -1187,12 +1223,14 @@ impl AppState {
             chapter_idx,
             doc: None,
             doc_rev: 0,
-            loading: true,
+            loading: offline.is_none(),
             error: None,
             hud_visible: false,
             sheet_open: false,
             chapters_open: false,
             chapters_scroll: 0.0,
+            has_translation: false,
+            showing_translated: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
             scroll_vel: 0.0,
@@ -1220,11 +1258,64 @@ impl AppState {
             self.cmds.push(AppCmd::SetKeepScreenOn(true));
         }
         self.cmds.push(AppCmd::CancelReaderPages);
-        self.cmds.push(AppCmd::FetchNovelChapter {
-            source_id,
-            chapter_url: ch_url,
-        });
+        if let Some((doc, is_tl, has_tl)) = offline {
+            if let Some(nr) = self.novel_reader.as_mut() {
+                nr.has_translation = has_tl;
+                nr.showing_translated = is_tl;
+            }
+            self.on_novel_chapter_doc(source_id, &ch_url, Some(doc), None);
+        } else {
+            self.cmds.push(AppCmd::FetchNovelChapter {
+                source_id,
+                chapter_url: ch_url,
+            });
+        }
         self.needs_redraw = true;
+    }
+
+    pub fn novel_toggle_translated(&mut self, db: &MangaDb) {
+        let dl_path = self
+            .novel_reader
+            .as_ref()
+            .and_then(|n| n.chapter())
+            .map(|c| c.downloaded_path.clone())
+            .unwrap_or_default();
+        let want = !self.settings.show_translated;
+        self.settings.show_translated = want;
+        let _ = db.save_settings(&self.settings);
+        if let Some((doc, is_tl, has_tl)) = Self::load_downloaded_novel_doc(&dl_path, want) {
+            self.snapshot_novel_anchor();
+            let (source_id, ch_url) = match self.novel_reader.as_mut() {
+                Some(nr) => {
+                    nr.has_translation = has_tl;
+                    nr.showing_translated = is_tl;
+                    (nr.manga.source_id, nr.chapter().map(|c| c.url.clone()).unwrap_or_default())
+                }
+                None => return,
+            };
+            self.on_novel_chapter_doc(source_id, &ch_url, Some(doc), None);
+            self.toast(if is_tl { self.tr("Translated") } else { self.tr("Original") });
+        }
+    }
+
+    pub fn refresh_open_novel_translation(&mut self) {
+        let (dl_path, want_tl) = match self.novel_reader.as_ref().and_then(|n| n.chapter()) {
+            Some(c) => (c.downloaded_path.clone(), self.settings.show_translated),
+            None => return,
+        };
+        if let Some((doc, is_tl, has_tl)) = Self::load_downloaded_novel_doc(&dl_path, want_tl) {
+            if let Some(nr) = self.novel_reader.as_mut() {
+                nr.has_translation = has_tl;
+                if want_tl && is_tl && !nr.showing_translated {
+                    let source_id = nr.manga.source_id;
+                    let ch_url = nr.chapter().map(|c| c.url.clone()).unwrap_or_default();
+                    nr.showing_translated = true;
+                    self.snapshot_novel_anchor();
+                    self.on_novel_chapter_doc(source_id, &ch_url, Some(doc), None);
+                }
+            }
+            self.needs_redraw = true;
+        }
     }
 
     pub fn on_novel_chapter_doc(
@@ -1478,13 +1569,15 @@ impl AppState {
             }
             i
         };
-        let (source_id, ch_url) = {
+        let (source_id, ch_url, dl_path) = {
             let Some(nr) = self.novel_reader.as_mut() else { return false };
             nr.chapter_idx = next_idx;
             nr.doc = None;
             nr.doc_rev = nr.doc_rev.wrapping_add(1);
             nr.loading = true;
             nr.error = None;
+            nr.has_translation = false;
+            nr.showing_translated = false;
             nr.scroll_y = 0.0;
             nr.max_scroll = 0.0;
             nr.scroll_vel = 0.0;
@@ -1504,13 +1597,21 @@ impl AppState {
             nr.last_saved_permille = -1;
             nr.progress_dirty = false;
             let ch = &nr.chapters[next_idx];
-            (nr.manga.source_id, ch.url.clone())
+            (nr.manga.source_id, ch.url.clone(), ch.downloaded_path.clone())
         };
         self.cmds.push(AppCmd::CancelReaderPages);
-        self.cmds.push(AppCmd::FetchNovelChapter {
-            source_id,
-            chapter_url: ch_url,
-        });
+        if let Some((doc, is_tl, has_tl)) = Self::load_downloaded_novel_doc(&dl_path, self.settings.show_translated) {
+            if let Some(nr) = self.novel_reader.as_mut() {
+                nr.has_translation = has_tl;
+                nr.showing_translated = is_tl;
+            }
+            self.on_novel_chapter_doc(source_id, &ch_url, Some(doc), None);
+        } else {
+            self.cmds.push(AppCmd::FetchNovelChapter {
+                source_id,
+                chapter_url: ch_url,
+            });
+        }
         self.needs_redraw = true;
         true
     }
@@ -1832,9 +1933,16 @@ impl AppState {
         let btn = 44.0 * d;
         let back = Rect::new(bar.x + 4.0 * d, bar.y + (bar_h - btn) * 0.5, btn, btn);
         let chapters = Rect::new(bar.x + bar.w - btn - 4.0 * d, bar.y + (bar_h - btn) * 0.5, btn, btn);
+        let has_tl = self.novel_reader.as_ref().is_some_and(|n| n.has_translation);
+        let tl_btn = has_tl.then(|| {
+            let tw = 74.0 * d;
+            let th = 30.0 * d;
+            Rect::new(chapters.x - tw - 4.0 * d, bar.y + (bar_h - th) * 0.5, tw, th)
+        });
         let title_x = back.x + back.w + 6.0 * d;
-        let title_w = (chapters.x - title_x - 6.0 * d).max(40.0 * d);
-        NovelHudTop { bar, back, chapters, title_x, title_w }
+        let right_bound = tl_btn.map_or(chapters.x, |r| r.x);
+        let title_w = (right_bound - title_x - 6.0 * d).max(40.0 * d);
+        NovelHudTop { bar, back, chapters, tl_btn, title_x, title_w }
     }
 
     pub fn novel_hud_bot(&self) -> NovelHudBot {
@@ -2077,6 +2185,8 @@ impl AppState {
                     self.handle_back(db);
                 } else if top.chapters.contains(x, y) {
                     self.novel_open_chapter_jump();
+                } else if top.tl_btn.is_some_and(|r| r.contains(x, y)) {
+                    self.novel_toggle_translated(db);
                 }
                 return;
             }

@@ -325,3 +325,73 @@ fn media_kind_novel_settings_and_dynamic_switcher_visibility() {
     assert_eq!(st.library_summary(), "1 novel");
     assert_eq!(st.other_side_label().as_deref(), Some("Switch to Novels · 1 title"));
 }
+
+#[test]
+fn novel_survives_tachibk_backup_and_restore_with_kind_two() {
+    let src = MangaDb::open_in_memory().unwrap();
+    let novel = src
+        .upsert_manga(&MangaItem {
+            source_id: LOCAL_NOVEL_SOURCE_ID,
+            url: "epub://frost.epub".into(),
+            title: "Frost Citadel".into(),
+            kind: MediaKind::Novel.as_i32(),
+            ..Default::default()
+        })
+        .unwrap();
+    src.set_in_library(novel.id, true, 0).unwrap();
+    let ch = ChapterItem {
+        manga_id: novel.id,
+        url: "ch1".into(),
+        name: "Chapter 1".into(),
+        chapter_number: 1.0,
+        last_page_read: 420,
+        total_pages: 1000,
+        ..Default::default()
+    };
+    let _ = src.sync_chapters(novel.id, &[ch], 1000);
+
+    let path = std::env::temp_dir().join(format!("holo-novel-bk-{}.tachibk", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    crate::backup::create_tachibk_file(&src, &path).unwrap();
+
+    let mut dst = MangaDb::open_in_memory().unwrap();
+    let _stats = crate::backup::restore_tachibk_file(&mut dst, &path).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    let restored = dst.list_library(None, "", 2).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].kind, 2);
+    assert_eq!(restored[0].title, "Frost Citadel");
+    assert_eq!(dst.count_library(0), 0);
+    assert_eq!(dst.count_library(1), 0);
+}
+
+#[test]
+fn downloaded_novel_loads_offline_and_toggles_translated_json() {
+    let dir = std::env::temp_dir().join(format!("holo-novel-dl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".tl")).unwrap();
+    let orig = NovelDocument {
+        blocks: vec![NovelBlock::Paragraph {
+            runs: vec![TextRun { text: "原文".into(), ..Default::default() }],
+        }],
+    };
+    let tl = NovelDocument {
+        blocks: vec![NovelBlock::Paragraph {
+            runs: vec![TextRun { text: "Original text".into(), ..Default::default() }],
+        }],
+    };
+    std::fs::write(dir.join("novel.json"), serde_json::to_vec(&orig).unwrap()).unwrap();
+    std::fs::write(dir.join(".tl/novel.json"), serde_json::to_vec(&tl).unwrap()).unwrap();
+
+    let (d0, is_tl0, has_tl0) =
+        crate::ui::AppState::load_downloaded_novel_doc(&dir.to_string_lossy(), false).unwrap();
+    assert!(!is_tl0 && has_tl0);
+    assert_eq!(d0.plain_text(), "原文");
+
+    let (d1, is_tl1, has_tl1) =
+        crate::ui::AppState::load_downloaded_novel_doc(&dir.to_string_lossy(), true).unwrap();
+    assert!(is_tl1 && has_tl1);
+    assert_eq!(d1.plain_text(), "Original text");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -16,13 +16,13 @@ const URL: &str = "https://kitsu.app/api/graphql";
 /// "Manga" or "Anime" as it ends the field names (`findMangaById`), and "MANGA" or "ANIME".
 fn words(m: Media) -> (&'static str, &'static str) {
     match m {
-        Media::Manga => ("Manga", "MANGA"),
+        Media::Manga | Media::Novel => ("Manga", "MANGA"),
         Media::Anime => ("Anime", "ANIME"),
     }
 }
 
 fn count_field(m: Media) -> &'static str {
-    if m == Media::Manga { "chapterCount" } else { "episodeCount" }
+    if m == Media::Anime { "episodeCount" } else { "chapterCount" }
 }
 
 /// What a search result needs.
@@ -238,6 +238,16 @@ impl Api for Kitsu {
         let w = words(m).0;
         let data = &v["data"];
         if let Some(list) = data[format!("search{w}ByTitle")]["nodes"].as_array() {
+            if m == Media::Novel {
+                let novels: Vec<Found> = list
+                    .iter()
+                    .filter(|n| n["subtype"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("NOVEL")))
+                    .filter_map(|n| found_of(n, m, self))
+                    .collect();
+                if !novels.is_empty() {
+                    return Ok(novels);
+                }
+            }
             return Ok(list.iter().filter_map(|n| found_of(n, m, self)).collect());
         }
         let one = [format!("find{w}ById"), format!("find{w}BySlug")].iter().map(|k| &data[k.as_str()]).find(|n| n.is_object()).and_then(|n| found_of(n, m, self));

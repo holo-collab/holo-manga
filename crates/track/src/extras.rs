@@ -43,7 +43,11 @@ pub struct RemoteListItem {
 
 impl RemoteListItem {
     pub fn media_enum(&self) -> Media {
-        if self.media == 1 { Media::Anime } else { Media::Manga }
+        match self.media {
+            1 => Media::Anime,
+            2 => Media::Novel,
+            _ => Media::Manga,
+        }
     }
 
     pub fn status_enum(&self) -> Option<Status> {

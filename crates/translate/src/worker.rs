@@ -308,6 +308,11 @@ impl Backend for Real {
         let label = (service_label(p.kind), p.model.clone());
         // Look the service up before any model opens.
         let mut http = crate::provider::Http::new(p).map_err(|e| e.to_string())?;
+        // Light Novel chapters translate paragraph-by-paragraph with zero OCR / ONNX models.
+        if job.dir.join("novel.json").is_file() {
+            return crate::novel::translate_dir(&job.dir, &job.language, (label.0, &label.1), &mut http, report, cancel)
+                .map_err(|e| format!("{e:#}"));
+        }
         if self.models.as_ref().map(|m| m.0) != Some(job.script) {
             self.models = None;
             let (m, chips) = crate::pack::open_models_on_best(&self.pack_dir, job.script).map_err(|e| format!("the translation pack would not open: {e:#}"))?;

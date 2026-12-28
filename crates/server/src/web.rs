@@ -270,6 +270,10 @@ pub const DASHBOARD_HTML: &str = r##"<!doctype html>
           <input id="cfgDlAnime" type="checkbox">
         </div>
         <div class="toggle">
+          <div><span>Auto-download new light novel chapters</span><small>Downloads novel text and inline illustrations for offline reading</small></div>
+          <input id="cfgDlNovel" type="checkbox">
+        </div>
+        <div class="toggle">
           <div><span>Auto-delete read / watched downloads</span><small>Frees space once a chapter or episode is finished via Sync</small></div>
           <input id="cfgDelRead" type="checkbox">
         </div>
@@ -418,6 +422,7 @@ function hydrateForm(s) {
   updateCacheUi();
   document.getElementById('cfgDlManga').checked = !!c.auto_download_manga;
   document.getElementById('cfgDlAnime').checked = !!c.auto_download_anime;
+  document.getElementById('cfgDlNovel').checked = c.auto_download_novel !== false;
   document.getElementById('cfgDelRead').checked = !!c.delete_read_downloads;
   document.getElementById('cfgPrivate').checked = !!c.include_private;
   document.getElementById('cfgDlCap').value = c.download_cap_mb ?? 10240;
@@ -553,6 +558,7 @@ async function saveSettings() {
     external_sync_url: document.getElementById('cfgExtSync').value.trim(),
     auto_download_manga: document.getElementById('cfgDlManga').checked,
     auto_download_anime: document.getElementById('cfgDlAnime').checked,
+    auto_download_novel: document.getElementById('cfgDlNovel').checked,
     delete_read_downloads: document.getElementById('cfgDelRead').checked,
     include_private: document.getElementById('cfgPrivate').checked,
     download_cap_mb: parseInt(document.getElementById('cfgDlCap').value || '0', 10),

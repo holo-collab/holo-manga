@@ -2,6 +2,7 @@
 pub enum Media {
     Manga,
     Anime,
+    Novel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,13 +110,14 @@ pub const HIKKA: i32 = 10;
 pub const MANGABAKA: i32 = 11;
 pub const COMICK: i32 = 12;
 
-static BOTH: &[Media] = &[Media::Manga, Media::Anime];
+static ALL_MEDIA: &[Media] = &[Media::Manga, Media::Anime, Media::Novel];
+static BOOK_MEDIA: &[Media] = &[Media::Manga, Media::Novel];
 static MANGA_ONLY: &[Media] = &[Media::Manga];
 
 static MAL: TrackerInfo = TrackerInfo {
     id: MYANIMELIST,
     name: "MyAnimeList",
-    media: BOTH,
+    media: ALL_MEDIA,
     sign_in: SignInKind::CodePkcePlain,
     dates: true,
     private: false,
@@ -129,7 +131,7 @@ static MAL: TrackerInfo = TrackerInfo {
 static ANI: TrackerInfo = TrackerInfo {
     id: ANILIST,
     name: "AniList",
-    media: BOTH,
+    media: ALL_MEDIA,
     sign_in: SignInKind::TokenInAddress,
     dates: true,
     private: true,
@@ -143,7 +145,7 @@ static ANI: TrackerInfo = TrackerInfo {
 static KIT: TrackerInfo = TrackerInfo {
     id: KITSU,
     name: "Kitsu",
-    media: BOTH,
+    media: ALL_MEDIA,
     sign_in: SignInKind::Password,
     dates: true,
     private: true,
@@ -157,7 +159,7 @@ static KIT: TrackerInfo = TrackerInfo {
 static MU: TrackerInfo = TrackerInfo {
     id: MANGAUPDATES,
     name: "MangaUpdates",
-    media: MANGA_ONLY,
+    media: BOOK_MEDIA,
     sign_in: SignInKind::Password,
     dates: false,
     private: false,
@@ -171,7 +173,7 @@ static MU: TrackerInfo = TrackerInfo {
 static SHIKI: TrackerInfo = TrackerInfo {
     id: SHIKIMORI,
     name: "Shikimori",
-    media: BOTH,
+    media: ALL_MEDIA,
     sign_in: SignInKind::CodeSecret,
     dates: false,
     private: false,
@@ -195,7 +197,7 @@ const BANGUMI_AGENT: &str = concat!("holo-collab/HoloManga/", env!("CARGO_PKG_VE
 static BGM: TrackerInfo = TrackerInfo {
     id: BANGUMI,
     name: "Bangumi",
-    media: BOTH,
+    media: ALL_MEDIA,
     sign_in: SignInKind::CodeSecret,
     dates: false,
     private: true,
@@ -269,7 +271,7 @@ static HIK: TrackerInfo = TrackerInfo {
 static BAKA: TrackerInfo = TrackerInfo {
     id: MANGABAKA,
     name: "MangaBaka",
-    media: MANGA_ONLY,
+    media: BOOK_MEDIA,
     sign_in: SignInKind::CodePkceS256,
     dates: true,
     private: true,
@@ -439,14 +441,14 @@ pub fn status_of(id: i32, code: i32) -> Option<Status> {
 
 pub fn status_word(s: Status, m: Media) -> &'static str {
     match (s, m) {
-        (Status::Reading, Media::Manga) => "Reading",
+        (Status::Reading, Media::Manga | Media::Novel) => "Reading",
         (Status::Reading, Media::Anime) => "Watching",
         (Status::Completed, _) => "Completed",
         (Status::OnHold, _) => "On hold",
         (Status::Dropped, _) => "Dropped",
-        (Status::Planned, Media::Manga) => "Plan to read",
+        (Status::Planned, Media::Manga | Media::Novel) => "Plan to read",
         (Status::Planned, Media::Anime) => "Plan to watch",
-        (Status::Rereading, Media::Manga) => "Rereading",
+        (Status::Rereading, Media::Manga | Media::Novel) => "Rereading",
         (Status::Rereading, Media::Anime) => "Rewatching",
         (Status::Considering, _) => "Considering",
     }
@@ -467,6 +469,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn novel_media_supported_on_all_seven_trackers() {
+        for id in [MYANIMELIST, ANILIST, KITSU, SHIKIMORI, BANGUMI, MANGAUPDATES, MANGABAKA] {
+            let info = tracker(id).expect("tracker exists");
+            assert!(info.media.contains(&Media::Novel), "{} should support Media::Novel", info.name);
+        }
+        assert_eq!(status_word(Status::Reading, Media::Novel), "Reading");
+        assert_eq!(status_word(Status::Planned, Media::Novel), "Plan to read");
+        assert_eq!(status_word(Status::Rereading, Media::Novel), "Rereading");
+        let tok = crate::secret::Token::new("t".to_string());
+        use crate::api::Api;
+        let ani = crate::anilist::AniList.search("Frieren", Media::Novel, &tok);
+        assert!(ani.body.unwrap().contains("format_in: [NOVEL]"));
+        let shiki = crate::shikimori::Shikimori.search("Frieren", Media::Novel, &tok);
+        assert!(shiki.body.unwrap().contains("light_novel,novel"));
+        let mal = crate::myanimelist::MyAnimeList.search("Frieren", Media::Novel, &tok);
+        assert!(mal.url.contains("/manga?"));
+        let mu = crate::mangaupdates::MangaUpdates.search("Frieren", Media::Novel, &tok);
+        assert!(mu.body.unwrap().contains("\"Novel\""));
+    }
+
+    #[test]
     fn mihon_ids_line_up() {
         assert_eq!((MYANIMELIST, ANILIST), (1, 2));
         assert_eq!(tracker(2).unwrap().name, "AniList");
@@ -482,7 +505,7 @@ mod tests {
     fn tracker_facts_are_as_decided() {
         let a = tracker(ANILIST).unwrap();
         assert_eq!((a.sign_in, a.dates, a.private, a.remove, a.per_minute, a.default_score), (SignInKind::TokenInAddress, true, true, true, 25, ScoreFormat::Point10));
-        assert_eq!(a.media, &[Media::Manga, Media::Anime]);
+        assert_eq!(a.media, &[Media::Manga, Media::Anime, Media::Novel]);
         let m = tracker(MYANIMELIST).unwrap();
         assert_eq!((m.name, m.sign_in, m.dates, m.private, m.remove, m.per_minute, m.default_score), ("MyAnimeList", SignInKind::CodePkcePlain, true, false, true, 30, ScoreFormat::Mal10));
     }
@@ -506,15 +529,15 @@ mod tests {
     #[test]
     fn stage_three_facts_are_mihons() {
         let k = tracker(KITSU).unwrap();
-        assert_eq!((k.name, k.media, k.sign_in, k.dates, k.private, k.remove, k.per_minute), ("Kitsu", &[Media::Manga, Media::Anime][..], SignInKind::Password, true, true, true, 30));
+        assert_eq!((k.name, k.media, k.sign_in, k.dates, k.private, k.remove, k.per_minute), ("Kitsu", &[Media::Manga, Media::Anime, Media::Novel][..], SignInKind::Password, true, true, true, 30));
         assert_eq!(k.default_score, ScoreFormat::KitsuAdvanced);
         let m = tracker(MANGAUPDATES).unwrap();
-        assert_eq!((m.name, m.media, m.sign_in, m.dates, m.private, m.remove), ("MangaUpdates", &[Media::Manga][..], SignInKind::Password, false, false, true));
+        assert_eq!((m.name, m.media, m.sign_in, m.dates, m.private, m.remove), ("MangaUpdates", &[Media::Manga, Media::Novel][..], SignInKind::Password, false, false, true));
         assert_eq!(m.default_score, ScoreFormat::Decimal10);
         let s = tracker(SHIKIMORI).unwrap();
-        assert_eq!((s.name, s.media, s.sign_in, s.dates, s.private, s.remove), ("Shikimori", &[Media::Manga, Media::Anime][..], SignInKind::CodeSecret, false, false, true));
+        assert_eq!((s.name, s.media, s.sign_in, s.dates, s.private, s.remove), ("Shikimori", &[Media::Manga, Media::Anime, Media::Novel][..], SignInKind::CodeSecret, false, false, true));
         let b = tracker(BANGUMI).unwrap();
-        assert_eq!((b.name, b.media, b.sign_in, b.dates, b.private, b.remove), ("Bangumi", &[Media::Manga, Media::Anime][..], SignInKind::CodeSecret, false, true, false));
+        assert_eq!((b.name, b.media, b.sign_in, b.dates, b.private, b.remove), ("Bangumi", &[Media::Manga, Media::Anime, Media::Novel][..], SignInKind::CodeSecret, false, true, false));
         assert!(b.user_agent.unwrap().starts_with("holo-collab/HoloManga/"));
         for t in [KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI] {
             let i = tracker(t).unwrap();
@@ -597,7 +620,7 @@ mod tests {
         let h = tracker(HIKKA).unwrap();
         assert_eq!((h.name, h.media, h.sign_in, h.dates, h.private, h.remove, h.default_score, h.per_minute), ("Hikka", &[Media::Manga][..], SignInKind::Reference, true, false, true, ScoreFormat::Mal10, 30));
         let b = tracker(MANGABAKA).unwrap();
-        assert_eq!((b.name, b.media, b.sign_in, b.dates, b.private, b.remove, b.default_score, b.per_minute), ("MangaBaka", &[Media::Manga][..], SignInKind::CodePkceS256, true, true, true, ScoreFormat::Point100, 30));
+        assert_eq!((b.name, b.media, b.sign_in, b.dates, b.private, b.remove, b.default_score, b.per_minute), ("MangaBaka", &[Media::Manga, Media::Novel][..], SignInKind::CodePkceS256, true, true, true, ScoreFormat::Point100, 30));
         let c = tracker(COMICK).unwrap();
         assert_eq!((c.name, c.media, c.sign_in, c.dates, c.private, c.remove, c.default_score, c.per_minute), ("Comick", &[Media::Manga][..], SignInKind::CodePkceS256, false, false, true, ScoreFormat::Mal10, 55));
         for t in [HIKKA, MANGABAKA, COMICK] {

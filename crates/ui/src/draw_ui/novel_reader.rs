@@ -157,6 +157,7 @@ pub(super) fn draw_novel_reader_screen(
     let mut has_prev_ch = false;
     let mut has_next_ch = false;
     let mut sel_expanded = false;
+    let mut showing_tl = false;
     let mut chapters_scroll = 0.0f32;
     let mut chapter_names: Vec<(String, bool)> = Vec::new();
 
@@ -177,6 +178,7 @@ pub(super) fn draw_novel_reader_screen(
         prog_label = nr.progress_label(paged);
         prog_frac = (nr.permille(paged) as f32 / 1000.0).clamp(0.0, 1.0);
         sel_expanded = nr.selection.as_ref().is_some_and(|s| s.expanded_para);
+        showing_tl = nr.showing_translated;
 
         if chapters_open {
             chapter_names = nr.chapters.iter().map(|c| (c.name.clone(), c.read)).collect();
@@ -408,6 +410,15 @@ pub(super) fn draw_novel_reader_screen(
             label_baseline(top.bar.y, top.bar.h, 15.0 * d),
             15.0 * d, top.title_w, ink, Weight::Medium,
         );
+        if let Some(tl) = top.tl_btn {
+            let (lbl, bg_c, fg_c) = if showing_tl {
+                (st.tr("Translated"), accent.with_alpha(0.22), accent)
+            } else {
+                (st.tr("Original"), surface, sub)
+            };
+            batch.rect(tl, bg_c, tl.h * 0.5);
+            draw_centered_text(gl, r, batch, lbl, tl.x, tl.w, label_baseline(tl.y, tl.h, 11.5 * d), 11.5 * d, tl.w - 6.0 * d, fg_c, Weight::Medium);
+        }
         // Chapter list 3-line icon
         let (lx, ly) = rect_center(top.chapters);
         for oy in [-5.0 * d, 0.0, 5.0 * d] {

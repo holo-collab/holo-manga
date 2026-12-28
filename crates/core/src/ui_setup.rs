@@ -466,7 +466,7 @@ impl AppState {
     fn restored_sites_missing(&self, db: &MangaDb) -> Vec<i64> {
         let installed: std::collections::HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let mut needed = std::collections::BTreeSet::new();
-        for kind in [0, 1] {
+        for kind in [0, 1, 2] {
             for m in db.list_library(None, "", kind).unwrap_or_default() {
                 if !installed.contains(&m.source_id) {
                     needed.insert(m.source_id);

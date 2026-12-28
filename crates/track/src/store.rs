@@ -428,7 +428,11 @@ fn item_of(r: &Row) -> R<QueueItem> {
         wish: Wish {
             manga_id: r.get(1)?,
             tracker: r.get(2)?,
-            media: if r.get::<_, i64>(3)? == 1 { Media::Anime } else { Media::Manga },
+            media: match r.get::<_, i64>(3)? {
+                1 => Media::Anime,
+                2 => Media::Novel,
+                _ => Media::Manga,
+            },
             field: Field::from_code(r.get(4)?),
             value: r.get(5)?,
             by_hand: r.get(6)?,
@@ -457,7 +461,11 @@ pub fn put_wish(conn: &Connection, w: &Wish, now_ms: i64) -> R<()> {
     } else {
         tx.query_row(&sql.replace(" ?3", " 0"), params![w.manga_id, w.tracker], item_of).optional()?
     };
-    let media = if w.media == Media::Anime { 1 } else { 0 };
+    let media = match w.media {
+        Media::Anime => 1,
+        Media::Novel => 2,
+        Media::Manga => 0,
+    };
     match old {
         None => {
             tx.execute(

@@ -14,7 +14,7 @@ const SITE: &str = "https://shikimori.io";
 /// The field the list over there counts progress in, and the name of the kind of title.
 fn words(m: Media) -> (&'static str, &'static str, &'static str) {
     match m {
-        Media::Manga => ("mangas", "chapters", "Manga"),
+        Media::Manga | Media::Novel => ("mangas", "chapters", "Manga"),
         Media::Anime => ("animes", "episodes", "Anime"),
     }
 }
@@ -24,9 +24,12 @@ fn title_fields(m: Media) -> String {
     format!("id malId name english japanese russian synonyms {} kind poster {{ mainUrl }} url airedOn {{ date }} userRate {{ id }}", words(m).1)
 }
 
-/// Novels are not manga for tracking (the site is asked to leave them out, and is not trusted to).
 fn kind_filter(m: Media) -> &'static str {
-    if m == Media::Manga { ", kind: \"!light_novel,!novel\"" } else { "" }
+    match m {
+        Media::Manga => ", kind: \"!light_novel,!novel\"",
+        Media::Novel => ", kind: \"light_novel,novel\"",
+        Media::Anime => "",
+    }
 }
 
 fn status_word(s: Status) -> &'static str {
@@ -170,6 +173,16 @@ impl Api for Shikimori {
     fn read_found(&self, body: &str, m: Media) -> Result<Vec<Found>, TrackError> {
         let v = parse(body)?;
         let list = v["data"][words(m).0].as_array().ok_or_else(|| TrackError::Permanent("the reply held no titles".into()))?;
+        if m == Media::Novel {
+            let novels: Vec<Found> = list
+                .iter()
+                .filter(|n| matches!(n["kind"].as_str().unwrap_or(""), "light_novel" | "novel"))
+                .filter_map(|n| found_of(n, m, self))
+                .collect();
+            if !novels.is_empty() {
+                return Ok(novels);
+            }
+        }
         Ok(list.iter().filter_map(|n| found_of(n, m, self)).collect())
     }
 

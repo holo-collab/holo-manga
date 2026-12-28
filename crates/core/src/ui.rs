@@ -2306,7 +2306,7 @@ impl AppState {
     pub fn queue_library_cover_prefetch(&mut self, db: Option<&MangaDb>, only_sources: Option<&HashSet<i64>>) {
         let mut items: Vec<(i64, String, String)> = Vec::new();
         if let Some(db) = db {
-            for kind in [0, 1] {
+            for kind in [0, 1, 2] {
                 for m in db.list_library(None, "", kind).unwrap_or_default() {
                     if !m.thumbnail_url.is_empty() {
                         items.push((m.source_id, m.cover_key(), m.thumbnail_url));
@@ -2314,7 +2314,7 @@ impl AppState {
                 }
             }
             if self.private_unlocked {
-                for kind in [0, 1] {
+                for kind in [0, 1, 2] {
                     for m in db.list_private_library("", kind).unwrap_or_default() {
                         if !m.thumbnail_url.is_empty() {
                             items.push((m.source_id, m.cover_key(), m.thumbnail_url));

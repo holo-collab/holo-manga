@@ -1113,11 +1113,11 @@ impl ServerEngine {
     fn collect_library_titles(&self, include_private: bool) -> Vec<MangaItem> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let mut items = Vec::new();
-        for kind in [0, 1] {
+        for kind in [0, 1, 2] {
             items.extend(db.list_library(None, "", kind).unwrap_or_default());
         }
         if include_private {
-            for kind in [0, 1] {
+            for kind in [0, 1, 2] {
                 items.extend(db.list_private_library("", kind).unwrap_or_default());
             }
         }
@@ -1217,10 +1217,10 @@ impl ServerEngine {
             summary.new_chapters_found += new_count;
             self.log_info(format!("Found {new_count} new release(s) for '{}'", m.title));
 
-            let want_dl = if m.kind == 1 {
-                cfg.auto_download_anime
-            } else {
-                cfg.auto_download_manga
+            let want_dl = match m.kind {
+                1 => cfg.auto_download_anime,
+                2 => cfg.auto_download_novel,
+                _ => cfg.auto_download_manga,
             };
             if !want_dl || downloads_this_run >= cfg.max_downloads_per_update {
                 continue;

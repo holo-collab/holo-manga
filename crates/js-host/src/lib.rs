@@ -922,7 +922,11 @@ impl SharedCore {
     }
 
     pub fn local_page(&self, key: String, index: i32, uri: &str) {
-        let decoded = if uri.starts_with(manga_core::novel::EPUB_SCHEME) {
+        let decoded = if let Some(raw_path) = uri.strip_prefix("file://") {
+            std::fs::read(raw_path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| manga_core::avif::decode_page_rgba(&bytes).map_err(|e| e.to_string()))
+        } else if uri.starts_with(manga_core::novel::EPUB_SCHEME) {
             manga_core::novel::load_local_novel_resource(uri)
                 .and_then(|(bytes, _)| manga_core::avif::decode_page_rgba(&bytes).map_err(|e| e.to_string()))
         } else {
@@ -1483,8 +1487,12 @@ impl SharedCore {
         Ok(out_path)
     }
 
-    /// Downloads a chapter's pages into `downloads/s<source>/m<manga>/c<chapter>` via a `.part` folder.
+    /// Downloads a chapter's pages (or a Light Novel's `novel.json` + inline illustrations) into
+    /// `downloads/s<source>/m<manga>/c<chapter>` via a `.part` folder.
     pub fn download_chapter(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
+        if self.engine.source_kind(source) == 2 {
+            return self.download_novel_chapter(source, manga, chapter, url);
+        }
         let parent = self.cfg.paths.downloads.join(format!("s{source}")).join(format!("m{manga}"));
         let done = parent.join(format!("c{chapter}"));
         let part = parent.join(format!("c{chapter}.part"));
@@ -1532,6 +1540,75 @@ impl SharedCore {
             }
             let _ = std::fs::remove_dir_all(&done);
             std::fs::rename(&part, &done).map_err(|e| e.to_string())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        r.map(|_| done)
+    }
+
+    /// Downloads a Light Novel chapter (`novel.json` + best-effort inline illustrations).
+    pub fn download_novel_chapter(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
+        let parent = self.cfg.paths.downloads.join(format!("s{source}")).join(format!("m{manga}"));
+        let done = parent.join(format!("c{chapter}"));
+        let part = parent.join(format!("c{chapter}.part"));
+        let _ = std::fs::remove_dir_all(&part);
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        let r = (|| {
+            let html = self.engine.chapter_html(source, url)?;
+            let base = self.engine.source_site(source);
+            let mut doc = manga_core::novel::parse_chapter_html(&html, base.as_deref());
+            if doc.blocks.is_empty() {
+                return Err("Empty chapter returned".to_string());
+            }
+            let img_count = doc
+                .blocks
+                .iter()
+                .filter(|b| matches!(b, manga_core::novel::NovelBlock::Image { .. }))
+                .count();
+            let total = (1 + img_count) as i32;
+            self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: 0, total });
+            let mut img_idx = 0usize;
+            for blk in &mut doc.blocks {
+                if self.cancelled.lock().unwrap().contains(&chapter) {
+                    return Err("Cancelled".to_string());
+                }
+                if let manga_core::novel::NovelBlock::Image { url: img_url, .. } = blk {
+                    if img_url.starts_with("http") {
+                        let req = Request { method: "GET".into(), url: img_url.clone(), headers: Vec::new(), body: Vec::new() };
+                        let cf = self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, img_url));
+                        let bytes = manga_core::disk_cache::read_hit(&cf)
+                            .or_else(|| self.lan_cache.fetch_page(source, img_url, Some(url), Some(img_idx as i32)))
+                            .or_else(|| self.cloud_cache.fetch_page_or_tee(source, img_url, &[]))
+                            .or_else(|| self.fetch(&req).ok());
+                        if let Some(b) = bytes {
+                            let ext = if b.starts_with(b"\x89PNG") {
+                                "png"
+                            } else if b.starts_with(b"\xFF\xD8\xFF") {
+                                "jpg"
+                            } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+                                "webp"
+                            } else if b.starts_with(b"GIF8") {
+                                "gif"
+                            } else {
+                                "img"
+                            };
+                            let fname = format!("img_{img_idx:03}.{ext}");
+                            if std::fs::write(part.join(&fname), &b).is_ok() {
+                                *img_url = format!("file://{}", done.join(&fname).display());
+                            }
+                        }
+                    }
+                    img_idx += 1;
+                    self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: img_idx as i32, total });
+                }
+            }
+            let json = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+            std::fs::write(part.join("novel.json"), json).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_dir_all(&done);
+            std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
+            self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: total, total });
+            Ok(())
         })();
         if r.is_err() {
             let _ = std::fs::remove_dir_all(&part);
