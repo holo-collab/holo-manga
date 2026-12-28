@@ -76,7 +76,7 @@ fn emit_build_stamp() {
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty());
-            let ts = utc_stamp_now();
+            let ts = wib_stamp_now();
             match (ts, short_sha) {
                 (Some(t), Some(h)) => format!("{t} · {h}"),
                 (Some(t), None) => t,
@@ -88,12 +88,14 @@ fn emit_build_stamp() {
     println!("cargo:rustc-env=HOLO_BUILD_STAMP={stamp}");
 }
 
-/// Formats current UTC time as `YYMMDD-HHMM` without external dependencies.
-fn utc_stamp_now() -> Option<String> {
+/// Formats current WIB (UTC+7) time as `YYMMDD-HHMM` without external dependencies.
+fn wib_stamp_now() -> Option<String> {
+    const WIB_OFFSET_SECS: i64 = 7 * 3_600;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
-        .as_secs() as i64;
+        .as_secs() as i64
+        + WIB_OFFSET_SECS;
     let days = secs.div_euclid(86_400);
     let day_secs = secs.rem_euclid(86_400);
     let hh = day_secs / 3_600;
