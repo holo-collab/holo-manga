@@ -1736,11 +1736,20 @@ internal fun arrayHasConvertedModuleEntries(arr: JSONArray): Boolean {
         if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) {
             return true
         }
+        // LNReader v3.0.0 plugins.min.json entry: { id, name, site, lang, version, url }
+        if (o.optString("pkg", "").isEmpty()
+            && o.optString("apk", "").isEmpty()
+            && o.optString("id", "").isNotEmpty()
+            && o.optString("site", "").isNotEmpty()
+            && o.optString("url", "").isNotEmpty()
+        ) {
+            return true
+        }
     }
     return false
 }
 
-/** Parses a Mihon/Aniyomi `index.min.json` array while skipping torrent and converted Wasm/JS entries. */
+/** Parses a Mihon/Aniyomi `index.min.json` array while skipping torrent, converted Wasm/JS, and LNReader entries. */
 internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersions: Map<String, Long>): JSONArray {
     val out = JSONArray()
     for (i in 0 until arr.length()) {
@@ -1748,6 +1757,7 @@ internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersio
         if (o.optInt("torrent", 0) == 1) continue
         if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) continue
         val pkg = o.optString("pkg", "")
+        if (pkg.isEmpty() || o.optString("apk", "").isEmpty()) continue
         val sids = JSONArray()
         val srcs = o.optJSONArray("sources")
         if (srcs != null) {

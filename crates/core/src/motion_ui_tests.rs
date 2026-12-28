@@ -465,11 +465,11 @@ fn scrubbing_navbar_and_media_switch_works_in_frosted_off_and_classic() {
         run_to_rest(&mut st);
         assert_eq!(st.tab_mark_place(), 2.0);
 
-        // Segmented Manga | Anime switch also scrubs and glides.
+        // Segmented Manga | Anime | Novels switch also scrubs and glides.
         let p = st.media_switch_rect();
         let sy = p.y + p.h * 0.5;
-        let sx0 = p.x + p.w * 0.25;
-        let sx1 = p.x + p.w * 0.75;
+        let sx0 = p.x + p.w * 0.16;
+        let sx1 = p.x + p.w * 0.50;
         st.on_touch(0, sx0, sy, 0, &db);
         assert!(st.seg_drag_active, "{label}: touching media switch starts scrub");
         let mut t2 = 16u64;
@@ -1270,7 +1270,7 @@ fn scrubbing_the_top_media_switch_lifts_tracks_finger_without_page_swipe_and_sel
 
     st.on_touch(2, x1, y, t, &db);
     assert!(!st.seg_drag_active);
-    assert_eq!(st.media_kind(), crate::model::MediaKind::Anime, "releasing on right side selects Anime");
+    assert_eq!(st.media_kind(), crate::model::MediaKind::Novel, "releasing on right side selects Novel");
 }
 
 #[test]

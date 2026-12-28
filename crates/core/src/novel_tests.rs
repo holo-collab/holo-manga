@@ -274,13 +274,17 @@ fn media_kind_novel_settings_and_dynamic_switcher_visibility() {
     assert!((loaded.novel_margin_dp - 28.0).abs() < 0.01);
     assert!((loaded.novel_para_spacing_em - 1.1).abs() < 0.01);
 
-    // Without any novels/novel sources/novel extensions, switcher stays 2-segment.
+    // Switcher always shows all 3 media kinds (Manga | Anime | Novels), while `has_novel_presence`
+    // tracks whether novel titles/sources/extensions exist yet.
     let mut st = AppState::new(1.0);
     assert!(!st.has_novel_presence());
-    assert_eq!(st.available_media_kinds(), &[MediaKind::Manga, MediaKind::Anime]);
-    assert_eq!(st.big_tabs().len(), 4);
+    assert_eq!(
+        st.available_media_kinds(),
+        &[MediaKind::Manga, MediaKind::Anime, MediaKind::Novel]
+    );
+    assert_eq!(st.big_tabs().len(), 5);
 
-    // Adding a novel source expands switcher to 3 segments (Manga | Anime | Novels).
+    // Adding a novel source sets `has_novel_presence` to true.
     st.sources.push(SourceInfo {
         id: 9001,
         name: "Test Novel Site".into(),

@@ -203,7 +203,6 @@ pub const KEPT_DP_AT_800: f32 = 1.65;
 /// Shown when a first controller press turns the mode on by itself.
 pub const BIG_ON_NOTE: &str = "Big-screen mode is on";
 
-const TABS_2: [BigTab; 4] = [BigTab::Manga, BigTab::Anime, BigTab::Updates, BigTab::Browse];
 const TABS_3: [BigTab; 5] = [BigTab::Manga, BigTab::Anime, BigTab::Novels, BigTab::Updates, BigTab::Browse];
 
 impl AppState {
@@ -260,7 +259,7 @@ impl AppState {
     }
 
     pub fn big_tabs(&self) -> &'static [BigTab] {
-        if self.has_novel_presence() { &TABS_3 } else { &TABS_2 }
+        &TABS_3
     }
 
     fn big_home_tab(&self, s: &Screen) -> Option<BigTab> {

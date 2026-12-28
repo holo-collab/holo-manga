@@ -344,13 +344,14 @@ impl Store {
         if e.size > MAX_MODULE {
             return Err(format!("the module is too big ({} MB)", e.size >> 20));
         }
-        let host = host_of(&e.module);
+        let module_url = crate::index::percent_encode_url_path(&e.module);
+        let host = host_of(&module_url);
         let part = self.dir.join(format!("{}.{}.{}.part", safe(&e.pkg), std::process::id(), DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let r = (|| {
             // https only, also after a redirect (the list may be served from this device, for tests).
-            let https_only = e.module.starts_with("https://");
+            let https_only = module_url.starts_with("https://");
             let agent: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).https_only(https_only));
-            let mut resp = agent.get(&e.module).call().map_err(|err| match err {
+            let mut resp = agent.get(&module_url).call().map_err(|err| match err {
                 ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
                 other => format!("couldn't download from {host}: {other}"),
             })?;
@@ -374,9 +375,7 @@ impl Store {
                 let plugin_id = e.pkg.strip_prefix("lnreader.").unwrap_or(&e.pkg);
                 let src = e.sources.first();
                 let source_id = src.map(|s| s.id).unwrap_or_else(|| crate::index::lnreader_source_id(plugin_id));
-                let site = src.map(|s| s.name.as_str()).unwrap_or("");
-                let wrapped = crate::lnreader::wrap_plugin_js(&raw_str, plugin_id, &e.name, &e.lang, "", source_id);
-                let _ = site;
+                let wrapped = crate::lnreader::wrap_plugin_js(&raw_str, plugin_id, &e.name, &e.lang, &e.site, source_id);
                 let mut f = std::fs::File::create(&part).map_err(|err| err.to_string())?;
                 f.write_all(wrapped.as_bytes()).map_err(|err| err.to_string())?;
                 return f.sync_all().map_err(|err| err.to_string());

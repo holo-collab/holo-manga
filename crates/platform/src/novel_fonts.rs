@@ -81,6 +81,7 @@ struct FaceFont {
     /// True when this font file is already truly italic/oblique (no synthetic shear needed).
     native_italic: bool,
     em_ratio: f32,
+    upm: f32,
 }
 
 struct NovelFontChain {
@@ -113,11 +114,33 @@ impl NovelFontChain {
         found
     }
 
-    fn advance(&self, c: char, em_px: f32) -> f32 {
-        let Some((_, _, adv_per_em)) = self.resolve(c) else {
-            return em_px * 0.5;
-        };
-        adv_per_em * em_px
+    #[inline]
+    fn kern(&self, prev: Option<(usize, GlyphId)>, font_idx: usize, gid: GlyphId, em_px: f32) -> f32 {
+        let Some((pidx, pgid)) = prev else { return 0.0 };
+        if pidx != font_idx {
+            return 0.0;
+        }
+        let Some(slot) = self.fonts.get(font_idx) else { return 0.0 };
+        (slot.font.kern_unscaled(pgid, gid) / slot.upm) * em_px
+    }
+
+    fn measure(&self, text: &str, em_px: f32) -> f32 {
+        let mut total = 0.0f32;
+        let mut prev: Option<(usize, GlyphId)> = None;
+        for ch in text.chars() {
+            if ch == '\n' || ch == '\r' {
+                prev = None;
+                continue;
+            }
+            if let Some((fi, gid, adv_per_em)) = self.resolve(ch) {
+                total += self.kern(prev, fi, gid, em_px) + adv_per_em * em_px;
+                prev = Some((fi, gid));
+            } else {
+                total += em_px * 0.5;
+                prev = None;
+            }
+        }
+        total
     }
 
     fn glyph_box(&self, face: NovelFace, font_idx: usize, gid: GlyphId, px_q4: u32) -> Option<(u32, u32, f32, f32)> {
@@ -272,9 +295,11 @@ fn font_dirs() -> Vec<PathBuf> {
             dirs.push(PathBuf::from("/Library/Fonts"));
             dirs.push(PathBuf::from("/System/Library/Fonts"));
         } else if cfg!(target_os = "ios") {
+            dirs.push(PathBuf::from("/System/Library/Fonts/AppFonts"));
+            dirs.push(PathBuf::from("/System/Library/Fonts/WebFonts"));
+            dirs.push(PathBuf::from("/System/Library/Fonts/CoreUI"));
             dirs.push(PathBuf::from("/System/Library/Fonts/Core"));
             dirs.push(PathBuf::from("/System/Library/Fonts/LanguageSupport"));
-            dirs.push(PathBuf::from("/System/Library/Fonts/AppFonts"));
         } else {
             if let Some(h) = std::env::var_os("HOME") {
                 dirs.push(PathBuf::from(&h).join(".local/share/fonts"));
@@ -397,48 +422,64 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
         ],
         NovelFace::SerifRegular => vec![
             ("NotoSerif-Regular.ttf", 0, false),
+            // Apple Books' flagship reading serif (static TTC on iOS AppFonts & macOS Supplemental).
+            ("Charter.ttc", 0, false),
+            // Matthew Carter's screen-reading serif (iOS WebFonts, macOS Supplemental, Windows).
             ("Georgia.ttf", 0, false),
             ("georgia.ttf", 0, false),
-            ("NewYork.ttf", 0, false),
+            ("IowanOldStyle.ttc", 0, false),
+            ("TimesNewRoman.ttf", 0, false),
             ("Times.ttc", 0, false),
             ("Times New Roman.ttf", 0, false),
             ("times.ttf", 0, false),
             ("LiberationSerif-Regular.ttf", 0, false),
             ("DejaVuSerif.ttf", 0, false),
             ("DroidSerif-Regular.ttf", 0, false),
+            ("NewYork.ttf", 0, false),
             ("NotoSans-Regular.ttf", 0, false),
             ("Roboto-Regular.ttf", 0, false),
             ("DejaVuSans.ttf", 0, false),
         ],
         NovelFace::SerifBold => vec![
             ("NotoSerif-Bold.ttf", 0, false),
+            ("Charter.ttc", 3, false),
+            ("GeorgiaBold.ttf", 0, false),
             ("Georgia Bold.ttf", 0, false),
             ("georgiab.ttf", 0, false),
-            ("NewYork.ttf", 0, false),
+            ("IowanOldStyle.ttc", 1, false),
+            ("TimesNewRomanBold.ttf", 0, false),
             ("Times.ttc", 1, false),
             ("Times New Roman Bold.ttf", 0, false),
             ("timesbd.ttf", 0, false),
             ("LiberationSerif-Bold.ttf", 0, false),
             ("DejaVuSerif-Bold.ttf", 0, false),
             ("DroidSerif-Bold.ttf", 0, false),
+            ("NewYork.ttf", 0, false),
             ("NotoSerif-Regular.ttf", 0, false),
+            ("Charter.ttc", 0, false),
+            ("Georgia.ttf", 0, false),
             ("DejaVuSerif.ttf", 0, false),
             ("NotoSans-Bold.ttf", 0, false),
             ("Roboto-Bold.ttf", 0, false),
         ],
         NovelFace::SerifItalic => vec![
             ("NotoSerif-Italic.ttf", 0, true),
+            ("Charter.ttc", 1, true),
+            ("GeorgiaItalic.ttf", 0, true),
             ("Georgia Italic.ttf", 0, true),
             ("georgiai.ttf", 0, true),
-            ("NewYorkItalic.ttf", 0, true),
+            ("IowanOldStyle.ttc", 3, true),
+            ("TimesNewRomanItalic.ttf", 0, true),
             ("Times.ttc", 2, true),
             ("Times New Roman Italic.ttf", 0, true),
             ("timesi.ttf", 0, true),
             ("LiberationSerif-Italic.ttf", 0, true),
             ("DejaVuSerif-Italic.ttf", 0, true),
             ("DroidSerif-Italic.ttf", 0, true),
+            ("NewYorkItalic.ttf", 0, true),
             // Upright fallbacks (synthetic italic shear).
             ("NotoSerif-Regular.ttf", 0, false),
+            ("Charter.ttc", 0, false),
             ("Georgia.ttf", 0, false),
             ("georgia.ttf", 0, false),
             ("LiberationSerif-Regular.ttf", 0, false),
@@ -449,16 +490,22 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
         ],
         NovelFace::SerifBoldItalic => vec![
             ("NotoSerif-BoldItalic.ttf", 0, true),
+            ("Charter.ttc", 2, true),
+            ("GeorgiaBoldItalic.ttf", 0, true),
             ("Georgia Bold Italic.ttf", 0, true),
             ("georgiaz.ttf", 0, true),
-            ("NewYorkItalic.ttf", 0, true),
+            ("IowanOldStyle.ttc", 2, true),
+            ("TimesNewRomanBoldItalic.ttf", 0, true),
             ("Times.ttc", 3, true),
             ("Times New Roman Bold Italic.ttf", 0, true),
             ("timesbi.ttf", 0, true),
             ("LiberationSerif-BoldItalic.ttf", 0, true),
             ("DejaVuSerif-BoldItalic.ttf", 0, true),
             ("DroidSerif-BoldItalic.ttf", 0, true),
+            ("NewYorkItalic.ttf", 0, true),
             ("NotoSerif-Bold.ttf", 0, false),
+            ("Charter.ttc", 3, false),
+            ("GeorgiaBold.ttf", 0, false),
             ("LiberationSerif-Bold.ttf", 0, false),
             ("DejaVuSerif-Bold.ttf", 0, false),
             ("DroidSerif-Bold.ttf", 0, false),
@@ -474,6 +521,8 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
             ("Consolas.ttf", 0, false),
             ("consola.ttf", 0, false),
             ("Menlo.ttc", 0, false),
+            ("CourierNew.ttf", 0, false),
+            ("Courier.ttc", 0, false),
             ("LiberationMono-Regular.ttf", 0, false),
             ("DejaVuSansMono.ttf", 0, false),
             ("DroidSansMono.ttf", 0, false),
@@ -485,6 +534,8 @@ fn candidates(face: NovelFace) -> Vec<(&'static str, u32, bool)> {
             ("Consolas Bold.ttf", 0, false),
             ("consolab.ttf", 0, false),
             ("Menlo.ttc", 1, false),
+            ("CourierNewBold.ttf", 0, false),
+            ("Courier.ttc", 1, false),
             ("LiberationMono-Bold.ttf", 0, false),
             ("DejaVuSansMono-Bold.ttf", 0, false),
             ("DroidSansMono.ttf", 0, false),
@@ -505,14 +556,16 @@ fn load_chain(face: NovelFace) -> NovelFontChain {
             continue;
         };
         f.set_variation(b"wght", wght);
-        let em_ratio = match f.units_per_em() {
-            Some(upm) if upm > 0.0 && f.height_unscaled() > 0.0 => f.height_unscaled() / upm,
-            _ => 1.0,
-        };
+        // Pin optical size to body reading size (14pt) so variable serifs like Apple's NewYork
+        // (whose default `opsz` is 256pt display!) never render hairline strokes.
+        f.set_variation(b"opsz", 14.0);
+        let upm = f.units_per_em().unwrap_or(1000.0).max(1.0);
+        let em_ratio = if f.height_unscaled() > 0.0 { f.height_unscaled() / upm } else { 1.0 };
         fonts.push(FaceFont {
             font: f,
             native_italic,
             em_ratio,
+            upm,
         });
         names.push(name);
     }
@@ -573,10 +626,7 @@ pub fn measure_text(r: &mut Renderer, text: &str, em_px: f32, face: NovelFace) -
     match face {
         NovelFace::SansRegular => r.measure(text, em_px, f32::MAX, Weight::Regular),
         NovelFace::SansBold => r.measure(text, em_px, f32::MAX, Weight::Bold),
-        _ => {
-            let c = chain(face);
-            text.chars().map(|ch| c.advance(ch, em_px)).sum()
-        }
+        _ => chain(face).measure(text, em_px),
     }
 }
 
@@ -606,14 +656,19 @@ pub fn draw_text(
             let px_q4 = (em_px.max(1.0) * 4.0).round() as u32;
             let draw_em = px_q4 as f32 / 4.0;
             let mut pen_x = x;
+            let mut prev: Option<(usize, GlyphId)> = None;
             for ch in text.chars() {
                 if ch == '\n' || ch == '\r' {
+                    prev = None;
                     continue;
                 }
                 let Some((font_idx, gid, adv_per_em)) = c.resolve(ch) else {
                     pen_x += em_px * 0.5;
+                    prev = None;
                     continue;
                 };
+                pen_x += c.kern(prev, font_idx, gid, em_px);
+                prev = Some((font_idx, gid));
                 if !ch.is_whitespace() {
                     let slot = &c.fonts[font_idx];
                     let shear = face.is_italic() && !slot.native_italic;
@@ -663,7 +718,7 @@ mod tests {
             NovelFace::MonoRegular,
         ] {
             let c = chain(face);
-            let adv = c.advance('H', 18.0);
+            let adv = c.measure("H", 18.0);
             assert!(adv > 0.0, "{face:?} advance should be > 0, got {adv}");
             if let Some((fi, gid, _)) = c.resolve('H') {
                 let bmp = c.rasterize(face, fi, gid, 18.0).expect("rasterize H");

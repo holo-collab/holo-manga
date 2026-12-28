@@ -74,9 +74,12 @@ pub struct Entry {
     pub lang: String,
     #[serde(default)]
     pub nsfw: i32,
-    /// `anime` for a list of anime sources (absent: manga).
+    /// `anime` for a list of anime sources, `novel` for LNReader sources (absent: manga).
     #[serde(default)]
     pub kind: String,
+    /// Optional upstream site URL (used by LNReader plugins for Referer / relative URLs).
+    #[serde(default)]
+    pub site: String,
     /// The module's address (made absolute when read).
     pub module: String,
     pub sha256: String,
@@ -168,8 +171,22 @@ pub fn lnreader_source_id(plugin_id: &str) -> i64 {
 }
 
 fn lnreader_lang_code(raw: &str) -> String {
-    let t = raw.trim();
-    match t.to_ascii_lowercase().as_str() {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        })
+        .collect();
+    let t = cleaned.trim();
+    let lower = t.to_ascii_lowercase();
+    match lower.as_str() {
         "english" | "en" => "en".into(),
         "indonesian" | "bahasa indonesia" | "id" => "id".into(),
         "japanese" | "ja" => "ja".into(),
@@ -178,21 +195,70 @@ fn lnreader_lang_code(raw: &str) -> String {
         "spanish" | "español" | "espanol" | "es" => "es".into(),
         "french" | "français" | "francais" | "fr" => "fr".into(),
         "russian" | "русский" | "ru" => "ru".into(),
+        "ukrainian" | "українська" | "uk" => "uk".into(),
         "vietnamese" | "tiếng việt" | "tieng viet" | "vi" => "vi".into(),
         "arabic" | "العربية" | "ar" => "ar".into(),
         "portuguese" | "português" | "portugues" | "pt" | "pt-br" => "pt".into(),
         "german" | "deutsch" | "de" => "de".into(),
         "turkish" | "türkçe" | "turkce" | "tr" => "tr".into(),
         "thai" | "ไทย" | "th" => "th".into(),
+        "polish" | "polski" | "pl" => "pl".into(),
+        "bengali" | "bangla" | "বাংলা" | "bn" => "bn".into(),
+        "italian" | "italiano" | "it" => "it".into(),
+        "malay" | "bahasa melayu" | "ms" => "ms".into(),
         "multi" | "all" => "all".into(),
         _ if t == "日本語" => "ja".into(),
-        _ if t == "中文" => "zh".into(),
-        _ if t == "한국어" => "ko".into(),
+        _ if t.starts_with("中文") || t.contains("汉语") || t.contains("漢語") => "zh".into(),
+        _ if t.contains("한국어") || t.contains("조선말") => "ko".into(),
         _ if t == "Русский" => "ru".into(),
+        _ if t == "Українська" => "uk".into(),
         _ if t == "العربية" => "ar".into(),
         _ if t == "ไทย" => "th".into(),
+        _ if t == "বাংলা" => "bn".into(),
         other => other.to_string(),
     }
+}
+
+/// Percent-encodes unsafe characters in a URL's path (such as `[`, `]`, spaces, and non-ASCII
+/// UTF-8 characters found in LNReader multisrc filenames like `AllNovel[readnovelfull].js`) so
+/// strict RFC 3986 HTTP clients (`ureq` / `http::Uri`) accept them cleanly.
+pub fn percent_encode_url_path(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let after_scheme = scheme_end + 3;
+    let Some(path_rel) = url[after_scheme..].find('/') else {
+        return url.to_string();
+    };
+    let path_start = after_scheme + path_rel;
+    let path_end = url[path_start..]
+        .find(['?', '#'])
+        .map(|i| path_start + i)
+        .unwrap_or(url.len());
+    let path = &url[path_start..path_end];
+    let needs_enc = path.bytes().any(|b| {
+        b <= 0x20 || b >= 0x7F || matches!(b, b'[' | b']' | b'{' | b'}' | b'<' | b'>' | b'"' | b'^' | b'`' | b'\\' | b'|')
+    });
+    if !needs_enc {
+        return url.to_string();
+    }
+    let mut out = String::with_capacity(url.len() + 16);
+    out.push_str(&url[..path_start]);
+    for &b in path.as_bytes() {
+        let unsafe_byte = b <= 0x20
+            || b >= 0x7F
+            || matches!(b, b'[' | b']' | b'{' | b'}' | b'<' | b'>' | b'"' | b'^' | b'`' | b'\\' | b'|');
+        if unsafe_byte {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        } else {
+            out.push(b as char);
+        }
+    }
+    out.push_str(&url[path_end..]);
+    out
 }
 
 fn lnreader_version_code(ver: &str) -> i64 {
@@ -210,15 +276,15 @@ fn lnreader_version_code(ver: &str) -> i64 {
 fn lnreader_absolute(list_url: &str, base: &str, addr: &str) -> String {
     let trimmed = addr.trim();
     if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return trimmed.to_string();
+        return percent_encode_url_path(trimmed);
     }
     let rel = trimmed.trim_start_matches("./").trim_start_matches('/');
     if (rel.starts_with("dist/") || rel.starts_with("plugins/") || rel.starts_with(".dist/"))
         && let Some((parent, _)) = list_url.split_once("/.dist/")
     {
-        return format!("{}/{}", parent.trim_end_matches('/'), rel);
+        return percent_encode_url_path(&format!("{}/{}", parent.trim_end_matches('/'), rel));
     }
-    absolute(base, trimmed)
+    percent_encode_url_path(&absolute(base, trimmed))
 }
 
 fn parse_lnreader(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
@@ -248,6 +314,7 @@ fn parse_lnreader(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
             lang: lang.clone(),
             nsfw: 0,
             kind: "novel".into(),
+            site: site.to_string(),
             module: lnreader_absolute(list_url, &base, url),
             sha256: String::new(),
             size: 0,
@@ -448,5 +515,56 @@ mod tests {
         assert_eq!(id.lang, "id");
         assert_eq!(id.module, "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/dist/id/baca.js");
         assert_eq!(id.icon, "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/.dist/icons/baca.png");
+    }
+
+    #[test]
+    fn lnreader_percent_encodes_brackets_and_normalizes_real_langs() {
+        let bytes = r#"[
+            {
+                "id": "allnovel",
+                "name": "AllNovel",
+                "site": "https://novelfull.com/",
+                "lang": "English",
+                "version": "2.4.0",
+                "url": "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/.js/src/plugins/english/AllNovel[readnovelfull].js",
+                "iconUrl": "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/public/static/multisrc/readnovelfull/allnovel/icon.png"
+            },
+            {
+                "id": "arnovel",
+                "name": "ArNovel",
+                "site": "https://ar-no.com/",
+                "lang": "\u200eالعربية",
+                "version": "2.5.0",
+                "url": "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/.js/src/plugins/arabic/ArNovel[madara].js",
+                "iconUrl": ""
+            },
+            {
+                "id": "zh1",
+                "name": "ZH",
+                "site": "https://zh.example/",
+                "lang": "中文, 汉语, 漢語",
+                "version": "1.0.0",
+                "url": "https://example.com/СвободныйМирРанобэ[ifreedom].js",
+                "iconUrl": ""
+            },
+            {
+                "id": "ko1",
+                "name": "KO",
+                "site": "https://ko.example/",
+                "lang": "조선말, 한국어",
+                "version": "1.0.0",
+                "url": "https://example.com/ko.js",
+                "iconUrl": ""
+            }
+        ]"#.as_bytes();
+        let entries = parse(bytes, "https://raw.githubusercontent.com/LNReader/lnreader-plugins/plugins/v3.0.0/.dist/plugins.min.json").unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].site, "https://novelfull.com/");
+        assert!(entries[0].module.ends_with("AllNovel%5Breadnovelfull%5D.js"), "{}", entries[0].module);
+        assert_eq!(entries[1].lang, "ar");
+        assert_eq!(entries[2].lang, "zh");
+        assert!(!entries[2].module.contains('['), "{}", entries[2].module);
+        assert!(entries[2].module.is_ascii(), "{}", entries[2].module);
+        assert_eq!(entries[3].lang, "ko");
     }
 }

@@ -118,7 +118,11 @@ impl AndroidJsHost {
 
     pub fn is_official_js_repo(url: &str) -> bool {
         let norm = url.trim().trim_end_matches('/');
-        norm == OFFICIAL_LIST.trim_end_matches('/') || norm == OFFICIAL_ADULT_LIST.trim_end_matches('/')
+        let lower = norm.to_ascii_lowercase();
+        norm == OFFICIAL_LIST.trim_end_matches('/')
+            || norm == OFFICIAL_ADULT_LIST.trim_end_matches('/')
+            || lower.ends_with("/plugins.min.json")
+            || lower.ends_with("/plugins.json")
     }
 
     /// Fetches a JS extension repository index, supporting both direct `.json` URLs and folder URLs
@@ -297,8 +301,8 @@ impl AndroidJsHost {
                     CmdRoute::PassThrough
                 }
             }
-            AppCmd::InstallExtension { apk_url, .. } => {
-                if cfg!(feature = "appstore") || Self::is_js_url(apk_url) {
+            AppCmd::InstallExtension { apk_url, pkg_name } => {
+                if cfg!(feature = "appstore") || Self::is_js_url(apk_url) || pkg_name.starts_with("lnreader.") {
                     let _ = self.core.handle_common(cmd.clone());
                     CmdRoute::Consumed
                 } else {

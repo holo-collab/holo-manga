@@ -755,13 +755,9 @@ impl AppState {
     }
 
     /// Available media kinds for the segmented switcher and swipe gesture:
-    /// 2 items (`Manga | Anime`) when no novels/novel sources exist, 3 items once present.
+    /// always exposes `Manga | Anime | Novels` so Light Novels are directly discoverable.
     pub fn available_media_kinds(&self) -> &'static [MediaKind] {
-        if self.has_novel_presence() {
-            &[MediaKind::Manga, MediaKind::Anime, MediaKind::Novel]
-        } else {
-            &[MediaKind::Manga, MediaKind::Anime]
-        }
+        &[MediaKind::Manga, MediaKind::Anime, MediaKind::Novel]
     }
 
     /// Flips the whole app between its Manga, Anime, and Novels sides and saves the choice.
@@ -858,7 +854,7 @@ impl AppState {
             // A computer: the switch right after the title (the board's), 220 wide (300 for 3 tabs); on a row of
             // its own under the header when there is no room.
             let h = glass_parts::SEG_H_DP * d;
-            let w = if self.has_novel_presence() { 300.0 * d } else { DESK_SWITCH_W_DP * d };
+            let w = if self.available_media_kinds().len() >= 3 { 300.0 * d } else { DESK_SWITCH_W_DP * d };
             // On the main tabs it goes up with the title.
             let dy = self.big_title_dy();
             if self.desk_switch_wraps() {
@@ -874,7 +870,7 @@ impl AppState {
             return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5 + dy, w, h);
         }
         if self.modern() {
-            let sw = if self.has_novel_presence() { 165.0 } else { MODERN_SWITCH_W_DP };
+            let sw = if self.available_media_kinds().len() >= 3 { 165.0 } else { MODERN_SWITCH_W_DP };
             let (w, h) = (sw * d, glass_parts::SEG_H_DP * d);
             let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x) - glass_parts::HEADER_GAP_DP * d;
             let x = (right - w).max(self.content_left() + 12.0 * d);
@@ -882,12 +878,12 @@ impl AppState {
         }
         if self.desktop {
             // The board's Classic computer header: the switch at the right, 6 dp before the buttons.
-            let w = (if self.has_novel_presence() { 196.0 } else { 132.0 }) * d;
+            let w = (if self.available_media_kinds().len() >= 3 { 196.0 } else { 132.0 }) * d;
             let x = (self.content_left() + self.content_width() - self.header_right_w() - 6.0 * d - w).max(self.content_left() + 12.0 * d);
             return Rect::new(x, self.top_ins + 12.0 * d, w, 30.0 * d);
         }
         let x = self.main_title_slot().max(12.0 * d);
-        let w = (if self.has_novel_presence() { 162.0 } else { 108.0 }) * d;
+        let w = (if self.available_media_kinds().len() >= 3 { 162.0 } else { 108.0 }) * d;
         Rect::new(self.content_left() + x, self.top_ins + 12.0 * d, w, 30.0 * d)
     }
 

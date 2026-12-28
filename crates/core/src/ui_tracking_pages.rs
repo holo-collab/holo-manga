@@ -679,7 +679,7 @@ impl AppState {
 
     fn library_flip_titles(&mut self, db: &MangaDb) {
         let Some(l) = self.tracking.library.as_ref().filter(|l| !l.started) else { return };
-        let show_novel = self.has_novel_presence();
+        let show_novel = self.available_media_kinds().len() >= 3;
         let next_candidates: &[Media] = match l.media {
             Media::Manga => if show_novel { &[Media::Anime, Media::Novel] } else { &[Media::Anime] },
             Media::Anime => if show_novel { &[Media::Novel, Media::Manga] } else { &[Media::Manga] },
