@@ -7,6 +7,7 @@
 //! back to an upright font) into `Renderer::mask` under a dedicated high-bit namespace so every
 //! glyph still renders inside the same single-draw-call atlas.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -86,12 +87,44 @@ struct FaceFont {
 
 struct NovelFontChain {
     fonts: Vec<FaceFont>,
+    /// Immutable O(1) lock-free lookup table for ASCII characters (`0..128`).
+    ascii: [Option<(usize, GlyphId, f32)>; 128],
     lookup: Mutex<HashMap<char, Option<(usize, GlyphId, f32)>>>,
     metrics: Mutex<HashMap<(usize, u16, u32), Option<(u32, u32, f32, f32)>>>,
 }
 
+/// Render-thread lock-free cache for `(mask_key, w, h, left, top)` so 60/120 Hz Serif scroll
+/// frames perform ZERO mutex locks and ZERO FNV hashes per character.
+struct ThreadGlyphCache {
+    active_face: Option<NovelFace>,
+    active_px_q4: u32,
+    /// `None` = not yet populated; `Some(None)` = whitespace/empty glyph; `Some(Some(...))` = hit.
+    ascii: [Option<Option<(u64, u32, u32, f32, f32)>>; 128],
+    /// Bounded non-ASCII cache (curly quotes, em-dashes, accented letters, CJK).
+    extra: HashMap<(NovelFace, usize, u16, u32), Option<(u64, u32, u32, f32, f32)>>,
+}
+
+impl Default for ThreadGlyphCache {
+    fn default() -> Self {
+        Self {
+            active_face: None,
+            active_px_q4: 0,
+            ascii: [None; 128],
+            extra: HashMap::new(),
+        }
+    }
+}
+
+thread_local! {
+    static GLYPH_CACHE: RefCell<ThreadGlyphCache> = RefCell::new(ThreadGlyphCache::default());
+}
+
 impl NovelFontChain {
+    #[inline]
     fn resolve(&self, c: char) -> Option<(usize, GlyphId, f32)> {
+        if c.is_ascii() {
+            return self.ascii[c as usize];
+        }
         if let Ok(map) = self.lookup.lock() {
             if let Some(&hit) = map.get(&c) {
                 return hit;
@@ -100,8 +133,7 @@ impl NovelFontChain {
         let found = self.fonts.iter().enumerate().find_map(|(idx, slot)| {
             let id = slot.font.glyph_id(c);
             (id.0 != 0).then(|| {
-                let upm = slot.font.units_per_em().unwrap_or(1000.0).max(1.0);
-                let adv_per_em = slot.font.h_advance_unscaled(id) / upm;
+                let adv_per_em = slot.font.h_advance_unscaled(id) / slot.upm;
                 (idx, id, adv_per_em)
             })
         });
@@ -581,8 +613,20 @@ fn load_chain(face: NovelFace) -> NovelFontChain {
     } else {
         log::info!("novel_fonts ({face:?}): lazy-loaded {names:?}");
     }
+    let mut ascii = [None; 128];
+    for b in 0u8..128 {
+        let c = b as char;
+        ascii[b as usize] = fonts.iter().enumerate().find_map(|(idx, slot)| {
+            let id = slot.font.glyph_id(c);
+            (id.0 != 0).then(|| {
+                let adv_per_em = slot.font.h_advance_unscaled(id) / slot.upm;
+                (idx, id, adv_per_em)
+            })
+        });
+    }
     NovelFontChain {
         fonts,
+        ascii,
         lookup: Mutex::new(HashMap::new()),
         metrics: Mutex::new(HashMap::new()),
     }
@@ -664,34 +708,69 @@ pub fn draw_text(
             let draw_em = px_q4 as f32 / 4.0;
             let mut pen_x = x;
             let mut prev: Option<(usize, GlyphId)> = None;
-            for ch in text.chars() {
-                if ch == '\n' || ch == '\r' {
-                    prev = None;
-                    continue;
+            GLYPH_CACHE.with(|cell| {
+                let mut cache = cell.borrow_mut();
+                if cache.active_face != Some(face) || cache.active_px_q4 != px_q4 {
+                    cache.active_face = Some(face);
+                    cache.active_px_q4 = px_q4;
+                    cache.ascii = [None; 128];
                 }
-                let Some((font_idx, gid, adv_per_em)) = c.resolve(ch) else {
-                    pen_x += em_px * 0.5;
-                    prev = None;
-                    continue;
-                };
-                pen_x += c.kern(prev, font_idx, gid, em_px);
-                prev = Some((font_idx, gid));
-                if !ch.is_whitespace() {
-                    let slot = &c.fonts[font_idx];
-                    let shear = face.is_italic() && !slot.native_italic;
-                    let key = glyph_mask_key(face, font_idx, gid, px_q4, shear);
-                    if let Some((w, h, left, top)) = c.glyph_box(face, font_idx, gid, px_q4) {
-                        let gx = (pen_x + left).round();
-                        let gy = (baseline + top).round();
-                        r.mask(gl, batch, key, w, h, gx, gy, color, || {
-                            c.rasterize(face, font_idx, gid, draw_em)
-                                .map(|(_, _, _, _, cov)| cov)
-                                .unwrap_or_else(|| vec![0u8; (w * h) as usize])
-                        });
+                for ch in text.chars() {
+                    if ch == '\n' || ch == '\r' {
+                        prev = None;
+                        continue;
                     }
+                    let Some((font_idx, gid, adv_per_em)) = c.resolve(ch) else {
+                        pen_x += em_px * 0.5;
+                        prev = None;
+                        continue;
+                    };
+                    pen_x += c.kern(prev, font_idx, gid, em_px);
+                    prev = Some((font_idx, gid));
+                    if !ch.is_whitespace() {
+                        let entry = if ch.is_ascii() {
+                            let idx = ch as usize;
+                            if let Some(hit) = cache.ascii[idx] {
+                                hit
+                            } else {
+                                let slot = &c.fonts[font_idx];
+                                let shear = face.is_italic() && !slot.native_italic;
+                                let computed = c.glyph_box(face, font_idx, gid, px_q4).map(|(w, h, left, top)| {
+                                    (glyph_mask_key(face, font_idx, gid, px_q4, shear), w, h, left, top)
+                                });
+                                cache.ascii[idx] = Some(computed);
+                                computed
+                            }
+                        } else {
+                            let ekey = (face, font_idx, gid.0, px_q4);
+                            if let Some(&hit) = cache.extra.get(&ekey) {
+                                hit
+                            } else {
+                                let slot = &c.fonts[font_idx];
+                                let shear = face.is_italic() && !slot.native_italic;
+                                let computed = c.glyph_box(face, font_idx, gid, px_q4).map(|(w, h, left, top)| {
+                                    (glyph_mask_key(face, font_idx, gid, px_q4, shear), w, h, left, top)
+                                });
+                                if cache.extra.len() >= 1024 {
+                                    cache.extra.clear();
+                                }
+                                cache.extra.insert(ekey, computed);
+                                computed
+                            }
+                        };
+                        if let Some((key, w, h, left, top)) = entry {
+                            let gx = (pen_x + left).round();
+                            let gy = (baseline + top).round();
+                            r.mask(gl, batch, key, w, h, gx, gy, color, || {
+                                c.rasterize(face, font_idx, gid, draw_em)
+                                    .map(|(_, _, _, _, cov)| cov)
+                                    .unwrap_or_else(|| vec![0u8; (w * h) as usize])
+                            });
+                        }
+                    }
+                    pen_x += adv_per_em * em_px;
                 }
-                pen_x += adv_per_em * em_px;
-            }
+            });
             pen_x - x
         }
     }

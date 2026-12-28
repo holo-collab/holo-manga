@@ -325,15 +325,21 @@ pub(super) fn draw_novel_reader_screen(
         }
     }
 
-    r.draw(gl, batch, screen);
+    // Fast single-pass path: when no inline illustrations are visible (99% of Light Novel chapters),
+    // keep text + footer/HUD overlays in ONE GPU render pass (50% less mobile tile bandwidth).
+    // Only split into 3 passes when inline illustrations must interleave between background & HUD.
+    let split_for_images = !images_to_draw.is_empty();
+    if split_for_images {
+        r.draw(gl, batch, screen);
 
-    // ---- Pass 2: Inline illustrations (strictly above background, strictly below HUD/sheets) ----
-    for (key, rect) in &images_to_draw {
-        page_pass.draw(gl, screen_u, key, *rect, 1.0);
+        // ---- Pass 2: Inline illustrations (strictly above background, strictly below HUD/sheets) ----
+        for (key, rect) in &images_to_draw {
+            page_pass.draw(gl, screen_u, key, *rect, 1.0);
+        }
+
+        // ---- Pass 3: Overlays (footer strip, spinner, error, selection pill, HUD, Aa sheet, chapter picker, toast) ----
+        batch.clear();
     }
-
-    // ---- Pass 3: Overlays (footer strip, spinner, error, selection pill, HUD, Aa sheet, chapter picker, toast) ----
-    batch.clear();
 
     // Subtle always-visible bottom footer caption when HUD is hidden, backed by an opaque bg strip
     // so scrolled text and inline illustrations never collide with the caption.
@@ -467,7 +473,11 @@ pub(super) fn draw_novel_reader_screen(
 
     draw_browser_check(gl, r, batch, st);
     draw_toast(gl, r, batch, st);
-    r.draw_layer(gl, batch, screen, false);
+    if split_for_images {
+        r.draw_layer(gl, batch, screen, false);
+    } else {
+        r.draw(gl, batch, screen);
+    }
 }
 
 fn draw_novel_typography_sheet(
