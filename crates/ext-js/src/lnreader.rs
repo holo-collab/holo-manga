@@ -59,29 +59,35 @@ if (typeof globalThis.console === 'undefined') {
     };
 }
 
-if (typeof globalThis.setTimeout === 'undefined') {
-    var __timerSeq = 1;
-    var __timerActive = {};
-    globalThis.setTimeout = function(fn, delay) {
-        var id = __timerSeq++;
-        var args = Array.prototype.slice.call(arguments, 2);
-        __timerActive[id] = true;
-        // Resolve via microtask unless cancelled by clearTimeout (prevents `await sleep(ms)`
-        // deadlocks while letting `finally { clearTimeout(t); }` cancel AbortController timers).
-        if (typeof fn === 'function') {
-            Promise.resolve().then(function() {
-                if (__timerActive[id]) {
-                    delete __timerActive[id];
-                    try { fn.apply(undefined, args); } catch (_) {}
-                }
-            });
+// Always install a microtask-backed setTimeout/clearTimeout (replacing HOLO_COMPAT_SHIM's no-op stub
+// so `await new Promise(r => setTimeout(r, ms))` resolves instead of leaving Promises hanging).
+// Deferring positive delays by 2 microtasks ensures synchronous `fetchApi()` completions and
+// `finally { clearTimeout(t); }` cleanups always settle before AbortController / race timers fire.
+var __timerSeq = 1;
+var __timerActive = {};
+globalThis.setTimeout = function(fn, delay) {
+    var id = __timerSeq++;
+    var args = Array.prototype.slice.call(arguments, 2);
+    __timerActive[id] = true;
+    if (typeof fn === 'function') {
+        var ms = Number(delay) || 0;
+        var hops = ms >= 1000 ? 12 : (ms > 0 ? 4 : 1);
+        function step(rem) {
+            if (!__timerActive[id]) return;
+            if (rem > 0) {
+                Promise.resolve().then(function() { step(rem - 1); });
+                return;
+            }
+            delete __timerActive[id];
+            try { fn.apply(undefined, args); } catch (_) {}
         }
-        return id;
-    };
-    globalThis.clearTimeout = function(id) {
-        delete __timerActive[id];
-    };
-}
+        step(hops);
+    }
+    return id;
+};
+globalThis.clearTimeout = function(id) {
+    delete __timerActive[id];
+};
 
 if (typeof globalThis.AbortController === 'undefined') {
     globalThis.AbortController = function AbortController() {
@@ -568,23 +574,34 @@ function __makeHeaders(map) {
 var __lastHttpStatus = 0;
 var __lastBodyBytes = null;
 
-function __sendHttpOnce(method, reqUrl, headers, bodyStr) {
+function __sendHttpOnce(method, reqUrl, headers, bodyVal) {
     var lines = [method, reqUrl, String(headers.length)];
     for (var i = 0; i < headers.length; i++) {
         lines.push(headers[i][0].replace(/[\r\n]/g, ''));
         lines.push(headers[i][1].replace(/[\r\n]/g, ''));
     }
-    var utf8Len = 0;
-    for (var c = 0; c < bodyStr.length; c++) {
-        var code = bodyStr.charCodeAt(c);
-        if (code < 0x80) utf8Len += 1;
-        else if (code < 0x800) utf8Len += 2;
-        else if (code >= 0xD800 && code <= 0xDBFF) { utf8Len += 4; c++; }
-        else utf8Len += 3;
+    var rlen;
+    if (bodyVal instanceof Uint8Array) {
+        lines.push(String(bodyVal.byteLength));
+        var headBytes = __utf8Encode(lines.join('\n') + '\n');
+        var reqBytes = new Uint8Array(headBytes.byteLength + bodyVal.byteLength);
+        reqBytes.set(headBytes, 0);
+        reqBytes.set(bodyVal, headBytes.byteLength);
+        rlen = holoHost.http(reqBytes, reqBytes.byteLength);
+    } else {
+        var bodyStr = String(bodyVal || '');
+        var utf8Len = 0;
+        for (var c = 0; c < bodyStr.length; c++) {
+            var code = bodyStr.charCodeAt(c);
+            if (code < 0x80) utf8Len += 1;
+            else if (code < 0x800) utf8Len += 2;
+            else if (code >= 0xD800 && code <= 0xDBFF) { utf8Len += 4; c++; }
+            else utf8Len += 3;
+        }
+        lines.push(String(utf8Len));
+        var req = lines.join('\n') + '\n' + bodyStr;
+        rlen = holoHost.http(req);
     }
-    lines.push(String(utf8Len));
-    var req = lines.join('\n') + '\n' + bodyStr;
-    var rlen = holoHost.http(req);
     if (rlen < 0) return null;
     var rawBuf = new Uint8Array(rlen);
     if (!holoHost.take(rawBuf, rlen)) return null;
@@ -604,9 +621,17 @@ function __fetchApi(url, init) {
         if (opts.referrer && !headers.some(function(h) { return h[0].toLowerCase() === 'referer'; })) {
             headers.push(['Referer', String(opts.referrer)]);
         }
-        var bodyStr = '';
+        var bodyVal = '';
         if (opts.body !== undefined && opts.body !== null) {
-            if (typeof globalThis.FormData !== 'undefined' && opts.body instanceof globalThis.FormData) {
+            if (opts.body instanceof Uint8Array) {
+                bodyVal = opts.body;
+            } else if (typeof ArrayBuffer !== 'undefined' && opts.body instanceof ArrayBuffer) {
+                bodyVal = new Uint8Array(opts.body);
+            } else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(opts.body)) {
+                bodyVal = new Uint8Array(opts.body.buffer, opts.body.byteOffset, opts.body.byteLength);
+            } else if (typeof globalThis.Buffer !== 'undefined' && globalThis.Buffer.isBuffer && globalThis.Buffer.isBuffer(opts.body) && opts.body._u8) {
+                bodyVal = opts.body._u8;
+            } else if (typeof globalThis.FormData !== 'undefined' && opts.body instanceof globalThis.FormData) {
                 var boundary = '----HoloFormBoundary7MA4YWxkTrZu0gW';
                 var parts = [];
                 var ents = opts.body._entries || [];
@@ -615,24 +640,24 @@ function __fetchApi(url, init) {
                         ents[fi][0].replace(/"/g, '\\"') + '"\r\n\r\n' + ents[fi][1] + '\r\n');
                 }
                 parts.push('--' + boundary + '--\r\n');
-                bodyStr = parts.join('');
+                bodyVal = parts.join('');
                 if (!headers.some(function(h) { return h[0].toLowerCase() === 'content-type'; })) {
                     headers.push(['Content-Type', 'multipart/form-data; boundary=' + boundary]);
                 }
             } else if (typeof globalThis.URLSearchParams !== 'undefined' && opts.body instanceof globalThis.URLSearchParams) {
-                bodyStr = opts.body.toString();
+                bodyVal = opts.body.toString();
                 if (!headers.some(function(h) { return h[0].toLowerCase() === 'content-type'; })) {
                     headers.push(['Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8']);
                 }
             } else {
-                bodyStr = (typeof opts.body === 'string') ? opts.body : String(opts.body);
+                bodyVal = (typeof opts.body === 'string') ? opts.body : String(opts.body);
             }
         }
         var followRedirects = opts.redirect !== 'manual';
         var curUrl = reqUrl;
         var curMethod = method;
         var curHeaders = headers;
-        var curBody = bodyStr;
+        var curBody = bodyVal;
         var parsed = null;
         var hops = 0;
         for (var attempt = 0; attempt <= 10; attempt++) {
@@ -1370,11 +1395,11 @@ __HtmlParser2.prototype.parseComplete = function(chunk) {
 __HtmlParser2.prototype.end = function(chunk) {
     if (chunk !== undefined) this.write(chunk);
     var s = this._buf, h = this._h, i = 0, len = s.length, textStart = 0;
-    var skipTag = '';
+    var sLow = null;
     while (i < len && !this._paused) {
         var lt = s.indexOf('<', i);
         if (lt < 0) break;
-        if (!skipTag && lt > textStart && h.ontext) {
+        if (lt > textStart && h.ontext) {
             h.ontext(__decodeEntities(s.slice(textStart, lt)));
             if (this._paused) break;
         }
@@ -1392,14 +1417,9 @@ __HtmlParser2.prototype.end = function(chunk) {
         if (!inside) continue;
         if (inside[0] === '/') {
             var cname = inside.slice(1).split(/\s/)[0].toLowerCase();
-            if (skipTag) {
-                if (cname === skipTag) skipTag = '';
-                continue;
-            }
             if (h.onclosetag) h.onclosetag(cname);
             continue;
         }
-        if (skipTag) continue;
         if (inside[0] === '!' || inside[0] === '?') continue;
         var selfClose = inside[inside.length - 1] === '/';
         if (selfClose) inside = inside.slice(0, -1).trim();
@@ -1416,10 +1436,28 @@ __HtmlParser2.prototype.end = function(chunk) {
         if (selfClose || __VOID_ELEMENTS[name]) {
             if (h.onclosetag) h.onclosetag(name);
         } else if (name === 'script' || name === 'style') {
-            skipTag = name;
+            // Match htmlparser2 raw-text mode: emit inner script/style body verbatim to ontext,
+            // then close tag (needed by plugins such as LNMTL that parse inline script JSON).
+            if (sLow === null) sLow = s.toLowerCase();
+            var closeNeedle = '</' + name;
+            var closeAt = sLow.indexOf(closeNeedle, i);
+            var rawEnd = closeAt >= 0 ? closeAt : len;
+            if (rawEnd > i && h.ontext) {
+                h.ontext(s.slice(i, rawEnd));
+                if (this._paused) break;
+            }
+            if (closeAt >= 0) {
+                var closeGt = s.indexOf('>', closeAt + closeNeedle.length);
+                i = closeGt >= 0 ? closeGt + 1 : len;
+                textStart = i;
+                if (h.onclosetag) h.onclosetag(name);
+            } else {
+                i = len;
+                textStart = len;
+            }
         }
     }
-    if (!this._paused && !skipTag && textStart < len && h.ontext) h.ontext(__decodeEntities(s.slice(textStart)));
+    if (!this._paused && textStart < len && h.ontext) h.ontext(__decodeEntities(s.slice(textStart)));
     if (h.onend) h.onend();
     this._buf = '';
 };
@@ -1764,7 +1802,41 @@ function __handleCmd(rawCmd) {
     if (word === 'chapters' || word === 'chapters2') {
         var cpath = sp.slice(2).join(' ');
         return __getNovelCached(cpath).then(function(n) {
-            var chs = Array.isArray(n.chapters) ? n.chapters.slice() : [];
+            var baseChs = Array.isArray(n.chapters) ? n.chapters : [];
+            if (baseChs.length > 0 || typeof __plugin.parsePage !== 'function') {
+                return baseChs.slice();
+            }
+            // LNReader PagePlugin: chapters are fetched page-by-page via parsePage(path, String(page)).
+            // Bound both page count and wall time so huge 50-volume novels (e.g. LNMTL) return cleanly
+            // before the host ask timeout instead of timing out with 0 chapters.
+            var total = Math.max(1, Math.min(20, parseInt(n.totalPages, 10) || 1));
+            var startMs = holoHost.nowMs();
+            var acc = [];
+            var idx = 1;
+            function nextPage() {
+                if (idx > total || (acc.length > 0 && (holoHost.nowMs() - startMs) >= 9000)) {
+                    n.chapters = acc;
+                    return Promise.resolve(acc.slice());
+                }
+                var pageStr = String(idx++);
+                return Promise.resolve(__plugin.parsePage(cpath, pageStr)).then(function(res) {
+                    var part = (res && Array.isArray(res.chapters)) ? res.chapters : [];
+                    if (part.length === 0) {
+                        n.chapters = acc;
+                        return acc.slice();
+                    }
+                    for (var pi = 0; pi < part.length; pi++) acc.push(part[pi]);
+                    return nextPage();
+                }, function(err) {
+                    if (acc.length > 0) {
+                        n.chapters = acc;
+                        return acc.slice();
+                    }
+                    throw err;
+                });
+            }
+            return nextPage();
+        }).then(function(chs) {
             // LNReader v3.0.0 plugins return chapters oldest-first by default (often omitting chapterNumber).
             // Keep as-is only when explicitly descending; otherwise reverse to Holo Manga's newest-first order.
             function __chNum(c) {
@@ -2311,6 +2383,101 @@ mod tests {
         assert!(pop.contains("Compat OK"), "{pop}");
         let locked_err = inst.ask("chapter_html en /locked", Duration::from_secs(10)).unwrap_err();
         assert!(locked_err.contains("locked"), "unexpected locked err: {locked_err}");
+    }
+
+    #[test]
+    fn settimeout_binary_post_paginated_chapters_and_script_text_work() {
+        struct ProtoPageNet;
+        impl Net for ProtoPageNet {
+            fn send(&self, req: &Request) -> Result<Response, String> {
+                if req.url == "https://proto.example/grpc" {
+                    assert_eq!(req.method, "POST");
+                    assert_eq!(req.body, vec![0x00, 0x00, 0x00, 0x00, 0x03, 0x0a, 0x01, 0xff]);
+                    return Ok(Response {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "application/grpc-web+proto".into())],
+                        body: vec![0x00, 0x00, 0x00, 0x00, 0x02, 0x4f, 0x4b],
+                        ..Default::default()
+                    });
+                }
+                Ok(Response { status: 200, headers: Vec::new(), body: Vec::new(), ..Default::default() })
+            }
+        }
+
+        let plugin = r#"
+            const { fetchApi } = require('@libs/fetch');
+            const { Parser } = require('htmlparser2');
+            class ProtoPagePlugin {
+                constructor() {
+                    this.id = "protopage";
+                    this.name = "ProtoPage";
+                    this.site = "https://proto.example";
+                }
+                async parseNovel(path) {
+                    // 1) Verify setTimeout resolves even after HOLO_COMPAT_SHIM ran
+                    await new Promise(r => setTimeout(r, 50));
+                    // 2) Verify AbortController timer is cancelled by finally before firing
+                    const ac = new AbortController();
+                    const t = setTimeout(() => ac.abort("timed out"), 4000);
+                    try {
+                        const payload = new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x03, 0x0a, 0x01, 0xff]);
+                        const res = await fetchApi("https://proto.example/grpc", { method: "POST", body: payload });
+                        const buf = new Uint8Array(await res.arrayBuffer());
+                        if (buf.length !== 7 || buf[5] !== 0x4f || buf[6] !== 0x4b) {
+                            throw new Error("grpc resp mismatch");
+                        }
+                    } finally {
+                        clearTimeout(t);
+                    }
+                    if (ac.signal.aborted) throw new Error("clearTimeout race failed");
+                    // 3) Verify htmlparser2 emits <script> raw text (LNMTL pattern)
+                    let scriptText = "";
+                    let inScript = false;
+                    const p = new Parser({
+                        onopentag(n) { if (n === "script") inScript = true; },
+                        ontext(tx) { if (inScript) scriptText += tx; },
+                        onclosetag(n) { if (n === "script") inScript = false; }
+                    });
+                    p.write('<main></main><script>var vols = [{"id":1},{"id":2}]; if (a < b) {}</script>');
+                    p.end();
+                    if (!scriptText.includes('[{"id":1},{"id":2}]') || !scriptText.includes('a < b')) {
+                        throw new Error("script text missing: " + scriptText);
+                    }
+                    return { path, name: "Paged Novel", totalPages: 2, chapters: [] };
+                }
+                async parsePage(path, page) {
+                    const p = Number(page);
+                    return {
+                        chapters: [
+                            { name: "Chapter " + (p * 2 - 1), path: "/ch/" + (p * 2 - 1), chapterNumber: p * 2 - 1 },
+                            { name: "Chapter " + (p * 2), path: "/ch/" + (p * 2), chapterNumber: p * 2 }
+                        ]
+                    };
+                }
+            }
+            exports.default = new ProtoPagePlugin();
+        "#;
+
+        let wrapped = wrap_plugin_js(plugin, "protopage", "ProtoPage", "en", "https://proto.example", 666);
+        let inst = Instance::start(Setup {
+            name: "protopage".into(),
+            code: Arc::new(Code::Owned(wrapped.into_bytes())),
+            limits: Default::default(),
+            net: Arc::new(ProtoPageNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+
+        let chs = inst.ask("chapters en /book", Duration::from_secs(10)).unwrap();
+        let lines: Vec<&str> = chs.lines().collect();
+        assert_eq!(lines.len(), 4, "expected 4 paginated chapters, got: {chs}");
+        assert!(lines[0].starts_with("/ch/4\tChapter 4\t4\t"), "{chs}");
+        assert!(lines[3].starts_with("/ch/1\tChapter 1\t1\t"), "{chs}");
     }
 
     #[test]
