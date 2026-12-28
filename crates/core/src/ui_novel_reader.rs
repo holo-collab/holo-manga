@@ -1360,7 +1360,8 @@ impl AppState {
         nr.image_errors.clear();
         nr.image_sizes.clear();
         nr.image_sizes_hash = 0;
-        if let Some(d) = doc {
+        let had_empty_doc = doc.as_ref().is_some_and(|d| d.blocks.is_empty());
+        if let Some(d) = doc.filter(|d| !d.blocks.is_empty()) {
             let mut img_idx = 0usize;
             for blk in &d.blocks {
                 if let NovelBlock::Image { url, .. } = blk {
@@ -1378,7 +1379,7 @@ impl AppState {
             nr.doc = None;
             nr.error = error
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some("Couldn't load chapter".into()));
+                .or_else(|| Some(if had_empty_doc { "This chapter has no readable content." } else { "Couldn't load chapter" }.into()));
         }
         self.needs_redraw = true;
     }

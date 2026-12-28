@@ -1387,10 +1387,10 @@ impl AppState {
         let d = self.density;
         let (cx, cw) = (self.content_left(), self.content_width());
         let y0 = self.page_top() - self.scroll_y;
-        self.ext_top_rows()
-            .into_iter()
-            .find(|(_, _, r)| *r == ExtRow::KindTabs)
-            .map(|(ry, rh, _)| Rect::new(cx + 16.0 * d, y0 + ry, cw - 32.0 * d, rh))
+        let top = if self.glass_page() { glass_parts::PAGE_TOP_DP } else { 10.0 };
+        let ry = top * d;
+        let rh = glass_parts::SEG_H_DP * d;
+        Some(Rect::new(cx + 16.0 * d, y0 + ry, cw - 32.0 * d, rh))
     }
 
     /// Screen-space rect of the `Dark | Light | System` Theme segmented track, when shown.

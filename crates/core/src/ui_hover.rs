@@ -1195,7 +1195,18 @@ impl AppState {
         let d = self.density;
         let top = self.page_top();
         let (cx, cw) = (self.content_left(), self.content_width());
-        for (ry, rh, row) in self.ext_top_rows() {
+        let glass = self.glass_page();
+        let (top_rows, view, list_start, counts, manage_y) = if let Some(snap) = self.ext_meta_if_fresh() {
+            (snap.top_rows.clone(), snap.filtered.clone(), snap.list_start, snap.group_counts, snap.manage_y)
+        } else {
+            let tr = self.ext_top_rows();
+            let v = self.extensions_view_cached();
+            let ls = tr.last().map_or(0.0, |(y, h, _)| y + h);
+            let c = if glass { Self::ext_group_counts(&v) } else { (0, 0) };
+            let my = self.ext_manage_row_y_with(v.len(), ls, c);
+            (tr, v, ls, c, my)
+        };
+        for (ry, rh, row) in top_rows {
             let y = top + ry - self.scroll_y;
             match row {
                 ExtRow::KindTabs => {
@@ -1230,11 +1241,7 @@ impl AppState {
                 ExtRow::Summary | ExtRow::Header => {}
             }
         }
-        let view = self.extensions_view_cached();
         let n = view.len();
-        let list_start = self.ext_list_start();
-        let glass = self.glass_page();
-        let counts = if glass { Self::ext_group_counts(&view) } else { (0, 0) };
         let row_y = |i: usize| top + list_start - self.scroll_y + self.ext_item_y(i, counts);
         let pitch = self.ext_row_dp() * d;
         let wide = self.ext_columns().0 > 1;
@@ -1260,12 +1267,9 @@ impl AppState {
             let (x, w) = if glass { (fx + 16.0 * d, fw - 32.0 * d) } else { (fx, fw) };
             self.push_clipped(out, Rect::new(x, row_y(i), w, pitch), "");
         }
-        let manage_y = top + list_start - self.scroll_y + self.ext_manage_row_y(n) - list_start;
-        let _ = manage_y;
-        let manage = top - self.scroll_y + self.ext_manage_row_y(n);
+        let manage = top - self.scroll_y + manage_y;
         let (mx, mw) = self.ext_manage_frame();
         self.push_clipped(out, Rect::new(mx, manage, mw, EXT_MANAGE_H * d), "");
-        let _ = (cx, cw);
     }
 
     fn more_spots(&self, out: &mut Vec<HoverSpot>) {

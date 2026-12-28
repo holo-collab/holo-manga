@@ -1133,7 +1133,8 @@ impl AppState {
     fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32, db: &MangaDb) {
         let d = self.density;
         let rel_y = y - top + self.scroll_y;
-        for (ry, rh, row) in self.ext_top_rows() {
+        let snap = self.ext_meta_cached();
+        for &(ry, rh, row) in &snap.top_rows {
             if rel_y < ry || rel_y > ry + rh {
                 continue;
             }
@@ -1168,7 +1169,7 @@ impl AppState {
                     }
                     if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
                         self.update_all_extensions();
-                    } else if self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
+                    } else if self.ext_lang_filter == "INST" && !snap.missing.is_empty() {
                         // The one summary row also speaks for the sites the library needs:
                         // a second tap on its words shows those.
                         self.ext_lang_filter = "NEED".into();
@@ -1180,7 +1181,7 @@ impl AppState {
                     }
                 }
                 ExtRow::Missing => {
-                    if !self.missing_extensions().is_empty() {
+                    if !snap.missing.is_empty() {
                         if x > self.width - 134.0 * d {
                             self.install_all_missing_extensions();
                         } else {
@@ -1201,12 +1202,12 @@ impl AppState {
             }
             return;
         }
-        let list_start = self.ext_list_start();
+        let list_start = snap.list_start;
         if rel_y < list_start {
             return;
         }
-        let view = self.extensions_view();
-        let manage_y = self.ext_manage_row_y(view.len());
+        let view = &snap.filtered;
+        let manage_y = snap.manage_y;
         if rel_y >= manage_y {
             let (mx, mw) = self.ext_manage_frame();
             if rel_y <= manage_y + EXT_MANAGE_H * d && x >= mx && x < mx + mw {
@@ -1214,7 +1215,7 @@ impl AppState {
             }
             return;
         }
-        let counts = if self.glass_page() { Self::ext_group_counts(&view) } else { (0, 0) };
+        let counts = if self.glass_page() { snap.group_counts } else { (0, 0) };
         let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, view.len(), counts) else { return };
         if let Some((ext, _)) = view.get(idx).cloned() {
             if ext.installed_code > 0 {

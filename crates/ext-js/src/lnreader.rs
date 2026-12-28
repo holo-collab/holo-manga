@@ -524,6 +524,8 @@ function __makeHeaders(map) {
     };
 }
 
+var __lastHttpStatus = 0;
+
 function __fetchApi(url, init) {
     try {
         var opts = init || {};
@@ -581,6 +583,7 @@ function __fetchApi(url, init) {
         if (rlen < 0) return Promise.reject(new Error('HTTP request failed'));
         var raw = holoHost.takeText(rlen);
         var parsed = __parseHttpResp(raw);
+        __lastHttpStatus = parsed.status || 0;
         var ok = parsed.status >= 200 && parsed.status < 300;
         var respHeaders = __makeHeaders(parsed.headers);
         var respObj = {
@@ -1421,12 +1424,30 @@ function __handleCmd(rawCmd) {
     }
     if (word === 'chapter_html') {
         var chPath = sp.slice(2).join(' ');
+        __lastHttpStatus = 0;
         return Promise.resolve(__plugin.parseChapter(chPath)).then(function(html) {
-            return 'OK\n' + String(html || '');
+            var body = String(html || '');
+            if (body.trim().length === 0) {
+                return (__lastHttpStatus >= 400)
+                    ? ('ERROR This chapter could not be loaded (HTTP ' + __lastHttpStatus + ').\n')
+                    : 'ERROR This chapter page is empty or unavailable on the site.\n';
+            }
+            return 'OK\n' + body;
         });
     }
-    if (word === 'cover') {
+    if (word === 'cover' || word === 'image' || word === 'image_info') {
         var url = sp.slice(2).join(' ');
+        if (word === 'image' || word === 'image_info') {
+            var imgFields = rawCmd.split('\t');
+            url = '';
+            for (var fi = imgFields.length - 1; fi >= 1; fi--) {
+                if (imgFields[fi] && imgFields[fi].trim().length > 0) {
+                    url = imgFields[fi].trim();
+                    break;
+                }
+            }
+            if (!url && sp.length > 2) url = sp.slice(2).join(' ').trim();
+        }
         var abs = __absUrl(__plugin.site || __HOLO_LN_META.site, url);
         var siteRef = __plugin.site || __HOLO_LN_META.site || '';
         var out = 'OK\nurl\t' + __esc(abs) + '\n';
@@ -1439,6 +1460,7 @@ function __handleCmd(rawCmd) {
             }
         }
         if (siteRef && !hasRef) out += 'header\tReferer\t' + __esc(siteRef) + '\n';
+        if (word === 'image_info') out += 'intercept\t0\n';
         return Promise.resolve(out);
     }
     return Promise.resolve('ERROR unknown command\n');
@@ -1722,6 +1744,64 @@ mod tests {
         assert_eq!(lines.len(), 3, "{chs}");
         assert!(lines[0].starts_with("ch/3\tChapter 3 - End\t3\t"), "{chs}");
         assert!(lines[2].starts_with("ch/1\tChapter 1 - Start\t1\t"), "{chs}");
+    }
+
+    #[test]
+    fn empty_chapter_and_image_info_behave_properly() {
+        struct StatusNet;
+        impl Net for StatusNet {
+            fn send(&self, req: &Request) -> Result<Response, String> {
+                let status = if req.url.contains("/404") { 404 } else { 200 };
+                Ok(Response { status, headers: Vec::new(), body: Vec::new(), ..Default::default() })
+            }
+        }
+        let plugin = r#"
+            const fetchLib = require('@libs/fetch');
+            class EmptyAndImgPlugin {
+                constructor() {
+                    this.id = "emptyimg";
+                    this.name = "EmptyImg";
+                    this.site = "https://novel.example/";
+                }
+                async parseChapter(path) {
+                    const r = await fetchLib.fetchApi("https://novel.example" + path);
+                    await r.text();
+                    return "";
+                }
+            }
+            exports.default = new EmptyAndImgPlugin();
+        "#;
+        let wrapped = wrap_plugin_js(plugin, "emptyimg", "EmptyImg", "en", "https://novel.example/", 777);
+        let inst = Instance::start(Setup {
+            name: "emptyimg".into(),
+            code: Arc::new(Code::Owned(wrapped.into_bytes())),
+            limits: Default::default(),
+            net: Arc::new(StatusNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+        let err_404 = inst.ask("chapter_html en /404", Duration::from_secs(10)).unwrap_err();
+        assert!(err_404.contains("HTTP 404"), "unexpected 404 err: {err_404}");
+        let err_empty = inst.ask("chapter_html en /empty", Duration::from_secs(10)).unwrap_err();
+        assert!(err_empty.to_lowercase().contains("empty"), "unexpected empty err: {err_empty}");
+
+        let img = inst
+            .ask("image en 0\thttps://novel.example/ch/1\thttps://cdn.example/art.png", Duration::from_secs(10))
+            .unwrap();
+        assert!(img.contains("url\thttps://cdn.example/art.png"), "{img}");
+        assert!(img.contains("header\tReferer\thttps://novel.example/"), "{img}");
+
+        let img_info = inst
+            .ask("image_info en 0\thttps://novel.example/ch/1\thttps://cdn.example/art.png", Duration::from_secs(10))
+            .unwrap();
+        assert!(img_info.contains("url\thttps://cdn.example/art.png"), "{img_info}");
+        assert!(img_info.contains("header\tReferer\thttps://novel.example/"), "{img_info}");
+        assert!(img_info.contains("intercept\t0"), "{img_info}");
     }
 
     #[test]

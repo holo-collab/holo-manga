@@ -495,3 +495,36 @@ fn novel_error_normalizes_empty_and_supports_open_in_browser() {
     st.open_reader(local_manga, local_chs, 0);
     assert!(st.novel_error_open_browser_rect().is_none());
 }
+
+#[test]
+fn empty_novel_document_shows_error_instead_of_blank_screen() {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2160.0;
+    let manga = MangaItem {
+        id: 5,
+        source_id: 987_654,
+        url: "/novel/empty".into(),
+        title: "Skythewood Test".into(),
+        kind: MediaKind::Novel.as_i32(),
+        ..Default::default()
+    };
+    let chapters = vec![ChapterItem {
+        id: 50,
+        manga_id: 5,
+        url: "/ch/missing".into(),
+        name: "Vol 3 Prologue".into(),
+        chapter_number: 1.0,
+        ..Default::default()
+    }];
+    st.open_reader(manga.clone(), chapters, 0);
+    st.on_novel_chapter_loaded(
+        manga.source_id,
+        "/ch/missing".into(),
+        Some(NovelDocument { blocks: Vec::new() }),
+        None,
+    );
+    let nr = st.novel_reader.as_ref().unwrap();
+    assert!(nr.doc.is_none(), "empty document must never be rendered as blank page");
+    assert_eq!(nr.error.as_deref(), Some("This chapter has no readable content."));
+}

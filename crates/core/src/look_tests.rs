@@ -414,6 +414,46 @@ fn a_new_window_is_told_the_bar_colour_again() {
 }
 
 #[test]
+fn novel_reader_theme_drives_system_bar_polarity() {
+    let last_dark = |st: &AppState| {
+        st.cmds.iter().rev().find_map(|c| match c {
+            AppCmd::SystemBars { dark } => Some(*dark),
+            _ => None,
+        })
+    };
+    let mut st = AppState::new(3.0);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::Dark;
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(true));
+
+    st.screen = Screen::NovelReader;
+    st.settings.novel_theme = NovelTheme::Light.key().into();
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(false), "Light novel theme needs dark status bar icons");
+
+    st.settings.novel_theme = NovelTheme::Sepia.key().into();
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(false), "Sepia novel theme needs dark status bar icons");
+
+    st.settings.novel_theme = NovelTheme::Dark.key().into();
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(true));
+
+    st.settings.novel_theme = NovelTheme::Amoled.key().into();
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(true));
+
+    st.settings.novel_theme = NovelTheme::Light.key().into();
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(false));
+
+    st.screen = Screen::Main(MainTab::Library);
+    st.note_bars();
+    assert_eq!(last_dark(&st), Some(true), "leaving NovelReader restores app theme polarity");
+}
+
+#[test]
 fn taps_above_the_grid_never_open_a_cover() {
     // With glass, covers are drawn up under the header and chips; a tap there is the header's.
     let mut st = phone(Look::Modern);

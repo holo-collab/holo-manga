@@ -2073,7 +2073,16 @@ impl HostCore {
                     Ok(html) => {
                         let base = s.engine.source_site(source_id);
                         let doc = manga_core::novel::parse_chapter_html(&html, base.as_deref());
-                        s.send(HostMsg::NovelChapter { source_id, url: chapter_url, doc: Some(doc), err: None });
+                        if doc.blocks.is_empty() {
+                            s.send(HostMsg::NovelChapter {
+                                source_id,
+                                url: chapter_url,
+                                doc: None,
+                                err: Some("This chapter has no readable content or was removed from the site.".into()),
+                            });
+                        } else {
+                            s.send(HostMsg::NovelChapter { source_id, url: chapter_url, doc: Some(doc), err: None });
+                        }
                     }
                     Err(e) => {
                         s.send(HostMsg::NovelChapter { source_id, url: chapter_url, doc: None, err: Some(e) });

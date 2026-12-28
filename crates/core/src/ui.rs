@@ -630,6 +630,8 @@ pub struct AppState {
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
     /// Cached summary + header layout for the Extensions body (avoids rescanning all titles on every frame).
     pub ext_meta_cache: Option<(u64, std::sync::Arc<ExtMetaSnap>)>,
+    /// Cached fitted extension row subtitles keyed by `(meta_key, (row_idx, room_px_rounded))`.
+    pub ext_sub_cache: (u64, HashMap<(usize, u32), String>),
     /// Cached Browse -> Sources row cells (avoids sorting/grouping all sources 20x per scroll frame).
     pub source_cells_cache: Option<(u64, std::sync::Arc<Vec<ui_sources::SrcCell>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
@@ -1345,6 +1347,7 @@ impl AppState {
             reader_text_key: [usize::MAX; 7],
             ext_view_cache: None,
             ext_meta_cache: None,
+            ext_sub_cache: (0, HashMap::new()),
             source_cells_cache: None,
             downloading_chapters: HashMap::new(),
             sharpening_chapters: HashSet::new(),
@@ -1688,7 +1691,11 @@ impl AppState {
 
     /// Queues one bar-icon command when the drawn look's darkness differs from what the bars were last told.
     pub fn note_bars(&mut self) {
-        let dark = self.dark();
+        let dark = if self.screen == Screen::NovelReader {
+            matches!(self.novel_theme(), NovelTheme::Dark | NovelTheme::Amoled)
+        } else {
+            self.dark()
+        };
         if self.bars_dark != Some(dark) {
             self.bars_dark = Some(dark);
             self.cmds.push(AppCmd::SystemBars { dark });

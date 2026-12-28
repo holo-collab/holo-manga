@@ -810,9 +810,39 @@ impl Engine {
         if pages.is_empty() { Err("the chapter has no pages".into()) } else { Ok(pages) }
     }
 
+    /// Fallback request for online novel inline illustrations (or already-installed LNReader plugins
+    /// whose module only implements `cover` instead of `image`).
+    fn novel_image_fallback(&self, source: i64, image_url: &str) -> Result<Request, String> {
+        if let Ok(req) = self.cover_request(source, image_url) {
+            if !req.url.is_empty() {
+                return Ok(req);
+            }
+        }
+        let mut headers = Vec::new();
+        if let Some(site) = self.source_site(source) {
+            if !site.is_empty() {
+                headers.push(("Referer".into(), site));
+            }
+        }
+        Ok(Request {
+            method: "GET".into(),
+            url: image_url.to_string(),
+            headers,
+            body: Vec::new(),
+        })
+    }
+
     /// The request for a page's picture, as the extension makes it.
     pub fn image_request(&self, source: i64, page: &PageRef) -> Result<Request, String> {
-        parse_request(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
+        let is_http = page.image_url.starts_with("http://") || page.image_url.starts_with("https://");
+        if self.source_kind(source) == 2 && is_http {
+            return self.novel_image_fallback(source, &page.image_url);
+        }
+        match self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url))) {
+            Ok(s) => parse_request(&s),
+            Err(e) if e.contains("unknown command") && is_http => self.novel_image_fallback(source, &page.image_url),
+            Err(e) => Err(e),
+        }
     }
 
     fn image_host_key(url: &str) -> Option<String> {
@@ -889,13 +919,24 @@ impl Engine {
 
     /// The request for a page's picture and whether the source runs OkHttp image interceptors.
     pub fn image_request_info(&self, source: i64, page: &PageRef) -> Result<(Request, bool), String> {
+        let is_http = page.image_url.starts_with("http://") || page.image_url.starts_with("https://");
+        if self.source_kind(source) == 2 && is_http {
+            return Ok((self.novel_image_fallback(source, &page.image_url)?, false));
+        }
         let limit = Duration::from_secs(30).min(self.opts.ask_limit);
-        let (mut req, intercept) = parse_request_info(&self.ask_with_limit(
+        let raw = match self.ask_with_limit(
             source,
             "image",
             &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)),
             limit,
-        )?)?;
+        ) {
+            Ok(s) => s,
+            Err(e) if e.contains("unknown command") && is_http => {
+                return Ok((self.novel_image_fallback(source, &page.image_url)?, false));
+            }
+            Err(e) => return Err(e),
+        };
+        let (mut req, intercept) = parse_request_info(&raw)?;
         let intercept = self.apply_intercept_cache(source, &mut req, intercept);
         Ok((req, intercept))
     }

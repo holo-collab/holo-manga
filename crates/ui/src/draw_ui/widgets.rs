@@ -445,8 +445,21 @@ pub(super) fn draw_letter_tile(
     name: &str,
 ) {
     batch.rect(tile, Rgba::hex(color_hex).with_alpha(0.18), radius);
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    draw_centered_text(gl, r, batch, &letter, tile.x, tile.w, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(color_hex), pal.weight(Role::Heading));
+    let mut ascii_buf = [0u8; 1];
+    let mut owned = String::new();
+    let letter: &str = match name.chars().find(|c| c.is_alphanumeric()) {
+        Some(c) if c.is_ascii() => {
+            ascii_buf[0] = c.to_ascii_uppercase() as u8;
+            // SAFETY: ascii_buf[0] is guaranteed ASCII (< 0x80).
+            std::str::from_utf8(&ascii_buf).unwrap_or("")
+        }
+        Some(c) => {
+            owned.extend(c.to_uppercase());
+            &owned
+        }
+        None => "",
+    };
+    draw_centered_text(gl, r, batch, letter, tile.x, tile.w, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(color_hex), pal.weight(Role::Heading));
 }
 
 /// Sticky bottom action bar with optional top divider and either one full-width button or two
