@@ -873,14 +873,30 @@ fn draw_ext_row_body(
     } else {
         cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - more_cut - extra_w_dp * d
     };
+    let is_cf = st.ext_is_cloudflare(ext);
+    let cf_lbl = st.tr("Cloudflare");
+    let cf_pill_w = if is_cf {
+        (r.measure(cf_lbl, pal.px(Role::Badge, d), 96.0 * d, pal.weight(Role::Badge)) + 10.0 * d).max(56.0 * d)
+    } else {
+        0.0
+    };
     let nsfw_cut = if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
-    let name_max = sub_room - nsfw_cut;
+    let cf_cut = if is_cf { cf_pill_w + 6.0 * d } else { 0.0 };
+    let name_max = (sub_room - nsfw_cut - cf_cut).max(40.0 * d);
     r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    if ext.nsfw != 0 {
+    if ext.nsfw != 0 || is_cf {
         let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
-        let ox = if grouped_glass { tx } else { cx + 66.0 * d + sh } + nw + 8.0 * d;
-        batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), if grouped_glass { 9.0 * d } else { pill(pal, 18.0 * d) });
-        r.text(gl, batch, "18+", ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
+        let mut ox = if grouped_glass { tx } else { cx + 66.0 * d + sh } + nw + 8.0 * d;
+        let badge_r = if grouped_glass { 9.0 * d } else { pill(pal, 18.0 * d) };
+        if ext.nsfw != 0 {
+            batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), badge_r);
+            r.text(gl, batch, "18+", ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
+            ox += 28.0 * d + 6.0 * d;
+        }
+        if is_cf {
+            batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, cf_pill_w, 18.0 * d), Rgba::hex(pal.warn_text).with_alpha(0.16), badge_r);
+            r.text(gl, batch, cf_lbl, ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), cf_pill_w - 8.0 * d, Rgba::hex(pal.warn_text), pal.weight(Role::Badge));
+        }
     }
     let sub_role = if !grouped_glass && need_cnt > 0 { Role::Chip } else { Role::Meta };
     let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(sub_role));

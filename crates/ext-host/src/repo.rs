@@ -19,6 +19,8 @@ pub struct RepoEntry {
     pub code: i64,
     pub version: String,
     pub nsfw: i32,
+    #[serde(default)]
+    pub cloudflare: bool,
     pub repo_base_url: String,
     pub installed_code: i64,
     pub source_ids: Vec<i64>,
@@ -75,6 +77,10 @@ pub fn parse_json(bytes: &[u8], base: &str) -> Result<Vec<RepoEntry>, String> {
                 code: o["code"].as_i64().unwrap_or(0),
                 version: text("version"),
                 nsfw: o["nsfw"].as_i64().unwrap_or(0) as i32,
+                cloudflare: o["cloudflare"]
+                    .as_bool()
+                    .or_else(|| o["cloudflare"].as_i64().map(|n| n != 0))
+                    .unwrap_or(false),
                 repo_base_url: base.to_string(),
                 installed_code: 0,
                 source_ids: o["sources"]

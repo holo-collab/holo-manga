@@ -56,6 +56,187 @@ impl AppState {
         }
     }
 
+    /// 30-day TTL for runtime-detected Cloudflare host/package tags.
+    pub const CLOUDFLARE_TTL_SECS: i64 = 30 * 86_400;
+
+    fn cf_now_secs() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(1)
+    }
+
+    /// Extracts a normalized lowercase hostname (without `www.`) from a URL or bare host.
+    pub fn normalize_cf_host(url_or_host: &str) -> Option<String> {
+        let trimmed = url_or_host.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let rest = trimmed.split_once("://").map_or(trimmed, |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or("");
+        let host = if let Some(v6) = host_port.strip_prefix('[') {
+            v6.split(']').next().unwrap_or("")
+        } else {
+            host_port.split(':').next().unwrap_or("")
+        };
+        let low = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let low = low.strip_prefix("www.").unwrap_or(&low);
+        if low.is_empty() || !low.contains('.') || low.contains(char::is_whitespace) || low.contains(',') || low.contains('=') {
+            return None;
+        }
+        Some(low.to_string())
+    }
+
+    /// True when an error string from a source/extension indicates a Cloudflare or browser check challenge.
+    pub fn is_cloudflare_error(err: &str) -> bool {
+        if ui_browser_check::SiteFailure::parse(err).is_some() {
+            return true;
+        }
+        let low = err.to_ascii_lowercase();
+        [
+            "cloudflare",
+            "cf-mitigated",
+            "cf_clearance",
+            "turnstile",
+            "just a moment",
+            "browser check",
+            "challenge-platform",
+        ]
+        .iter()
+        .any(|w| low.contains(w))
+    }
+
+    fn record_cf_key(&mut self, key: String, now_secs: i64) {
+        let prev = self.settings.cloudflare_hosts.get(&key).copied();
+        // Avoid redundant SQLite writes if already refreshed within the last 24h.
+        if prev.is_some_and(|t| now_secs.saturating_sub(t) < 86_400) {
+            return;
+        }
+        self.settings.cloudflare_hosts.insert(key, now_secs);
+        // Prune expired entries (>30 days) and cap total entries to 256.
+        let cutoff = now_secs.saturating_sub(Self::CLOUDFLARE_TTL_SECS);
+        self.settings.cloudflare_hosts.retain(|_, ts| *ts >= cutoff);
+        while self.settings.cloudflare_hosts.len() > 256 {
+            if let Some(oldest) = self
+                .settings
+                .cloudflare_hosts
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.settings.cloudflare_hosts.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.settings_unsaved = true;
+        self.ext_sub_cache.1.clear();
+        self.needs_redraw = true;
+    }
+
+    fn cf_key_active(&self, key: &str, now_secs: i64) -> bool {
+        let cutoff = now_secs.saturating_sub(Self::CLOUDFLARE_TTL_SECS);
+        self.settings.cloudflare_hosts.get(key).is_some_and(|&ts| ts >= cutoff)
+    }
+
+    /// Persists a runtime-detected Cloudflare-protected hostname (e.g. from `CloudflareInterceptor`).
+    pub fn note_cloudflare_host(&mut self, host_or_url: &str) {
+        self.note_cloudflare_host_at(host_or_url, Self::cf_now_secs());
+    }
+
+    pub fn note_cloudflare_host_at(&mut self, host_or_url: &str, now_secs: i64) {
+        let Some(host) = Self::normalize_cf_host(host_or_url) else { return };
+        self.record_cf_key(host.clone(), now_secs);
+        let matching_pkgs: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| {
+                !s.pkg_name.is_empty()
+                    && Self::normalize_cf_host(&s.base_url).as_deref() == Some(host.as_str())
+            })
+            .map(|s| s.pkg_name.clone())
+            .collect();
+        for pkg in matching_pkgs {
+            self.record_cf_key(format!("pkg:{pkg}"), now_secs);
+        }
+    }
+
+    /// Records that `source_id` (and optionally `challenge_url`) answered with a Cloudflare challenge.
+    pub fn note_cloudflare_for_source(&mut self, source_id: i64, challenge_url: Option<&str>) {
+        self.note_cloudflare_for_source_at(source_id, challenge_url, Self::cf_now_secs());
+    }
+
+    pub fn note_cloudflare_for_source_at(&mut self, source_id: i64, challenge_url: Option<&str>, now_secs: i64) {
+        if let Some(url) = challenge_url
+            && let Some(host) = Self::normalize_cf_host(url)
+        {
+            self.record_cf_key(host, now_secs);
+        }
+        if let Some(src) = self.source_by_id(source_id).cloned() {
+            if let Some(host) = Self::normalize_cf_host(&src.base_url) {
+                self.record_cf_key(host, now_secs);
+            }
+            if !src.pkg_name.is_empty() {
+                self.record_cf_key(format!("pkg:{}", src.pkg_name), now_secs);
+            }
+        }
+    }
+
+    /// Inspects an error returned by `source_id`; if it's a Cloudflare challenge, remembers the source.
+    pub fn note_cloudflare_error(&mut self, source_id: i64, err: &str) {
+        if !Self::is_cloudflare_error(err) {
+            return;
+        }
+        let challenge_url = ui_browser_check::SiteFailure::parse(err).map(|f| match f {
+            ui_browser_check::SiteFailure::BrowserChallenge { url } => url,
+        });
+        self.note_cloudflare_for_source(source_id, challenge_url.as_deref());
+    }
+
+    /// Whether `s` is known to be protected by Cloudflare (via repo tag or runtime detection within 30 days).
+    pub fn source_is_cloudflare(&self, s: &SourceInfo) -> bool {
+        self.source_is_cloudflare_at(s, Self::cf_now_secs())
+    }
+
+    pub fn source_is_cloudflare_at(&self, s: &SourceInfo, now_secs: i64) -> bool {
+        if s.is_local || is_torrentio_source(s.id) {
+            return false;
+        }
+        if self.repo_extensions.iter().any(|e| {
+            e.cloudflare && ((!s.pkg_name.is_empty() && e.pkg == s.pkg_name) || e.source_ids.contains(&s.id))
+        }) {
+            return true;
+        }
+        if !s.pkg_name.is_empty() && self.cf_key_active(&format!("pkg:{}", s.pkg_name), now_secs) {
+            return true;
+        }
+        if let Some(host) = Self::normalize_cf_host(&s.base_url)
+            && self.cf_key_active(&host, now_secs)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Whether repo extension `e` is known to be protected by Cloudflare (pre-install repo tag or runtime detection).
+    pub fn ext_is_cloudflare(&self, e: &RepoExtension) -> bool {
+        self.ext_is_cloudflare_at(e, Self::cf_now_secs())
+    }
+
+    pub fn ext_is_cloudflare_at(&self, e: &RepoExtension, now_secs: i64) -> bool {
+        if e.cloudflare {
+            return true;
+        }
+        if !e.pkg.is_empty() && self.cf_key_active(&format!("pkg:{}", e.pkg), now_secs) {
+            return true;
+        }
+        self.sources.iter().any(|s| {
+            ((!e.pkg.is_empty() && s.pkg_name == e.pkg) || e.source_ids.contains(&s.id))
+                && self.source_is_cloudflare_at(s, now_secs)
+        })
+    }
+
     /// With 18+ off, an adult source still shows when the library reads from it.
     pub(super) fn source_shown_for_age(&self, s: &SourceInfo) -> bool {
         let adult = self.source_is_nsfw(s);

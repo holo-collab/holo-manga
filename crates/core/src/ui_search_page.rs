@@ -349,6 +349,9 @@ impl AppState {
     pub fn on_global_search_loaded(&mut self, source_id: i64, query: &str, mut items: Vec<MangaItem>, error: Option<String>) {
         items.iter_mut().for_each(MangaItem::decode_site_text);
         let error = error.filter(|e| !e.trim().is_empty());
+        if let Some(raw) = error.as_deref() {
+            self.note_cloudflare_error(source_id, raw);
+        }
         self.bulk_on_answer(source_id, query, &items);
         let priority = self.migrate_target_ids().to_vec();
         for migrate in [false, true] {

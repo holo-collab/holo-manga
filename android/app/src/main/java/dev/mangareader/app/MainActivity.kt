@@ -232,6 +232,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { nativePinCurrentThread(false) }
+        eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.onCloudflareHost = { host ->
+            runCatching { nativeCloudflareDetected(host) }
+        }
         live = true
         activeRef = java.lang.ref.WeakReference(this)
         captureDebugUpdateUrl(intent)
@@ -3625,6 +3628,7 @@ class MainActivity : Activity() {
     external fun nativeLanCacheFetchPage(sourceId: Long, url: String): ByteArray?
     external fun nativeCloudCacheFetchHlsSegment(epUrl: String, segUrl: String, headersFlat: Array<String>): ByteArray?
     private external fun nativePinCurrentThread(background: Boolean)
+    private external fun nativeCloudflareDetected(host: String)
 }
 
 /** Where a list's `repo.json` is: beside its index (same rule as the engine's repo_base). */

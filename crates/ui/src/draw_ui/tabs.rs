@@ -57,7 +57,21 @@ fn draw_modern_site_row(
         draw_letter_tile(gl, r, batch, pal, d, av, gp::INNER_R_DP * d, pill_col, &src.name);
     }
     let cy = y + p.card.h * 0.5;
-    r.text(gl, batch, &src.name, p.text_x, cy - 3.0 * d, pal.px(Role::RowTitle, d), p.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let is_cf = st.source_is_cloudflare(src);
+    let cf_lbl = st.tr("Cloudflare");
+    let cf_pill_w = if is_cf {
+        (r.measure(cf_lbl, pal.px(Role::Badge, d), 96.0 * d, pal.weight(Role::Badge)) + 10.0 * d).max(56.0 * d)
+    } else {
+        0.0
+    };
+    let name_max = if is_cf { (p.text_w - cf_pill_w - 6.0 * d).max(40.0 * d) } else { p.text_w };
+    r.text(gl, batch, &src.name, p.text_x, cy - 3.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    if is_cf {
+        let nw = r.measure(&src.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
+        let ox = p.text_x + nw + 6.0 * d;
+        batch.rect(Rect::new(ox, cy - 17.0 * d, cf_pill_w, 18.0 * d), Rgba::hex(pal.warn_text).with_alpha(0.16), 9.0 * d);
+        r.text(gl, batch, cf_lbl, ox + 5.0 * d, cy - 3.5 * d, pal.px(Role::Badge, d), cf_pill_w - 8.0 * d, Rgba::hex(pal.warn_text), pal.weight(Role::Badge));
+    }
     let meta = st.site_second_line(ids);
     r.text(gl, batch, &meta, p.text_x, cy + 19.0 * d, pal.px(Role::Meta, d), p.text_w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
     if let Some(b) = p.latest.map(off) {
@@ -735,7 +749,21 @@ fn draw_browse_tab(
                         let buttons = st.site_buttons(ids, y, cx, cw);
                         let right = buttons.iter().map(|(b, _)| b.x).fold(cx + cw - 10.0 * d, f32::min);
                         let text_w = right - (cx + 70.0 * d) - 6.0 * d;
-                        r.text(gl, batch, &src.name, cx + 70.0 * d, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                        let is_cf = st.source_is_cloudflare(&src);
+                        let cf_lbl = st.tr("Cloudflare");
+                        let cf_pill_w = if is_cf {
+                            (r.measure(cf_lbl, pal.px(Role::Badge, d), 96.0 * d, pal.weight(Role::Badge)) + 10.0 * d).max(56.0 * d)
+                        } else {
+                            0.0
+                        };
+                        let name_max = if is_cf { (text_w - cf_pill_w - 6.0 * d).max(40.0 * d) } else { text_w };
+                        r.text(gl, batch, &src.name, cx + 70.0 * d, y + 28.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                        if is_cf {
+                            let nw = r.measure(&src.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
+                            let ox = cx + 70.0 * d + nw + 6.0 * d;
+                            batch.rect(Rect::new(ox, y + 14.0 * d, cf_pill_w, 18.0 * d), Rgba::hex(pal.warn_text).with_alpha(0.16), pill(pal, 18.0 * d));
+                            r.text(gl, batch, cf_lbl, ox + 5.0 * d, y + 27.5 * d, pal.px(Role::Badge, d), cf_pill_w - 8.0 * d, Rgba::hex(pal.warn_text), pal.weight(Role::Badge));
+                        }
                         let mut mx = cx + 70.0 * d;
                         let chips = st.site_chips(ids, y, cx, cw);
                         let folded = chips.iter().any(|(_, _, id)| id.is_none());

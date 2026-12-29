@@ -74,6 +74,9 @@ pub struct Entry {
     pub lang: String,
     #[serde(default)]
     pub nsfw: i32,
+    /// Optional repo-provided hint that this site is gated by Cloudflare.
+    #[serde(default)]
+    pub cloudflare: bool,
     /// `anime` for a list of anime sources, `novel` for LNReader sources (absent: manga).
     #[serde(default)]
     pub kind: String,
@@ -313,6 +316,10 @@ fn parse_lnreader(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
             code: lnreader_version_code(version),
             lang: lang.clone(),
             nsfw: 0,
+            cloudflare: obj
+                .get("cloudflare")
+                .and_then(|x| x.as_bool().or_else(|| x.as_i64().map(|n| n != 0)))
+                .unwrap_or(false),
             kind: "novel".into(),
             site: site.to_string(),
             module: lnreader_absolute(list_url, &base, url),
@@ -566,5 +573,29 @@ mod tests {
         assert!(!entries[2].module.contains('['), "{}", entries[2].module);
         assert!(entries[2].module.is_ascii(), "{}", entries[2].module);
         assert_eq!(entries[3].lang, "ko");
+    }
+
+    #[test]
+    fn parses_optional_cloudflare_hint_in_converted_and_lnreader_indexes() {
+        let sha = "a".repeat(64);
+        let converted = format!(
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[
+                {{"name":"CF Site","pkg":"p.cf","version":"1.0","code":1,"lang":"en","module":"cf.js","sha256":"{sha}","size":10,"cloudflare":true}},
+                {{"name":"Open Site","pkg":"p.open","version":"1.0","code":1,"lang":"en","module":"open.js","sha256":"{sha}","size":10}}
+            ]}}"#
+        );
+        let list = parse(converted.as_bytes(), "https://repo.example/index.json").unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].cloudflare);
+        assert!(!list[1].cloudflare);
+
+        let ln = br#"[
+            {"id":"cfnov","name":"CF Novel","site":"https://cf.example/","lang":"English","version":"1.0.0","url":"https://repo.example/cf.js","iconUrl":"","cloudflare":true},
+            {"id":"opnov","name":"Open Novel","site":"https://op.example/","lang":"English","version":"1.0.0","url":"https://repo.example/op.js","iconUrl":""}
+        ]"#;
+        let ln_list = parse(ln, "https://repo.example/.dist/plugins.min.json").unwrap();
+        assert_eq!(ln_list.len(), 2);
+        assert!(ln_list[0].cloudflare);
+        assert!(!ln_list[1].cloudflare);
     }
 }

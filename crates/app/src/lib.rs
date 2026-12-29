@@ -86,6 +86,8 @@ enum Msg {
     PipAction(i32),
     ClosePlayer,
     WebViewClosed,
+    /// Hostname that triggered a Cloudflare challenge (reported by Android `CloudflareInterceptor`).
+    CloudflareHost(String),
     /// Cookies & User-Agent captured from Android's WebView on close, for the JS cookie jar.
     WebViewCookies { url: String, final_url: String, cookies: String, ua: String },
     /// Answers from the in-process QuickJS extension host (`holo-js-host`).
@@ -372,6 +374,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PipAction { .. } => "PipAction",
         Msg::ClosePlayer { .. } => "ClosePlayer",
         Msg::WebViewClosed { .. } => "WebViewClosed",
+        Msg::CloudflareHost(_) => "CloudflareHost",
         Msg::WebViewCookies { .. } => "WebViewCookies",
         Msg::JsHost(_) => "JsHost",
         Msg::QrScanned { .. } => "QrScanned",
@@ -1376,6 +1379,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::WebViewClosed => {
                     state.on_webview_done();
+                    dirty = true;
+                }
+                Msg::CloudflareHost(host) => {
+                    state.note_cloudflare_host(&host);
+                    if let Some(d) = db.as_ref() {
+                        state.save_settings_if_changed(d);
+                    }
                     dirty = true;
                 }
                 Msg::WebViewCookies { url, final_url, cookies, ua } => {
@@ -6430,5 +6440,21 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePinCurrentThr
         holo_ext_js::stream::pin_android_efficiency(true);
     } else {
         holo_ext_js::stream::pin_android_render_off_prime();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCloudflareDetected(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    host: JString<'_>,
+) {
+    let mut h = String::new();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        h = jstr(env, &host);
+        Ok(())
+    });
+    if !h.is_empty() {
+        send(Msg::CloudflareHost(h));
     }
 }

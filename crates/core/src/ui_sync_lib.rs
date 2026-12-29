@@ -541,6 +541,10 @@ impl AppState {
         now_ms: i64,
         db: &MangaDb,
     ) {
+        if let Some(raw) = error.as_deref() {
+            self.note_cloudflare_error(source_id, raw);
+            self.save_settings_if_changed(db);
+        }
         if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.source_id == source_id && m.url == manga_url) {
             if let Some(raw) = error.as_deref() {
                 let title = self.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_default();

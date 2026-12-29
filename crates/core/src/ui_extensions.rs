@@ -666,6 +666,7 @@ mod tests {
             code: 1,
             version: String::new(),
             nsfw: 0,
+            cloudflare: false,
             repo_base_url: String::new(),
             repo_url: String::new(),
             installed_code: 1,

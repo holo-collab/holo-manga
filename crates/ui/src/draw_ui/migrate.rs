@@ -217,7 +217,7 @@ pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let hb = st.header_bottom();
     let bar_top = st.bulk_bar_top();
     let view_h = (bar_top - hb).max(1.0);
-    let Some(bulk) = st.bulk.clone() else { return };
+    let Some(bulk) = st.bulk.take() else { return };
     let row_h = BULK_ROW_H * d;
     st.max_scroll = (bulk.items.len() as f32 * row_h - view_h).max(0.0);
     st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
@@ -270,6 +270,7 @@ pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch
             r.text(gl, batch, &bottom, rx, cy + 16.0 * d, pal.px(Role::Meta, d), rw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         }
     }
+    st.bulk = Some(bulk);
 
     draw_bottom_action_bar(
         gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, true,
@@ -365,8 +366,9 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                     continue;
                 }
                 let chips = st.migrate_targets_quick_chips();
-                let labels = [st.tr("Pinned"), st.tr("Select all"), st.tr("Use all")];
-                let chosen = [false, false, sel_count == 0];
+                let exclude_cf = st.migrate_targets.as_ref().is_some_and(|t| t.exclude_cloudflare);
+                let labels = [st.tr("Pinned"), st.tr("Select all"), st.tr("Use all"), st.tr("No CF")];
+                let chosen = [false, false, sel_count == 0 && !exclude_cf, exclude_cf];
                 for (idx, chip) in chips.into_iter().enumerate() {
                     crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, labels[idx], chosen[idx], st.settings.frosted_glass);
                 }
@@ -407,17 +409,24 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 let src = st.source_by_id(*source_id);
                 let name = src.map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
                 let is_nsfw = src.is_some_and(|s| st.source_is_nsfw(s));
+                let is_cf = src.is_some_and(|s| st.source_is_cloudflare(s));
                 let raw_sub = st.source_second_line(*source_id);
-                let sub = if is_nsfw {
-                    if raw_sub.is_empty() { "18+".to_string() } else { format!("18+ · {raw_sub}") }
-                } else {
-                    raw_sub
-                };
+                let mut tags: Vec<&str> = Vec::with_capacity(3);
+                if is_nsfw {
+                    tags.push("18+");
+                }
+                if is_cf {
+                    tags.push(st.tr("Cloudflare"));
+                }
+                if !raw_sub.is_empty() {
+                    tags.push(&raw_sub);
+                }
+                let sub = tags.join(" · ");
                 let tx = badge.x + badge.w + 12.0 * d;
                 let right = cx + cw;
                 let text_w = (right - 142.0 * d - sh - tx).max(40.0 * d);
                 r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw || is_cf { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
 
                 let up_col = if *rank > 0 { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
                 let dn_col = if *rank + 1 < sel_count { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
@@ -442,40 +451,61 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 let src = st.source_by_id(*source_id);
                 let name = src.map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
                 let is_nsfw = src.is_some_and(|s| st.source_is_nsfw(s));
+                let is_cf = src.is_some_and(|s| st.source_is_cloudflare(s));
                 let raw_sub = st.source_second_line(*source_id);
-                let sub = if is_nsfw {
-                    if raw_sub.is_empty() { "18+".to_string() } else { format!("18+ · {raw_sub}") }
-                } else {
-                    raw_sub
-                };
+                let mut tags: Vec<&str> = Vec::with_capacity(3);
+                if is_nsfw {
+                    tags.push("18+");
+                }
+                if is_cf {
+                    tags.push(st.tr("Cloudflare"));
+                }
+                if !raw_sub.is_empty() {
+                    tags.push(&raw_sub);
+                }
+                let sub = tags.join(" · ");
                 let tx = cx + 16.0 * d + sh;
                 let right = cx + cw;
                 let text_w = (right - 68.0 * d - sh - tx).max(40.0 * d);
                 r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw || is_cf { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
                 crate::parts::draw_tri_tick(batch, pal, right - 36.0 * d - sh, cy, d, 0);
             }
         }
     }
 
+    let exclude_cf = st.migrate_targets.as_ref().is_some_and(|t| t.exclude_cloudflare);
+    let non_cf_count = if sel_count == 0 && exclude_cf {
+        st.migrate_available_sources().iter().filter(|s| !st.source_is_cloudflare(s)).count()
+    } else {
+        0
+    };
     let btn_lbl = match st.migrate_targets.as_ref().map(|t| &t.next) {
         Some(MigrateTargetsNext::Bulk(olds)) => {
             let titles = st.titles_label_tr(olds.len());
-            if sel_count == 0 {
+            if sel_count == 0 && exclude_cf {
+                interpolate(st.tr("Migrate {titles} · {n} non-CF"), &[("titles", &titles), ("n", &non_cf_count.to_string())])
+            } else if sel_count == 0 {
                 interpolate(st.tr("Migrate {titles} · all sources"), &[("titles", &titles)])
             } else {
                 interpolate(st.tr("Migrate {titles} · {n} sources"), &[("titles", &titles), ("n", &sel_count.to_string())])
             }
         }
         Some(MigrateTargetsNext::Research) => {
-            if sel_count == 0 {
+            if sel_count == 0 && exclude_cf {
+                let tpl = if non_cf_count == 1 { st.tr("Search 1 non-CF source") } else { st.tr("Search {n} non-CF sources") };
+                interpolate(tpl, &[("n", &non_cf_count.to_string())])
+            } else if sel_count == 0 {
                 st.tr("Search all sources").to_string()
             } else {
                 interpolate(st.tr("Search {n} sources"), &[("n", &sel_count.to_string())])
             }
         }
         _ => {
-            if sel_count == 0 {
+            if sel_count == 0 && exclude_cf {
+                let tpl = if non_cf_count == 1 { st.tr("Use 1 non-CF source") } else { st.tr("Use {n} non-CF sources") };
+                interpolate(tpl, &[("n", &non_cf_count.to_string())])
+            } else if sel_count == 0 {
                 st.tr("Use all sources").to_string()
             } else {
                 interpolate(st.tr("Save {n} target sources"), &[("n", &sel_count.to_string())])

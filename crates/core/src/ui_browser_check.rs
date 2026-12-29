@@ -82,6 +82,20 @@ impl AppState {
     pub(super) fn capture_browser_check(&mut self, raw: &str, retry: AppCmd) -> bool {
         if !self.supports_js_extensions() { return false; }
         let Some(SiteFailure::BrowserChallenge { url }) = SiteFailure::parse(raw) else { return false; };
+        let sid = match &retry {
+            AppCmd::FetchSourceFeed { source_id, .. }
+            | AppCmd::FetchMangaDetails { source_id, .. }
+            | AppCmd::FetchChapters { source_id, .. }
+            | AppCmd::FetchPageList { source_id, .. }
+            | AppCmd::FetchPageImage { source_id, .. }
+            | AppCmd::FetchVideos { source_id, .. } => Some(*source_id),
+            _ => None,
+        };
+        if let Some(source_id) = sid {
+            self.note_cloudflare_for_source(source_id, Some(&url));
+        } else {
+            self.note_cloudflare_host(&url);
+        }
         let on_page = matches!((&self.screen, &retry),
             (Screen::SourceBrowse, AppCmd::FetchSourceFeed { .. }) |
             (Screen::MangaDetail, AppCmd::FetchMangaDetails { .. } | AppCmd::FetchChapters { .. }) |

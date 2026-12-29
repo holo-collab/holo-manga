@@ -488,6 +488,9 @@ pub struct RepoExtension {
     pub code: i64,
     pub version: String,
     pub nsfw: i32,
+    /// Optional repo hint that this extension's site is gated by Cloudflare.
+    #[serde(default)]
+    pub cloudflare: bool,
     pub repo_base_url: String,
     /// The list address this entry came from (e.g. `.../index.json` vs `.../index-adult.json`).
     /// Empty for legacy cached rows or synthetic test entries that only set `repo_base_url`.
@@ -836,6 +839,8 @@ pub struct AppSettings {
     /// Installed extensions the extension list rates for all ages though they call
     /// themselves 18+.
     pub all_ages_pkgs: Vec<String>,
+    /// Runtime-detected Cloudflare-protected hosts (`host` or `pkg:<pkg>`) mapped to last-seen Unix seconds (30-day TTL).
+    pub cloudflare_hosts: std::collections::HashMap<String, i64>,
     /// Languages of sources and extensions to show (lowercase codes); empty means all.
     pub source_langs: Vec<String>,
     /// The languages that were ticked when All languages was ticked, so unticking All brings them back.
@@ -1106,6 +1111,7 @@ impl Default for AppSettings {
             // Show 18+ sources by default outside App Store builds; App Store builds default to off.
             show_nsfw_sources: !cfg!(feature = "appstore"),
             all_ages_pkgs: Vec::new(),
+            cloudflare_hosts: std::collections::HashMap::new(),
             source_langs: vec!["en".into(), "all".into()],
             source_langs_before_all: Vec::new(),
             local_dir: String::new(),

@@ -248,6 +248,7 @@ mod tests {
             version: "1.0.1".into(),
             code: 1,
             nsfw: 0,
+            cloudflare: false,
             repo_base_url: repo.into(),
             repo_url: repo.into(),
             installed_code: 0,

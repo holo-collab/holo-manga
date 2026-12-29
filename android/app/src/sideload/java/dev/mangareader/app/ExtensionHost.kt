@@ -1776,6 +1776,7 @@ internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersio
             put("code", o.optLong("code", 0))
             put("version", o.optString("version", ""))
             put("nsfw", o.optInt("nsfw", 0))
+            put("cloudflare", o.optBoolean("cloudflare", false) || o.optInt("cloudflare", 0) != 0)
             put("repo_base_url", baseUrl)
             put("installed_code", installedVersions[pkg] ?: 0L)
             put("source_ids", sids)

@@ -64,6 +64,17 @@ impl MangaDb {
                         "default_reader_mode" => s.default_reader_mode = ReaderMode::from_str(&v),
                         "show_nsfw_sources" => s.show_nsfw_sources = v == "1",
                         "all_ages_pkgs" => s.all_ages_pkgs = v.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect(),
+                        "cloudflare_hosts" => {
+                            s.cloudflare_hosts = v
+                                .split(',')
+                                .filter_map(|pair| {
+                                    let (k, ts) = pair.split_once('=')?;
+                                    let k = k.trim();
+                                    let ts = ts.trim().parse::<i64>().ok()?;
+                                    (!k.is_empty() && ts > 0).then(|| (k.to_string(), ts))
+                                })
+                                .collect();
+                        }
                         "source_langs" => s.source_langs = parse_csv_strings(&v),
                         "source_langs_before_all" => s.source_langs_before_all = parse_csv_strings(&v),
                         "local_dir" => s.local_dir = v,
@@ -250,6 +261,14 @@ impl MangaDb {
             put("show_unread_badges", bool_str(s.show_unread_badges))?;
             put("ui_scale", &s.ui_scale.to_string())?;
             put("all_ages_pkgs", &s.all_ages_pkgs.join(","))?;
+            let mut cf_pairs: Vec<(&String, &i64)> = s.cloudflare_hosts.iter().collect();
+            cf_pairs.sort_by(|a, b| a.0.cmp(b.0));
+            let cf_csv = cf_pairs
+                .into_iter()
+                .map(|(k, ts)| format!("{k}={ts}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            put("cloudflare_hosts", &cf_csv)?;
             put("show_category_tabs", bool_str(s.show_category_tabs))?;
             put("incognito_mode", bool_str(s.incognito_mode))?;
             put("tracking_after_reading", bool_str(s.tracking_after_reading))?;

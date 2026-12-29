@@ -986,3 +986,75 @@ fn migrate_targets_filters_by_language_nsfw_and_search_query_and_scoped_select_a
     assert_eq!(st.settings.migrate_sources.len(), 2);
     assert!(st.settings.migrate_sources.contains(&10) && st.settings.migrate_sources.contains(&11));
 }
+
+#[test]
+fn cloudflare_detection_persists_with_ttl_tags_extensions_and_no_cf_filters_migration_targets() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2340.0;
+    st.sources = vec![
+        SourceInfo { id: 10, name: "CleanSite".into(), lang: "en".into(), base_url: "https://clean.example".into(), pkg_name: "p.clean".into(), ..Default::default() },
+        SourceInfo { id: 11, name: "RepoTaggedCF".into(), lang: "en".into(), base_url: "https://tagged.example".into(), pkg_name: "p.tagged".into(), ..Default::default() },
+        SourceInfo { id: 12, name: "RuntimeCF".into(), lang: "en".into(), base_url: "https://www.asuracomic.net".into(), pkg_name: "p.runtime".into(), ..Default::default() },
+    ];
+    st.repo_extensions = vec![
+        RepoExtension { name: "CleanSite".into(), pkg: "p.clean".into(), lang: "en".into(), code: 1, installed_code: 1, source_ids: vec![10], ..Default::default() },
+        RepoExtension { name: "RepoTaggedCF".into(), pkg: "p.tagged".into(), lang: "en".into(), code: 1, installed_code: 1, cloudflare: true, source_ids: vec![11], ..Default::default() },
+        RepoExtension { name: "RuntimeCF".into(), pkg: "p.runtime".into(), lang: "en".into(), code: 1, installed_code: 1, source_ids: vec![12], ..Default::default() },
+        RepoExtension { name: "UninstalledCF".into(), pkg: "p.uninst".into(), lang: "en".into(), code: 1, cloudflare: true, ..Default::default() },
+    ];
+
+    // Pre-install repo tag works immediately for both installed and uninstalled entries.
+    assert!(!st.source_is_cloudflare(&st.sources[0]));
+    assert!(st.source_is_cloudflare(&st.sources[1]));
+    assert!(!st.source_is_cloudflare(&st.sources[2]));
+    assert!(st.ext_is_cloudflare(&st.repo_extensions[1]));
+    assert!(st.ext_is_cloudflare(&st.repo_extensions[3]));
+    assert!(!st.ext_is_cloudflare(&st.repo_extensions[2]));
+
+    // Runtime Cloudflare error marks host + pkg and persists across SQLite save/load.
+    assert!(AppState::is_cloudflare_error("Cloudflare check needed"));
+    assert!(AppState::is_cloudflare_error("HOLO_BROWSER_CHALLENGE \"https://www.asuracomic.net/\""));
+    assert!(!AppState::is_cloudflare_error("No connection to the internet"));
+    let t0 = 1_750_000_000i64;
+    st.note_cloudflare_for_source_at(12, Some("https://www.asuracomic.net/manga/1"), t0);
+    assert!(st.source_is_cloudflare_at(&st.sources[2], t0 + 10));
+    assert!(st.ext_is_cloudflare_at(&st.repo_extensions[2], t0 + 10));
+    // Persists through Settings DB round-trip.
+    st.save_settings_if_changed(&db);
+    let reloaded = db.load_settings();
+    assert_eq!(reloaded.cloudflare_hosts.get("asuracomic.net").copied(), Some(t0));
+    assert_eq!(reloaded.cloudflare_hosts.get("pkg:p.runtime").copied(), Some(t0));
+    // Expires automatically after 30 days TTL.
+    assert!(st.source_is_cloudflare_at(&st.sources[2], t0 + AppState::CLOUDFLARE_TTL_SECS - 1));
+    assert!(!st.source_is_cloudflare_at(&st.sources[2], t0 + AppState::CLOUDFLARE_TTL_SECS + 1));
+
+    // Use real wall-clock timestamp so live filter uses it too.
+    st.note_cloudflare_error(12, "Cloudflare check needed");
+    assert!(st.source_is_cloudflare(&st.sources[2]));
+
+    // Open Migration Sources and verify "No CF" quick chip hides both CF sources (11 & 12).
+    st.open_migrate_targets(MigrateTargetsNext::Configure);
+    let visible_ids = |s: &AppState| -> Vec<i64> {
+        s.migrate_targets_layout()
+            .into_iter()
+            .filter_map(|(_, _, r)| match r {
+                MigrateTargetRow::Selected { source_id, .. } | MigrateTargetRow::Unselected { source_id } => Some(source_id),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(visible_ids(&st).len(), 3);
+    let quick = st.migrate_targets_quick_chips();
+    // Ensure all 4 quick chips stay within 360dp phone width cleanly!
+    assert!(quick[3].x + quick[3].w <= 1080.0 - 12.0 * 3.0, "No CF chip must fit inside 360dp width: {:?}", quick[3]);
+    // Tap "No CF" (index 3) -> only CleanSite (10) remains visible.
+    st.handle_tap(quick[3].x + quick[3].w * 0.5, quick[3].y + quick[3].h * 0.5, 100, &db);
+    assert!(st.migrate_targets.as_ref().unwrap().exclude_cloudflare);
+    assert_eq!(visible_ids(&st), vec![10]);
+
+    // Confirming with no individual selections while "No CF" is active saves only non-CF targets!
+    st.confirm_migrate_targets(&db);
+    assert_eq!(st.settings.migrate_sources, vec![10]);
+}

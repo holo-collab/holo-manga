@@ -705,6 +705,8 @@ impl AppState {
             return;
         }
         if let Some(raw) = error.as_deref() {
+            self.note_cloudflare_error(source_id, raw);
+            self.save_settings_if_changed(db);
             let retry = AppCmd::FetchSourceFeed { source_id, feed: self.browse_feed, query: self.browse_query.clone(), page, filters: self.filters_for(self.browse_feed) };
             if self.capture_browser_check(raw, retry) { return; }
         }
@@ -831,6 +833,8 @@ impl AppState {
     pub fn on_manga_details_loaded(&mut self, mut manga: MangaItem, error: Option<String>, db: &MangaDb) {
         manga.decode_site_text();
         if let Some(err) = error {
+            self.note_cloudflare_error(manga.source_id, &err);
+            self.save_settings_if_changed(db);
             // Drop stale errors belonging to a previously opened title.
             if !manga.url.is_empty()
                 && !self.detail_manga.as_ref().is_some_and(|d| d.source_id == manga.source_id && d.url == manga.url)

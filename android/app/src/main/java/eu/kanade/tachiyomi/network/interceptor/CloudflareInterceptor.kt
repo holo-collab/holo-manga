@@ -49,6 +49,7 @@ class CloudflareInterceptor(
         if (skipWebView || !isChallenge(response)) return response
         val code = response.code
         response.close()
+        runCatching { onCloudflareHost?.invoke(request.url.host) }
         // Never block the main thread waiting on a WebView that needs that same thread.
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw IOException(CheckRules.error(code))
@@ -209,6 +210,8 @@ class CloudflareInterceptor(
         private const val TIMEOUT_MS = 30_000L
         private val hostLocks = HashMap<String, java.util.concurrent.locks.ReentrantLock>()
         private val failedChecks = FailedChecks()
+        @Volatile
+        var onCloudflareHost: ((String) -> Unit)? = null
 
         fun hasFailedCheck(url: String): Boolean {
             val host = url.toHttpUrlOrNull()?.host ?: return false

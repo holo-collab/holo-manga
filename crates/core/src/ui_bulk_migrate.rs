@@ -91,6 +91,8 @@ pub struct MigrateTargetsState {
     pub lang_filter: Option<String>,
     /// Content rating filter (`All`, `Sfw`, `Nsfw`).
     pub nsfw_filter: MigrateNsfwFilter,
+    /// When true, hides Cloudflare-protected target sources (and excludes them if confirmed with none selected).
+    pub exclude_cloudflare: bool,
 }
 
 impl MigrateTargetsState {
@@ -101,6 +103,7 @@ impl MigrateTargetsState {
             query: String::new(),
             lang_filter: None,
             nsfw_filter: MigrateNsfwFilter::All,
+            exclude_cloudflare: false,
         }
     }
 }
@@ -552,6 +555,13 @@ impl AppState {
         self.scroll_y = 0.0;
     }
 
+    pub fn toggle_migrate_targets_exclude_cloudflare(&mut self) {
+        if let Some(t) = self.migrate_targets.as_mut() {
+            t.exclude_cloudflare = !t.exclude_cloudflare;
+        }
+        self.scroll_y = 0.0;
+    }
+
     /// True when the SFW/NSFW filter chips should be displayed on `Screen::MigrateTargets`.
     pub fn migrate_targets_show_nsfw_chips(&self) -> bool {
         self.settings.show_nsfw_sources
@@ -636,6 +646,9 @@ impl AppState {
                 }
             }
         }
+        if t.exclude_cloudflare && self.source_is_cloudflare(s) {
+            return false;
+        }
         let q = t.query.trim().to_ascii_lowercase();
         if !q.is_empty() {
             let lname = language_name(&s.lang).to_ascii_lowercase();
@@ -652,7 +665,10 @@ impl AppState {
 
     pub fn migrate_targets_has_active_filter(&self) -> bool {
         self.migrate_targets.as_ref().is_some_and(|t| {
-            t.lang_filter.is_some() || t.nsfw_filter != MigrateNsfwFilter::All || !t.query.trim().is_empty()
+            t.lang_filter.is_some()
+                || t.nsfw_filter != MigrateNsfwFilter::All
+                || t.exclude_cloudflare
+                || !t.query.trim().is_empty()
         })
     }
 
@@ -736,20 +752,26 @@ impl AppState {
         self.open_migrate_targets(MigrateTargetsNext::Bulk(olds));
     }
 
-    /// Quick chips on `Screen::MigrateTargets`: [Pinned, Select all, Use all].
-    pub fn migrate_targets_quick_chips(&self) -> [Rect; 3] {
+    /// Quick chips on `Screen::MigrateTargets`: [Pinned, Select all, Use all, No CF].
+    pub fn migrate_targets_quick_chips(&self) -> [Rect; 4] {
         let d = self.density;
-        let per = if self.desktop { 8.4 } else { 7.4 };
-        let labels = [self.tr("Pinned"), self.tr("Select all"), self.tr("Use all")];
+        let per = if self.desktop { 7.8 } else { 6.6 };
+        let upper = if self.desktop { 10.2 } else { 8.8 };
+        let gap = 6.0 * d;
+        let labels = [self.tr("Pinned"), self.tr("Select all"), self.tr("Use all"), self.tr("No CF")];
         let y = self.header_bottom() - self.scroll_y
             + self.migrate_targets_search_row_h()
             + MIGRATE_TARGET_FILTER_H * d
             + (MIGRATE_TARGET_QUICK_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
         let mut x = self.content_left() + 16.0 * d;
         std::array::from_fn(|i| {
-            let w = (labels[i].chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP + 4.0) * d;
+            let text_dp: f32 = labels[i]
+                .chars()
+                .map(|c| if c.is_ascii_uppercase() { upper } else { per })
+                .sum();
+            let w = (text_dp + 2.0 * super::glass_parts::CHIP_PAD_DP).max(66.0) * d;
             let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
-            x += w + super::glass_parts::CHIP_GAP_DP * d;
+            x += w + gap;
             r
         })
     }
@@ -851,9 +873,17 @@ impl AppState {
 
     pub fn confirm_migrate_targets(&mut self, db: &MangaDb) {
         let Some(state) = self.migrate_targets.take() else { return };
-        let avail: HashSet<i64> = self.migrate_available_sources().into_iter().map(|s| s.id).collect();
+        let all_avail = self.migrate_available_sources();
+        let avail: HashSet<i64> = all_avail.iter().map(|s| s.id).collect();
         let mut seen = HashSet::new();
-        let clean: Vec<i64> = state.selected.into_iter().filter(|id| avail.contains(id) && seen.insert(*id)).collect();
+        let mut clean: Vec<i64> = state.selected.into_iter().filter(|id| avail.contains(id) && seen.insert(*id)).collect();
+        if state.exclude_cloudflare && clean.is_empty() {
+            clean = all_avail
+                .iter()
+                .filter(|s| !self.source_is_cloudflare(s))
+                .map(|s| s.id)
+                .collect();
+        }
         *self.migrate_target_ids_mut() = clean;
         let _ = db.save_settings(&self.settings);
         if let Some((prev, prev_scroll)) = self.back_stack.pop() {
@@ -986,6 +1016,7 @@ impl AppState {
                             t.selected.clear();
                         }
                     }
+                    Some(3) => self.toggle_migrate_targets_exclude_cloudflare(),
                     _ => {}
                 }
             }

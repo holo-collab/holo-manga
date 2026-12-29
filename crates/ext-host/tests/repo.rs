@@ -35,6 +35,7 @@ fn a_json_index_is_read_like_the_phone_reads_it() {
             code: 2,
             version: "1.4.2".into(),
             nsfw: 0,
+            cloudflare: false,
             repo_base_url: "https://repo.example/repo".into(),
             installed_code: 0,
             source_ids: vec![1234567890123],
