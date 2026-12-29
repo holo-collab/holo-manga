@@ -231,9 +231,6 @@ impl AppState {
         }
         if self.screen == Screen::NovelReader {
             if let Some(nr) = self.novel_reader.as_ref() {
-                if nr.loading {
-                    return true;
-                }
                 if !self.novel_paged() && (nr.scroll_vel.abs() > 12.0 || (!self.touch.active && nr.pull_next > 0.5)) {
                     return true;
                 }

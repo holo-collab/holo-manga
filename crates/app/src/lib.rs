@@ -702,8 +702,10 @@ fn merge_hybrid_sources(apk: &[SourceInfo], js: &[SourceInfo]) -> Vec<SourceInfo
 
 fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Raise render thread to Android THREAD_PRIORITY_URGENT_DISPLAY (-8) so background
-    // extension, cover decode, or ART threads never preempt a 120 Hz frame.
+    // extension, cover decode, or ART threads never preempt a 120 Hz frame, while keeping
+    // the render thread off high-wattage Prime cores on flagship SoCs (>= 4 fast non-Prime cores).
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) };
+    holo_ext_js::stream::pin_android_render_off_prime();
     let native_vsync = vsync::start(&WANT_VSYNC, |ns| send(Msg::Vsync(ns)));
     let mut state = AppState::new(3.0);
     #[cfg(feature = "appstore")]
@@ -3536,11 +3538,11 @@ impl holo_ext_js::net::Net for AndroidOkHttpNet {
     }
 }
 
-/// Spawns a short-lived local/background I/O or decode task at utility QoS (`nice = 6`) so it
-/// never inherits the render thread's `URGENT_DISPLAY (-8)` priority and spikes big CPU clocks.
+/// Spawns a short-lived local/background I/O or decode task at background E-core QoS (`nice = 10`
+/// + efficiency CPU affinity) so it never inherits the render thread's `URGENT_DISPLAY (-8)`.
 fn spawn_bg(f: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
-        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 6) };
+        holo_ext_js::stream::set_thread_qos(true);
         f();
     });
 }
@@ -6416,4 +6418,17 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCloudCacheFet
         Ok(())
     });
     out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePinCurrentThread(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    background: jboolean,
+) {
+    if background {
+        holo_ext_js::stream::pin_android_efficiency(true);
+    } else {
+        holo_ext_js::stream::pin_android_render_off_prime();
+    }
 }

@@ -131,13 +131,33 @@ class MainActivity : Activity() {
         private const val VAULT_BIO_FILE = "private_bio.bin"
     }
 
+    private fun bgThreadFactory(
+        prefix: String,
+        priority: Int = android.os.Process.THREAD_PRIORITY_BACKGROUND,
+    ): java.util.concurrent.ThreadFactory {
+        val seq = java.util.concurrent.atomic.AtomicInteger(1)
+        return java.util.concurrent.ThreadFactory { task ->
+            Thread({
+                try {
+                    android.os.Process.setThreadPriority(priority)
+                } catch (_: Throwable) {
+                }
+                try {
+                    nativePinCurrentThread(true)
+                } catch (_: Throwable) {
+                }
+                task.run()
+            }, "holo-$prefix-${seq.getAndIncrement()}").apply { isDaemon = true }
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
-    // Dedicated pools so reading pages NEVER waits behind covers or library sync,
-    // while ExtensionHost enforces safe per-source rate limits (1/source updates, 3/source pages).
-    private val ioPool = Executors.newFixedThreadPool(4)
+    // Dedicated low-priority E-core pools so reading/UI never wait behind covers, searches,
+    // migrations, or library sync, and background work never pegs high-wattage Prime/P-cores.
+    private val ioPool = Executors.newFixedThreadPool(4, bgThreadFactory("io"))
     // Add-on downloads (Qualcomm's files, the translation pack) have their own threads, so a
     // long one never holds up chapters, pages or covers.
-    private val addonPool = Executors.newFixedThreadPool(2)
+    private val addonPool = Executors.newFixedThreadPool(2, bgThreadFactory("addon", android.os.Process.THREAD_PRIORITY_LOWEST))
     private val npuCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val packCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val tioCancel = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -147,7 +167,7 @@ class MainActivity : Activity() {
     @Volatile
     private var debugUpdateUrl: String? = null
     private val pagePool = ExtensionCalls.pageExecutor()
-    private val updatePool = Executors.newFixedThreadPool(6)
+    private val updatePool = Executors.newFixedThreadPool(6, bgThreadFactory("update"))
     /**
      * Covers newest-first: a fast scroll queues a cover for every row it passes,
      * and the ones on screen now are the last asked for. Oldest-first made them
@@ -158,22 +178,23 @@ class MainActivity : Activity() {
         object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
             override fun offer(e: Runnable): Boolean = offerFirst(e)
         },
+        bgThreadFactory("cover"),
     )
     private lateinit var libraryNotifier: LibraryUpdateNotifier
     private lateinit var translateNotifier: TranslateNotifier
     private var bleManager: BleNearbyManager? = null
     private var pendingBleAction: (() -> Unit)? = null
-    private val searchPool = Executors.newFixedThreadPool(6)
+    private val searchPool = Executors.newFixedThreadPool(6, bgThreadFactory("search"))
     // Search all sources: six at a time, each given 20 s, and searches the
     // person has since replaced are dropped before they start.
-    private val globalSearchPool = Executors.newFixedThreadPool(6)
-    private val globalSearchWorkers = Executors.newCachedThreadPool()
+    private val globalSearchPool = Executors.newFixedThreadPool(6, bgThreadFactory("gsearch"))
+    private val globalSearchWorkers = Executors.newCachedThreadPool(bgThreadFactory("gworker"))
     @Volatile private var latestGlobalSearch = ""
     @Volatile private var globalSearchEpoch = 0L
     @Volatile private var readerPageEpoch = 0L
     private val pageTaskSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var latestMigrateMatch = ""
-    private val downloadPool = Executors.newFixedThreadPool(3)
+    private val downloadPool = Executors.newFixedThreadPool(3, bgThreadFactory("dl", android.os.Process.THREAD_PRIORITY_LOWEST))
     private lateinit var extHost: ExtensionHost
     private lateinit var rootLayout: FrameLayout
     private lateinit var uiSurfaceView: SurfaceView
@@ -210,6 +231,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { nativePinCurrentThread(false) }
         live = true
         activeRef = java.lang.ref.WeakReference(this)
         captureDebugUpdateUrl(intent)
@@ -1514,7 +1536,7 @@ class MainActivity : Activity() {
      * (so a stuck one cannot hold up a retry) and gives up after [EPISODE_STEP_S]
      * seconds with a message, after writing down where it was stuck.
      */
-    private val openPool = Executors.newCachedThreadPool()
+    private val openPool = Executors.newCachedThreadPool(bgThreadFactory("open"))
 
     private fun <T> withDeadline(what: String, timedOut: T, limitS: Long = EPISODE_STEP_S, block: () -> T): T {
         val job = openPool.submit(java.util.concurrent.Callable { block() })
@@ -2965,7 +2987,7 @@ class MainActivity : Activity() {
     }
 
     /** Episodes download one at a time: they are large, and sites limit how fast one client pulls. */
-    private val episodePool = Executors.newSingleThreadExecutor()
+    private val episodePool = Executors.newSingleThreadExecutor(bgThreadFactory("epdl", android.os.Process.THREAD_PRIORITY_LOWEST))
     private val episodeDownloader by lazy {
         EpisodeDownloader(
             extHost.httpClient().newBuilder().cache(null).readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build(),
@@ -3602,6 +3624,7 @@ class MainActivity : Activity() {
     external fun nativeLanCacheFetchCover(url: String, key: String): ByteArray?
     external fun nativeLanCacheFetchPage(sourceId: Long, url: String): ByteArray?
     external fun nativeCloudCacheFetchHlsSegment(epUrl: String, segUrl: String, headersFlat: Array<String>): ByteArray?
+    private external fun nativePinCurrentThread(background: Boolean)
 }
 
 /** Where a list's `repo.json` is: beside its index (same rule as the engine's repo_base). */

@@ -1114,6 +1114,7 @@ class ExtensionHost(private val context: Context) {
                 } else if (animeHttp != null) {
                     reqBuilder.headers(animeHttp.headers)
                 }
+                reqBuilder.header(eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.NO_WEBVIEW_HEADER, "1")
                 val client = http?.client ?: animeHttp?.client ?: network.client
                 runCatching {
                     client.newCall(reqBuilder.build()).execute().use { resp ->

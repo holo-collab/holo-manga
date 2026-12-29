@@ -39,7 +39,7 @@ impl LifoPool {
         for i in 0..threads.max(1) {
             let st = state.clone();
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                holo_ext_js::stream::set_thread_qos(false);
+                holo_ext_js::stream::set_thread_qos(true);
                 loop {
                     let job = {
                         let mut g = st.0.lock().unwrap();
@@ -1795,7 +1795,7 @@ impl HostCore {
             shared,
             lists: Pool::new(pools.lists, "lists"),
             updates,
-            search: Pool::new(pools.search, "search"),
+            search: Pool::new_background(pools.search, "search"),
             playback: Pool::new(4, "playback"),
             pages: Pool::new(page_threads, "pages"),
             images: LifoPool::new(pools.images, "images"),

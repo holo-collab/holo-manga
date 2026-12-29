@@ -42,9 +42,11 @@ class CloudflareInterceptor(
     private val main = Handler(Looper.getMainLooper())
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        val request = chain.request()
+        val rawRequest = chain.request()
+        val skipWebView = rawRequest.header(NO_WEBVIEW_HEADER) != null
+        val request = if (skipWebView) rawRequest.newBuilder().removeHeader(NO_WEBVIEW_HEADER).build() else rawRequest
         val response = chain.proceed(request)
-        if (!isChallenge(response)) return response
+        if (skipWebView || !isChallenge(response)) return response
         val code = response.code
         response.close()
         // Never block the main thread waiting on a WebView that needs that same thread.
@@ -202,6 +204,7 @@ class CloudflareInterceptor(
     }
 
     companion object {
+        const val NO_WEBVIEW_HEADER = "X-Holo-No-CF-WebView"
         private const val TAG = "HoloMangaExt"
         private const val TIMEOUT_MS = 30_000L
         private val hostLocks = HashMap<String, java.util.concurrent.locks.ReentrantLock>()

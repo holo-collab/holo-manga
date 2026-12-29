@@ -296,6 +296,132 @@ pub fn fetch_with_jar(agent: &ureq::Agent, jar: &Jar, req: &Request) -> Result<V
     Err(format!("too many redirects from {host}"))
 }
 
+/// Efficiency-core CPU masks computed once from Linux sysfs (`/sys/devices/system/cpu/cpu*`).
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CpuTopologyMasks {
+    /// Strictest efficiency cluster (`cap == min_cap` when `>= 2` CPUs, else all `cap < max_cap`).
+    efficiency: Vec<usize>,
+    /// All non-Prime CPUs (`cap < max_cap`).
+    non_prime: Vec<usize>,
+    /// Present when `non_prime` has `>= 4` cores and peak clock `>= 2.2 GHz` (modern flagships like
+    /// SM8850 6× 3.63 GHz + 2× 4.61 GHz, SD 8 Gen 2/3, Dimensity 9300/9400), making it safe to
+    /// keep even UI/render/vsync threads completely off the high-wattage Prime cores with zero jank.
+    non_prime_fast: Option<Vec<usize>>,
+}
+
+/// Classifies `(cpu_id, capacity, max_freq_khz)` into strict efficiency and off-Prime masks.
+#[cfg(any(target_os = "android", test))]
+fn classify_cpu_masks(cpus: &[(usize, u64, u64)]) -> Option<CpuTopologyMasks> {
+    if cpus.len() < 2 {
+        return None;
+    }
+    let min_cap = cpus.iter().map(|&(_, cap, _)| cap).min()?;
+    let max_cap = cpus.iter().map(|&(_, cap, _)| cap).max()?;
+    if min_cap >= max_cap {
+        return None;
+    }
+    let non_prime: Vec<usize> = cpus.iter().filter(|&&(_, cap, _)| cap < max_cap).map(|&(id, _, _)| id).collect();
+    if non_prime.len() < 2 {
+        return None;
+    }
+    let min_cluster: Vec<usize> = cpus.iter().filter(|&&(_, cap, _)| cap == min_cap).map(|&(id, _, _)| id).collect();
+    let efficiency = if min_cluster.len() >= 2 { min_cluster } else { non_prime.clone() };
+    let non_prime_peak_khz = cpus
+        .iter()
+        .filter(|&&(_, cap, _)| cap < max_cap)
+        .map(|&(_, _, freq)| freq)
+        .max()
+        .unwrap_or(0);
+    let non_prime_fast = if non_prime.len() >= 4 && non_prime_peak_khz >= 2_200_000 {
+        Some(non_prime.clone())
+    } else {
+        None
+    };
+    Some(CpuTopologyMasks { efficiency, non_prime, non_prime_fast })
+}
+
+#[cfg(target_os = "android")]
+fn android_cpu_masks() -> Option<&'static CpuTopologyMasks> {
+    static MASKS: std::sync::OnceLock<Option<CpuTopologyMasks>> = std::sync::OnceLock::new();
+    MASKS
+        .get_or_init(|| {
+            let mut cpus = Vec::new();
+            for id in 0..32usize {
+                let base = format!("/sys/devices/system/cpu/cpu{id}");
+                if !std::path::Path::new(&base).exists() {
+                    continue;
+                }
+                let freq = std::fs::read_to_string(format!("{base}/cpufreq/cpuinfo_max_freq"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let cap = std::fs::read_to_string(format!("{base}/cpu_capacity"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&c| c > 0)
+                    .unwrap_or(freq);
+                if cap > 0 {
+                    cpus.push((id, cap, freq));
+                }
+            }
+            let masks = classify_cpu_masks(&cpus);
+            if let Some(m) = &masks {
+                log::info!(
+                    "android cpu affinity: efficiency={:?} non_prime={:?} render_off_prime={}",
+                    m.efficiency,
+                    m.non_prime,
+                    m.non_prime_fast.is_some()
+                );
+            }
+            masks
+        })
+        .as_ref()
+}
+
+#[cfg(target_os = "android")]
+fn apply_android_affinity(cpus: &[usize]) {
+    if cpus.is_empty() {
+        return;
+    }
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        for &id in cpus {
+            if id < libc::CPU_SETSIZE as usize {
+                libc::CPU_SET(id, &mut set);
+            }
+        }
+        let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+    }
+}
+
+/// Pins the calling thread on Android to efficiency / non-Prime CPU cores so background & JS
+/// extension work never wakes high-wattage Prime cores (`4.3–4.6 GHz`). No-op on other OSes.
+pub fn pin_android_efficiency(strict_background: bool) {
+    #[cfg(target_os = "android")]
+    if let Some(m) = android_cpu_masks() {
+        let target = if strict_background { &m.efficiency } else { &m.non_prime };
+        apply_android_affinity(target);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = strict_background;
+    }
+}
+
+/// On modern flagship Android SoCs whose non-Prime cluster already has >= 4 fast cores (>= 2.2 GHz,
+/// e.g. SM8850's 6× 3.63 GHz Oryon cluster), pins UI/render/vsync threads off the Prime cores too.
+/// No-op on older 4+4 Cortex-A55 SoCs so 60fps UI/video stays jank-free.
+pub fn pin_android_render_off_prime() {
+    #[cfg(target_os = "android")]
+    if let Some(m) = android_cpu_masks()
+        && let Some(fast) = &m.non_prime_fast
+    {
+        apply_android_affinity(fast);
+    }
+}
+
 /// Fixed-size worker pool taking boxed jobs in turn with panic isolation.
 /// Hints the OS scheduler to place the current worker thread onto efficiency cores / lower priority
 /// so background work (library updates, disk caching, cover fetches, downloads) never triggers
@@ -320,6 +446,7 @@ pub fn set_thread_qos(background: bool) {
         unsafe {
             libc::setpriority(libc::PRIO_PROCESS, 0, nice);
         }
+        pin_android_efficiency(background);
     }
     #[cfg(windows)]
     {
@@ -499,5 +626,44 @@ mod tests {
         // Second hop received the runtime Set-Cookie absorbed from the first native hop!
         let cookie = web_reqs[0].headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str());
         assert_eq!(cookie, Some("cdn_tok=xyz"));
+    }
+
+    #[test]
+    fn classify_cpu_masks_covers_flagship_big_little_and_homogeneous() {
+        // SM8850 (OPPO Find X9 Ultra): 6× 3.63 GHz (cap 762) + 2× 4.61 GHz Prime (cap 1024).
+        let sm8850 = [
+            (0, 762, 3_628_800), (1, 762, 3_628_800), (2, 762, 3_628_800),
+            (3, 762, 3_628_800), (4, 762, 3_628_800), (5, 762, 3_628_800),
+            (6, 1024, 4_608_000), (7, 1024, 4_608_000),
+        ];
+        let m = classify_cpu_masks(&sm8850).unwrap();
+        assert_eq!(m.efficiency, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(m.non_prime, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(m.non_prime_fast, Some(vec![0, 1, 2, 3, 4, 5]));
+
+        // SD845 (Xperia XZ2 Compact): 4× 1.77 GHz A55 + 4× 2.80 GHz A75.
+        let sd845 = [
+            (0, 440, 1_766_400), (1, 440, 1_766_400), (2, 440, 1_766_400), (3, 440, 1_766_400),
+            (4, 1024, 2_803_200), (5, 1024, 2_803_200), (6, 1024, 2_803_200), (7, 1024, 2_803_200),
+        ];
+        let m = classify_cpu_masks(&sd845).unwrap();
+        assert_eq!(m.efficiency, vec![0, 1, 2, 3]);
+        assert_eq!(m.non_prime, vec![0, 1, 2, 3]);
+        assert_eq!(m.non_prime_fast, None);
+
+        // SD 8 Gen 3 (2+5+1): 2× A520 + 5× A720 (3.15 GHz) + 1× X4 Prime (3.30 GHz).
+        let sd8g3 = [
+            (0, 320, 2_265_600), (1, 320, 2_265_600),
+            (2, 780, 2_956_800), (3, 780, 2_956_800), (4, 860, 3_148_800), (5, 860, 3_148_800), (6, 860, 3_148_800),
+            (7, 1024, 3_302_400),
+        ];
+        let m = classify_cpu_masks(&sd8g3).unwrap();
+        assert_eq!(m.efficiency, vec![0, 1]);
+        assert_eq!(m.non_prime, vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(m.non_prime_fast, Some(vec![0, 1, 2, 3, 4, 5, 6]));
+
+        // Homogeneous SoC / emulator -> None (no-op).
+        let homo = [(0, 1024, 2_400_000), (1, 1024, 2_400_000), (2, 1024, 2_400_000), (3, 1024, 2_400_000)];
+        assert_eq!(classify_cpu_masks(&homo), None);
     }
 }

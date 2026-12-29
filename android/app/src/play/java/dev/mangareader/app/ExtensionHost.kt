@@ -203,7 +203,11 @@ class ExtensionHost(private val context: Context) {
 
             val downloaded = if (coverUrl.startsWith("http")) {
                 runCatching {
-                    network.client.newCall(Request.Builder().url(coverUrl).build()).execute().use { resp ->
+                    val req = Request.Builder()
+                        .url(coverUrl)
+                        .header(eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.NO_WEBVIEW_HEADER, "1")
+                        .build()
+                    network.client.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) resp.body.bytes() else null
                     }
                 }.getOrNull()

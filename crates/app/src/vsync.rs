@@ -108,6 +108,7 @@ pub fn start(want: &'static AtomicBool, on_tick: fn(i64)) -> bool {
         .spawn(move || {
             // THREAD_PRIORITY_URGENT_DISPLAY (-8) so display callbacks never wait behind background work.
             unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) };
+            holo_ext_js::stream::pin_android_render_off_prime();
             let looper = unsafe {
                 sys::ALooper_prepare(sys::ALOOPER_PREPARE_ALLOW_NON_CALLBACKS as i32)
             };

@@ -393,9 +393,8 @@ pub(super) fn draw_novel_reader_screen(
     }
 
     if loading {
-        let mut anim = st.spinner_drawn;
-        draw_spinner(batch, ui_pal, &mut anim, st.spin_phase(), w * 0.5, h * 0.5 - 12.0 * d, 32.0 * d);
-        st.spinner_drawn = anim;
+        let ph = st.spin_phase();
+        draw_spinner(batch, ui_pal, &mut st.indicator_drawn, ph, w * 0.5, h * 0.5 - 12.0 * d, 32.0 * d);
         draw_centered_text(
             gl, r, batch, st.tr("Loading chapter..."), 0.0, w, h * 0.5 + 24.0 * d, 13.5 * d,
             w - 48.0 * d, sub, Weight::Regular,
