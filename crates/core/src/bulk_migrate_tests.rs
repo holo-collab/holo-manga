@@ -700,3 +700,196 @@ fn finished_bulk_migration_leaves_without_confirmation_and_active_move_blocks_ba
     assert!(st.bulk.is_none());
     assert_eq!(st.screen, Screen::MigrateSource);
 }
+
+#[test]
+fn title_match_handles_editions_articles_diacritics_without_matching_sequels() {
+    assert!(title_match("Solo Leveling (Official)", "Solo Leveling") >= 0.98);
+    assert!(title_match("Please Leave Me Alone - Web Novel", "Please Leave Me Alone") >= 0.98);
+    assert!(title_match("[Colored] The Beginning After the End (Tapas)", "The Beginning After the End") >= 0.98);
+    assert!(title_match("The Eminence in Shadow", "Eminence in Shadow") >= 0.95);
+    assert_eq!(title_match("Omniscient Reader's Viewpoint", "Omniscient Readers Viewpoint"), 1.0);
+    assert_eq!(title_match("Tōkyō Ghoul", "Tokyo Ghoul"), 1.0);
+    assert_eq!(title_match("Spice & Wolf", "Spice and Wolf"), 1.0);
+    assert!(title_match("Please Leave Me Alone", "Please Leave Me Alone Novel") >= 0.85);
+    // Sequels and spin-offs must still stay below auto-match threshold.
+    assert!(title_match("Solo Leveling", "Solo Leveling: Ragnarok") < 0.8);
+    assert!(title_match("Solo Leveling", "Solo Leveling: Side Story") < 0.8);
+    assert!(title_match("Overlord", "Overlord Season 2") < 0.8);
+}
+
+#[test]
+fn stuck_bulk_search_resolves_via_grace_window_and_hard_timeout() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for title in ["The Eminence in Shadow", "Unfindable Mystery Series"] {
+        let m = db.upsert_manga(&hit(5, title)).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+    }
+    let mut st = AppState::new(3.0);
+    st.clock_ms = 1_000_000;
+    st.load_from_db(&db);
+    st.sources = vec![src(5, "Old"), src(6, "Fast"), src(7, "Hung")];
+    st.migrate_source_id = 5;
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+
+    // Item 0 gets a 0.95 match from source 6, while source 7 hangs and never replies.
+    let q0 = st.bulk.as_ref().unwrap().items[0].old.title.clone();
+    st.on_global_search_loaded(6, &q0, vec![hit(6, "Eminence in Shadow")], None);
+    assert_eq!(st.bulk.as_ref().unwrap().items[0].state, BulkState::Searching);
+    let wake = st.indicator_wake_ms().expect("grace wake scheduled");
+    assert_eq!(wake, 1_000_000 + ui_bulk_migrate::BULK_MATCH_GRACE_MS);
+
+    // Advancing past BULK_MATCH_GRACE_MS promotes item 0 immediately without waiting for hung source 7.
+    assert!(st.tick_indicator(1_000_000 + ui_bulk_migrate::BULK_MATCH_GRACE_MS));
+    assert!(matches!(
+        &st.bulk.as_ref().unwrap().items[0].state,
+        BulkState::Found { new, .. } if new.source_id == 6 && new.title == "Eminence in Shadow"
+    ));
+
+    // Item 1 never receives ANY reply from sources 6 or 7 -> hard timeout cleanly resolves it to NotFound.
+    assert_eq!(st.bulk.as_ref().unwrap().items[1].state, BulkState::Searching);
+    assert!(st.tick_indicator(1_000_000 + ui_bulk_migrate::BULK_SEARCH_TIMEOUT_MS));
+    assert_eq!(st.bulk.as_ref().unwrap().items[1].state, BulkState::NotFound);
+    assert!(st.bulk.as_ref().unwrap().active_searches.is_empty());
+    assert!(st.bulk_search_wake_ms().is_none(), "no idle wakeups once searches finish");
+}
+
+#[test]
+fn cached_third_party_meta_and_description_aliases_feed_migration_queries_offline() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m1 = db
+        .upsert_manga(&MangaItem {
+            source_id: 5,
+            url: "/5/frieren".into(),
+            title: "Sousou no Frieren (Official)".into(),
+            in_library: true,
+            ..Default::default()
+        })
+        .unwrap();
+    db.put_third_party_meta(
+        m1.id,
+        &holo_track::TitleMetadata {
+            anilist_id: 118586,
+            title: "Frieren: Beyond Journey's End".into(),
+            alt_titles: vec!["Frieren at the Funeral".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let m2 = db
+        .upsert_manga(&MangaItem {
+            source_id: 5,
+            url: "/5/slime".into(),
+            title: "TenSura".into(),
+            description: "Slime story.\nAlternative: That Time I Got Reincarnated as a Slime / Tensei shitara Slime Datta Ken".into(),
+            in_library: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut st = AppState::new(3.0);
+    assert!(!st.settings.third_party_metadata, "works offline even with opt-in off");
+    st.load_from_db(&db);
+
+    let q1 = st.migration_queries_for(&m1);
+    assert_eq!(q1[0], "Sousou no Frieren (Official)");
+    assert_eq!(q1[1], "Sousou no Frieren", "edition-stripped base queued next");
+    assert!(q1.iter().any(|q| q == "Frieren: Beyond Journey's End"), "loaded from persisted third_party_meta: {q1:?}");
+
+    let q2 = st.migration_queries_for(&m2);
+    assert!(q2.iter().any(|q| q == "That Time I Got Reincarnated as a Slime"), "extracted from description: {q2:?}");
+}
+
+#[test]
+fn opt_in_metadata_enriches_bulk_migration_both_via_raw_rescore_and_synonym_retry() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m_rescore = db.upsert_manga(&hit(5, "Sousou no Frieren")).unwrap();
+    db.set_in_library(m_rescore.id, true, 0).unwrap();
+    let m_retry = db.upsert_manga(&hit(5, "Tensei shitara Slime Datta Ken")).unwrap();
+    db.set_in_library(m_retry.id, true, 0).unwrap();
+
+    let mut st = AppState::new(3.0);
+    st.settings.third_party_metadata = true;
+    st.load_from_db(&db);
+    st.settings.third_party_metadata = true;
+    st.sources = vec![src(5, "Old"), src(6, "Six")];
+    st.migrate_source_id = 5;
+    st.select_all_for_migrate();
+    st.cmds.clear();
+    st.start_bulk_migrate();
+
+    // Item 0 ("Sousou no Frieren"): source 6 returns the English title which didn't match raw string.
+    st.cmds.clear();
+    st.on_global_search_loaded(6, "Sousou no Frieren", vec![hit(6, "Frieren: Beyond Journey's End")], None);
+    assert_eq!(st.bulk.as_ref().unwrap().items[0].state, BulkState::Searching, "waits for metadata enrichment");
+    assert!(st.cmds.iter().any(|c| matches!(
+        c,
+        AppCmd::Tracking(holo_track::Job::FetchMigrateMeta { manga_id, .. }) if *manga_id == m_rescore.id
+    )));
+
+    // When metadata returns the official English title, item 0 immediately matches from raw_results with 0 extra searches!
+    st.cmds.clear();
+    st.on_tracking_event(
+        holo_track::Event::MigrateMeta {
+            manga_id: m_rescore.id,
+            result: Ok(Some(holo_track::TitleMetadata {
+                anilist_id: 118586,
+                title: "Frieren: Beyond Journey's End".into(),
+                alt_titles: vec!["Sousou no Frieren".into()],
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+    assert!(
+        matches!(&st.bulk.as_ref().unwrap().items[0].state, BulkState::Found { new, .. } if new.title == "Frieren: Beyond Journey's End"),
+        "raw candidate promoted instantly from metadata"
+    );
+    assert!(searched(&st).is_empty(), "zero extra source searches needed when raw candidate matched");
+
+    // Item 1 ("Tensei shitara Slime Datta Ken"): source 6 returns empty -> triggers FetchMigrateMeta -> retries with English title!
+    st.cmds.clear();
+    st.on_global_search_loaded(6, "Tensei shitara Slime Datta Ken", vec![], None);
+    assert!(st.cmds.iter().any(|c| matches!(
+        c,
+        AppCmd::Tracking(holo_track::Job::FetchMigrateMeta { manga_id, .. }) if *manga_id == m_retry.id
+    )));
+    st.cmds.clear();
+    st.on_tracking_event(
+        holo_track::Event::MigrateMeta {
+            manga_id: m_retry.id,
+            result: Ok(Some(holo_track::TitleMetadata {
+                anilist_id: 86399,
+                title: "That Time I Got Reincarnated as a Slime".into(),
+                alt_titles: vec!["TenSura".into()],
+                ..Default::default()
+            })),
+        },
+        &db,
+    );
+    assert!(
+        searched(&st).iter().any(|(sid, q)| *sid == 6 && q == "That Time I Got Reincarnated as a Slime"),
+        "retries source 6 with metadata title: {:?}",
+        searched(&st)
+    );
+    st.on_global_search_loaded(6, "That Time I Got Reincarnated as a Slime", vec![hit(6, "That Time I Got Reincarnated as a Slime")], None);
+    assert!(matches!(
+        &st.bulk.as_ref().unwrap().items[1].state,
+        BulkState::Found { new, .. } if new.title == "That Time I Got Reincarnated as a Slime"
+    ));
+}
+
+#[test]
+fn private_or_opt_out_titles_never_emit_migrate_meta_requests() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut priv_m = hit(5, "Secret Title");
+    priv_m.is_private = true;
+    let priv_m = db.upsert_manga(&priv_m).unwrap();
+    db.set_in_library(priv_m.id, true, 0).unwrap();
+
+    let mut st = AppState::new(3.0);
+    st.settings.third_party_metadata = true;
+    st.sources = vec![src(5, "Old"), src(6, "Six")];
+    st.cmds.clear();
+    st.start_migrate_for_manga(priv_m);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::Tracking(holo_track::Job::FetchMigrateMeta { .. }))));
+}

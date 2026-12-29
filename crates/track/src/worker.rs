@@ -63,6 +63,14 @@ pub enum Job {
         alt_titles: Vec<String>,
         ticket: u64,
     },
+    /// Lightweight opt-in metadata lookup for migration (title + official synonyms only;
+    /// skips secondary multi-site ratings and never cancels Title Info requests).
+    FetchMigrateMeta {
+        manga_id: i64,
+        media: Media,
+        title: String,
+        alt_titles: Vec<String>,
+    },
     /// Fetch opt-in weekly anime airing schedule from AniList.
     FetchAiringSchedule { from_s: i64, to_s: i64, ticket: u64 },
     /// Fetch opt-in Browse discovery chart (Trending / Seasonal / Top Rated) from AniList.
@@ -94,6 +102,7 @@ pub enum Event {
     MatchFailed { why: String },
     UserList { ticket: u64, tracker: i32, media: Media, results: Result<Vec<RemoteListItem>, String> },
     TitleMeta { ticket: u64, manga_id: i64, result: Result<Option<TitleMetadata>, String> },
+    MigrateMeta { manga_id: i64, result: Result<Option<TitleMetadata>, String> },
     AiringSchedule { ticket: u64, result: Result<Vec<AiringEntry>, String> },
     Discover { ticket: u64, kind: DiscoverKind, media: Media, page: u32, result: Result<(Vec<DiscoverItem>, bool), String> },
 }
@@ -361,6 +370,7 @@ impl Core {
                             j,
                             Job::FetchDiscover { .. }
                                 | Job::FetchTitleMeta { .. }
+                                | Job::FetchMigrateMeta { .. }
                                 | Job::FetchAiringSchedule { .. }
                                 | Job::FetchUserList { .. }
                         )
@@ -446,6 +456,9 @@ impl Core {
                 if self.latest.meta.load(Ordering::Relaxed) == ticket {
                     self.fetch_title_meta(manga_id, media, anilist_id, mal_id, &title, &alt_titles, ticket);
                 }
+            }
+            Job::FetchMigrateMeta { manga_id, media, title, alt_titles } => {
+                self.fetch_migrate_meta(manga_id, media, &title, &alt_titles);
             }
             Job::FetchAiringSchedule { from_s, to_s, ticket } => {
                 if self.latest.airing.load(Ordering::Relaxed) == ticket {
@@ -1634,6 +1647,103 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Lightweight metadata lookup used during migration: fetches canonical title + synonyms
+    /// from the edge proxy / AniList / MangaUpdates without running secondary multi-site ratings
+    /// or interfering with `self.latest.meta`.
+    fn fetch_migrate_meta(&mut self, manga_id: i64, media: Media, title: &str, alt_titles: &[String]) {
+        let now = self.now();
+        let candidates = extras::title_search_candidates(title, alt_titles);
+        let primary_query = candidates.first().map(String::as_str).unwrap_or(title);
+        if media != Media::Novel {
+            if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_title_req(b, k, media, None, None, primary_query)) {
+                match extras::read_proxy_title(&body, now) {
+                    Ok(Some(meta)) => {
+                        self.say(Event::MigrateMeta { manga_id, result: Ok(Some(meta)) });
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        self.extra_host_cool.insert("proxy", now + 2 * 60 * 1000);
+                    }
+                }
+            }
+        }
+        let mut res: Result<Option<extras::TitleMetadata>, String> = Ok(None);
+        for cand in candidates.iter().take(2) {
+            let attempt = self
+                .anilist_public_or_authed(&|t| extras::title_meta_req(media, None, None, cand, t))
+                .and_then(|r| extras::read_title_meta_for(&r.body, media, now, cand))
+                .map_err(|e| plain(&e));
+            match attempt {
+                Ok(Some(found)) => {
+                    res = Ok(Some(found));
+                    break;
+                }
+                Ok(None) => continue,
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        if matches!(res, Ok(None)) && media == Media::Novel {
+            for cand in candidates.iter().take(2) {
+                let adapted = self
+                    .anilist_public_or_authed(&|t| extras::title_meta_req_unfiltered_manga(cand, t))
+                    .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, cand));
+                if let Ok(Some(mut cand_meta)) = adapted {
+                    if cand_meta.format == "Novel" {
+                        if !cand.is_empty() && !cand_meta.alt_titles.iter().any(|x| x.eq_ignore_ascii_case(cand)) {
+                            cand_meta.alt_titles.push(cand.clone());
+                        }
+                        res = Ok(Some(cand_meta));
+                        break;
+                    } else if let Some(rel) = cand_meta.relations.iter().find(|r| r.media == 2 && r.anilist_id > 0) {
+                        let novel_res = self
+                            .anilist_public_or_authed(&|t| extras::title_meta_req(Media::Novel, Some(rel.anilist_id), None, cand, t))
+                            .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, cand))
+                            .map_err(|e| plain(&e));
+                        if let Ok(Some(mut novel_meta)) = novel_res {
+                            if !cand.is_empty()
+                                && !novel_meta.title.eq_ignore_ascii_case(cand)
+                                && !novel_meta.alt_titles.iter().any(|x| x.eq_ignore_ascii_case(cand))
+                            {
+                                novel_meta.alt_titles.push(cand.clone());
+                            }
+                            res = Ok(Some(novel_meta));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if matches!(res, Ok(None)) && matches!(media, Media::Manga | Media::Novel) && !self.extra_host_cooling("mangaupdates", now) {
+            let net = &*self.cfg.net;
+            for cand in candidates.iter().take(2) {
+                let mut req = extras::mangaupdates_score_req(cand);
+                req.timeout_s = Some(6);
+                match net.send(&req) {
+                    Ok(r) if r.status == 200 => {
+                        if let Some(mu_meta) = extras::read_mangaupdates_fallback_meta_for(&r.body, &candidates, media, now) {
+                            res = Ok(Some(mu_meta));
+                            break;
+                        }
+                    }
+                    Ok(r) if r.status == 429 || r.status >= 500 => {
+                        self.note_extra_host_status("mangaupdates", r.status, now);
+                        break;
+                    }
+                    Err(_) => {
+                        self.note_extra_host_status("mangaupdates", 0, now);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.say(Event::MigrateMeta { manga_id, result: res });
+    }
+
     fn fetch_title_meta(
         &mut self,
         manga_id: i64,

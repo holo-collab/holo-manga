@@ -1973,27 +1973,42 @@ impl HostCore {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
-                    let kind = s.engine.source_kind(source_id);
-                    let got = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
+                    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let kind = s.engine.source_kind(source_id);
+                        let res = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
+                        (kind, res)
+                    }));
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
-                    let err = got.as_ref().err().cloned();
-                    let items = got
-                        .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect())
-                        .unwrap_or_default();
+                    let (items, err) = match got {
+                        Ok((kind, Ok((i, _)))) => (
+                            i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect(),
+                            None,
+                        ),
+                        Ok((_, Err(e))) => (Vec::new(), Some(e)),
+                        Err(_) => (Vec::new(), Some("Search failed".into())),
+                    };
                     s.send(HostMsg::GlobalSearch { source_id, query, items, err });
                 });
             }
-            // Bulk migration matches must not be dropped when the user opens/closes a manual MigrateSearch.
+            // Bulk migration matches must not be dropped when the user opens/closes a manual MigrateSearch,
+            // and must always send a reply (even on panic) so no bulk slot ever hangs on "Searching...".
             AppCmd::FetchMigrateMatch { source_id, query } => {
                 self.search.run(move || {
-                    let kind = s.engine.source_kind(source_id);
-                    let got = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
-                    let err = got.as_ref().err().cloned();
-                    let items = got
-                        .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect())
-                        .unwrap_or_default();
+                    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let kind = s.engine.source_kind(source_id);
+                        let res = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
+                        (kind, res)
+                    }));
+                    let (items, err) = match got {
+                        Ok((kind, Ok((i, _)))) => (
+                            i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect(),
+                            None,
+                        ),
+                        Ok((_, Err(e))) => (Vec::new(), Some(e)),
+                        Err(_) => (Vec::new(), Some("Search failed".into())),
+                    };
                     s.send(HostMsg::GlobalSearch { source_id, query, items, err });
                 });
             }

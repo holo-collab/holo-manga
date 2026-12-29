@@ -7,10 +7,22 @@ use super::*;
 
 /// A title counts as the same manga from this score up.
 const MATCH_AT: f32 = 0.8;
+/// Exact or edition-tag-stripped exact matches resolve immediately when no higher-priority
+/// source is still pending.
+const EXACT_EARLY_SCORE: f32 = 0.98;
 /// Maximum titles searched in parallel during bulk migration.
 pub const BULK_SEARCH_CONCURRENCY: usize = 4;
 /// Maximum titles fetching chapters & migrating in parallel during bulk migration.
 pub const BULK_MIGRATE_CONCURRENCY: usize = 4;
+/// Hard ceiling per bulk search wave (or metadata lookup) so a slow/dropped source never leaves
+/// an item stuck on "Searching..." forever.
+pub const BULK_SEARCH_TIMEOUT_MS: u64 = 25_000;
+/// Grace window after a strong match arrives when searching all sources without priority.
+pub const BULK_MATCH_GRACE_MS: u64 = 4_000;
+/// Grace window after a match arrives when waiting for higher-priority sources.
+pub const BULK_PRIORITY_GRACE_MS: u64 = 8_000;
+/// Cap on raw returned items cached per active slot for zero-network re-scoring on metadata arrival.
+const BULK_RAW_CAP: usize = 48;
 
 #[derive(Clone, Debug)]
 pub enum BulkState {
@@ -83,10 +95,21 @@ pub const MIGRATE_TARGET_SEC_H: f32 = 34.0;
 pub struct BulkSearchSlot {
     pub waiting: HashSet<i64>,
     pub candidates: Vec<(usize, f32, MangaItem)>,
-    /// Primary title + fallback synonyms from linked trackers.
+    /// Raw items returned by target sources so arriving metadata synonyms can match immediately
+    /// without re-querying every source.
+    pub raw_results: Vec<(usize, MangaItem)>,
+    /// Primary title + fallback synonyms from trackers, cached metadata, and descriptions.
     pub queries: Vec<String>,
     /// Index into `queries` currently in flight.
     pub query_idx: usize,
+    /// When the current search wave or metadata request started (ms).
+    pub started_ms: u64,
+    /// When the first candidate >= MATCH_AT arrived in the current wave (ms).
+    pub first_match_ms: Option<u64>,
+    /// True once an on-demand metadata lookup has been requested for this item.
+    pub meta_requested: bool,
+    /// True while waiting for `Event::MigrateMeta` to return.
+    pub meta_pending: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,27 +151,208 @@ impl BulkMigrate {
     }
 }
 
-/// Lowercase letters and digits only, words split by single spaces.
+fn fold_diacritic(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' => 'i',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ź' | 'ż' | 'ž' => 'z',
+        other => other,
+    }
+}
+
+/// Lowercase letters and digits only, words split by single spaces, folding common diacritics,
+/// collapsing apostrophes (`Reader's` -> `readers`), and normalizing `&` -> `and`.
 pub(super) fn normalise(t: &str) -> String {
-    let mapped: String = t.chars().map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { ' ' }).collect();
+    let mut mapped = String::with_capacity(t.len() + 8);
+    for c in t.chars() {
+        if c == '\'' || c == '\u{2019}' || c == '\u{2018}' || c == '`' {
+            continue;
+        }
+        if c == '&' {
+            mapped.push_str(" and ");
+            continue;
+        }
+        if c.is_alphanumeric() {
+            for lc in c.to_lowercase() {
+                mapped.push(fold_diacritic(lc));
+            }
+        } else {
+            mapped.push(' ');
+        }
+    }
     mapped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// How alike two titles are, 0 to 1: 1 when they differ only in case,
-/// spaces and punctuation; otherwise the share of letter pairs in common.
-pub fn title_match(a: &str, b: &str) -> f32 {
-    let (a, b) = (normalise(a), normalise(b));
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
+fn is_edition_tag(tag: &str) -> bool {
+    let norm = normalise(tag);
+    matches!(
+        norm.as_str(),
+        "official"
+            | "official translation"
+            | "official colored"
+            | "official full color"
+            | "colored"
+            | "full color"
+            | "color"
+            | "fan colored"
+            | "digital"
+            | "digital colored"
+            | "digital colored comics"
+            | "uncensored"
+            | "raw"
+            | "scan"
+            | "scans"
+            | "ln"
+            | "wn"
+            | "light novel"
+            | "web novel"
+            | "novel"
+            | "manga"
+            | "manhwa"
+            | "manhua"
+            | "anime"
+            | "comic"
+            | "comics"
+            | "webtoon"
+            | "tapas"
+            | "tappytoon"
+            | "lezhin"
+            | "manta"
+            | "vertical"
+            | "scroll"
+            | "en"
+            | "eng"
+            | "english"
+            | "jp"
+            | "jpn"
+            | "kr"
+            | "cn"
+            | "complete"
+            | "completed"
+            | "remastered"
+            | "hd"
+            | "hq"
+            | "fixed"
+            | "simulpub"
+            | "promo"
+            | "official digital"
+    )
+}
+
+/// Strips common format/edition tags like `(Official)`, `(LN)`, `(Web Novel)`, `[Colored]`,
+/// or trailing ` - Web Novel` / ` - Light Novel` so edition variants match cleanly.
+pub(super) fn strip_edition_tags(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    loop {
+        let mut changed = false;
+        let t = s.trim();
+        for (open, close) in [('(', ')'), ('[', ']'), ('\u{3010}', '\u{3011}')] {
+            if let Some(rest) = t.strip_suffix(close) {
+                if let Some(idx) = rest.rfind(open) {
+                    let inner = &rest[idx + open.len_utf8()..];
+                    let prefix = rest[..idx].trim();
+                    if !prefix.is_empty() && is_edition_tag(inner) {
+                        s = prefix.to_string();
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if let Some(rest) = t.strip_prefix(open) {
+                if let Some(idx) = rest.find(close) {
+                    let inner = &rest[..idx];
+                    let suffix = rest[idx + close.len_utf8()..].trim();
+                    if !suffix.is_empty() && is_edition_tag(inner) {
+                        s = suffix.to_string();
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !changed {
+            let trimmed = s.trim();
+            for sep in [" - ", " \u{2013} ", " \u{2014} ", ": "] {
+                if let Some((left, right)) = trimmed.rsplit_once(sep) {
+                    let left = left.trim();
+                    if !left.is_empty() && is_edition_tag(right) {
+                        s = left.to_string();
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
     }
-    if a == b {
-        return 1.0;
+    s
+}
+
+fn strip_leading_article(norm: &str) -> &str {
+    for prefix in ["the ", "a ", "an "] {
+        if let Some(rest) = norm.strip_prefix(prefix) {
+            if rest.chars().count() >= 4 {
+                return rest;
+            }
+        }
     }
+    norm
+}
+
+fn is_sequel_or_spinoff_word(w: &str) -> bool {
+    matches!(
+        w,
+        "2" | "3"
+            | "4"
+            | "5"
+            | "ii"
+            | "iii"
+            | "iv"
+            | "2nd"
+            | "3rd"
+            | "season"
+            | "part"
+            | "sequel"
+            | "gaiden"
+            | "spinoff"
+            | "spin"
+            | "side"
+            | "extra"
+            | "ex"
+            | "anthology"
+            | "after"
+            | "ova"
+            | "movie"
+            | "special"
+            | "prologue"
+            | "epilogue"
+            | "zero"
+            | "return"
+            | "returns"
+            | "reborn"
+            | "reloaded"
+            | "doujin"
+            | "doujinshi"
+            | "oneshot"
+            | "4koma"
+    )
+}
+
+fn bigram_dice(a: &str, b: &str) -> f32 {
     let pairs = |s: &str| -> Vec<(char, char)> {
         let c: Vec<char> = s.chars().filter(|c| *c != ' ').collect();
         c.windows(2).map(|w| (w[0], w[1])).collect()
     };
-    let (pa, mut pb) = (pairs(&a), pairs(&b));
+    let (pa, mut pb) = (pairs(a), pairs(b));
     if pa.is_empty() || pb.is_empty() {
         return 0.0;
     }
@@ -161,6 +365,44 @@ pub fn title_match(a: &str, b: &str) -> f32 {
         }
     }
     2.0 * common as f32 / total
+}
+
+/// How alike two titles are, 0 to 1: 1 when they differ only in case, spaces, punctuation,
+/// apostrophes, `&`/`and`, or diacritics; 0.98 when they match after stripping edition tags
+/// like `(Official)` or `(Web Novel)`; 0.95 when only a leading article differs; 0.86 for safe
+/// high-ratio word containment without sequel/spin-off words; otherwise bigram Dice.
+pub fn title_match(a: &str, b: &str) -> f32 {
+    let (na, nb) = (normalise(a), normalise(b));
+    if na.is_empty() || nb.is_empty() {
+        return 0.0;
+    }
+    if na == nb {
+        return 1.0;
+    }
+    let (sa, sb) = (normalise(&strip_edition_tags(a)), normalise(&strip_edition_tags(b)));
+    if !sa.is_empty() && sa == sb {
+        return 0.98;
+    }
+    let (aa, ab) = (strip_leading_article(&sa), strip_leading_article(&sb));
+    if !aa.is_empty() && aa == ab {
+        return 0.95;
+    }
+    let mut best = bigram_dice(&na, &nb).max(bigram_dice(&sa, &sb));
+    // High-ratio word containment (e.g. "Please Leave Me Alone" vs "Please Leave Me Alone Novel")
+    // without falsely matching sequels or spin-offs ("Solo Leveling" vs "Solo Leveling: Ragnarok").
+    let wa: Vec<&str> = aa.split_whitespace().collect();
+    let wb: Vec<&str> = ab.split_whitespace().collect();
+    let (short, long) = if wa.len() <= wb.len() { (&wa, &wb) } else { (&wb, &wa) };
+    if short.len() >= 2 && short.len() * 4 >= long.len() * 3 {
+        let all_contained = short.iter().all(|w| long.contains(w));
+        if all_contained {
+            let extra_has_sequel = long.iter().filter(|w| !short.contains(w)).any(|w| is_sequel_or_spinoff_word(w));
+            if !extra_has_sequel {
+                best = best.max(0.86);
+            }
+        }
+    }
+    best
 }
 
 impl AppState {
@@ -532,12 +774,17 @@ impl AppState {
         self.fill_bulk_searches();
     }
 
+    fn bulk_now_ms(&self) -> u64 {
+        if self.clock_ms > 0 { self.clock_ms } else { crate::time::now_ms_u64() }
+    }
+
     /// Launch searches for waiting manga up to `BULK_SEARCH_CONCURRENCY` in flight at once.
     fn fill_bulk_searches(&mut self) {
         let len = match self.bulk.as_ref() {
             Some(b) => b.items.len(),
             None => return,
         };
+        let now = self.bulk_now_ms();
         for i in 0..len {
             let (in_flight, waiting_now, old) = {
                 let Some(b) = self.bulk.as_ref() else { return };
@@ -553,7 +800,7 @@ impl AppState {
             let query = queries.first().cloned().unwrap_or_else(|| old.title.clone());
             let Some(b) = self.bulk.as_mut() else { return };
             b.items[i].state = BulkState::Searching;
-            let mut slot = BulkSearchSlot { queries, query_idx: 0, ..Default::default() };
+            let mut slot = BulkSearchSlot { queries, query_idx: 0, started_ms: now, ..Default::default() };
             for (sid, _) in &b.items[i].targets {
                 slot.waiting.insert(*sid);
                 self.cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: query.clone() });
@@ -562,43 +809,196 @@ impl AppState {
         }
     }
 
+    /// Evaluates a finished (or timed-out) active search slot: picks the best candidate if any,
+    /// otherwise retries the next synonym, otherwise triggers an opt-in metadata lookup, otherwise
+    /// marks the item `NotFound`. Returns `true` if the slot finished and should be removed.
+    fn finalize_bulk_slot(
+        item: &mut BulkItem,
+        slot: &mut BulkSearchSlot,
+        now: u64,
+        allow_meta: bool,
+        out_cmds: &mut Vec<AppCmd>,
+    ) -> bool {
+        let best = slot
+            .candidates
+            .iter()
+            .max_by(|x, y| x.1.total_cmp(&y.1).then_with(|| y.0.cmp(&x.0)))
+            .map(|(r, _, m)| (*r, m.clone()));
+        match best {
+            Some((r, new)) => {
+                let source = item.targets.get(r).map(|t| t.1.clone()).unwrap_or_default();
+                item.state = BulkState::Found { new, source };
+                item.include = true;
+                true
+            }
+            None if slot.query_idx + 1 < slot.queries.len() => {
+                slot.query_idx += 1;
+                let next_q = slot.queries[slot.query_idx].clone();
+                slot.waiting.clear();
+                slot.started_ms = now;
+                slot.first_match_ms = None;
+                for (sid, _) in &item.targets {
+                    slot.waiting.insert(*sid);
+                    out_cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: next_q.clone() });
+                }
+                false
+            }
+            None if allow_meta && !slot.meta_requested && !item.old.is_private => {
+                slot.meta_requested = true;
+                slot.meta_pending = true;
+                slot.waiting.clear();
+                slot.started_ms = now;
+                slot.first_match_ms = None;
+                let alt_titles = holo_track::extras::extract_alt_titles_from_description(&item.old.description);
+                let media = match item.old.kind {
+                    1 => holo_track::Media::Anime,
+                    2 => holo_track::Media::Novel,
+                    _ => holo_track::Media::Manga,
+                };
+                out_cmds.push(AppCmd::Tracking(holo_track::Job::FetchMigrateMeta {
+                    manga_id: item.old.id,
+                    media,
+                    title: item.old.title.clone(),
+                    alt_titles,
+                }));
+                false
+            }
+            None => {
+                item.state = BulkState::NotFound;
+                item.include = false;
+                true
+            }
+        }
+    }
+
+    /// Earliest deadline (ms) at which an active bulk search slot should wake for its match grace
+    /// window or hard timeout. Returns `None` when idle so hosts stay at 0% CPU.
+    pub(crate) fn bulk_search_wake_ms(&self) -> Option<u64> {
+        let b = self.bulk.as_ref()?;
+        if b.active_searches.is_empty() {
+            return None;
+        }
+        let has_priority = !self.migrate_target_ids().is_empty();
+        let grace = if has_priority { BULK_PRIORITY_GRACE_MS } else { BULK_MATCH_GRACE_MS };
+        b.active_searches
+            .values()
+            .map(|slot| {
+                let hard = slot.started_ms.saturating_add(BULK_SEARCH_TIMEOUT_MS);
+                match slot.first_match_ms {
+                    Some(fm) if !slot.meta_pending => fm.saturating_add(grace).min(hard),
+                    _ => hard,
+                }
+            })
+            .min()
+    }
+
+    /// Checks active bulk search deadlines (match grace window + 25 s hard timeout) so a slow or
+    /// dropped extension never leaves an item stuck on "Searching..." forever.
+    pub(crate) fn bulk_search_watch(&mut self, now_ms: u64) -> bool {
+        let has_priority = !self.migrate_target_ids().is_empty();
+        let grace = if has_priority { BULK_PRIORITY_GRACE_MS } else { BULK_MATCH_GRACE_MS };
+        let allow_meta = self.settings.third_party_metadata;
+        let mut finished = Vec::new();
+        let mut out_cmds = Vec::new();
+        let mut changed = false;
+        {
+            let Some(b) = self.bulk.as_mut() else { return false };
+            if b.active_searches.is_empty() {
+                return false;
+            }
+            let keys: Vec<usize> = b.active_searches.keys().copied().collect();
+            for i in keys {
+                if b.items.get(i).is_none_or(|it| it.state != BulkState::Searching) {
+                    finished.push(i);
+                    continue;
+                }
+                let Some(slot) = b.active_searches.get_mut(&i) else { continue };
+                let hard = slot.started_ms.saturating_add(BULK_SEARCH_TIMEOUT_MS);
+                let deadline = match slot.first_match_ms {
+                    Some(fm) if !slot.meta_pending => fm.saturating_add(grace).min(hard),
+                    _ => hard,
+                };
+                if now_ms < deadline {
+                    continue;
+                }
+                changed = true;
+                slot.waiting.clear();
+                if slot.meta_pending {
+                    slot.meta_pending = false;
+                }
+                if Self::finalize_bulk_slot(&mut b.items[i], slot, now_ms, allow_meta, &mut out_cmds) {
+                    finished.push(i);
+                }
+            }
+            for i in &finished {
+                b.active_searches.remove(i);
+            }
+        }
+        self.cmds.extend(out_cmds);
+        if !finished.is_empty() {
+            self.fill_bulk_searches();
+        }
+        changed
+    }
+
     /// A source answered a search; match against any active bulk search waiting on
-    /// `(source_id, query)`, pick the best title once ready (trying fallback synonyms if none
-    /// matched), and fill any freed slot.
+    /// `(source_id, query)`, pick the best title once ready (trying fallback synonyms or opt-in
+    /// metadata if none matched), and fill any freed slot.
     pub(super) fn bulk_on_answer(&mut self, source_id: i64, query: &str, items: &[MangaItem]) {
         let has_priority = !self.migrate_target_ids().is_empty();
+        let allow_meta = self.settings.third_party_metadata;
+        let now = self.bulk_now_ms();
+        let manual_query = self.migrate_query.clone();
         let mut finished = Vec::new();
         let mut retry_cmds: Vec<AppCmd> = Vec::new();
         {
             let Some(b) = self.bulk.as_mut() else { return };
+            let manual_pick = b.pick;
             let keys: Vec<usize> = b.active_searches.keys().copied().collect();
             for i in keys {
                 if b.items.get(i).is_none_or(|it| it.state != BulkState::Searching) {
                     continue;
                 }
                 let Some(slot) = b.active_searches.get_mut(&i) else { continue };
-                let active_q = slot.queries.get(slot.query_idx).map(String::as_str).unwrap_or(b.items[i].old.title.as_str());
-                if active_q != query {
+                if slot.meta_pending {
                     continue;
                 }
-                if !slot.waiting.remove(&source_id) {
+                let active_q = slot.queries.get(slot.query_idx).map(String::as_str).unwrap_or(b.items[i].old.title.as_str());
+                let is_manual_assist = manual_pick == Some(i)
+                    && (query == manual_query || slot.queries.iter().any(|q| q == query));
+                if active_q == query {
+                    if !slot.waiting.remove(&source_id) && !is_manual_assist {
+                        continue;
+                    }
+                } else if is_manual_assist {
+                    slot.waiting.remove(&source_id);
+                } else {
                     continue;
                 }
                 let rank = b.items[i].targets.iter().position(|(sid, _)| *sid == source_id).unwrap_or(usize::MAX);
                 for m in items {
+                    if rank != usize::MAX
+                        && slot.raw_results.len() < BULK_RAW_CAP
+                        && !slot.raw_results.iter().any(|(_, prev)| prev.source_id == m.source_id && prev.url == m.url)
+                    {
+                        slot.raw_results.push((rank, m.clone()));
+                    }
                     let score = slot
                         .queries
                         .iter()
                         .map(|q| title_match(q, &m.title))
                         .fold(title_match(query, &m.title), f32::max);
-                    if score >= MATCH_AT {
+                    if score >= MATCH_AT && rank != usize::MAX {
                         slot.candidates.push((rank, score, m.clone()));
+                        if slot.first_match_ms.is_none() {
+                            slot.first_match_ms = Some(now);
+                        }
                     }
                 }
-                // Wait for the rest unless an exact match arrived. When the user set a custom
-                // source priority order, still wait for any higher-priority source that has not
-                // answered yet so #1 beats #2 even if #2 responds faster.
-                let best_exact_rank = slot.candidates.iter().filter(|c| c.1 >= 1.0).map(|c| c.0).min();
+                // Wait for the rest unless an exact (or edition-exact) match arrived. When the
+                // user set a custom source priority order, still wait for any higher-priority
+                // source that has not answered yet so #1 beats #2 even if #2 responds faster.
+                let best_exact_rank = slot.candidates.iter().filter(|c| c.1 >= EXACT_EARLY_SCORE).map(|c| c.0).min();
                 let done = if slot.waiting.is_empty() {
                     true
                 } else {
@@ -610,36 +1010,8 @@ impl AppState {
                         Some(_) => true,
                     }
                 };
-                if done {
-                    let best = slot
-                        .candidates
-                        .iter()
-                        .max_by(|x, y| x.1.total_cmp(&y.1).then_with(|| y.0.cmp(&x.0)))
-                        .map(|(r, _, m)| (*r, m.clone()));
-                    match best {
-                        Some((r, new)) => {
-                            let item = &mut b.items[i];
-                            let source = item.targets.get(r).map(|t| t.1.clone()).unwrap_or_default();
-                            item.state = BulkState::Found { new, source };
-                            finished.push(i);
-                        }
-                        None if slot.query_idx + 1 < slot.queries.len() => {
-                            // Try the next alternate title / synonym before declaring NotFound.
-                            slot.query_idx += 1;
-                            let next_q = slot.queries[slot.query_idx].clone();
-                            slot.waiting.clear();
-                            for (sid, _) in &b.items[i].targets {
-                                slot.waiting.insert(*sid);
-                                retry_cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: next_q.clone() });
-                            }
-                        }
-                        None => {
-                            let item = &mut b.items[i];
-                            item.state = BulkState::NotFound;
-                            item.include = false;
-                            finished.push(i);
-                        }
-                    }
+                if done && Self::finalize_bulk_slot(&mut b.items[i], slot, now, allow_meta, &mut retry_cmds) {
+                    finished.push(i);
                 }
             }
             for i in &finished {
@@ -649,6 +1021,143 @@ impl AppState {
         self.cmds.extend(retry_cmds);
         if !finished.is_empty() {
             self.fill_bulk_searches();
+        }
+    }
+
+    /// Handles arriving lightweight metadata (`Event::MigrateMeta`) for both Bulk Migration
+    /// (instant zero-network re-score of raw candidates + targeted synonym retry) and single-title
+    /// `Screen::MigrateSearch` (appends newly discovered synonyms to fallbacks and retries empty
+    /// source groups).
+    pub(crate) fn on_migrate_meta_loaded(
+        &mut self,
+        manga_id: i64,
+        result: Result<Option<holo_track::TitleMetadata>, String>,
+        db: &MangaDb,
+    ) {
+        let mut discovered: Vec<String> = Vec::new();
+        if let Ok(Some(meta)) = result {
+            if manga_id > 0 && db.get_third_party_meta(manga_id).is_none() {
+                let _ = db.put_third_party_meta(manga_id, &meta);
+            }
+            let mut latin = Vec::new();
+            let mut other = Vec::new();
+            let mut seen_norm = Vec::new();
+            for s in std::iter::once(meta.title.as_str())
+                .chain(meta.alt_titles.iter().map(String::as_str))
+                .chain(std::iter::once(meta.native_title.as_str()))
+            {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let norm = normalise(trimmed);
+                if norm.is_empty() || seen_norm.iter().any(|x| x == &norm) {
+                    continue;
+                }
+                seen_norm.push(norm);
+                if trimmed.chars().any(|c| c.is_ascii_alphabetic()) {
+                    latin.push(trimmed.to_string());
+                } else {
+                    other.push(trimmed.to_string());
+                }
+            }
+            discovered.extend(latin.into_iter().chain(other));
+            if manga_id > 0 && !discovered.is_empty() {
+                let entry = self.tracking.alt_titles_by_manga.entry(manga_id).or_default();
+                for s in &discovered {
+                    if !entry.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                        entry.push(s.clone());
+                    }
+                }
+            }
+        }
+
+        // 1. Advance any active BulkMigrate slot waiting on this title's metadata.
+        let now = self.bulk_now_ms();
+        let mut finished = Vec::new();
+        let mut out_cmds = Vec::new();
+        if let Some(b) = self.bulk.as_mut() {
+            let keys: Vec<usize> = b.active_searches.keys().copied().collect();
+            for i in keys {
+                if b.items.get(i).is_none_or(|it| it.state != BulkState::Searching || it.old.id != manga_id) {
+                    continue;
+                }
+                let Some(slot) = b.active_searches.get_mut(&i) else { continue };
+                if !slot.meta_pending {
+                    continue;
+                }
+                slot.meta_pending = false;
+                let mut added_queries: Vec<String> = Vec::new();
+                for cand in &discovered {
+                    if added_queries.len() >= 3 {
+                        break;
+                    }
+                    let norm = normalise(cand);
+                    if !norm.is_empty() && !slot.queries.iter().any(|q| normalise(q) == norm) {
+                        slot.queries.push(cand.clone());
+                        added_queries.push(cand.clone());
+                    }
+                }
+                // Instant zero-network re-score: if a target source already returned this work
+                // under one of its official metadata titles, promote it immediately.
+                if !added_queries.is_empty() {
+                    for (rank, m) in &slot.raw_results {
+                        let score = added_queries
+                            .iter()
+                            .map(|q| title_match(q, &m.title))
+                            .fold(0.0f32, f32::max);
+                        if score >= MATCH_AT {
+                            slot.candidates.push((*rank, score, m.clone()));
+                        }
+                    }
+                }
+                if Self::finalize_bulk_slot(&mut b.items[i], slot, now, false, &mut out_cmds) {
+                    finished.push(i);
+                }
+            }
+            for i in &finished {
+                b.active_searches.remove(i);
+            }
+        }
+        self.cmds.extend(out_cmds);
+        if !finished.is_empty() {
+            self.fill_bulk_searches();
+        }
+
+        // 2. Also enrich single-title manual `Screen::MigrateSearch` when open for this title.
+        if !discovered.is_empty()
+            && self.screen == Screen::MigrateSearch
+            && self.migrate_manga.as_ref().is_some_and(|m| m.id == manga_id)
+        {
+            let mut first_new_fb: Option<(usize, String)> = None;
+            let q_norm = normalise(&self.migrate_query);
+            for cand in &discovered {
+                if self.migrate_fallbacks.len() >= 4 {
+                    break;
+                }
+                let norm = normalise(cand);
+                if norm.is_empty() || norm == q_norm || self.migrate_fallbacks.iter().any(|f| normalise(f) == norm) {
+                    continue;
+                }
+                let idx = self.migrate_fallbacks.len();
+                self.migrate_fallbacks.push(cand.clone());
+                if first_new_fb.is_none() {
+                    first_new_fb = Some((idx, cand.clone()));
+                }
+            }
+            if let Some((fb_idx, alt_q)) = first_new_fb {
+                let mut retry_sids = Vec::new();
+                for g in &mut self.migrate_results {
+                    if !g.loading && g.items.is_empty() && g.error.is_none() {
+                        g.loading = true;
+                        retry_sids.push(g.source_id);
+                    }
+                }
+                for sid in retry_sids {
+                    self.migrate_source_fallback.insert(sid, fb_idx + 1);
+                    self.cmds.push(AppCmd::FetchGlobalSearch { source_id: sid, query: alt_q.clone() });
+                }
+            }
         }
     }
 

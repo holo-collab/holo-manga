@@ -1636,6 +1636,35 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Loads canonical + alternate titles from persisted `third_party_meta` rows so
+    /// migration can reuse cached AniList/MangaUpdates synonyms offline across restarts.
+    pub fn list_all_third_party_meta_titles(&self) -> std::collections::HashMap<i64, Vec<String>> {
+        let mut out: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+        let Ok(mut stmt) = self.conn.prepare("SELECT manga_id, payload FROM third_party_meta") else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else {
+            return out;
+        };
+        for row in rows.flatten() {
+            let (manga_id, payload) = row;
+            let Ok(meta) = serde_json::from_str::<holo_track::TitleMetadata>(&payload) else {
+                continue;
+            };
+            let entry = out.entry(manga_id).or_default();
+            for s in std::iter::once(meta.title.as_str())
+                .chain(meta.alt_titles.iter().map(String::as_str))
+                .chain(std::iter::once(meta.native_title.as_str()))
+            {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && !entry.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                    entry.push(trimmed.to_string());
+                }
+            }
+        }
+        out
+    }
+
     pub fn get_third_party_cache(&self, cache_key: &str) -> Option<(i64, String)> {
         self.conn
             .query_row(

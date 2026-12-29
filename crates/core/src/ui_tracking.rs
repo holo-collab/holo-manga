@@ -208,36 +208,74 @@ impl AppState {
                 }
             }
         }
+        for (mid, alts) in db.list_all_third_party_meta_titles() {
+            let entry = self.tracking.alt_titles_by_manga.entry(mid).or_default();
+            for a in alts {
+                if !entry.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+                    entry.push(a);
+                }
+            }
+        }
     }
 
-    /// Ordered search queries for migrating `manga`: primary title first, followed by up to 4
-    /// deduplicated alternate titles/synonyms from linked trackers (preferring Latin/English titles first).
+    /// Ordered search queries for migrating `manga`: primary title first, followed by an
+    /// edition-stripped base title (if different), then deduplicated alternate titles/synonyms
+    /// from linked trackers, cached third-party metadata, and embedded description aliases
+    /// (preferring Latin/English titles first).
     pub fn migration_queries_for(&self, manga: &MangaItem) -> Vec<String> {
         let mut out = vec![manga.title.clone()];
-        let Some(alts) = self.tracking.alt_titles_by_manga.get(&manga.id) else {
-            return out;
+        let mut seen_norm = vec![ui_bulk_migrate::normalise(&manga.title)];
+
+        let push_unique = |cand: &str, target: &mut Vec<String>, seen: &mut Vec<String>| {
+            let trimmed = cand.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let norm = ui_bulk_migrate::normalise(trimmed);
+            if norm.is_empty() || seen.iter().any(|s| s == &norm) {
+                return;
+            }
+            seen.push(norm);
+            target.push(trimmed.to_string());
         };
-        let primary_low = manga.title.trim().to_lowercase();
+
+        // If the primary title carries a format/edition suffix like `(Official)` or `(LN)`,
+        // immediately queue the clean base title so sites without the tag match cleanly.
+        let stripped = ui_bulk_migrate::strip_edition_tags(&manga.title);
+        if stripped.chars().count() >= 3 {
+            push_unique(&stripped, &mut out, &mut seen_norm);
+        }
+
         let mut latin = Vec::new();
         let mut other = Vec::new();
-        for a in alts {
-            let trimmed = a.trim();
-            if trimmed.is_empty() || trimmed.to_lowercase() == primary_low {
-                continue;
+        let mut collect = |cand: &str| {
+            let trimmed = cand.trim();
+            if trimmed.is_empty() {
+                return;
             }
-            if out.iter().any(|x| x.eq_ignore_ascii_case(trimmed))
-                || latin.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed))
-                || other.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed))
-            {
-                continue;
+            let norm = ui_bulk_migrate::normalise(trimmed);
+            if norm.is_empty() || seen_norm.iter().any(|s| s == &norm) {
+                return;
             }
+            seen_norm.push(norm);
             if trimmed.chars().any(|c| c.is_ascii_alphabetic()) {
                 latin.push(trimmed.to_string());
             } else {
                 other.push(trimmed.to_string());
             }
+        };
+
+        if let Some(alts) = self.tracking.alt_titles_by_manga.get(&manga.id) {
+            for a in alts {
+                collect(a);
+            }
         }
-        out.extend(latin.into_iter().chain(other).take(4));
+        for a in holo_track::extras::extract_alt_titles_from_description(&manga.description) {
+            collect(&a);
+        }
+
+        let cap = 5usize.saturating_sub(out.len());
+        out.extend(latin.into_iter().chain(other).take(cap));
         out
     }
 
@@ -506,6 +544,9 @@ impl AppState {
             }
             Event::TitleMeta { ticket, manga_id, result } => {
                 self.on_title_meta_loaded(ticket, manga_id, result, db);
+            }
+            Event::MigrateMeta { manga_id, result } => {
+                self.on_migrate_meta_loaded(manga_id, result, db);
             }
             Event::AiringSchedule { ticket, result } => {
                 self.on_airing_schedule_loaded(ticket, result, db);

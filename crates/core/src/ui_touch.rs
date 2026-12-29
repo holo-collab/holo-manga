@@ -152,6 +152,7 @@ impl AppState {
         });
         let spin = (self.indicator_drawn && !self.needs_scroll_frame())
             .then_some(self.spin_next_ms.unwrap_or(0));
+        let bulk = self.bulk_search_wake_ms();
         let toast = self.toast_until.and_then(|until| {
             if self.needs_scroll_frame() {
                 return None;
@@ -161,7 +162,7 @@ impl AppState {
             let rem_ms = until.saturating_duration_since(now).as_millis() as u64;
             Some(base.saturating_add(rem_ms.max(1)))
         });
-        spin.into_iter().chain(pages).chain(toast).min()
+        spin.into_iter().chain(pages).chain(bulk).chain(toast).min()
     }
 
     /// Turns a shown indicator by one whole step when its time has come and nothing else moves;
@@ -176,6 +177,7 @@ impl AppState {
             self.flush_dirty_updates();
         }
         let mut changed = self.reader_page_watch(now_ms);
+        changed |= self.bulk_search_watch(now_ms);
         if let Some(until) = self.toast_until {
             if Instant::now() >= until {
                 self.toast_until = None;

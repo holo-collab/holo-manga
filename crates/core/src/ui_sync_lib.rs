@@ -470,10 +470,29 @@ impl AppState {
         self.migrate_fallbacks = queries.into_iter().skip(1).collect();
         self.migrate_source_fallback.clear();
         self.migrate_query = q.clone();
+        let needs_meta = self.settings.third_party_metadata
+            && !manga.is_private
+            && self.migrate_fallbacks.is_empty();
+        let meta_job = needs_meta.then(|| {
+            let media = match manga.kind {
+                1 => holo_track::Media::Anime,
+                2 => holo_track::Media::Novel,
+                _ => holo_track::Media::Manga,
+            };
+            AppCmd::Tracking(holo_track::Job::FetchMigrateMeta {
+                manga_id: manga.id,
+                media,
+                title: manga.title.clone(),
+                alt_titles: holo_track::extras::extract_alt_titles_from_description(&manga.description),
+            })
+        });
         self.migrate_manga = Some(manga);
         self.migrate_confirm = None;
         self.push_screen(Screen::MigrateSearch);
         self.run_migrate_search(q);
+        if let Some(cmd) = meta_job {
+            self.cmds.push(cmd);
+        }
     }
 
     pub fn run_migrate_search(&mut self, query: String) {
