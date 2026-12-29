@@ -212,6 +212,44 @@ fn the_menu_of_a_row_with_an_update_waiting_has_open_then_remove_and_open_works(
 }
 
 #[test]
+fn configurable_extension_menu_exposes_settings_and_opens_them() {
+    for (modern, desktop) in [(true, false), (false, false), (true, true), (false, true)] {
+        let tag = format!("modern={modern} desktop={desktop}");
+        // Site 0 is up to date (installed=5, code=5); Site 1 has an update waiting (installed=3, code=5).
+        let mut st = page_on(modern, desktop, &[5, 3]);
+        st.sources = vec![
+            SourceInfo { id: 11, name: "Site 0".into(), pkg_name: "p.site0".into(), lang: "en".into(), configurable: true, ..Default::default() },
+            SourceInfo { id: 12, name: "Site 1".into(), pkg_name: "p.site1".into(), lang: "en".into(), configurable: true, ..Default::default() },
+        ];
+        let db = MangaDb::open_in_memory().unwrap();
+
+        // Up-to-date configurable extension: Settings, then red Remove with divider.
+        tap_more(&mut st, "p.site0", &db);
+        let m = st.cover_menu.clone().unwrap();
+        let labels: Vec<&str> = m.entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, vec!["Settings", "Remove"], "{tag}");
+        assert!(!m.entries[0].danger && m.entries[1].danger && m.entries[1].rule_before, "{tag}");
+        st.cmds.clear();
+        let (r, _) = m.layout.items[0];
+        st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
+        assert!(st.cover_menu.is_none(), "{tag}");
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenSourceSettings { source_id: 11 })), "{tag}: {:?}", st.cmds.len());
+
+        // Configurable extension with an update waiting: Open, Settings, then red Remove.
+        tap_more(&mut st, "p.site1", &db);
+        let m = st.cover_menu.clone().unwrap();
+        let labels: Vec<&str> = m.entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, vec!["Open", "Settings", "Remove"], "{tag}");
+        assert!(m.entries[2].danger && m.entries[2].rule_before, "{tag}");
+        st.cmds.clear();
+        let (r, _) = m.layout.items[1];
+        st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
+        assert!(st.cover_menu.is_none(), "{tag}");
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenSourceSettings { source_id: 12 })), "{tag}: {:?}", st.cmds.len());
+    }
+}
+
+#[test]
 fn a_note_gives_a_reason_only_when_a_person_can_act_on_it() {
     let mut st = AppState::new(3.0);
     st.repo_extensions = vec![ext(26, 27)];

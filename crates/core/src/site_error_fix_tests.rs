@@ -199,3 +199,28 @@ fn the_modern_source_header_exposes_the_saved_title_overflow() {
     st.handle_tap(more.x + more.w * 0.5, more.y + more.h * 0.5, 0, &db);
     assert!(st.cover_menu_items().iter().any(|i| i.label == "Switch source (1)"));
 }
+
+#[test]
+fn source_header_three_dot_menu_exposes_extension_settings_when_configurable() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for modern in [true, false] {
+        let mut st = blank_page(modern);
+        if !modern {
+            st.settings.look = Look::Classic;
+        }
+        st.browse_error = None;
+        st.active_source.as_mut().unwrap().configurable = true;
+        assert!(st.active_source_has_menu());
+        let h = st.header_rects();
+        assert_eq!(h.n_boxes, 3, "header shows three-dot overflow for configurable source (modern={modern})");
+        let more = h.boxes[2];
+        st.handle_tap(more.x + more.w * 0.5, more.y + more.h * 0.5, 0, &db);
+        let labels: Vec<String> = st.cover_menu_items().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, vec!["Settings", "Open in browser"], "modern={modern}");
+        let item = st.cover_menu_layout().unwrap().items.iter().find(|(_, a)| *a == CoverAct::Settings).unwrap().0;
+        st.cmds.clear();
+        st.cover_menu_tap(item.x + 2.0, item.y + 2.0, &db);
+        assert!(st.cover_menu.is_none());
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenSourceSettings { source_id: 9 })), "modern={modern}");
+    }
+}

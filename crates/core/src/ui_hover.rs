@@ -634,7 +634,17 @@ impl AppState {
             Screen::Main(MainTab::History) => vec![""],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => vec![find_tip!("Search extensions"), "Languages"],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => vec![find_tip!("Search all sources"), "Languages", "Extensions"],
-            Screen::SourceBrowse if self.glass_page() && self.active_source_has_saved_titles() => vec![find_tip!("Search this source"), "Open the website", "Move titles from this source"],
+            Screen::SourceBrowse if self.glass_page() && self.active_source_has_menu() => vec![
+                find_tip!("Search this source"),
+                "Open the website",
+                if self.active_source_has_saved_titles() && !self.active_source_configurable() {
+                    "Move titles from this source"
+                } else if self.active_source_configurable() && !self.active_source_has_saved_titles() {
+                    "Extension settings"
+                } else {
+                    "More"
+                },
+            ],
             Screen::SourceBrowse if self.glass_page() => vec![find_tip!("Search this source"), "Open the website"],
             Screen::SourceBrowse => vec!["", find_tip!("Search this source")],
             Screen::GlobalSearch | Screen::MigrateSearch if !self.glass_page() => vec!["Language", find_tip!("Search")],
@@ -694,7 +704,7 @@ impl AppState {
             }
             Screen::SourceBrowse => {
                 out.push(icon(32.0, find_tip!("Search this source")));
-                out.push(text(128.0, 60.0, if self.active_source_has_saved_titles() { "Move titles from this source" } else { "Open the website" }));
+                out.push(text(128.0, 60.0, if self.active_source_has_menu() { "More" } else { "Open the website" }));
             }
             Screen::GlobalSearch | Screen::MigrateSearch => {
                 out.push(icon(30.0, find_tip!("Search")));

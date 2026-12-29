@@ -1052,6 +1052,24 @@ impl AppState {
         }
     }
 
+    /// The configurable source behind an installed extension, if any.
+    pub fn extension_settings_source(&self, ext: &RepoExtension) -> Option<SourceInfo> {
+        let mine: Vec<SourceInfo> = self
+            .sources
+            .iter()
+            .filter(|s| s.configurable && ((!ext.pkg.is_empty() && s.pkg_name == ext.pkg) || ext.source_ids.contains(&s.id)))
+            .cloned()
+            .collect();
+        self.pick_language_source(&mine)
+    }
+
+    /// Opens an installed extension's settings page from its three-dot menu.
+    pub fn tap_extension_settings(&mut self, ext: &RepoExtension) {
+        if let Some(src) = self.extension_settings_source(ext) {
+            self.cmds.push(AppCmd::OpenSourceSettings { source_id: src.id });
+        }
+    }
+
     /// The phone finished (or gave up on) removing `pkg`.
     pub fn on_extension_removed(&mut self, pkg: &str, ok: bool, why: &str) {
         self.ext_removing.remove(pkg);

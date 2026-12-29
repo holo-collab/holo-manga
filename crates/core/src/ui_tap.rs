@@ -353,7 +353,7 @@ impl AppState {
                     let cur = self.browse_query.clone();
                     self.open_inline_search(cur, self.tr("Search source..."));
                 } else if self.header_box_hit(0, x, y, x > self.width - 128.0 * d) {
-                    if self.active_source_has_saved_titles() {
+                    if self.active_source_has_menu() {
                         self.open_site_error_menu(Rect::new(self.width - 128.0 * d, self.top_ins, 112.0 * d, 48.0 * d));
                     } else if let Some(src) = self.active_source.as_ref() {
                         if !src.base_url.is_empty() {

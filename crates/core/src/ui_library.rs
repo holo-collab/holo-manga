@@ -162,6 +162,8 @@ pub enum CoverAct {
     Remove,
     /// A category, by id (0 is Default).
     Category(i64),
+    /// An installed extension or source: open its extension settings.
+    Settings,
     /// A site's failure page: open the site in the browser.
     OpenBrowser,
     /// A site's failure page: show or hide the technical details.
@@ -1178,6 +1180,9 @@ impl AppState {
             v
         } else if let MenuFor::SiteError { has_site, has_titles, details_open } = &menu.target {
             let mut v = Vec::new();
+            if self.active_source_configurable() {
+                v.push(item("Settings", CoverAct::Settings));
+            }
             if *has_titles {
                 let count = self.active_source.as_ref().map_or(0, |src| self.library.iter().filter(|m| m.source_id == src.id).count());
                 v.push(item(&format!("Switch source ({count})"), CoverAct::SwitchSource));
@@ -1196,11 +1201,15 @@ impl AppState {
         } else if let MenuFor::Extension(ext) = &menu.target {
             // Open is the row's own button, except while that button says Update.
             let update = ext.has_update();
+            let has_settings = self.extension_settings_source(ext).is_some();
             let mut v = Vec::new();
             if update {
                 v.push(item("Open", CoverAct::Open));
             }
-            v.push(CoverMenuItem { danger: true, rule_before: update, ..item("Remove", CoverAct::Remove) });
+            if has_settings {
+                v.push(item("Settings", CoverAct::Settings));
+            }
+            v.push(CoverMenuItem { danger: true, rule_before: !v.is_empty(), ..item("Remove", CoverAct::Remove) });
             v
         } else {
             vec![
@@ -1221,9 +1230,9 @@ impl AppState {
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
             MenuFor::SiteError { .. } => {
-                // From the source toolbar or failure page: the list hangs from the action.
-                // right edge on theirs, wide enough for "Open in browser".
-                let w = (210.0 * d).min(self.width - 48.0 * d);
+                // From the source toolbar or failure page: the list hangs from the action,
+                // right edge on theirs, wide enough for "Open in browser" / "Hide technical details" with icons.
+                let w = (228.0 * d).min(self.width - 48.0 * d);
                 let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
                 let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
                 layout.menu = self.place_menu(menu.from, menu.from.x + menu.from.w - w, x_lo, w, h);
@@ -1392,6 +1401,7 @@ impl AppState {
             self.close_cover_menu();
             match act {
                 CoverAct::Open => self.tap_open_extension(ext.clone()),
+                CoverAct::Settings => self.tap_extension_settings(ext),
                 CoverAct::Remove => self.ask_remove_extension(ext),
                 _ => {}
             }
@@ -1433,7 +1443,7 @@ impl AppState {
                 self.close_cover_menu();
                 self.move_titles_to(&titles, id, db);
             }
-            CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => self.close_cover_menu(),
+            CoverAct::Settings | CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => self.close_cover_menu(),
             CoverAct::Remove => {
                 self.close_cover_menu();
                 self.ask_remove_titles(&titles, false);

@@ -47,8 +47,8 @@ impl AppState {
             Screen::Main(MainTab::Browse) if self.ext_has_back() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(if self.ext_page_open() { 2 } else { 3 })),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
-            // A source: search and the site's own page.
-            Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(if self.active_source_has_saved_titles() { 3 } else { 2 })),
+            // A source: search, the site's own page, and overflow menu when saved titles or settings exist.
+            Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(if self.active_source_has_menu() { 3 } else { 2 })),
             // The glass phone's search page: Back and a field (drawn and tapped as one piece).
             Screen::GlobalSearch if self.glass_page() => (HeaderKind::Opened, Trailing::None),
             Screen::SourceBrowse | Screen::GlobalSearch | Screen::MigrateSearch => (HeaderKind::Opened, Trailing::TextIcon(text())),
@@ -78,7 +78,7 @@ impl AppState {
         match &self.screen {
             Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => "Select all",
             Screen::Main(MainTab::History) if !self.glass_page() => "Clear",
-            Screen::SourceBrowse if !self.glass_page() => "Website",
+            Screen::SourceBrowse if !self.glass_page() => if self.active_source_has_menu() { "More" } else { "Website" },
             Screen::MangaDetail => "Select all",
             Screen::Categories => "Add",
             Screen::MigrateList | Screen::MigrateSource => "Targets",

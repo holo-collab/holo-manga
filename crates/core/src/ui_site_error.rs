@@ -57,6 +57,16 @@ impl AppState {
         self.active_source.as_ref().is_some_and(|src| src.id != LOCAL_SOURCE_ID && self.library.iter().any(|m| m.source_id == src.id))
     }
 
+    pub fn active_source_configurable(&self) -> bool {
+        self.active_source.as_ref().is_some_and(|src| src.configurable)
+    }
+
+    /// True when the source toolbar needs an overflow ("More" / "...") button
+    /// (either to migrate saved titles or open the source's extension settings).
+    pub fn active_source_has_menu(&self) -> bool {
+        self.active_source_has_saved_titles() || self.active_source_configurable()
+    }
+
     /// The failure in a few plain words: a headline and the reason in one short line.
     pub fn browse_error_words(&self) -> Option<(String, String)> {
         let raw = self.browse_error.as_deref()?;
@@ -150,6 +160,11 @@ impl AppState {
     /// A line of the more button's menu.
     pub(crate) fn site_error_act(&mut self, act: CoverAct) {
         match act {
+            CoverAct::Settings => {
+                if let Some(src) = self.active_source.as_ref() {
+                    self.cmds.push(AppCmd::OpenSourceSettings { source_id: src.id });
+                }
+            }
             CoverAct::OpenBrowser => {
                 if let Some(src) = self.active_source.as_ref() {
                     self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });

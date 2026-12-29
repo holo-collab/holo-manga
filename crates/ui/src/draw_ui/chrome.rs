@@ -662,12 +662,12 @@ pub(super) fn draw_sub_header_with_search(
             }
             return;
         }
-        let words = if show_web { st.tr("Website") } else { "" };
+        let words = if show_web { if st.active_source_has_menu() { st.tr("More") } else { st.tr("Website") } } else { "" };
         let h = draw_opened_chrome(gl, r, batch, st, title, words);
         let (fill, under) = (control_glass(st), bg(st));
         let ink = glass::glass_ink(pal, false);
         if show_web {
-            let label = if st.active_source_has_saved_titles() { st.tr("More") } else { st.tr("Website") };
+            let label = if st.active_source_has_menu() { st.tr("More") } else { st.tr("Website") };
             glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], label, fill, under, ink);
             glass::draw_capsule(batch, pal, d, h.boxes[1], fill, under);
             draw_search_icon(batch, h.boxes[1].x + h.boxes[1].w * 0.5, h.cy, d, ink);
@@ -683,7 +683,7 @@ pub(super) fn draw_sub_header_with_search(
     let em = sub_title_px(r, st, pal, title, room);
     r.text(gl, batch, title, 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     if show_web {
-        let label = if st.active_source_has_saved_titles() { st.tr("More") } else { st.tr("Website") };
+        let label = if st.active_source_has_menu() { st.tr("More") } else { st.tr("Website") };
         let w = r.measure(label, pal.px(Role::Button, d), 120.0 * d, pal.weight(Role::Button));
         st.set_drawn_ctl(Rect::new(st.width - 66.0 * d - w, st.top_ins + 27.0 * d - 18.0 * d, w + 16.0 * d, 36.0 * d));
         r.text(gl, batch, label, st.width - 58.0 * d - w, ty, pal.px(Role::Button, d), w + 2.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));

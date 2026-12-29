@@ -623,8 +623,11 @@ pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
         CoverAct::DownloadUnread => LineIcon::Down,
         CoverAct::MoveToCategory => LineIcon::Tag,
         CoverAct::SwitchSource => LineIcon::Globe,
+        CoverAct::Settings => LineIcon::Gear,
+        CoverAct::OpenBrowser => LineIcon::Globe,
+        CoverAct::TechDetails => LineIcon::Info,
         CoverAct::Remove => LineIcon::Trash,
-        CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => return None,
+        CoverAct::Category(_) | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => return None,
     })
 }
 
