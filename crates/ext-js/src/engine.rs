@@ -210,6 +210,11 @@ pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
     lines(text)
         .filter_map(|l| {
             let f = fields(l);
+            let (anime, kind) = match f.get(6).map(String::as_str) {
+                Some("anime") => (true, 1),
+                Some("novel") => (false, 2),
+                _ => (false, 0),
+            };
             Some(SourceDesc {
                 id: f.first()?.parse().ok()?,
                 lang: f.get(1)?.clone(),
@@ -217,7 +222,8 @@ pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
                 latest: f.get(3).is_some_and(|v| v == "true"),
                 site: f.get(4).cloned().unwrap_or_default(),
                 settings: f.get(5).is_some_and(|v| v == "true"),
-                anime: f.get(6).is_some_and(|v| v == "anime"),
+                anime,
+                kind,
             })
         })
         .collect()
@@ -386,7 +392,7 @@ impl Engine {
 
     /// Whether [build] is supported by this engine.
     pub fn supports_build(&self, build: &str) -> bool {
-        build == index::BUILD_JSC && self.opts.js_module.is_some()
+        (build == index::BUILD_JSC || build == index::BUILD_LNREADER) && self.opts.js_module.is_some()
     }
 
     pub fn store(&self) -> &Store {
@@ -550,7 +556,24 @@ impl Engine {
             drop(map);
             drop(evicted);
             evicted = Vec::new();
-            let code = Code::map(&self.store.module(pkg))?;
+            let mod_path = self.store.module(pkg);
+            let code = if pkg.starts_with("lnreader.") {
+                if let Ok(bytes) = std::fs::read(&mod_path)
+                    && let Some(fresh) = crate::lnreader::refresh_wrapped_js(&bytes)
+                {
+                    let tmp = mod_path.with_extension("js.tmp");
+                    if std::fs::write(&tmp, &fresh).and_then(|_| std::fs::rename(&tmp, &mod_path)).is_ok() {
+                        let _ = std::fs::remove_file(self.store.bytecode_cache(pkg));
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    Code::Owned(fresh)
+                } else {
+                    Code::map(&mod_path)?
+                }
+            } else {
+                Code::map(&mod_path)?
+            };
             let r = Arc::new(Running {
                 inst: Instance::start(self.setup(pkg, code))?,
                 last_used: Mutex::new(Instant::now()),
@@ -756,12 +779,31 @@ impl Engine {
                 other => other?,
             }
         };
-        Ok(parse_chapters(&text))
+        let mut list = parse_chapters(&text);
+        if self.source_kind(source) == 2 {
+            normalize_novel_chapters_order(&mut list);
+        }
+        Ok(list)
     }
 
     /// Whether the source lists anime (as its module said when it was installed).
     pub fn is_anime(&self, source: i64) -> bool {
         self.store.find_source(source).is_some_and(|(_, _, anime)| anime)
+    }
+
+    /// Media kind of an installed source (`0` manga, `1` anime, `2` novel).
+    pub fn source_kind(&self, source: i64) -> i32 {
+        self.store.find_source_kind(source).map_or(0, |(_, _, k)| k)
+    }
+
+    /// Base site URL reported by an installed source.
+    pub fn source_site(&self, source: i64) -> Option<String> {
+        self.store.source_site(source)
+    }
+
+    /// Fetches the raw HTML of a Light Novel chapter (LNReader `chapter_html` command).
+    pub fn chapter_html(&self, source: i64, chapter_url: &str) -> Result<String, String> {
+        self.ask(source, "chapter_html", chapter_url)
     }
 
     /// An episode's servers and their videos as the module's JSON array (see the module
@@ -785,9 +827,39 @@ impl Engine {
         if pages.is_empty() { Err("the chapter has no pages".into()) } else { Ok(pages) }
     }
 
+    /// Fallback request for online novel inline illustrations (or already-installed LNReader plugins
+    /// whose module only implements `cover` instead of `image`).
+    fn novel_image_fallback(&self, source: i64, image_url: &str) -> Result<Request, String> {
+        if let Ok(req) = self.cover_request(source, image_url) {
+            if !req.url.is_empty() {
+                return Ok(req);
+            }
+        }
+        let mut headers = Vec::new();
+        if let Some(site) = self.source_site(source) {
+            if !site.is_empty() {
+                headers.push(("Referer".into(), site));
+            }
+        }
+        Ok(Request {
+            method: "GET".into(),
+            url: image_url.to_string(),
+            headers,
+            body: Vec::new(),
+        })
+    }
+
     /// The request for a page's picture, as the extension makes it.
     pub fn image_request(&self, source: i64, page: &PageRef) -> Result<Request, String> {
-        parse_request(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
+        let is_http = page.image_url.starts_with("http://") || page.image_url.starts_with("https://");
+        if self.source_kind(source) == 2 && is_http {
+            return self.novel_image_fallback(source, &page.image_url);
+        }
+        match self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url))) {
+            Ok(s) => parse_request(&s),
+            Err(e) if e.contains("unknown command") && is_http => self.novel_image_fallback(source, &page.image_url),
+            Err(e) => Err(e),
+        }
     }
 
     fn image_host_key(url: &str) -> Option<String> {
@@ -864,13 +936,24 @@ impl Engine {
 
     /// The request for a page's picture and whether the source runs OkHttp image interceptors.
     pub fn image_request_info(&self, source: i64, page: &PageRef) -> Result<(Request, bool), String> {
+        let is_http = page.image_url.starts_with("http://") || page.image_url.starts_with("https://");
+        if self.source_kind(source) == 2 && is_http {
+            return Ok((self.novel_image_fallback(source, &page.image_url)?, false));
+        }
         let limit = Duration::from_secs(30).min(self.opts.ask_limit);
-        let (mut req, intercept) = parse_request_info(&self.ask_with_limit(
+        let raw = match self.ask_with_limit(
             source,
             "image",
             &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)),
             limit,
-        )?)?;
+        ) {
+            Ok(s) => s,
+            Err(e) if e.contains("unknown command") && is_http => {
+                return Ok((self.novel_image_fallback(source, &page.image_url)?, false));
+            }
+            Err(e) => return Err(e),
+        };
+        let (mut req, intercept) = parse_request_info(&raw)?;
         let intercept = self.apply_intercept_cache(source, &mut req, intercept);
         Ok((req, intercept))
     }
@@ -1025,5 +1108,69 @@ mod tests {
         let s = parse_sources("6404943692147160087\tall\tMangaDex\ttrue\thttps://mangadex.org\ttrue\n-3\ten\tOld\n");
         assert_eq!((s[0].id, s[0].latest, s[1].latest, s[1].site.as_str()), (6404943692147160087, true, false, ""));
         assert!(s[0].settings && !s[1].settings);
+    }
+
+    #[test]
+    fn novel_chapters_normalize_oldest_first_to_newest_first() {
+        let mut list = vec![
+            Chapter { url: "ch1".into(), name: "Chapter 1 - Starting Over".into(), number: 5.0, ..Default::default() },
+            Chapter { url: "ch2".into(), name: "Chapter 2 - Next".into(), number: 4.0, ..Default::default() },
+            Chapter { url: "ch3".into(), name: "Chapter 3 - End".into(), number: 3.0, ..Default::default() },
+            Chapter { url: "as1".into(), name: "Gentle Snow After Story 1".into(), number: 2.0, ..Default::default() },
+            Chapter { url: "as2".into(), name: "Gentle Snow After Story 2".into(), number: 1.0, ..Default::default() },
+        ];
+        normalize_novel_chapters_order(&mut list);
+        assert_eq!(list[0].url, "as2");
+        assert_eq!(list[0].number, 5.0);
+        assert_eq!(list[4].url, "ch1");
+        assert_eq!(list[4].number, 1.0);
+
+        // Already newest-first stays untouched.
+        normalize_novel_chapters_order(&mut list);
+        assert_eq!(list[0].url, "as2");
+        assert_eq!(list[4].url, "ch1");
+    }
+}
+
+fn parse_chapter_num_from_name(name: &str) -> Option<f32> {
+    let low = name.to_ascii_lowercase();
+    for kw in ["chapter ", "ch. ", "ch.", "ch "] {
+        if let Some(pos) = low.find(kw) {
+            let after = low[pos + kw.len()..].trim_start();
+            let num_str: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(n) = num_str.trim_end_matches('.').parse::<f32>() {
+                if n.is_finite() && n >= 0.0 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ensures already-installed LNReader plugins that omitted `chapterNumber` (returning oldest-first
+/// lists such as `Chapter 1 ... Chapter 3956`) are ordered newest-first in Holo Manga.
+pub(crate) fn normalize_novel_chapters_order(list: &mut [Chapter]) {
+    if list.len() < 2 {
+        return;
+    }
+    let Some(first_num) = list.iter().find_map(|c| parse_chapter_num_from_name(&c.name)) else {
+        return;
+    };
+    let Some(last_num) = list.iter().rev().find_map(|c| parse_chapter_num_from_name(&c.name)) else {
+        return;
+    };
+    if first_num < last_num {
+        let synthetic_desc = list[0].number > list[list.len() - 1].number;
+        list.reverse();
+        if synthetic_desc {
+            let n = list.len();
+            for (i, ch) in list.iter_mut().enumerate() {
+                ch.number = (n - i) as f32;
+            }
+        }
     }
 }

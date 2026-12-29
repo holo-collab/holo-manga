@@ -334,7 +334,11 @@ impl AppState {
     }
 
     fn fresh_library(&self, tracker: i32, media: Media, db: &MangaDb) -> LinkLibrary {
-        let kind = if media == Media::Anime { 1 } else { 0 };
+        let kind = match media {
+            Media::Anime => 1,
+            Media::Novel => 2,
+            Media::Manga => 0,
+        };
         let candidates = db
             .list_library(None, "", kind)
             .unwrap_or_default()
@@ -452,7 +456,7 @@ impl AppState {
         if !l.started {
             let top = vec![
                 PageRow { end: PageEnd::Value(name_of(l.tracker).to_string()), ..PageRow::line("Site", "", PageAct::Site) },
-                PageRow { end: PageEnd::Value(if l.media == Media::Anime { "Anime" } else { "Manga" }.to_string()), ..PageRow::line("Titles", "", PageAct::Titles) },
+                PageRow { end: PageEnd::Value(match l.media { Media::Anime => "Anime", Media::Novel => "Novels", Media::Manga => "Manga" }.to_string()), ..PageRow::line("Titles", "", PageAct::Titles) },
             ];
             let n = l.candidates.len();
             let note = if n == 0 { "No titles".to_string() } else { format!("{n} title{}", if n == 1 { "" } else { "s" }) };
@@ -675,10 +679,18 @@ impl AppState {
 
     fn library_flip_titles(&mut self, db: &MangaDb) {
         let Some(l) = self.tracking.library.as_ref().filter(|l| !l.started) else { return };
-        let media = if l.media == Media::Manga { Media::Anime } else { Media::Manga };
-        if !trackers::tracker(l.tracker).is_some_and(|t| t.media.contains(&media)) {
+        let show_novel = self.available_media_kinds().len() >= 3;
+        let next_candidates: &[Media] = match l.media {
+            Media::Manga => if show_novel { &[Media::Anime, Media::Novel] } else { &[Media::Anime] },
+            Media::Anime => if show_novel { &[Media::Novel, Media::Manga] } else { &[Media::Manga] },
+            Media::Novel => &[Media::Manga, Media::Anime],
+        };
+        let Some(&media) = next_candidates
+            .iter()
+            .find(|m| trackers::tracker(l.tracker).is_some_and(|t| t.media.contains(m)))
+        else {
             return;
-        }
+        };
         self.tracking.library = Some(self.fresh_library(l.tracker, media, db));
         self.tracking_page_dirty();
     }

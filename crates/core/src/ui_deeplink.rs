@@ -12,7 +12,7 @@ impl AppState {
         let Some(link) = parse_deep_link(raw, allow_mihon) else {
             return false;
         };
-        if matches!(self.screen, Screen::Reader | Screen::Player) {
+        if matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
             self.handle_back(db);
         }
         match link {

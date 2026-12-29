@@ -37,6 +37,26 @@ fn anime_col(pal: &Palette) -> Rgba {
     Rgba::hex(if is_dark(pal) { 0xF59E0B } else { 0xD97706 })
 }
 
+fn novel_col(pal: &Palette) -> Rgba {
+    Rgba::hex(if is_dark(pal) { 0xA855F7 } else { 0x9333EA })
+}
+
+fn media_col(pal: &Palette, media: StatsMedia) -> Rgba {
+    match media {
+        StatsMedia::Anime => anime_col(pal),
+        StatsMedia::Novel => novel_col(pal),
+        StatsMedia::All | StatsMedia::Manga => accent_col(pal),
+    }
+}
+
+fn kind_col(pal: &Palette, kind: i32) -> Rgba {
+    match kind {
+        1 => anime_col(pal),
+        2 => novel_col(pal),
+        _ => accent_col(pal),
+    }
+}
+
 fn streak_col(pal: &Palette) -> Rgba {
     Rgba::hex(if is_dark(pal) { 0x22C55E } else { 0x16A34A })
 }
@@ -116,33 +136,35 @@ pub(crate) fn draw_statistics(
     let daily_metric = st.stats_ui.daily_metric;
     let acc = accent_col(pal);
     let ani = anime_col(pal);
+    let nov = novel_col(pal);
+    let active_col = media_col(pal, filter.media);
     let stk = streak_col(pal);
     let trk = track_col(pal);
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
 
-    // 1. Media switcher segmented control (All | Manga | Anime) — Liquid Glass sliding lens in Modern
+    // 1. Media switcher segmented control (All | Manga | Anime | Novels) — Liquid Glass sliding lens in Modern
     {
         let first = lay.media_pills[0].1;
-        let last = lay.media_pills[2].1;
+        let last = lay.media_pills[3].1;
         let whole = Rect::new(first.x, first.y, (last.x + last.w) - first.x, first.h);
         if visible(whole, hb, st.height) {
             let active_idx = match filter.media {
                 StatsMedia::All => 0,
                 StatsMedia::Manga => 1,
                 StatsMedia::Anime => 2,
+                StatsMedia::Novel => 3,
             };
-            let labels = [st.tr("All"), st.tr("Manga"), st.tr("Anime")];
+            let labels = [st.tr("All"), st.tr("Manga"), st.tr("Anime"), st.tr("Novels")];
             if pal.round {
-                let seg = gp::segmented(whole.x, whole.y, whole.w, 3, d);
                 let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::StatsMedia);
-                crate::glass::draw_segmented_interactive(
+                crate::glass::draw_segmented_interactive_n(
                     gl,
                     r,
                     batch,
                     pal,
                     d,
-                    &seg,
+                    whole,
                     &labels,
                     Some(drag_place.unwrap_or(active_idx as f32)),
                     1.0,
@@ -150,7 +172,12 @@ pub(crate) fn draw_statistics(
                     Some((crate::draw_ui::bar_glass(st), crate::draw_ui::bg(st))),
                 );
             } else {
-                let opts = [lay.media_pills[0].1, lay.media_pills[1].1, lay.media_pills[2].1];
+                let opts = [
+                    lay.media_pills[0].1,
+                    lay.media_pills[1].1,
+                    lay.media_pills[2].1,
+                    lay.media_pills[3].1,
+                ];
                 crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &labels, active_idx);
             }
         }
@@ -191,42 +218,100 @@ pub(crate) fn draw_statistics(
     }
 
     // 3. Four Overview Hero Cards
-    let hero_data: [(&str, String, String, Rgba); 4] = [
-        (
-            st.tr("Reading time"),
-            format_duration_s(snap.read_time_s),
-            if snap.pages_read > 0 {
+    let hero_data: [(&str, String, String, Rgba); 4] = match filter.media {
+        StatsMedia::Novel => [
+            (
+                st.tr("Reading time"),
+                format_duration_s(snap.novel_time_s),
+                interpolate(st.tr("{n} ch"), &[("n", &snap.novel_chapters_read.to_string())]),
+                nov,
+            ),
+            (
+                st.tr("Chapters"),
+                snap.novel_chapters_read.to_string(),
+                st.tr("Novels").to_string(),
+                nov,
+            ),
+            (
+                st.tr("Daily avg"),
+                format_duration_s(snap.daily_avg_s),
+                match snap.avg_min_per_chapter {
+                    Some(mpc) => format!("{mpc:.1} m/ch"),
+                    None => format!("{:.1} ch/d", snap.daily_avg_units),
+                },
+                ink,
+            ),
+            (
+                st.tr("Streak"),
+                format!("{}d", snap.current_streak),
+                interpolate(
+                    st.tr("Best {best}d · {days}d"),
+                    &[
+                        ("best", &snap.longest_streak.to_string()),
+                        ("days", &snap.active_days.to_string()),
+                    ],
+                ),
+                stk,
+            ),
+        ],
+        _ => {
+            let total_read_s = snap.read_time_s + snap.novel_time_s;
+            let read_note = if filter.media == StatsMedia::All && snap.novel_time_s > 0 && snap.read_time_s > 0 {
+                format!(
+                    "{} M · {} LN",
+                    format_duration_s(snap.read_time_s),
+                    format_duration_s(snap.novel_time_s)
+                )
+            } else if snap.pages_read > 0 {
                 interpolate(st.tr("{n} pages"), &[("n", &snap.pages_read.to_string())])
             } else {
-                interpolate(st.tr("{n} ch"), &[("n", &snap.chapters_read.to_string())])
-            },
-            acc,
-        ),
-        (
-            st.tr("Watch time"),
-            format_duration_s(snap.watch_time_s),
-            interpolate(st.tr("{n} ep"), &[("n", &snap.episodes_watched.to_string())]),
-            ani,
-        ),
-        (
-            st.tr("Completed"),
-            (snap.chapters_read + snap.episodes_watched).to_string(),
-            format!("{} ch · {} ep", snap.chapters_read, snap.episodes_watched),
-            ink,
-        ),
-        (
-            st.tr("Streak"),
-            format!("{}d", snap.current_streak),
-            interpolate(
-                st.tr("Best {best}d · {days}d"),
-                &[
-                    ("best", &snap.longest_streak.to_string()),
-                    ("days", &snap.active_days.to_string()),
-                ],
-            ),
-            stk,
-        ),
-    ];
+                interpolate(
+                    st.tr("{n} ch"),
+                    &[("n", &(snap.chapters_read + snap.novel_chapters_read).to_string())],
+                )
+            };
+            let completed_note = if snap.novel_chapters_read > 0 {
+                format!(
+                    "{} ch · {} ep · {} ln",
+                    snap.chapters_read, snap.episodes_watched, snap.novel_chapters_read
+                )
+            } else {
+                format!("{} ch · {} ep", snap.chapters_read, snap.episodes_watched)
+            };
+            [
+                (
+                    st.tr("Reading time"),
+                    format_duration_s(total_read_s),
+                    read_note,
+                    acc,
+                ),
+                (
+                    st.tr("Watch time"),
+                    format_duration_s(snap.watch_time_s),
+                    interpolate(st.tr("{n} ep"), &[("n", &snap.episodes_watched.to_string())]),
+                    ani,
+                ),
+                (
+                    st.tr("Completed"),
+                    (snap.chapters_read + snap.episodes_watched + snap.novel_chapters_read).to_string(),
+                    completed_note,
+                    ink,
+                ),
+                (
+                    st.tr("Streak"),
+                    format!("{}d", snap.current_streak),
+                    interpolate(
+                        st.tr("Best {best}d · {days}d"),
+                        &[
+                            ("best", &snap.longest_streak.to_string()),
+                            ("days", &snap.active_days.to_string()),
+                        ],
+                    ),
+                    stk,
+                ),
+            ]
+        }
+    };
     for (i, card) in lay.overview_cards.iter().enumerate() {
         if !visible(*card, hb, st.height) {
             continue;
@@ -255,13 +340,31 @@ pub(crate) fn draw_statistics(
 
         // Selected bar detail OR average/best summary
         let subline = if let Some(bar) = st.stats_ui.selected_bar.and_then(|i| snap.daily_bars.get(i)) {
-            format!(
-                "{} · {} · {} ch · {} ep",
-                bar.detail_label,
-                format_duration_s(bar.total_s()),
-                bar.manga_units,
-                bar.anime_units
-            )
+            if filter.media == StatsMedia::Novel {
+                format!(
+                    "{} · {} · {} ch",
+                    bar.detail_label,
+                    format_duration_s(bar.total_s()),
+                    bar.novel_units
+                )
+            } else if bar.novel_units > 0 || bar.novel_s > 0 {
+                format!(
+                    "{} · {} · {} ch · {} ep · {} ln",
+                    bar.detail_label,
+                    format_duration_s(bar.total_s()),
+                    bar.manga_units,
+                    bar.anime_units,
+                    bar.novel_units
+                )
+            } else {
+                format!(
+                    "{} · {} · {} ch · {} ep",
+                    bar.detail_label,
+                    format_duration_s(bar.total_s()),
+                    bar.manga_units,
+                    bar.anime_units
+                )
+            }
         } else {
             let avg = match daily_metric {
                 DailyMetric::Time => format!("{}/d", format_duration_s(snap.daily_avg_s)),
@@ -305,29 +408,37 @@ pub(crate) fn draw_statistics(
         let n = snap.daily_bars.len();
         let label_step = if n <= 12 { 1 } else if n <= 24 { 2 } else { 5 };
         for (i, (bar, rc)) in snap.daily_bars.iter().zip(lay.daily_bars.iter()).enumerate() {
-            let (m_val, a_val) = match daily_metric {
-                DailyMetric::Time => (bar.manga_s as f32, bar.anime_s as f32),
-                DailyMetric::Units => (bar.manga_units as f32, bar.anime_units as f32),
+            let (m_val, n_val, a_val) = match daily_metric {
+                DailyMetric::Time => (bar.manga_s as f32, bar.novel_s as f32, bar.anime_s as f32),
+                DailyMetric::Units => (bar.manga_units as f32, bar.novel_units as f32, bar.anime_units as f32),
             };
-            let tot = m_val + a_val;
+            let tot = m_val + n_val + a_val;
             let sel = st.stats_ui.selected_bar == Some(i);
             if sel {
                 batch.rect(
                     Rect::new(rc.x - 2.0 * d, rc.y, rc.w + 4.0 * d, rc.h),
-                    acc.with_alpha(0.14),
+                    active_col.with_alpha(0.14),
                     4.0 * d,
                 );
             }
             if tot > 0.0 {
                 let total_h = ((tot / max_val) * (plot.h - 6.0 * d)).max(3.0 * d);
-                let m_h = if tot > 0.0 { total_h * (m_val / tot) } else { 0.0 };
-                let a_h = total_h - m_h;
+                let m_h = total_h * (m_val / tot);
+                let n_h = total_h * (n_val / tot);
+                let a_h = (total_h - m_h - n_h).max(0.0);
                 let rad = (rc.w * 0.35).min(4.0 * d);
+                let mut cur_y = plot.y + plot.h;
                 if m_h > 0.5 {
-                    batch.rect(Rect::new(rc.x, plot.y + plot.h - m_h, rc.w, m_h), acc, rad);
+                    cur_y -= m_h;
+                    batch.rect(Rect::new(rc.x, cur_y, rc.w, m_h), acc, rad);
+                }
+                if n_h > 0.5 {
+                    cur_y -= n_h;
+                    batch.rect(Rect::new(rc.x, cur_y, rc.w, n_h), nov, rad);
                 }
                 if a_h > 0.5 {
-                    batch.rect(Rect::new(rc.x, plot.y + plot.h - m_h - a_h, rc.w, a_h), ani, rad);
+                    cur_y -= a_h;
+                    batch.rect(Rect::new(rc.x, cur_y, rc.w, a_h), ani, rad);
                 }
             } else {
                 batch.rect(Rect::new(rc.x, plot.y + plot.h - 2.0 * d, rc.w, 2.0 * d), trk, 1.0 * d);
@@ -340,12 +451,14 @@ pub(crate) fn draw_statistics(
             }
         }
 
-        // Bottom legend dots (Manga / Anime)
+        // Bottom legend dots (Manga / Anime / Novels)
         let ly = c.y + c.h - 28.0 * d;
         batch.rect(Rect::new(c.x + pad, ly + 3.0 * d, 8.0 * d, 8.0 * d), acc, 4.0 * d);
         r.text(gl, batch, st.tr("Manga"), c.x + pad + 12.0 * d, label_baseline(ly, 14.0 * d, 10.5 * d), 10.5 * d, 64.0 * d, sub, Weight::Regular);
         batch.rect(Rect::new(c.x + pad + 68.0 * d, ly + 3.0 * d, 8.0 * d, 8.0 * d), ani, 4.0 * d);
         r.text(gl, batch, st.tr("Anime"), c.x + pad + 80.0 * d, label_baseline(ly, 14.0 * d, 10.5 * d), 10.5 * d, 64.0 * d, sub, Weight::Regular);
+        batch.rect(Rect::new(c.x + pad + 134.0 * d, ly + 3.0 * d, 8.0 * d, 8.0 * d), nov, 4.0 * d);
+        r.text(gl, batch, st.tr("Novels"), c.x + pad + 146.0 * d, label_baseline(ly, 14.0 * d, 10.5 * d), 10.5 * d, 68.0 * d, sub, Weight::Regular);
     }
 
     // 5. Activity Heatmap Card (18 weeks x 7 days)
@@ -372,10 +485,10 @@ pub(crate) fn draw_statistics(
 
         let levels = [
             trk,
-            acc.with_alpha(0.28),
-            acc.with_alpha(0.52),
-            acc.with_alpha(0.76),
-            acc,
+            active_col.with_alpha(0.28),
+            active_col.with_alpha(0.52),
+            active_col.with_alpha(0.76),
+            active_col,
         ];
         for (i, (cell, rc)) in snap.heatmap.iter().zip(lay.heatmap_cells.iter()).enumerate() {
             if cell.future {
@@ -580,7 +693,7 @@ pub(crate) fn draw_statistics(
         for (h, &v) in snap.hourly_s.iter().enumerate() {
             let bx = hp.x + h as f32 * slot_w + (slot_w - bw) * 0.5;
             let bh = if v > 0 { ((v as f32 / h_max) * (hp.h - 14.0 * d)).max(3.0 * d) } else { 2.0 * d };
-            let col = if v > 0 { acc } else { trk };
+            let col = if v > 0 { active_col } else { trk };
             batch.rect(Rect::new(bx, hp.y + hp.h - 14.0 * d - bh, bw, bh), col, 2.0 * d);
             if matches!(h, 0 | 6 | 12 | 18 | 23) {
                 let lbl = format!("{h:02}");
@@ -635,7 +748,7 @@ fn draw_title_stat_row(
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
     let trk = track_col(pal);
-    let bar_col = if t.kind == 1 { anime_col(pal) } else { accent_col(pal) };
+    let bar_col = kind_col(pal, t.kind);
 
     // Rank
     let rk = format!("{rank}");
@@ -880,15 +993,31 @@ fn draw_devices_card(
         batch.rect(Rect::new(ix, bar_y, iw, bar_h), trk, bar_h * 0.5);
         let tot_frac = (dev.dur_s as f32 / max_s).clamp(0.0, 1.0);
         if tot_frac > 0.0 && dev.dur_s > 0 {
+            let nov = novel_col(pal);
             let filled_w = (iw * tot_frac).max(bar_h);
             let m_w = filled_w * (dev.manga_s as f32 / dev.dur_s as f32).clamp(0.0, 1.0);
-            let a_w = (filled_w - m_w).max(0.0);
+            let n_w = filled_w * (dev.novel_s as f32 / dev.dur_s as f32).clamp(0.0, 1.0);
+            let a_w = (filled_w - m_w - n_w).max(0.0);
+            let mut cur_x = ix;
             if m_w > 0.5 {
-                batch.rect(Rect::new(ix, bar_y, m_w.max(bar_h * 0.7), bar_h), acc, bar_h * 0.5);
+                let w = m_w.max(bar_h * 0.7).min(iw);
+                batch.rect(Rect::new(cur_x, bar_y, w, bar_h), acc, bar_h * 0.5);
+                cur_x += m_w;
+            }
+            if n_w > 0.5 {
+                let rem = (ix + iw - cur_x).max(0.0);
+                let w = n_w.max(bar_h * 0.7).min(rem);
+                if w > 0.5 {
+                    batch.rect(Rect::new(cur_x, bar_y, w, bar_h), nov, bar_h * 0.5);
+                }
+                cur_x += n_w;
             }
             if a_w > 0.5 {
-                let ax = ix + m_w;
-                batch.rect(Rect::new(ax, bar_y, a_w.max(bar_h * 0.7).min(iw - m_w), bar_h), ani, bar_h * 0.5);
+                let rem = (ix + iw - cur_x).max(0.0);
+                let w = a_w.max(bar_h * 0.7).min(rem);
+                if w > 0.5 {
+                    batch.rect(Rect::new(cur_x, bar_y, w, bar_h), ani, bar_h * 0.5);
+                }
             }
         }
     }

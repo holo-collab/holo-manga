@@ -2876,6 +2876,7 @@ dependencies = [
 name = "manga-platform"
 version = "0.3.10"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
  "cc",
  "glow 0.18.0",
@@ -2885,6 +2886,7 @@ dependencies = [
  "libc",
  "log",
  "manga-draw",
+ "memmap2",
  "ndk-sys",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",

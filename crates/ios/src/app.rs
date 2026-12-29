@@ -888,8 +888,10 @@ impl App {
 
     /// The status bar's writing and whether it shows, for the screen now.
     fn follow_status_bar(&mut self, ui: &Ui) {
-        let reader = self.state.screen == Screen::Reader && self.state.reader.is_some();
-        let shown = self.state.reader.as_ref().is_some_and(|r| r.hud_visible);
+        let reader = (self.state.screen == Screen::Reader && self.state.reader.is_some())
+            || (self.state.screen == Screen::NovelReader && self.state.novel_reader.is_some());
+        let shown = self.state.reader.as_ref().is_some_and(|r| r.hud_visible)
+            || self.state.novel_reader.as_ref().is_some_and(|r| r.hud_visible);
         let want = crate::bars::status(reader, shown, self.bars_dark);
         if self.status != Some(want) {
             self.status = Some(want);
@@ -1678,24 +1680,25 @@ impl App {
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
                 Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
                     self.state.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
-                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
                     }
                 }
                 Msg::Details { item, err } => self.state.on_manga_details_loaded(*item, err, &self.db),
                 Msg::Chapters { source_id, url, chapters, err } => {
                     self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db);
-                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
                     }
                 }
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
+                Msg::NovelChapter { source_id, url, doc, err } => self.state.on_novel_chapter_loaded(source_id, url, doc, err),
                 Msg::Page { key, index, w, h, rgba } => {
                     self.state.on_page_arrived(&key, index);
                     self.state.on_page_size(&key, index, w, h, &self.db);
                     // Sharpening while reading: accept ahead preloads (`cur - 1 ..= cur + 5`) and
                     // prune pages scrolled past (`< cur - 1`) so scrolling never sharpens stale pages.
-                    if self.state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !self.state.reader_chapter_presharpened() {
+                    if self.state.reader.is_some() && self.state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !self.state.reader_chapter_presharpened() {
                         if let Some(cur) = self.state.reader.as_ref().map(|r| r.current_page as i32) {
                             self.host.retain_sharpen_window(cur - 1, cur + 5);
                             let dist = index - cur;
@@ -1781,7 +1784,7 @@ impl App {
                 }
                 Msg::DownloadProgress { chapter_id, done, total } => {
                     if !self.state.on_chapter_download_progress(chapter_id, done, total)
-                        || matches!(self.state.screen, Screen::Reader | Screen::Player)
+                        || matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player)
                     {
                         continue;
                     }
@@ -1801,7 +1804,7 @@ impl App {
                 }
                 Msg::Db(reply) => {
                     self.state.on_db_reply(reply, &self.db);
-                    if matches!(self.state.screen, Screen::Reader | Screen::Player) {
+                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
                     }
                 }
@@ -1825,9 +1828,8 @@ impl App {
         });
         let Some(g) = self.gfx.as_mut() else { return };
         if !self.pending_pages.is_empty() {
-            self.pending_pages.retain(|(k, _, _, _, _)| self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+            self.pending_pages.retain(|(k, _, _, _, _)| self.state.wants_page_key(k));
             let cur_pg = self.state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-            let dual = self.state.is_dual_page_active();
             let scrolling = self.state.is_actively_scrolling();
             let budget_start = Instant::now();
             let mut uploaded = 0usize;
@@ -1835,11 +1837,12 @@ impl App {
                 if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
                     break;
                 }
-                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                let Some((best_i, _)) = self.pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| ((idx - cur_pg).abs(), *idx < cur_pg)) else {
                     break;
                 };
                 if let Some((key, _, pw, ph, rgba)) = self.pending_pages.swap_remove_front(best_i) {
-                    g.pages.set_reader_pages(self.state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
+                    g.pages.set_reader_pages(self.state.protected_page_keys());
+                    g.pages.set_reader_priority_pages(self.state.priority_page_keys());
                     g.pages.upload_rgba(&g.gl, key, pw, ph, &rgba);
                     uploaded += 1;
                 }
@@ -1864,7 +1867,7 @@ impl App {
         {
             self.host.retain_sharpen_window(cur - 1, cur + 5);
         }
-        if self.state.reader.is_none() && self.state.player.is_none() && !g.pages.is_empty() {
+        if self.state.reader.is_none() && self.state.novel_reader.is_none() && self.state.player.is_none() && !g.pages.is_empty() {
             g.pages.clear_all(&g.gl);
         }
         g.resize((w, h));
@@ -3487,8 +3490,19 @@ fn setup_ios_system_fonts(caches: &std::path::Path) {
         ("PingFangSC-Regular", "Hiragino Sans GB.ttc"),
         ("KohinoorDevanagari-Regular", "Kohinoor.ttc"),
         ("ArialUnicodeMS", "Arial Unicode.ttf"),
+        // Light Novel Reader book-serif & monospace faces resolved via CoreText so both
+        // real iOS devices (App Sandbox / Cryptex) and iOS Simulator find Charter & Georgia.
+        ("Charter-Roman", "Charter.ttc"),
+        ("Georgia", "Georgia.ttf"),
+        ("Georgia-Bold", "GeorgiaBold.ttf"),
+        ("Georgia-Italic", "GeorgiaItalic.ttf"),
+        ("Georgia-BoldItalic", "GeorgiaBoldItalic.ttf"),
+        ("IowanOldStyle-Roman", "IowanOldStyle.ttc"),
+        ("Menlo-Regular", "Menlo.ttc"),
+        ("CourierNewPSMT", "CourierNew.ttf"),
+        ("CourierNewPS-BoldMT", "CourierNewBold.ttf"),
     ];
-    let mut linked_primary = false;
+    let mut linked_any = false;
     for &(query, target_name) in queries {
         let Some(src) = crate::probe::sys_font_path(query) else {
             continue;
@@ -3504,12 +3518,10 @@ fn setup_ios_system_fonts(caches: &std::path::Path) {
         let dst = dir.join(target_name);
         if std::os::unix::fs::symlink(&src, &dst).is_ok() {
             log::info!("sysfonts: {} -> {} ({} KB)", target_name, src.display(), meta.len() / 1024);
-            if target_name == "SFNS.ttf" {
-                linked_primary = true;
-            }
+            linked_any = true;
         }
     }
-    if linked_primary {
+    if linked_any {
         // Safety: called single-threaded during startup before any worker thread reads env vars.
         unsafe { std::env::set_var("HOLO_FONT_DIR", &dir) };
     }

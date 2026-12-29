@@ -466,7 +466,7 @@ impl AppState {
     fn restored_sites_missing(&self, db: &MangaDb) -> Vec<i64> {
         let installed: std::collections::HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let mut needed = std::collections::BTreeSet::new();
-        for kind in [0, 1] {
+        for kind in [0, 1, 2] {
             for m in db.list_library(None, "", kind).unwrap_or_default() {
                 if !installed.contains(&m.source_id) {
                     needed.insert(m.source_id);
@@ -1507,6 +1507,7 @@ impl AppState {
                 let (code, title, hint) = match kind {
                     MediaKind::Manga => (PROMPT_SETUP_MANGA_LIST, self.tr("Manga list"), self.tr("Paste a manga list address")),
                     MediaKind::Anime => (PROMPT_SETUP_ANIME_LIST, self.tr("Anime list"), self.tr("Paste an anime list address")),
+                    MediaKind::Novel => (PROMPT_SETUP_NOVEL_LIST, self.tr("Novel list"), self.tr("Paste a novel list address")),
                 };
                 let initial = self.setup_list_url(kind).to_string();
                 self.cmds.push(AppCmd::ShowTextPrompt { kind: code, title: title.into(), hint: hint.into(), initial });

@@ -26,6 +26,15 @@ pub struct SourceDesc {
     /// The source lists anime (the seventh field of the line: `anime`; absent means manga).
     #[serde(default)]
     pub anime: bool,
+    /// Media kind: `0` manga, `1` anime, `2` novel (falls back to `anime` flag when absent).
+    #[serde(default)]
+    pub kind: i32,
+}
+
+impl SourceDesc {
+    pub fn effective_kind(&self) -> i32 {
+        if self.kind != 0 { self.kind } else if self.anime { 1 } else { 0 }
+    }
 }
 
 /// What is kept about an installed extension.
@@ -98,7 +107,7 @@ struct InstalledCache {
     dir_mtime: Option<std::time::SystemTime>,
     checked_at: std::time::Instant,
     list: std::sync::Arc<Vec<Description>>,
-    by_source: std::collections::HashMap<i64, (String, String, bool)>,
+    by_source: std::collections::HashMap<i64, (String, String, i32, String)>,
 }
 
 const INSTALLED_STAT_TTL: Duration = Duration::from_secs(2);
@@ -170,7 +179,7 @@ impl Store {
     }
 
     pub fn module_path(&self, pkg: &str, build: &str) -> PathBuf {
-        let ext = if build == crate::index::BUILD_JSC { "js" } else { "wasm" };
+        let ext = if build == crate::index::BUILD_JSC || build == crate::index::BUILD_LNREADER { "js" } else { "wasm" };
         self.dir.join(format!("{}.{ext}", safe(pkg)))
     }
 
@@ -226,7 +235,7 @@ impl Store {
         sha256
     }
 
-    fn installed_snapshot(&self) -> (std::sync::Arc<Vec<Description>>, std::collections::HashMap<i64, (String, String, bool)>) {
+    fn installed_snapshot(&self) -> (std::sync::Arc<Vec<Description>>, std::collections::HashMap<i64, (String, String, i32, String)>) {
         let now = std::time::Instant::now();
         {
             let mut guard = self.installed_cache.lock().unwrap();
@@ -255,7 +264,7 @@ impl Store {
         let mut by_source = std::collections::HashMap::with_capacity(out.len() * 2);
         for d in &out {
             for s in &d.sources {
-                by_source.entry(s.id).or_insert_with(|| (d.pkg.clone(), s.lang.clone(), s.anime));
+                by_source.entry(s.id).or_insert_with(|| (d.pkg.clone(), s.lang.clone(), s.effective_kind(), s.site.clone()));
             }
         }
         let list = std::sync::Arc::new(out);
@@ -264,8 +273,7 @@ impl Store {
         (list, by_source)
     }
 
-    /// O(1) cached lookup for a source id -> `(pkg, lang, is_anime)`.
-    pub fn find_source(&self, source: i64) -> Option<(String, String, bool)> {
+    fn lookup_source_meta(&self, source: i64) -> Option<(String, String, i32, String)> {
         let now = std::time::Instant::now();
         {
             let mut guard = self.installed_cache.lock().unwrap();
@@ -282,6 +290,21 @@ impl Store {
         }
         let (_, by_source) = self.installed_snapshot();
         by_source.get(&source).cloned()
+    }
+
+    /// O(1) cached lookup for a source id -> `(pkg, lang, is_anime)`.
+    pub fn find_source(&self, source: i64) -> Option<(String, String, bool)> {
+        self.lookup_source_meta(source).map(|(pkg, lang, kind, _)| (pkg, lang, kind == 1))
+    }
+
+    /// O(1) cached lookup for a source id -> `(pkg, lang, kind)` (`0` manga, `1` anime, `2` novel).
+    pub fn find_source_kind(&self, source: i64) -> Option<(String, String, i32)> {
+        self.lookup_source_meta(source).map(|(pkg, lang, kind, _)| (pkg, lang, kind))
+    }
+
+    /// O(1) cached lookup for a source's base site URL.
+    pub fn source_site(&self, source: i64) -> Option<String> {
+        self.lookup_source_meta(source).map(|(_, _, _, site)| site).filter(|s| !s.is_empty())
     }
 
     /// The installed extensions, by package name. A description without its module is skipped.
@@ -321,21 +344,45 @@ impl Store {
         if e.size > MAX_MODULE {
             return Err(format!("the module is too big ({} MB)", e.size >> 20));
         }
-        let host = host_of(&e.module);
+        let module_url = crate::index::percent_encode_url_path(&e.module);
+        let host = host_of(&module_url);
         let part = self.dir.join(format!("{}.{}.{}.part", safe(&e.pkg), std::process::id(), DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let r = (|| {
             // https only, also after a redirect (the list may be served from this device, for tests).
-            let https_only = e.module.starts_with("https://");
+            let https_only = module_url.starts_with("https://");
             let agent: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).https_only(https_only));
-            let mut resp = agent.get(&e.module).call().map_err(|err| match err {
+            let mut resp = agent.get(&module_url).call().map_err(|err| match err {
                 ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
                 other => format!("couldn't download from {host}: {other}"),
             })?;
-            let mut reader = resp.body_mut().with_config().limit(e.size + 1).reader();
+            let is_lnreader = e.build == crate::index::BUILD_LNREADER;
+            let limit = if is_lnreader && e.size == 0 { MAX_MODULE } else { e.size };
+            let mut reader = resp.body_mut().with_config().limit(limit + 1).reader();
+            let mut buf = vec![0u8; 64 << 10];
+            if is_lnreader {
+                let mut raw = Vec::new();
+                loop {
+                    let n = reader.read(&mut buf).map_err(|err| format!("the download from {host} broke off: {err}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    if raw.len() as u64 + n as u64 > limit {
+                        return Err("the download is bigger than the allowed limit".to_string());
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let raw_str = String::from_utf8(raw).map_err(|_| "the LNReader plugin is not valid UTF-8".to_string())?;
+                let plugin_id = e.pkg.strip_prefix("lnreader.").unwrap_or(&e.pkg);
+                let src = e.sources.first();
+                let source_id = src.map(|s| s.id).unwrap_or_else(|| crate::index::lnreader_source_id(plugin_id));
+                let wrapped = crate::lnreader::wrap_plugin_js(&raw_str, plugin_id, &e.name, &e.lang, &e.site, source_id);
+                let mut f = std::fs::File::create(&part).map_err(|err| err.to_string())?;
+                f.write_all(wrapped.as_bytes()).map_err(|err| err.to_string())?;
+                return f.sync_all().map_err(|err| err.to_string());
+            }
             let mut f = std::fs::File::create(&part).map_err(|err| err.to_string())?;
             let mut sha = Sha256::new();
             let mut got = 0u64;
-            let mut buf = vec![0u8; 64 << 10];
             loop {
                 let n = reader.read(&mut buf).map_err(|err| format!("the download from {host} broke off: {err}"))?;
                 if n == 0 {
@@ -376,7 +423,8 @@ impl Store {
         cache.remove(&d.pkg);
         *self.installed_cache.lock().unwrap() = None;
         let target = self.module_path(&d.pkg, &d.build);
-        let other = self.module_path(&d.pkg, if d.build == crate::index::BUILD_JSC { crate::index::BUILD } else { crate::index::BUILD_JSC });
+        let is_js = d.build == crate::index::BUILD_JSC || d.build == crate::index::BUILD_LNREADER;
+        let other = self.module_path(&d.pkg, if is_js { crate::index::BUILD } else { crate::index::BUILD_JSC });
         std::fs::rename(part, &target).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
         let _ = std::fs::remove_file(&other);
         let _ = std::fs::remove_file(self.bytecode_cache(&d.pkg));

@@ -3,6 +3,7 @@
 mod browse;
 mod chrome;
 mod migrate;
+mod novel_reader;
 mod player;
 mod reader;
 mod scroll_cache;
@@ -60,6 +61,7 @@ use migrate::{
     draw_bulk_migrate, draw_migrate_list, draw_migrate_panel, draw_migrate_source,
     draw_migrate_targets,
 };
+use novel_reader::draw_novel_reader_screen;
 use player::draw_player_overlay;
 use reader::draw_reader_screen;
 use settings::{
@@ -174,13 +176,13 @@ pub fn draw_app(
     }
     manga_draw::batch::set_square(false);
     crate::grow::idle(st);
-    st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && (st.floating_bar() || st.rail_on() || st.desktop_sidebar_shown());
+    st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::NovelReader | Screen::Player) && (st.floating_bar() || st.rail_on() || st.desktop_sidebar_shown());
     st.press_over = if press_anim { r.pressed_glass() } else { None };
 }
 
 /// A site that asks for a browser check: one card with one action, drawn as part of the page.
 pub(super) fn draw_browser_check(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let dark = matches!(st.screen, Screen::Reader | Screen::Player);
+    let dark = matches!(st.screen, Screen::Reader | Screen::NovelReader | Screen::Player);
     if let Some(e) = st.browser_check_layout() {
         let pal = palette(st);
         let d = st.density;
@@ -290,7 +292,7 @@ fn draw_app_frame(
 ) {
     let pal = palette(st);
     st.fit_frame();
-    r.page_shift = if matches!(st.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) { 0.0 } else { st.frame_shift() };
+    r.page_shift = if matches!(st.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_)) { 0.0 } else { st.frame_shift() };
     let screen = (st.window_w() as i32, st.height as i32);
     let screen_u = (st.window_w() as u32, st.height as u32);
 
@@ -312,6 +314,10 @@ fn draw_app_frame(
 
     if st.screen == Screen::Reader {
         draw_reader_screen(gl, r, page_pass, batch, st, screen, screen_u);
+        return;
+    }
+    if st.screen == Screen::NovelReader {
+        draw_novel_reader_screen(gl, r, page_pass, batch, st, screen, screen_u);
         return;
     }
     if st.screen == Screen::Player {
@@ -502,7 +508,7 @@ fn draw_screen_body(
                 draw_manga_detail(gl, r, batch, st);
                 scroll_cache::record_title_seen(st, r, pal);
             }
-            let title = st.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_else(|| "Manga".into());
+            let title = st.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_else(|| "Title".into());
             if st.selecting_chapters() {
                 draw_selection_header(gl, r, batch, st);
             } else {
@@ -685,7 +691,7 @@ fn draw_screen_body(
             }
             draw_subpage_bar(gl, r, batch, st, screen);
         }
-        Screen::Reader | Screen::Player => {}
+        Screen::Reader | Screen::NovelReader | Screen::Player => {}
     }
 }
 

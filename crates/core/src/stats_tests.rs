@@ -58,7 +58,7 @@ fn add_title(db: &MangaDb, source_id: i64, url: &str, title: &str, kind: i32, ge
 
 #[test]
 fn habit_slot_and_duration_formatting_roundtrip() {
-    for kind in [0, 1] {
+    for kind in [0, 1, 2] {
         for dow in 0..7u8 {
             for hour in 0..24u8 {
                 let s = pack_habit_slot(kind, dow, hour);
@@ -409,4 +409,162 @@ fn multi_device_sync_names_filter_and_ui_split() {
     assert!(names.contains(&"iPhone 13 Pro".to_string()), "got {names:?}");
     assert!(names.contains(&"Linux Desktop".to_string()), "got {names:?}");
     assert!(names.contains(&"SH-04H".to_string()), "got {names:?}");
+}
+
+#[test]
+fn novel_statistics_parity_reader_sync_backup_and_media_copy() {
+    use crate::model::{LOCAL_NOVEL_SOURCE_ID, MediaKind};
+
+    let db = MangaDb::open_in_memory().unwrap();
+    db.set_sync_active(true);
+    let (m, m_chs) = add_title(&db, 10, "/m/1", "Dungeon Meshi", 0, "Fantasy", false);
+    let (a, _a_chs) = add_title(&db, 20, "/a/1", "Frieren", 1, "Adventure", false);
+    let (n, n_chs) = add_title(&db, LOCAL_NOVEL_SOURCE_ID, "/ln/1", "Bookworm", 2, "Fantasy, Isekai", false);
+    let (priv_n, priv_n_chs) = add_title(&db, 30, "/ln/priv", "Secret Novel", 2, "SecretLN", true);
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let (today, dow, hour) = local_time_parts(now_ms, 0);
+    let base_ms = (today as i64) * 86_400_000 + 20 * 3_600_000;
+
+    // 1. Live Novel Reader usage tracking (kind = 2):
+    //    30s active reading + 30m AFK gap (capped to 60s) -> 90s novel time, 0 manga pages_read!
+    let mut tr = UsageTracker::default();
+    tr.start_reader_session_kind(base_ms, n.id, n_chs[0].id, 2, 0, false, false);
+    tr.note_reader_activity_kind(base_ms + 30_000, 0, n.id, n_chs[0].id, 2, 420, false, false, &db);
+    tr.note_reader_activity_kind(base_ms + 30_000 + 30 * 60_000, 0, n.id, n_chs[0].id, 2, 950, false, false, &db);
+    tr.pause_reader(base_ms + 30_000 + 30 * 60_000, 0, &db, true);
+
+    // Private vault & incognito novels must record ZERO!
+    tr.start_reader_session_kind(base_ms, priv_n.id, priv_n_chs[0].id, 2, 0, true, false);
+    tr.note_reader_activity_kind(base_ms + 45_000, 0, priv_n.id, priv_n_chs[0].id, 2, 500, true, false, &db);
+    tr.pause_reader(base_ms + 45_000, 0, &db, true);
+    tr.start_reader_session_kind(base_ms, n.id, n_chs[0].id, 2, 0, false, true);
+    tr.note_reader_activity_kind(base_ms + 45_000, 0, n.id, n_chs[0].id, 2, 600, false, true, &db);
+    tr.pause_reader(base_ms + 45_000, 0, &db, true);
+
+    // Complete 1 novel chapter, plus record manga + anime activity on the same day.
+    db.record_usage(today, n.id, 2, dow, hour, 0, 1, 0, Some(n_chs[0].id), true).unwrap();
+    db.record_usage(today, m.id, 0, 2, 19, 120, 1, 18, Some(m_chs[0].id), true).unwrap();
+    db.record_usage(today, a.id, 1, 2, 21, 240, 1, 0, None, true).unwrap();
+
+    let mut srcs = HashMap::new();
+    srcs.insert(10, "MangaDex".into());
+    srcs.insert(20, "AniSite".into());
+
+    // Combined snapshot: novels must be separated from anime watch_time_s AND manga read_time_s!
+    let all = db.compute_statistics(StatsFilter::default(), today, &srcs).unwrap();
+    assert_eq!(all.read_time_s, 120);
+    assert_eq!(all.watch_time_s, 240);
+    assert_eq!(all.novel_time_s, 90, "30s + 60s idle cap");
+    assert_eq!(all.total_time_s, 450);
+    assert_eq!(all.pages_read, 18, "novel permille scroll must never inflate manga pages_read");
+    assert_eq!(all.chapters_read, 1);
+    assert_eq!(all.episodes_watched, 1);
+    assert_eq!(all.novel_chapters_read, 1);
+    assert_eq!(all.devices.len(), 1);
+    assert_eq!(all.devices[0].manga_s, 120);
+    assert_eq!(all.devices[0].anime_s, 240);
+    assert_eq!(all.devices[0].novel_s, 90);
+    let last_bar = all.daily_bars.last().unwrap();
+    assert_eq!((last_bar.manga_s, last_bar.anime_s, last_bar.novel_s), (120, 240, 90));
+    assert_eq!(last_bar.novel_units, 1);
+    assert!(all.top_titles.iter().all(|t| t.manga_id != priv_n.id));
+    assert!(all.top_genres.iter().all(|g| g.name != "SecretLN"));
+
+    // Novel-only filter: shows only Bookworm + Local novels source!
+    let novel_only = db
+        .compute_statistics(StatsFilter { media: StatsMedia::Novel, ..Default::default() }, today, &srcs)
+        .unwrap();
+    assert_eq!(novel_only.novel_time_s, 90);
+    assert_eq!(novel_only.read_time_s, 0);
+    assert_eq!(novel_only.watch_time_s, 0);
+    assert_eq!(novel_only.total_time_s, 90);
+    assert_eq!(novel_only.novel_chapters_read, 1);
+    assert_eq!(novel_only.top_titles.len(), 1);
+    assert_eq!(novel_only.top_titles[0].title, "Bookworm");
+    assert_eq!(novel_only.top_titles[0].kind, 2);
+    assert_eq!(novel_only.top_sources.len(), 1);
+    assert_eq!(novel_only.top_sources[0].name, "Local novels");
+    assert_eq!(novel_only.hourly_s[20], 90);
+
+    // Sync snapshot + .tachibk backup round-trip preserves novel stats!
+    let sync_snap = db.export_sync_snapshot(false, vec![]).unwrap();
+    let db_sync = MangaDb::open_in_memory().unwrap();
+    db_sync.apply_sync_result(Some(&sync_snap), &[], false, &[], 1, false).unwrap();
+    let synced_novel = db_sync
+        .compute_statistics(StatsFilter { media: StatsMedia::Novel, ..Default::default() }, today, &srcs)
+        .unwrap();
+    assert_eq!(synced_novel.novel_time_s, 90);
+    assert_eq!(synced_novel.novel_chapters_read, 1);
+
+    let tmp = std::env::temp_dir().join(format!("holo_novel_stats_{}.tachibk", std::process::id()));
+    create_tachibk_file(&db, &tmp).unwrap();
+    let mut db_bak = MangaDb::open_in_memory().unwrap();
+    restore_tachibk_file(&mut db_bak, &tmp).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    let bak_novel = db_bak
+        .compute_statistics(StatsFilter { media: StatsMedia::Novel, ..Default::default() }, today, &srcs)
+        .unwrap();
+    assert_eq!(bak_novel.novel_time_s, 90);
+    assert_eq!(bak_novel.novel_chapters_read, 1);
+
+    // UI Statistics 4-pill switcher: tap Novels pill (index 3) + check media-aware copy!
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    st.width = 1080.0;
+    st.height = 1920.0;
+    st.window_width = 1080.0;
+    st.open_statistics(&db);
+    let lay = st.statistics_layout();
+    assert_eq!(lay.media_pills.len(), 4);
+    assert_eq!(lay.media_pills[3].0, StatsMedia::Novel);
+    let nr = lay.media_pills[3].1;
+    st.handle_statistics_tap(nr.x + nr.w * 0.5, nr.y + nr.h * 0.5, &db);
+    assert_eq!(st.stats_ui.filter.media, StatsMedia::Novel);
+    assert_eq!(st.stats_ui.snapshot.novel_time_s, 90);
+
+    // Media-aware copy checks for Anime & Novels (no stray "manga" wording!).
+    st.settings.media_kind = MediaKind::Novel;
+    st.reload_library(&db);
+    st.library_query = "zzz-no-match".into();
+    let empty_ln = st.library_filtered_empty_page().expect("filtered empty page for novels");
+    assert_eq!(empty_ln.title, "No matching novels in Library");
+    assert!(empty_ln.text.contains("novels hidden"), "got: {}", empty_ln.text);
+    assert!(st.library_sync_message(2).contains("novels"), "got: {}", st.library_sync_message(2));
+
+    st.settings.media_kind = MediaKind::Anime;
+    st.reload_library(&db);
+    st.library_query = "zzz-no-match".into();
+    let empty_ani = st.library_filtered_empty_page().expect("filtered empty page for anime");
+    assert_eq!(empty_ani.title, "No matching anime in Library");
+    assert!(empty_ani.text.contains("anime hidden"), "got: {}", empty_ani.text);
+
+    // Light Novel permille progress (`344` -> `34%`, NEVER `page 344` / `Page 345`) across Title CTA, chapter row, history, and continue!
+    let mut ln_ch = n_chs[0].clone();
+    ln_ch.read = false;
+    ln_ch.last_page_read = 344;
+    st.settings.media_kind = MediaKind::Novel;
+    st.detail_manga = Some(n.clone());
+    st.detail_chapters = vec![ln_ch.clone()];
+    let (main, tail) = st.title_main_words().expect("novel continue words");
+    assert!(main.starts_with("Continue"), "got {main}");
+    assert_eq!(tail, " · 34%", "novel permille must format as percentage, not page 345");
+    assert_eq!(st.chapter_status(&ln_ch), crate::ui::RowStatus::Percent(34));
+    assert_eq!(crate::ui::RowStatus::Percent(34).words(), "34%");
+    st.history = vec![crate::model::HistoryEntry {
+        manga_id: n.id,
+        source_id: n.source_id,
+        manga_url: n.url.clone(),
+        manga_title: n.title.clone(),
+        chapter_id: ln_ch.id,
+        chapter_url: ln_ch.url.clone(),
+        chapter_name: ln_ch.name.clone(),
+        last_page_read: 344,
+        last_read_ms: base_ms,
+        ..Default::default()
+    }];
+    assert_eq!(st.history_line(0), "Ch 1 · 34% · 20:00");
 }

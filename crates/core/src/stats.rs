@@ -19,6 +19,7 @@ pub enum StatsMedia {
     All,
     Manga,
     Anime,
+    Novel,
 }
 
 impl StatsMedia {
@@ -27,6 +28,7 @@ impl StatsMedia {
             StatsMedia::All => None,
             StatsMedia::Manga => Some(0),
             StatsMedia::Anime => Some(1),
+            StatsMedia::Novel => Some(2),
         }
     }
 }
@@ -84,6 +86,7 @@ pub struct DeviceStat {
     pub dur_s: i64,
     pub manga_s: i64,
     pub anime_s: i64,
+    pub novel_s: i64,
     pub units: i64,
 }
 
@@ -96,18 +99,20 @@ pub struct DailyBar {
     pub is_monthly: bool,
     pub manga_s: i64,
     pub anime_s: i64,
+    pub novel_s: i64,
     pub manga_units: i64,
     pub anime_units: i64,
+    pub novel_units: i64,
     pub pages: i64,
 }
 
 impl DailyBar {
     pub fn total_s(&self) -> i64 {
-        self.manga_s + self.anime_s
+        self.manga_s + self.anime_s + self.novel_s
     }
 
     pub fn total_units(&self) -> i64 {
-        self.manga_units + self.anime_units
+        self.manga_units + self.anime_units + self.novel_units
     }
 }
 
@@ -159,9 +164,11 @@ pub struct LibraryStats {
 pub struct StatsSnapshot {
     pub read_time_s: i64,
     pub watch_time_s: i64,
+    pub novel_time_s: i64,
     pub total_time_s: i64,
     pub chapters_read: i64,
     pub episodes_watched: i64,
+    pub novel_chapters_read: i64,
     pub pages_read: i64,
     pub current_streak: u32,
     pub longest_streak: u32,
@@ -247,14 +254,15 @@ pub(crate) fn init_stats_schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Packs `(kind: 0|1, dow: 0..6 Mon..Sun, hour: 0..23)` into a 9-bit integer.
+/// Packs `(kind: 0=manga|1=anime|2=novel, dow: 0..6 Mon..Sun, hour: 0..23)` into a 10-bit integer.
+/// Backward-compatible with legacy 9-bit slots (bits 8..10 = `0` for manga, `1` for anime, `2` for novel).
 pub const fn pack_habit_slot(kind: i32, dow: u8, hour: u8) -> i64 {
-    (((kind & 1) as i64) << 8) | (((dow % 7) as i64) << 5) | ((hour % 24) as i64)
+    (((kind & 3) as i64) << 8) | (((dow % 7) as i64) << 5) | ((hour % 24) as i64)
 }
 
 /// Unpacks a habit slot into `(kind, dow_mon0, hour_0_23)`.
 pub const fn unpack_habit_slot(slot: i64) -> (i32, usize, usize) {
-    let kind = ((slot >> 8) & 1) as i32;
+    let kind = ((slot >> 8) & 3) as i32;
     let dow = ((slot >> 5) & 7) as usize;
     let hour = (slot & 31) as usize;
     (kind, if dow < 7 { dow } else { 6 }, if hour < 24 { hour } else { 23 })
@@ -471,7 +479,14 @@ impl MangaDb {
                pages = pages + excluded.pages",
             params![day_id, manga_id, dev_id, dur_s, units, pages],
         )?;
-        let slot = pack_habit_slot(if kind == 1 || db_kind == 1 { 1 } else { 0 }, dow, hour);
+        let eff_kind = if matches!(db_kind, 1 | 2) {
+            db_kind
+        } else if matches!(kind, 1 | 2) {
+            kind
+        } else {
+            0
+        };
+        let slot = pack_habit_slot(eff_kind, dow, hour);
         if dur_s > 0 {
             self.conn().execute(
                 "INSERT INTO usage_habits (dev_id, slot, dur_s)
@@ -683,14 +698,17 @@ impl MangaDb {
                 }
             }
         }
-        let mut dev_totals: HashMap<i64, (i64, i64, i64)> = HashMap::new(); // dev_id -> (manga_s, anime_s, units)
+        let mut dev_totals: HashMap<i64, (i64, i64, i64, i64)> = HashMap::new(); // dev_id -> (manga_s, anime_s, novel_s, units)
         let mut dev_seen_any: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
+        #[derive(Default)]
         struct DayAgg {
             manga_s: i64,
             anime_s: i64,
+            novel_s: i64,
             manga_units: i64,
             anime_units: i64,
+            novel_units: i64,
             pages: i64,
         }
         let mut all_days_filtered: BTreeMap<i64, DayAgg> = BTreeMap::new();
@@ -725,51 +743,54 @@ impl MangaDb {
                 }
                 let in_range = min_day_id.is_none_or(|lo| day_id >= lo) && day_id <= today_id;
                 if in_range {
-                    let dt = dev_totals.entry(dev_id).or_insert((0, 0, 0));
-                    if kind == 0 {
-                        dt.0 += dur_s;
-                    } else {
-                        dt.1 += dur_s;
+                    let dt = dev_totals.entry(dev_id).or_insert((0, 0, 0, 0));
+                    match kind {
+                        1 => dt.1 += dur_s,
+                        2 => dt.2 += dur_s,
+                        _ => dt.0 += dur_s,
                     }
-                    dt.2 += units;
+                    dt.3 += units;
                 }
                 if let Some(want_dev) = filter.dev_id {
                     if dev_id != want_dev {
                         continue;
                     }
                 }
-                let e = all_days_filtered.entry(day_id).or_insert(DayAgg {
-                    manga_s: 0,
-                    anime_s: 0,
-                    manga_units: 0,
-                    anime_units: 0,
-                    pages: 0,
-                });
-                if kind == 0 {
-                    e.manga_s += dur_s;
-                    e.manga_units += units;
-                } else {
-                    e.anime_s += dur_s;
-                    e.anime_units += units;
+                let e = all_days_filtered.entry(day_id).or_default();
+                match kind {
+                    1 => {
+                        e.anime_s += dur_s;
+                        e.anime_units += units;
+                    }
+                    2 => {
+                        e.novel_s += dur_s;
+                        e.novel_units += units;
+                    }
+                    _ => {
+                        e.manga_s += dur_s;
+                        e.manga_units += units;
+                    }
                 }
                 e.pages += pages;
 
                 if in_range {
-                    let re = range_days.entry(day_id).or_insert(DayAgg {
-                        manga_s: 0,
-                        anime_s: 0,
-                        manga_units: 0,
-                        anime_units: 0,
-                        pages: 0,
-                    });
-                    if kind == 0 {
-                        re.manga_s += dur_s;
-                        re.manga_units += units;
-                        out.read_time_s += dur_s;
-                    } else {
-                        re.anime_s += dur_s;
-                        re.anime_units += units;
-                        out.watch_time_s += dur_s;
+                    let re = range_days.entry(day_id).or_default();
+                    match kind {
+                        1 => {
+                            re.anime_s += dur_s;
+                            re.anime_units += units;
+                            out.watch_time_s += dur_s;
+                        }
+                        2 => {
+                            re.novel_s += dur_s;
+                            re.novel_units += units;
+                            out.novel_time_s += dur_s;
+                        }
+                        _ => {
+                            re.manga_s += dur_s;
+                            re.manga_units += units;
+                            out.read_time_s += dur_s;
+                        }
                     }
                     re.pages += pages;
                     out.pages_read += pages;
@@ -781,7 +802,7 @@ impl MangaDb {
                 }
             }
         }
-        out.total_time_s = out.read_time_s + out.watch_time_s;
+        out.total_time_s = out.read_time_s + out.watch_time_s + out.novel_time_s;
 
         // Build per-device breakdown list across all devices that have any recorded usage.
         let mut fallback_idx = 1usize;
@@ -801,15 +822,16 @@ impl MangaDb {
                 fallback_idx += 1;
                 format!("Device {fallback_idx}")
             };
-            let (ms, ans, un) = dev_totals.get(&did).copied().unwrap_or((0, 0, 0));
+            let (ms, ans, ns, un) = dev_totals.get(&did).copied().unwrap_or((0, 0, 0, 0));
             out.devices.push(DeviceStat {
                 dev_id: did,
                 uuid,
                 name,
                 is_this_device: is_this,
-                dur_s: ms + ans,
+                dur_s: ms + ans + ns,
                 manga_s: ms,
                 anime_s: ans,
+                novel_s: ns,
                 units: un,
             });
         }
@@ -825,7 +847,8 @@ impl MangaDb {
             .iter()
             .filter(|(d, a)| {
                 **d <= today_id
-                    && ((a.manga_s + a.anime_s) >= 60 || (a.manga_units + a.anime_units) >= 1)
+                    && ((a.manga_s + a.anime_s + a.novel_s) >= 60
+                        || (a.manga_units + a.anime_units + a.novel_units) >= 1)
             })
             .map(|(&d, _)| d)
             .collect();
@@ -834,7 +857,7 @@ impl MangaDb {
         out.current_streak = cur_s;
         out.longest_streak = long_s;
 
-        // 4. Chapters read / episodes watched.
+        // 4. Chapters read / episodes watched / novel chapters read.
         // For AllTime across all devices, show true lifetime totals from chapters table so Day-1 is populated immediately.
         // When filtering to a specific device or 7D/30D/Year, show recorded completions for that filter.
         if filter.range == StatsRange::AllTime && filter.dev_id.is_none() {
@@ -849,10 +872,10 @@ impl MangaDb {
             for r in rows {
                 let (k, cnt) = r?;
                 if kind_opt.is_none_or(|w| w == k) {
-                    if k == 0 {
-                        out.chapters_read = cnt;
-                    } else {
-                        out.episodes_watched = cnt;
+                    match k {
+                        1 => out.episodes_watched = cnt,
+                        2 => out.novel_chapters_read = cnt,
+                        _ => out.chapters_read = cnt,
                     }
                 }
             }
@@ -860,6 +883,7 @@ impl MangaDb {
             for a in range_days.values() {
                 out.chapters_read += a.manga_units;
                 out.episodes_watched += a.anime_units;
+                out.novel_chapters_read += a.novel_units;
             }
         }
 
@@ -874,8 +898,10 @@ impl MangaDb {
                 is_monthly: false,
                 manga_s: a.manga_s,
                 anime_s: a.anime_s,
+                novel_s: a.novel_s,
                 manga_units: a.manga_units,
                 anime_units: a.anime_units,
+                novel_units: a.novel_units,
                 pages: a.pages,
             };
             total_range_units += bar.total_units();
@@ -926,8 +952,10 @@ impl MangaDb {
                         is_monthly: false,
                         manga_s: a.map_or(0, |x| x.manga_s),
                         anime_s: a.map_or(0, |x| x.anime_s),
+                        novel_s: a.map_or(0, |x| x.novel_s),
                         manga_units: a.map_or(0, |x| x.manga_units),
                         anime_units: a.map_or(0, |x| x.anime_units),
+                        novel_units: a.map_or(0, |x| x.novel_units),
                         pages: a.map_or(0, |x| x.pages),
                     });
                 }
@@ -945,17 +973,13 @@ impl MangaDb {
                 for (&d, a) in &range_days {
                     let ym = month_key(d);
                     if ym >= start_ym && ym <= cur_ym {
-                        let e = by_month.entry(ym).or_insert(DayAgg {
-                            manga_s: 0,
-                            anime_s: 0,
-                            manga_units: 0,
-                            anime_units: 0,
-                            pages: 0,
-                        });
+                        let e = by_month.entry(ym).or_default();
                         e.manga_s += a.manga_s;
                         e.anime_s += a.anime_s;
+                        e.novel_s += a.novel_s;
                         e.manga_units += a.manga_units;
                         e.anime_units += a.anime_units;
+                        e.novel_units += a.novel_units;
                         e.pages += a.pages;
                     }
                 }
@@ -969,8 +993,10 @@ impl MangaDb {
                         is_monthly: true,
                         manga_s: a.map_or(0, |x| x.manga_s),
                         anime_s: a.map_or(0, |x| x.anime_s),
+                        novel_s: a.map_or(0, |x| x.novel_s),
                         manga_units: a.map_or(0, |x| x.manga_units),
                         anime_units: a.map_or(0, |x| x.anime_units),
+                        novel_units: a.map_or(0, |x| x.novel_units),
                         pages: a.map_or(0, |x| x.pages),
                     });
                 }
@@ -985,7 +1011,7 @@ impl MangaDb {
         let mut hm_max_s = 0i64;
         for d in hm_start..=today_id {
             if let Some(a) = all_days_filtered.get(&d) {
-                hm_max_s = hm_max_s.max(a.manga_s + a.anime_s);
+                hm_max_s = hm_max_s.max(a.manga_s + a.anime_s + a.novel_s);
             }
         }
         let scale_max = hm_max_s.max(600) as f32;
@@ -994,9 +1020,9 @@ impl MangaDb {
             let (dur_s, units) = if future {
                 (0, 0)
             } else {
-                all_days_filtered
-                    .get(&d)
-                    .map_or((0, 0), |a| (a.manga_s + a.anime_s, a.manga_units + a.anime_units))
+                all_days_filtered.get(&d).map_or((0, 0), |a| {
+                    (a.manga_s + a.anime_s + a.novel_s, a.manga_units + a.anime_units + a.novel_units)
+                })
             };
             let level = if future || (dur_s == 0 && units == 0) {
                 0
@@ -1180,6 +1206,8 @@ impl MangaDb {
             .map(|(sid, (dur_s, count))| {
                 let name = if sid == 0 {
                     "Local source".to_string()
+                } else if sid == crate::model::LOCAL_NOVEL_SOURCE_ID {
+                    "Local novels".to_string()
                 } else {
                     source_names
                         .get(&sid)
@@ -1257,15 +1285,15 @@ impl MangaDb {
             }
         }
 
-        // 11. Reading speed metrics (only from manga sessions where dur_s >= 60s).
-        if out.read_time_s >= 60 {
-            let mins = out.read_time_s as f32 / 60.0;
-            if out.pages_read > 0 {
-                out.avg_pages_per_min = Some(out.pages_read as f32 / mins);
-            }
-            let manga_units_in_range: i64 = range_days.values().map(|a| a.manga_units).sum();
-            if manga_units_in_range > 0 {
-                out.avg_min_per_chapter = Some(mins / manga_units_in_range as f32);
+        // 11. Reading speed metrics (manga pages/min + manga & novel min/chapter when dur_s >= 60s).
+        if out.read_time_s >= 60 && out.pages_read > 0 {
+            out.avg_pages_per_min = Some(out.pages_read as f32 / (out.read_time_s as f32 / 60.0));
+        }
+        let reading_s = out.read_time_s + out.novel_time_s;
+        if reading_s >= 60 {
+            let reading_units_in_range: i64 = range_days.values().map(|a| a.manga_units + a.novel_units).sum();
+            if reading_units_in_range > 0 {
+                out.avg_min_per_chapter = Some((reading_s as f32 / 60.0) / reading_units_in_range as f32);
             }
         }
 

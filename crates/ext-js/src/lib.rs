@@ -19,6 +19,7 @@ pub mod img;
 pub mod index;
 pub mod jar;
 pub mod js;
+pub mod lnreader;
 pub mod instance;
 pub mod net;
 pub mod store;

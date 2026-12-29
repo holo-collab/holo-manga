@@ -56,8 +56,10 @@ impl AppState {
         if lib.is_empty() {
             // The empty state's one button takes you to Browse.
             if b == PadButton::A && self.lib_titles().is_empty() && self.big_focus_target().map(|t| t.id) == Some(0) {
-                let from = self.big_tab().map_or(0, |t| if t == BigTab::Anime { 1 } else { 0 });
-                self.big_switch_tab(3 - from, db);
+                let tabs = self.big_tabs();
+                let from = self.big_tab().and_then(|t| tabs.iter().position(|x| *x == t)).unwrap_or(0) as i32;
+                let browse = tabs.iter().position(|x| *x == BigTab::Browse).unwrap_or(tabs.len() - 1) as i32;
+                self.big_switch_tab(browse - from, db);
                 return true;
             }
             // Every title is filtered out: A on the button, or Y anywhere, opens the filters.

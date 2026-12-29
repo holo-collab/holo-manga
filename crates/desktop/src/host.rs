@@ -48,6 +48,7 @@ pub enum Msg {
     Details { item: Box<MangaItem>, err: Option<String> },
     Chapters { source_id: i64, url: String, chapters: Vec<ChapterItem>, err: Option<String> },
     PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
+    NovelChapter { source_id: i64, url: String, doc: Option<manga_core::novel::NovelDocument>, err: Option<String> },
     DownloadProgress { chapter_id: i64, done: i32, total: i32 },
     Hoster { token: String, json: String, err: String },
     /// A source's settings entries (see settings_panel).
@@ -124,6 +125,7 @@ impl From<HostMsg> for Msg {
             HostMsg::Details { item, err } => Msg::Details { item, err },
             HostMsg::Chapters { source_id, url, chapters, err } => Msg::Chapters { source_id, url, chapters, err },
             HostMsg::PageList { source_id, url, pages, err } => Msg::PageList { source_id, url, pages, err },
+            HostMsg::NovelChapter { source_id, url, doc, err } => Msg::NovelChapter { source_id, url, doc, err },
             HostMsg::Page { key, index, w, h, rgba } => Msg::Page { key, index, w, h, rgba },
             HostMsg::PageFailed { key, index, err } => Msg::PageFailed { key, index, err },
             HostMsg::Cover { key, w, h, rgba } => Msg::Cover { key, w, h, rgba },

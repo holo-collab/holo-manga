@@ -734,7 +734,14 @@ pub(crate) fn top_bar(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppStat
     let px = BsText::Tab.px(s);
     let spacing = 2.0 * s;
     let mut x = g.tabs_x;
-    for (tab, label) in [(BigTab::Manga, "MANGA"), (BigTab::Anime, "ANIME"), (BigTab::Updates, "UPDATES"), (BigTab::Browse, "BROWSE")] {
+    for &tab in st.big_tabs() {
+        let label = match tab {
+            BigTab::Manga => "MANGA",
+            BigTab::Anime => "ANIME",
+            BigTab::Novels => "NOVELS",
+            BigTab::Updates => "UPDATES",
+            BigTab::Browse => "BROWSE",
+        };
         let tw = r.measure_spaced(label, px, spacing, Weight::Regular) + spacing;
         let on = lit == Some(tab);
         let bx = Rect::new(x, cy - 33.0 * s, tw + 8.0 * s, 66.0 * s);

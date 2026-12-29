@@ -92,7 +92,7 @@ impl AppState {
     /// Something that is not a tab's page is open (the reader, the video player, a sheet, a
     /// panel, a menu or a question): its buttons are its own and no tab changes.
     pub(crate) fn tab_switch_blocked(&self) -> bool {
-        matches!(self.screen, Screen::Reader | Screen::Player)
+        matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player)
             || self.modal_open()
             || self.phone_prompt.is_some()
             || self.history_dialog.is_some()
@@ -205,7 +205,7 @@ impl AppState {
     /// that emptied). The main tabs have their own check; the finger's own moves are held inside
     /// the range as they happen.
     pub fn past_end_of_subpage(&self) -> bool {
-        !matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::Player | Screen::Setup(_))
+        !matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_))
             && !self.big_on()
             && !self.touch.active
             && self.scroll_y > self.max_scroll.max(0.0) + 0.5
@@ -300,7 +300,7 @@ impl AppState {
         if self.tab_stash.iter().any(|(k, _)| *k == self.tab_place_key(tab)) {
             return None;
         }
-        self.tab_stash.iter().find(|((t, _), _)| *t == tab).map(|((_, k), _)| if *k == 0 { MediaKind::Manga } else { MediaKind::Anime })
+        self.tab_stash.iter().find(|((t, _), _)| *t == tab).map(|((_, k), _)| MediaKind::from_i32(*k))
     }
 
     /// The tab's kept place is dropped (its first page is shown instead).

@@ -9,12 +9,12 @@ class UpdateWordingTest {
         val n = LibraryUpdateNotifier
         try {
             UiMessages.load("""{
-                "{n} new chapters in {titles} manga":"{n} bab baru dalam {titles} manga",
+                "{n} new chapters in {titles} titles":"{n} bab baru dalam {titles} judul",
                 "{n} new · {title}":"{n} baru · {title}"
             }""")
             val items = listOf(LibraryUpdateNotifier.Companion.Updated("Chapter {n}", 3))
             val text = n.doneText(3, 2, 0, items, false, false)!!
-            assertEquals("3 bab baru dalam 2 manga", text.title)
+            assertEquals("3 bab baru dalam 2 judul", text.title)
             assertEquals("3 baru · Chapter {n}", text.collapsed)
             assertEquals("1 new episode", n.summaryTitle(1, 1, true))
         } finally {
@@ -33,7 +33,7 @@ class UpdateWordingTest {
 
     @Test
     fun mangaSummaryUnchanged() {
-        assertEquals("5 new chapters in 3 manga", LibraryUpdateNotifier.summaryTitle(5, 3, false))
+        assertEquals("5 new chapters in 3 titles", LibraryUpdateNotifier.summaryTitle(5, 3, false))
         assertEquals("1 new chapter", LibraryUpdateNotifier.summaryTitle(1, 1, false))
         assertEquals("Checking for new chapters (0 of 2)", LibraryUpdateNotifier.progressTitle(0, 2, false))
         assertEquals("1 couldn't be checked", LibraryUpdateNotifier.failedLine(1))
@@ -52,7 +52,7 @@ class UpdateNotificationTextTest {
 
     @Test fun oneLinePerTitleWithCounts() {
         val t = n.doneText(5, 4, 0, listOf(u("My Neighbor Ms. Kurokawa", 2), u("Ponkotsu, Fuukiiin", 1)), false, false)!!
-        assertEquals("5 new chapters in 4 manga", t.title)
+        assertEquals("5 new chapters in 4 titles", t.title)
         assertEquals(listOf("2 new · My Neighbor Ms. Kurokawa", "1 new · Ponkotsu, Fuukiiin"), t.lines)
         assertEquals("2 new · My Neighbor Ms. Kurokawa +1 more", t.collapsed)
     }
@@ -107,7 +107,7 @@ class UpdateNotificationTextTest {
         assertEquals("No new chapters", none.collapsed)
         val some = n.doneText(3, 2, 1, listOf(u("A", 2), u("B", 1)), false, false, total = 389, stopped = true, checked = 120)!!
         assertEquals("Stopped · checked 120 of 389", some.title)
-        assertEquals(listOf("3 new chapters in 2 manga", "2 new · A", "1 new · B", "1 couldn't be checked"), some.lines)
+        assertEquals(listOf("3 new chapters in 2 titles", "2 new · A", "1 new · B", "1 couldn't be checked"), some.lines)
         // A check that ran to the end is worded as before.
         assertEquals(null, n.doneText(0, 0, 0, emptyList(), false, false, total = 389, stopped = false, checked = 389))
     }
@@ -115,7 +115,7 @@ class UpdateNotificationTextTest {
     @Test fun aConnectionLostPartWayIsSaidPlainly() {
         val t = n.doneText(3, 2, 0, listOf(u("A", 2), u("B", 1)), false, false, unreached = 190, total = 389)!!
         assertEquals("Checked 199 of 389 · connection lost", t.title)
-        assertEquals("3 new chapters in 2 manga", t.lines.first())
+        assertEquals("3 new chapters in 2 titles", t.lines.first())
         assertEquals("The rest were not checked", t.lines.last())
     }
 

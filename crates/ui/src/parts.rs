@@ -72,6 +72,16 @@ pub(crate) fn draw_list_card_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32
     }
 }
 
+/// Same as [`draw_list_card_at`], clipped to visible vertical range `clip = (top, bottom)` so tall
+/// multi-row cards emit a flat middle rect instead of a giant SDF rounded-rect quad.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_list_card_clipped_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, top: f32, n: usize, row_h: f32, inset_dp: f32, clip: (f32, f32)) {
+    if n > 0 {
+        let inset = inset_dp * d;
+        draw_card_clipped(batch, pal, d, Rect::new(x + inset, top, w - 2.0 * inset, n as f32 * row_h - d), clip);
+    }
+}
+
 /// One card behind each contiguous run of `(top, height, is_item)` rows, inset `inset_dp` each side.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_card_runs_at(

@@ -162,3 +162,27 @@ fn extensions_search_stays_with_the_list_when_opening_languages_or_a_source() {
         }
     }
 }
+
+#[test]
+fn ext_kind_tabs_rect_matches_top_rows_and_suffix_checks_are_ci() {
+    let (mut st, _db) = state();
+    for look in [Look::Modern, Look::Classic] {
+        st.settings.look = look;
+        let expected = tab_rect(&st);
+        let got = st.ext_kind_tabs_rect().expect("KindTabs rect");
+        assert!((got.x - expected.x).abs() < 0.01 && (got.y - expected.y).abs() < 0.01, "{look:?}: {got:?} != {expected:?}");
+        assert!((got.w - expected.w).abs() < 0.01 && (got.h - expected.h).abs() < 0.01, "{look:?}: {got:?} != {expected:?}");
+    }
+    let js_upper = RepoExtension { apk: "https://ex.test/foo.JS.GZ?v=1#hash".into(), ..ext("Foo", 0) };
+    let wasm_upper = RepoExtension { apk: "https://ex.test/foo.WASM?v=2".into(), ..ext("Bar", 0) };
+    let apk_ext = RepoExtension { apk: "https://ex.test/foo.apk".into(), ..ext("Baz", 0) };
+    let short_ext = RepoExtension { apk: "a".into(), ..ext("Qux", 0) };
+    assert!(AppState::is_js_ext(&js_upper));
+    assert!(AppState::is_converted_ext(&js_upper));
+    assert!(!AppState::is_js_ext(&wasm_upper));
+    assert!(AppState::is_converted_ext(&wasm_upper));
+    assert!(!AppState::is_js_ext(&apk_ext));
+    assert!(!AppState::is_converted_ext(&apk_ext));
+    assert!(!AppState::is_js_ext(&short_ext));
+    assert!(!AppState::is_converted_ext(&short_ext));
+}

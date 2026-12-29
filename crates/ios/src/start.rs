@@ -30,6 +30,7 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
         st.settings.local_dir = local;
         let _ = db.save_settings(&st.settings);
     }
+    st.refresh_local_novels();
     st.local_dir_label = "Files > Holo Manga > Local".into();
     // Automatic backups go to the app's own backups folder (seen in the Files app); nothing for the person to pick.
     if st.settings.auto_backup_folder.is_empty() {
@@ -194,7 +195,7 @@ mod tests {
         for kept in ["Secure address lookup", "Secure lookup service", "Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
             assert!(names.contains(&kept.to_string()), "{kept} is there");
         }
-        assert!(names.contains(&"Update: skip completed manga".to_string()), "the manual update choices stay");
+        assert!(names.contains(&"Update: skip completed titles".to_string()), "the manual update choices stay");
         // An unlocked private library has the Face ID row.
         st.private_vault_exists = true;
         st.private_unlocked = true;

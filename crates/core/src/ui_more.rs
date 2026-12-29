@@ -474,7 +474,7 @@ impl AppState {
                     crate::app_update::AppUpdateState::Available(info) => format!("Version {} available", info.version).into(),
                     crate::app_update::AppUpdateState::ReadyToRestart(_) => self.tr("Restart to finish update").into(),
                     _ if modern => "".into(),
-                    _ => concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
+                    _ => crate::ui::ui_settings_wide::app_version_display().into(),
                 },
             ),
         }

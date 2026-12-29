@@ -180,7 +180,7 @@ impl AppState {
         // Record restored titles whose extension isn't loaded yet so both Manga and Anime covers
         // automatically prefetch the moment their extension installs/loads.
         let loaded_sources: std::collections::HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
-        for kind in [0, 1] {
+        for kind in [0, 1, 2] {
             for m in db.list_library(None, "", kind).unwrap_or_default() {
                 if !m.thumbnail_url.is_empty() && !loaded_sources.contains(&m.source_id) {
                     self.pending_source_covers

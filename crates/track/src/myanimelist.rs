@@ -14,26 +14,26 @@ const BASE: &str = "https://api.myanimelist.net/v2";
 
 fn path(m: Media) -> &'static str {
     match m {
-        Media::Manga => "manga",
+        Media::Manga | Media::Novel => "manga",
         Media::Anime => "anime",
     }
 }
 
 fn search_fields(m: Media) -> &'static str {
     match m {
-        Media::Manga => "id,title,alternative_titles,main_picture,media_type,start_date,num_chapters,my_list_status",
+        Media::Manga | Media::Novel => "id,title,alternative_titles,main_picture,media_type,start_date,num_chapters,my_list_status",
         Media::Anime => "id,title,alternative_titles,main_picture,media_type,start_date,num_episodes,my_list_status",
     }
 }
 
 fn status_word(s: Status, m: Media) -> &'static str {
     match (s, m) {
-        (Status::Reading | Status::Rereading, Media::Manga) => "reading",
+        (Status::Reading | Status::Rereading, Media::Manga | Media::Novel) => "reading",
         (Status::Reading | Status::Rereading, Media::Anime) => "watching",
         (Status::Completed, _) => "completed",
         (Status::OnHold, _) => "on_hold",
         (Status::Dropped, _) => "dropped",
-        (Status::Planned | Status::Considering, Media::Manga) => "plan_to_read",
+        (Status::Planned | Status::Considering, Media::Manga | Media::Novel) => "plan_to_read",
         (Status::Planned | Status::Considering, Media::Anime) => "plan_to_watch",
     }
 }
@@ -90,7 +90,7 @@ fn read_day(s: &str) -> i64 {
 
 fn status_entry(e: &Value, id: i64, m: Media, total: i32) -> ListEntry {
     let (read_key, again_key) = match m {
-        Media::Manga => ("num_chapters_read", "is_rereading"),
+        Media::Manga | Media::Novel => ("num_chapters_read", "is_rereading"),
         Media::Anime => ("num_episodes_watched", "is_rewatching"),
     };
     // The reply and the update use different names for episodes watched.
@@ -115,7 +115,7 @@ fn status_entry(e: &Value, id: i64, m: Media, total: i32) -> ListEntry {
 }
 
 fn total_of(v: &Value, m: Media) -> i32 {
-    let k = if m == Media::Manga { "num_chapters" } else { "num_episodes" };
+    let k = if m == Media::Anime { "num_episodes" } else { "num_chapters" };
     v[k].as_i64().unwrap_or(0) as i32
 }
 
@@ -188,6 +188,17 @@ impl Api for MyAnimeList {
     fn read_found(&self, body: &str, m: Media) -> Result<Vec<Found>, TrackError> {
         let v = parse(body)?;
         if let Some(list) = v["data"].as_array() {
+            if m == Media::Novel {
+                let novels: Vec<Found> = list
+                    .iter()
+                    .filter(|x| x["node"]["media_type"].as_str().is_some_and(|t| t.contains("novel") || t == "one_shot"))
+                    .filter_map(|x| found_of(&x["node"], m, self))
+                    .collect();
+                if !novels.is_empty() {
+                    return Ok(novels);
+                }
+                return Ok(list.iter().filter_map(|x| found_of(&x["node"], m, self)).collect());
+            }
             return Ok(list
                 .iter()
                 .filter(|x| !(m == Media::Manga && x["node"]["media_type"].as_str().is_some_and(|t| t.contains("novel"))))
@@ -198,7 +209,7 @@ impl Api for MyAnimeList {
     }
 
     fn get_entry(&self, r: &Remote, m: Media, t: &Token) -> HttpRequest {
-        let count = if m == Media::Manga { "num_chapters" } else { "num_episodes" };
+        let count = if m == Media::Anime { "num_episodes" } else { "num_chapters" };
         get(format!("{BASE}/{}/{}?fields={count},my_list_status{{start_date,finish_date}}", path(m), r.id), t)
     }
 
@@ -214,12 +225,12 @@ impl Api for MyAnimeList {
     fn save(&self, r: &Remote, m: Media, w: &Write, tz_offset_ms: i64, t: &Token) -> HttpRequest {
         let mut f: Vec<String> = Vec::new();
         if let Some(p) = w.progress {
-            let k = if m == Media::Manga { "num_chapters_read" } else { "num_watched_episodes" };
+            let k = if m == Media::Anime { "num_watched_episodes" } else { "num_chapters_read" };
             f.push(format!("{k}={p}"));
         }
         if let Some(s) = w.status {
             f.push(format!("status={}", status_word(s, m)));
-            let k = if m == Media::Manga { "is_rereading" } else { "is_rewatching" };
+            let k = if m == Media::Anime { "is_rewatching" } else { "is_rereading" };
             f.push(format!("{k}={}", s == Status::Rereading));
         }
         if let Some(s) = w.score {

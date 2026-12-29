@@ -140,7 +140,7 @@ fn is_non_iphone_narrow_only(s: &Shape, text: &str) -> bool {
     !s.iphone
         && matches!(
             text.trim(),
-            "Move to the private library" | "Multiple languages" | "Tick manga to migrate many at once" | "On this phone \u{b7} 48 GB free"
+            "Move to the private library" | "Multiple languages" | "Tick titles to migrate many at once" | "On this phone \u{b7} 48 GB free"
         )
 }
 

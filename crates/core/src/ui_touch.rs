@@ -227,6 +227,19 @@ impl AppState {
                 return true;
             }
         }
+        if self.screen == Screen::NovelReader {
+            if let Some(nr) = self.novel_reader.as_ref() {
+                if nr.loading {
+                    return true;
+                }
+                if !self.novel_paged() && (nr.scroll_vel.abs() > 12.0 || (!self.touch.active && nr.pull_next > 0.5)) {
+                    return true;
+                }
+                if !self.touch.active && nr.page_drag_x.abs() > 0.8 {
+                    return true;
+                }
+            }
+        }
         self.jump_vel.abs() > 12.0
             || self.lib_spring.is_some()
             || self.fling_vel.abs() > 12.0
@@ -270,7 +283,7 @@ impl AppState {
             Some(true) => 0.01,
             _ => 0.027,
         } * self.pointer_calm();
-        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player) || self.on_glass_tab_bar(self.touch.start_x, self.touch.start_y);
+        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player) || self.on_glass_tab_bar(self.touch.start_x, self.touch.start_y);
         self.motion.press[0].go(on);
         self.motion.scale[0].go(if on > 0.5 && !still { 1.0 + grow } else { 1.0 });
     }
@@ -312,6 +325,37 @@ impl AppState {
         self.drop_settled_pop();
         self.step_pull_spring(dt);
         self.step_sheet_drag(dt);
+        if self.screen == Screen::NovelReader {
+            let paged = self.novel_paged();
+            if let Some(nr) = self.novel_reader.as_mut() {
+                if !self.touch.active && nr.page_drag_x.abs() > 0.8 {
+                    nr.page_drag_x *= (-18.0 * dt).exp();
+                    if nr.page_drag_x.abs() <= 0.8 {
+                        nr.page_drag_x = 0.0;
+                    }
+                }
+                if !paged && nr.scroll_vel.abs() > 14.0 && !self.touch.active {
+                    nr.scroll_y = (nr.scroll_y - glide_distance(nr.scroll_vel, dt)).clamp(0.0, nr.max_scroll.max(0.0));
+                    nr.scroll_vel = reader_glide_step(nr.scroll_vel, dt, self.density);
+                    nr.progress_dirty = true;
+                    if nr.scroll_y <= 0.0 || nr.scroll_y >= nr.max_scroll {
+                        nr.scroll_vel = 0.0;
+                    }
+                } else if !self.touch.active {
+                    nr.scroll_vel = 0.0;
+                }
+                if !paged && !self.touch.active && nr.pull_next > 0.5 {
+                    nr.pull_next *= (-18.0 * dt).exp();
+                    if nr.pull_next <= 0.5 {
+                        nr.pull_next = 0.0;
+                    }
+                }
+            }
+            if !paged {
+                self.maybe_prefetch_next_novel_chapter();
+            }
+            return;
+        }
         if let Some(r) = self.reader.as_mut() {
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
                 r.page_drag_x *= (-18.0 * dt).exp();
@@ -721,6 +765,8 @@ impl AppState {
                 if self.title_info_modal.is_none() {
                     self.touch.prev_fling_vel = if self.screen == Screen::Reader {
                         self.reader.as_ref().map(|r| r.strip_vel).unwrap_or(0.0)
+                    } else if self.screen == Screen::NovelReader {
+                        self.novel_reader.as_ref().map(|n| n.scroll_vel).unwrap_or(0.0)
                     } else {
                         self.fling_vel
                     };
@@ -735,6 +781,23 @@ impl AppState {
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_vel = 0.0;
                     r.page_drag_x = 0.0;
+                }
+                if self.screen == Screen::NovelReader {
+                    let bot_track = self.novel_hud_bot().track;
+                    let start_scrub = self.novel_reader.as_ref().is_some_and(|n| {
+                        n.hud_visible && !n.sheet_open && !n.chapters_open && bot_track.contains(x, y)
+                    });
+                    if let Some(nr) = self.novel_reader.as_mut() {
+                        nr.scroll_vel = 0.0;
+                        nr.page_drag_x = 0.0;
+                        if start_scrub {
+                            nr.scrubbing = true;
+                        }
+                    }
+                    if start_scrub {
+                        let frac = ((x - bot_track.x) / bot_track.w.max(1.0)).clamp(0.0, 1.0);
+                        self.novel_scrub_to(frac, now_ms as i64, db);
+                    }
                 }
                 // A finger on the page bar starts scrubbing through the chapter.
                 if let Some(p) = self.reader_bar_page_at(x, y).filter(|_| !self.reader_sheet_open) {
@@ -847,6 +910,72 @@ impl AppState {
                         let bar = self.nav_bar_rect();
                         let it0 = self.tab_item_rect(bar, 0);
                         self.nav_drag_place = Some(Self::scrub_place_along(x, it0.x + it0.w * 0.5, it0.w, (MainTab::ALL.len() - 1) as f32, 0.12));
+                    }
+                } else if self.screen == Screen::NovelReader {
+                    let paged = self.novel_paged();
+                    let ch_max = self.novel_chapters_max_scroll();
+                    let scrubbing_track = self.novel_hud_bot().track;
+                    let is_scrub = self.novel_reader.as_ref().is_some_and(|n| n.scrubbing);
+                    let mut advance_next = false;
+                    let mut want_prefetch = false;
+                    if is_scrub {
+                        let frac = ((x - scrubbing_track.x) / scrubbing_track.w.max(1.0)).clamp(0.0, 1.0);
+                        self.novel_scrub_to(frac, now_ms as i64, db);
+                    } else if let Some(nr) = self.novel_reader.as_mut() {
+                        if nr.chapters_open {
+                            nr.chapters_scroll = (nr.chapters_scroll - dy).clamp(0.0, ch_max);
+                            self.needs_redraw = true;
+                        } else if nr.sheet_open {
+                            // Ignore background drags while typography sheet is open.
+                        } else if !paged {
+                            if self.touch.moved {
+                                nr.selection = None;
+                            }
+                            let max_s = nr.max_scroll.max(0.0);
+                            if nr.pull_next > 0.0 && dy > 0.0 {
+                                // Pulling back downward absorbs overscroll first before scrolling up.
+                                let eat = (dy * 0.65).min(nr.pull_next);
+                                nr.pull_next -= eat;
+                                let rem = dy - eat / 0.65;
+                                if rem > 0.0 {
+                                    nr.scroll_y = (nr.scroll_y - rem).clamp(0.0, max_s);
+                                }
+                            } else {
+                                let next_y = nr.scroll_y - dy;
+                                if next_y > max_s && dy < 0.0 && nr.has_next_chapter() && !nr.loading && self.touch.moved {
+                                    nr.scroll_y = max_s;
+                                    let extra = next_y - max_s;
+                                    nr.pull_next = (nr.pull_next + extra * 0.65).clamp(0.0, 120.0 * self.density);
+                                    if nr.pull_next >= 72.0 * self.density {
+                                        advance_next = true;
+                                    }
+                                } else {
+                                    nr.pull_next = 0.0;
+                                    nr.scroll_y = next_y.clamp(0.0, max_s);
+                                }
+                            }
+                            nr.progress_dirty = true;
+                            want_prefetch = true;
+                        } else if self.touch.moved && !self.edge_down {
+                            let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
+                            let at_start = nr.current_page == 0 && !nr.has_prev_chapter();
+                            let at_end = (nr.layout.pages.is_empty() || nr.current_page + 1 >= nr.layout.pages.len()) && !nr.has_next_chapter();
+                            if (raw > 0.0 && at_start) || (raw < 0.0 && at_end) {
+                                raw *= 0.28;
+                            }
+                            nr.page_drag_x = raw;
+                        }
+                    }
+                    if advance_next {
+                        self.touch.active = false;
+                        self.touch.moved = false;
+                        if self.novel_switch_chapter(-1, false, now_ms as i64, db) {
+                            self.cmds.push(AppCmd::Haptic);
+                        }
+                        return;
+                    }
+                    if want_prefetch {
+                        self.maybe_prefetch_next_novel_chapter();
                     }
                 } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
@@ -1060,7 +1189,74 @@ impl AppState {
                     }
                     return;
                 }
+                if self.screen == Screen::NovelReader {
+                    let was_scrub = self.novel_reader.as_mut().is_some_and(|n| {
+                        let s = n.scrubbing;
+                        n.scrubbing = false;
+                        s
+                    });
+                    if was_scrub {
+                        return;
+                    }
+                }
                 if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_none() {
+                    if self.screen == Screen::NovelReader {
+                        let modal_open = self.novel_reader.as_ref().is_some_and(|n| n.sheet_open || n.chapters_open);
+                        if modal_open {
+                            return;
+                        }
+                        if self.novel_paged() {
+                            let flip = self.novel_reader.as_ref().and_then(|nr| {
+                                let drag = nr.page_drag_x;
+                                let vx = self.touch.vel_x;
+                                let dist_thresh = self.width * 0.14;
+                                let vel_thresh = 360.0 * self.density;
+                                if drag < -dist_thresh || (vx < -vel_thresh && drag < -12.0 * self.density) {
+                                    Some((1isize, drag))
+                                } else if drag > dist_thresh || (vx > vel_thresh && drag > 12.0 * self.density) {
+                                    Some((-1isize, drag))
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some((delta, prev_drag)) = flip {
+                                let step_w = self.width + 16.0 * self.density;
+                                if self.novel_step_page(delta, now_ms as i64, db) {
+                                    if let Some(nr) = self.novel_reader.as_mut() {
+                                        nr.page_drag_x = if prev_drag > 0.0 {
+                                            prev_drag - step_w
+                                        } else {
+                                            prev_drag + step_w
+                                        };
+                                    }
+                                }
+                            }
+                        } else {
+                            let thresh = self.novel_pull_next_threshold();
+                            let want_next = self.novel_reader.as_ref().is_some_and(|nr| {
+                                nr.has_next_chapter()
+                                    && !nr.loading
+                                    && (nr.pull_next >= thresh * 0.75
+                                        || (nr.scroll_y >= nr.max_scroll - 1.0 && self.touch.vel_y < -420.0 * self.density))
+                            });
+                            if want_next {
+                                if self.novel_switch_chapter(-1, false, now_ms as i64, db) {
+                                    self.cmds.push(AppCmd::Haptic);
+                                }
+                            } else {
+                                if let Some(nr) = self.novel_reader.as_mut() {
+                                    nr.scroll_vel = if nr.pull_next > 0.5 {
+                                        0.0
+                                    } else {
+                                        fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density)
+                                    };
+                                }
+                                self.maybe_prefetch_next_novel_chapter();
+                                self.save_novel_progress(now_ms as i64, db);
+                            }
+                        }
+                        return;
+                    }
                     if self.screen == Screen::Reader {
                         let flip = self.reader.as_ref().and_then(|r| {
                             if r.mode == ReaderMode::Webtoon || r.zoom > 1.01 {
@@ -1133,6 +1329,7 @@ impl AppState {
                 // A finger put down on a gliding list or horizontal carousel only stops it, as on
                 // iOS/Android — except taps on the floating navbar chrome, which always respond immediately.
                 if self.screen != Screen::Reader
+                    && !(self.screen == Screen::NovelReader && self.novel_paged())
                     && !self.on_glass_tab_bar(x, y)
                     && (self.touch.prev_fling_vel.abs() > STOP_NOT_TAP * self.density
                         || self.touch.prev_h_fling_vel.abs() > STOP_NOT_TAP * self.density)
@@ -1190,10 +1387,10 @@ impl AppState {
         let d = self.density;
         let (cx, cw) = (self.content_left(), self.content_width());
         let y0 = self.page_top() - self.scroll_y;
-        self.ext_top_rows()
-            .into_iter()
-            .find(|(_, _, r)| *r == ExtRow::KindTabs)
-            .map(|(ry, rh, _)| Rect::new(cx + 16.0 * d, y0 + ry, cw - 32.0 * d, rh))
+        let top = if self.glass_page() { glass_parts::PAGE_TOP_DP } else { 10.0 };
+        let ry = top * d;
+        let rh = glass_parts::SEG_H_DP * d;
+        Some(Rect::new(cx + 16.0 * d, y0 + ry, cw - 32.0 * d, rh))
     }
 
     /// Screen-space rect of the `Dark | Light | System` Theme segmented track, when shown.
@@ -1218,14 +1415,14 @@ impl AppState {
         None
     }
 
-    /// Screen-space rect of the Statistics `All | Manga | Anime` segmented track, when shown.
+    /// Screen-space rect of the Statistics `All | Manga | Anime | Novels` segmented track, when shown.
     pub fn stats_media_track_rect(&self) -> Option<Rect> {
         if self.screen != Screen::Statistics {
             return None;
         }
         let lay = self.statistics_layout();
         let first = lay.media_pills[0].1;
-        let last = lay.media_pills[2].1;
+        let last = lay.media_pills[3].1;
         let w = (last.x + last.w) - first.x;
         (w > 0.0 && first.h > 0.0).then(|| Rect::new(first.x, first.y, w, first.h))
     }
@@ -1286,13 +1483,15 @@ impl AppState {
         match kind {
             SegDragKind::MediaSwitch => {
                 let p = self.media_switch_rect();
-                let step = p.w * 0.5;
-                Some((p.x + step * 0.5, step, 2))
+                let n = self.available_media_kinds().len();
+                let step = p.w / n as f32;
+                Some((p.x + step * 0.5, step, n))
             }
             SegDragKind::ExtKindTabs => {
                 let p = self.ext_kind_tabs_rect()?;
-                let step = p.w * 0.5;
-                Some((p.x + step * 0.5, step, 2))
+                let n = self.available_media_kinds().len();
+                let step = p.w / n as f32;
+                Some((p.x + step * 0.5, step, n))
             }
             SegDragKind::SourceFeed => {
                 let (pop, lat, _) = self.browse_bar_parts();
@@ -1303,8 +1502,8 @@ impl AppState {
             }
             SegDragKind::DiscoverMedia => {
                 let (_, media_btn) = self.discover_controls_rect();
-                let step = media_btn.w * 0.5;
-                Some((media_btn.x + step * 0.5, step, 2))
+                let step = media_btn.w / 3.0;
+                Some((media_btn.x + step * 0.5, step, 3))
             }
             SegDragKind::DiscoverKind => {
                 let (seg, _) = self.discover_controls_rect();
@@ -1322,8 +1521,8 @@ impl AppState {
             }
             SegDragKind::StatsMedia => {
                 let p = self.stats_media_track_rect()?;
-                let step = p.w / 3.0;
-                Some((p.x + step * 0.5, step, 3))
+                let step = p.w / 4.0;
+                Some((p.x + step * 0.5, step, 4))
             }
             SegDragKind::LibPanelTab => {
                 let p = self.lib_panel()?.tabs.track;
@@ -1351,7 +1550,8 @@ impl AppState {
         let idx = (((x - start_x) / step.max(1.0)).floor().max(0.0) as usize).min(count - 1);
         match kind {
             SegDragKind::MediaSwitch | SegDragKind::ExtKindTabs => {
-                let m = if idx == 0 { MediaKind::Manga } else { MediaKind::Anime };
+                let kinds = self.available_media_kinds();
+                let m = kinds[idx.min(kinds.len() - 1)];
                 if m != self.media_kind() {
                     self.set_media_kind(m, db);
                 }
@@ -1363,7 +1563,11 @@ impl AppState {
                 }
             }
             SegDragKind::DiscoverMedia => {
-                let next = if idx == 0 { holo_track::Media::Manga } else { holo_track::Media::Anime };
+                let next = match idx {
+                    1 => holo_track::Media::Anime,
+                    2 => holo_track::Media::Novel,
+                    _ => holo_track::Media::Manga,
+                };
                 self.discover_switch_media_with_db(next, Some(db));
             }
             SegDragKind::DiscoverKind => {
@@ -1377,7 +1581,12 @@ impl AppState {
                 self.set_theme_mode(modes[idx], db);
             }
             SegDragKind::StatsMedia => {
-                let modes = [crate::stats::StatsMedia::All, crate::stats::StatsMedia::Manga, crate::stats::StatsMedia::Anime];
+                let modes = [
+                    crate::stats::StatsMedia::All,
+                    crate::stats::StatsMedia::Manga,
+                    crate::stats::StatsMedia::Anime,
+                    crate::stats::StatsMedia::Novel,
+                ];
                 let m = modes[idx];
                 if self.stats_ui.filter.media != m {
                     self.stats_ui.filter.media = m;

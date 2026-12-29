@@ -66,8 +66,9 @@ impl AppState {
             return;
         }
         let interval = if self.settings.auto_update_hours == 0 { 24 } else { self.settings.auto_update_hours } as i64 * 3600;
-        for repo in self.repos.clone() {
-            if self.repo_is_incompatible(&repo) {
+        let mut due: Vec<String> = Vec::new();
+        for repo in &self.repos {
+            if self.repo_is_incompatible(repo) {
                 continue;
             }
             let previous = self.repo_refresh.get(&repo.url).copied();
@@ -81,7 +82,10 @@ impl AppState {
             if !force && previous.is_some() && fresh {
                 continue;
             }
-            self.request_repo_list_at(repo.url, now);
+            due.push(repo.url.clone());
+        }
+        for url in due {
+            self.request_repo_list_at(url, now);
         }
     }
 
@@ -272,6 +276,14 @@ impl AppState {
     /// The parts above the list as (top, height, part), measured from the top of
     /// the unscrolled body. Drawing and taps both use it.
     pub fn ext_top_rows(&self) -> Vec<(f32, f32, ExtRow)> {
+        let has_updates = !self.extension_updates().is_empty();
+        let has_missing = !has_updates
+            && (!self.missing_extensions().is_empty()
+                || (!self.any_repo_loading() && !self.unmatched_library_sources().is_empty()));
+        self.ext_top_rows_with(has_updates, has_missing)
+    }
+
+    pub(crate) fn ext_top_rows_with(&self, has_updates: bool, has_missing: bool) -> Vec<(f32, f32, ExtRow)> {
         let d = self.density;
         let mut out = Vec::new();
         // The glass page starts like every sub-page: 11 dp under the header row, so its first
@@ -297,12 +309,9 @@ impl AppState {
         // count installed): its place is there from the first row on, so a check that finds
         // something later fills it and moves nothing under the finger.
         let h = if self.glass_page() { EXT_SUMMARY_H } else { EXT_BANNER_H };
-        let has_updates = !self.extension_updates().is_empty();
         let slot = if has_updates {
             Some(ExtRow::Updates)
-        } else if !self.missing_extensions().is_empty()
-            || (!self.any_repo_loading() && !self.unmatched_library_sources().is_empty())
-        {
+        } else if has_missing {
             Some(ExtRow::Missing)
         } else if !self.repos.is_empty() && self.repo_extensions.iter().any(|e| e.kind == self.kind()) {
             // With no list added there is nothing to be up to date with: no summary.
@@ -340,17 +349,21 @@ impl AppState {
 
     /// Top of the "Extension repositories" row after `n` extension rows.
     pub fn ext_manage_row_y(&self, n: usize) -> f32 {
-        // An empty list shows a sentence saying why: leave it room above this row.
-        let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
         // Only the glass page's groups need the counts (they take a pass over the list).
         let counts = if self.glass_page() { Self::ext_group_counts(&self.extensions_view_cached()) } else { (0, 0) };
+        self.ext_manage_row_y_with(n, self.ext_list_start(), counts)
+    }
+
+    pub(crate) fn ext_manage_row_y_with(&self, n: usize, list_start: f32, counts: (usize, usize)) -> f32 {
+        // An empty list shows a sentence saying why: leave it room above this row.
+        let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
         // With nothing above it (no card, no list: just the header's 4 dp) this row is the page's first
         // card and stands PAGE_TOP_DP under the header row like every sub-page's, not 12 under the 4.
-        let first = self.glass_page() && n == 0 && self.ext_list_start() <= 4.0 * self.density + 0.01;
+        let first = self.glass_page() && n == 0 && list_start <= 4.0 * self.density + 0.01;
         let gap = if first { glass_parts::PAGE_TOP_DP - 4.0 } else { 11.7 };
         // Its own label ("Lists") stands over it, so it reads as the way to the lists, not as another extension.
         let label = if self.glass_page() { glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP + if first { 0.0 } else { glass_parts::LABEL_TOP_DP - 12.0 } } else { 0.0 };
-        self.ext_list_start() + self.ext_list_h(n, counts) + (gap + reason + label) * self.density
+        list_start + self.ext_list_h(n, counts) + (gap + reason + label) * self.density
     }
 
     /// Why the extension list is empty, so it never just looks broken. None when it has rows

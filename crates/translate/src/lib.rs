@@ -13,6 +13,7 @@ pub mod inpaint;
 pub mod lines;
 pub mod mask;
 pub mod model;
+pub mod novel;
 pub mod pack;
 pub mod page;
 pub mod prompt;

@@ -236,7 +236,11 @@ impl AppState {
     /// What to tell the user after pressing update; `n` is what `queue_library_sync` returned.
     pub fn library_sync_message(&self, n: usize) -> String {
         let k = self.lib_sync_skipped;
-        let (what, new) = if self.kind() == 1 { ("anime", "episodes") } else { ("manga", "chapters") };
+        let (what, new) = match self.kind() {
+            1 => ("anime", "episodes"),
+            2 => ("novels", "chapters"),
+            _ => ("manga", "chapters"),
+        };
         if n > 0 && k > 0 {
             format!("Checking {n} {what} for new {new} ({k} skipped by your settings)")
         } else if n > 0 {
@@ -739,7 +743,28 @@ impl AppState {
         self.settings.media_kind
     }
 
-    /// Flips the whole app between its Manga and Anime sides and saves the choice.
+    /// True when any Light Novel title, private novel, source, extension, local novel file,
+    /// or active selection exists — hides the 3rd `Novels` segment otherwise so existing
+    /// Manga/Anime layouts stay completely untouched.
+    pub fn has_novel_presence(&self) -> bool {
+        let novel = MediaKind::Novel.as_i32();
+        self.settings.media_kind == MediaKind::Novel
+            || self.local_novel_count > 0
+            || self.library_kind_counts[2] > 0
+            || self.private_kind_counts[2] > 0
+            || self.library.iter().any(|m| m.kind == novel)
+            || self.private_library.iter().any(|m| m.kind == novel)
+            || self.sources.iter().any(|s| s.kind == novel)
+            || self.repo_extensions.iter().any(|e| e.kind == novel)
+    }
+
+    /// Available media kinds for the segmented switcher and swipe gesture:
+    /// always exposes `Manga | Anime | Novels` so Light Novels are directly discoverable.
+    pub fn available_media_kinds(&self) -> &'static [MediaKind] {
+        &[MediaKind::Manga, MediaKind::Anime, MediaKind::Novel]
+    }
+
+    /// Flips the whole app between its Manga, Anime, and Novels sides and saves the choice.
     pub fn set_media_kind(&mut self, kind: MediaKind, db: &MangaDb) {
         self.settings.media_kind = kind;
         let _ = db.save_settings(&self.settings);
@@ -830,10 +855,10 @@ impl AppState {
             return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.header_bottom() + self.switch_gap() - self.pin_scroll(), (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
         }
         if self.desk_modern_page() {
-            // A computer: the switch right after the title (the board's), 220 wide; on a row of
+            // A computer: the switch right after the title (the board's), 220 wide (300 for 3 tabs); on a row of
             // its own under the header when there is no room.
             let h = glass_parts::SEG_H_DP * d;
-            let w = DESK_SWITCH_W_DP * d;
+            let w = if self.available_media_kinds().len() >= 3 { 300.0 * d } else { DESK_SWITCH_W_DP * d };
             // On the main tabs it goes up with the title.
             let dy = self.big_title_dy();
             if self.desk_switch_wraps() {
@@ -849,19 +874,21 @@ impl AppState {
             return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5 + dy, w, h);
         }
         if self.modern() {
-            let (w, h) = (MODERN_SWITCH_W_DP * d, glass_parts::SEG_H_DP * d);
+            let sw = if self.available_media_kinds().len() >= 3 { 165.0 } else { MODERN_SWITCH_W_DP };
+            let (w, h) = (sw * d, glass_parts::SEG_H_DP * d);
             let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x) - glass_parts::HEADER_GAP_DP * d;
             let x = (right - w).max(self.content_left() + 12.0 * d);
             return Rect::new(x, glass_parts::header_cy(self.top_ins, d) - h * 0.5, w, h);
         }
         if self.desktop {
             // The board's Classic computer header: the switch at the right, 6 dp before the buttons.
-            let w = 132.0 * d;
+            let w = (if self.available_media_kinds().len() >= 3 { 196.0 } else { 132.0 }) * d;
             let x = (self.content_left() + self.content_width() - self.header_right_w() - 6.0 * d - w).max(self.content_left() + 12.0 * d);
             return Rect::new(x, self.top_ins + 12.0 * d, w, 30.0 * d);
         }
         let x = self.main_title_slot().max(12.0 * d);
-        Rect::new(self.content_left() + x, self.top_ins + 12.0 * d, 108.0 * d, 30.0 * d)
+        let w = (if self.available_media_kinds().len() >= 3 { 162.0 } else { 108.0 }) * d;
+        Rect::new(self.content_left() + x, self.top_ins + 12.0 * d, w, 30.0 * d)
     }
 
     /// True on the screens whose header shows the Manga / Anime pill.
@@ -905,7 +932,9 @@ impl AppState {
     /// (", page 4", or nothing) is always shown whole.
     pub fn detail_fab_label_parts(&self) -> (String, String) {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
-        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let kind = self.detail_manga.as_ref().map_or(0, |m| m.kind);
+        let anime = kind == 1;
+        let novel = kind == 2;
         let verb = match (started, anime) {
             (true, false) => self.tr("Continue reading"),
             (true, true) => self.tr("Continue watching"),
@@ -916,7 +945,15 @@ impl AppState {
         let ch = &chs[i];
         // An episode called only "3" reads better as "Episode 3".
         let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
-        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(", page {}", ch.last_page_read + 1) } else { String::new() };
+        let end = if !anime && !ch.read && ch.last_page_read > 0 {
+            if novel {
+                format!(", {}%", novel_progress_pct(ch.last_page_read))
+            } else {
+                format!(", page {}", ch.last_page_read + 1)
+            }
+        } else {
+            String::new()
+        };
         (format!("{verb} · {name}"), end)
     }
 
@@ -973,29 +1010,43 @@ impl AppState {
 
     /// Left edge of the settings gear on a Browse → Sources row (40dp wide),
     /// just left of the Latest button or the arrow.
-    /// MANGA, ANIME or MANGA + ANIME for a repo, from the extensions it lists;
+    /// MANGA, ANIME, NOVELS (or combined) for a repo, from the extensions it lists;
     /// empty while its list has not loaded.
     pub fn repo_kind_label(&self, repo: &ExtensionRepo) -> &'static str {
-        let (mut manga, mut anime) = (false, false);
+        let (mut manga, mut anime, mut novel) = (false, false, false);
         for e in self.repo_extensions.iter().filter(|e| e.belongs_to_repo(&repo.url)) {
-            if e.kind == 1 { anime = true } else { manga = true }
+            match e.kind {
+                1 => anime = true,
+                2 => novel = true,
+                _ => manga = true,
+            }
         }
-        match (manga, anime) {
-            (true, true) => "Manga + anime",
-            (true, false) => "Manga",
-            (false, true) => "Anime",
-            (false, false) => "",
+        match (manga, anime, novel) {
+            (true, true, true) => "Manga + anime + novels",
+            (true, true, false) => "Manga + anime",
+            (true, false, true) => "Manga + novels",
+            (false, true, true) => "Anime + novels",
+            (true, false, false) => "Manga",
+            (false, true, false) => "Anime",
+            (false, false, true) => "Novels",
+            (false, false, false) => "",
         }
     }
 
     /// Whether an added list gives extensions for the side showing. A list that hasn't
     /// loaded yet counts, so the box doesn't flash up while lists come in.
     pub fn side_has_repo(&self) -> bool {
-        let anime = self.media_kind() == MediaKind::Anime;
-        self.repos.iter().filter(|r| !self.repo_is_incompatible(r)).any(|r| match self.repo_kind_label(r) {
-            "" | "Manga + anime" => true,
-            "Anime" => anime,
-            _ => !anime,
+        let want = self.media_kind();
+        self.repos.iter().filter(|r| !self.repo_is_incompatible(r)).any(|r| {
+            let lbl = self.repo_kind_label(r);
+            if lbl.is_empty() {
+                return true;
+            }
+            match want {
+                MediaKind::Manga => lbl.contains("Manga"),
+                MediaKind::Anime => lbl.to_ascii_lowercase().contains("anime"),
+                MediaKind::Novel => lbl.to_ascii_lowercase().contains("novel"),
+            }
         })
     }
 
@@ -1007,32 +1058,73 @@ impl AppState {
     /// Reloads the library; with DEDUP on, badges count each chapter once.
     pub(crate) fn reload_library(&mut self, db: &MangaDb) {
         // The same read the host's thread makes during a check (`read_library`).
-        self.library = library_list(db, self.kind(), self.settings.dedup_chapters, false);
+        let kind = self.kind();
+        self.library = library_list(db, kind, self.settings.dedup_chapters, false);
         self.list_generation += 1;
-        self.other_side_count = db.count_library(1 - self.kind());
+        let counts = [db.count_library(0), db.count_library(1), db.count_library(2)];
+        self.library_kind_counts = counts;
+        self.private_kind_counts = [
+            db.count_private_library(0),
+            db.count_private_library(1),
+            db.count_private_library(2),
+        ];
+        self.other_side_count = counts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i as i32 != kind)
+            .map(|(_, &c)| c)
+            .sum();
         self.reload_continue_items(db);
         self.refresh_alt_titles_cache(db);
     }
 
-    /// "2 manga · 1 anime", for the More page: both sides, whichever shows. Only the counts and
-    /// their labels, so a big library still fits the line.
+    /// Returns the first non-current media kind that has titles in the open library.
+    pub fn other_library_kind(&self) -> Option<(MediaKind, usize)> {
+        let cur = self.kind() as usize;
+        for (i, &c) in self.library_kind_counts.iter().enumerate() {
+            if i != cur && c > 0 {
+                return Some((MediaKind::from_i32(i as i32), c));
+            }
+        }
+        if self.other_side_count > 0 {
+            let fallback = if cur == 1 { MediaKind::Manga } else { MediaKind::Anime };
+            return Some((fallback, self.other_side_count));
+        }
+        None
+    }
+
+    /// "2 manga · 1 anime · 3 novels", for the More page across every non-empty side.
     pub fn library_summary(&self) -> String {
-        let (here, there) = (self.library.len(), self.other_side_count);
-        let (manga, anime) = if self.kind() == 1 { (there, here) } else { (here, there) };
-        match (manga, anime) {
-            (0, 0) => "Nothing in your library yet".into(),
-            (m, 0) => format!("{m} manga"),
-            (0, a) => format!("{a} anime"),
-            (m, a) => format!("{m} manga · {a} anime"),
+        let cur = self.kind() as usize;
+        let mut counts = self.library_kind_counts;
+        if counts == [0; 3] && (self.library.len() > 0 || self.other_side_count > 0) {
+            if cur < 3 {
+                counts[cur] = self.library.len();
+            }
+            let other_idx = if cur == 1 { 0 } else { 1 };
+            counts[other_idx] = self.other_side_count;
+        }
+        let mut parts = Vec::with_capacity(3);
+        if counts[0] > 0 {
+            parts.push(format!("{} manga", counts[0]));
+        }
+        if counts[1] > 0 {
+            parts.push(format!("{} anime", counts[1]));
+        }
+        if counts[2] > 0 {
+            parts.push(format!("{} {}", counts[2], if counts[2] == 1 { "novel" } else { "novels" }));
+        }
+        if parts.is_empty() {
+            "Nothing in your library yet".into()
+        } else {
+            parts.join(" · ")
         }
     }
 
-    /// On an empty side, the button that switches to the side with titles.
+    /// On an empty side, the button that switches to a side with titles.
     pub fn other_side_label(&self) -> Option<String> {
-        (self.other_side_count > 0).then(|| {
-            let side = if self.kind() == 1 { "Manga" } else { "Anime" };
-            format!("Switch to {side} · {}", titles_label(self.other_side_count))
-        })
+        let (kind, count) = self.other_library_kind()?;
+        Some(format!("Switch to {} · {}", kind.label(), titles_label(count)))
     }
 
     /// The two buttons under an empty Library: Browse sources, then the other side (or

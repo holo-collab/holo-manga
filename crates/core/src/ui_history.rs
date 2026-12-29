@@ -437,6 +437,12 @@ impl AppState {
         let (hh, mm) = (s / 3600, s / 60 % 60);
         if self.kind() == 1 {
             let _ = write!(buf, "{} · {hh:02}:{mm:02}", h.chapter_name);
+        } else if self.kind() == 2 {
+            if h.last_page_read > 0 {
+                let _ = write!(buf, "{} · {}% · {hh:02}:{mm:02}", h.chapter_name, novel_progress_pct(h.last_page_read));
+            } else {
+                let _ = write!(buf, "{} · {hh:02}:{mm:02}", h.chapter_name);
+            }
         } else {
             let _ = write!(buf, "{} · page {} · {hh:02}:{mm:02}", h.chapter_name, h.last_page_read + 1);
         }
@@ -534,7 +540,11 @@ impl AppState {
             self.toast(self.tr("This history is already empty"));
             return;
         }
-        let title = if kind == 1 { self.tr("Clear anime history?") } else { self.tr("Clear manga history?") };
+        let title = match kind {
+            1 => self.tr("Clear anime history?"),
+            2 => self.tr("Clear novel history?"),
+            _ => self.tr("Clear manga history?"),
+        };
         self.history_dialog = Some(HistoryDialog {
             count: n,
             title: title.into(),

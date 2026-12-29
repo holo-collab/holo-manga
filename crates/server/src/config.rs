@@ -66,6 +66,9 @@ pub struct ServerConfig {
     pub auto_download_manga: bool,
     /// Automatically download newly discovered unwatched anime episodes during updates.
     pub auto_download_anime: bool,
+    /// Automatically download newly discovered unread Light Novel chapters during updates.
+    #[serde(default = "default_true")]
+    pub auto_download_novel: bool,
     /// Preferred anime download quality (`"1080p"`, `"720p"`, `"best"`, `"480p"`).
     pub anime_quality: String,
     /// Safety cap on how many new chapters/episodes are downloaded in a single update cycle.
@@ -110,6 +113,7 @@ impl Default for ServerConfig {
             auto_backup_keep: DEFAULT_AUTO_BACKUP_KEEP,
             auto_download_manga: true,
             auto_download_anime: true,
+            auto_download_novel: true,
             anime_quality: "1080p".to_string(),
             max_downloads_per_update: DEFAULT_MAX_DOWNLOADS_PER_UPDATE,
             download_cap_mb: DEFAULT_DOWNLOAD_CAP_MB,
@@ -206,4 +210,28 @@ pub fn default_hostname() -> String {
         return format!("{} (Server)", h.trim());
     }
     "Holo Server".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod novel_config_tests {
+    use super::*;
+
+    #[test]
+    fn auto_download_novel_defaults_true_and_roundtrips() {
+        let cfg = ServerConfig::default();
+        assert!(cfg.auto_download_novel);
+        let raw = serde_json::to_value(&cfg).unwrap();
+        let mut without = raw.clone();
+        without.as_object_mut().unwrap().remove("auto_download_novel");
+        let parsed_missing: ServerConfig = serde_json::from_value(without).unwrap();
+        assert!(parsed_missing.auto_download_novel);
+        let mut off = cfg;
+        off.auto_download_novel = false;
+        let round: ServerConfig = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!round.auto_download_novel);
+    }
 }

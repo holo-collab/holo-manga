@@ -22,9 +22,10 @@ pub const USAGE_LOCAL_FLUSH_MS: i64 = 30_000;
 /// Tracks active reading & watching sessions in RAM and flushes compact buckets to SQLite.
 #[derive(Clone, Debug, Default)]
 pub struct UsageTracker {
-    // Manga reader session
+    // Manga / Novel reader session
     reader_manga_id: Option<i64>,
     reader_chapter_id: Option<i64>,
+    reader_kind: i32,
     reader_last_activity_ms: Option<i64>,
     reader_last_page: Option<usize>,
     reader_pending_ms: i64,
@@ -38,7 +39,7 @@ pub struct UsageTracker {
 }
 
 impl UsageTracker {
-    /// Starts tracking a newly opened reader chapter in RAM (no DB write required).
+    /// Starts tracking a newly opened manga/novel reader chapter in RAM (no DB write required).
     pub fn start_reader_session(
         &mut self,
         now_ms: i64,
@@ -48,9 +49,25 @@ impl UsageTracker {
         is_private: bool,
         incognito: bool,
     ) {
+        self.start_reader_session_kind(now_ms, manga_id, chapter_id, 0, page_idx, is_private, incognito);
+    }
+
+    /// Starts tracking a newly opened reader chapter with an explicit media kind (`0` = manga, `2` = novel).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_reader_session_kind(
+        &mut self,
+        now_ms: i64,
+        manga_id: i64,
+        chapter_id: i64,
+        kind: i32,
+        page_idx: usize,
+        is_private: bool,
+        incognito: bool,
+    ) {
         if is_private || incognito || manga_id <= 0 {
             self.reader_manga_id = None;
             self.reader_chapter_id = None;
+            self.reader_kind = 0;
             self.reader_last_activity_ms = None;
             self.reader_last_page = None;
             self.reader_pending_ms = 0;
@@ -59,6 +76,7 @@ impl UsageTracker {
         }
         self.reader_manga_id = Some(manga_id);
         self.reader_chapter_id = Some(chapter_id);
+        self.reader_kind = kind;
         self.reader_last_activity_ms = Some(now_ms);
         self.reader_last_page = Some(page_idx);
     }
@@ -76,15 +94,33 @@ impl UsageTracker {
         incognito: bool,
         db: &MangaDb,
     ) {
+        self.note_reader_activity_kind(now_ms, tz_offset_ms, manga_id, chapter_id, 0, page_idx, is_private, incognito, db);
+    }
+
+    /// Records a user interaction in the manga (`kind = 0`) or novel (`kind = 2`) reader.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_reader_activity_kind(
+        &mut self,
+        now_ms: i64,
+        tz_offset_ms: i64,
+        manga_id: i64,
+        chapter_id: i64,
+        kind: i32,
+        page_idx: usize,
+        is_private: bool,
+        incognito: bool,
+        db: &MangaDb,
+    ) {
         if is_private || incognito || manga_id <= 0 {
             self.flush_reader(now_ms, tz_offset_ms, db, true);
             self.reader_manga_id = None;
             self.reader_chapter_id = None;
+            self.reader_kind = 0;
             self.reader_last_activity_ms = None;
             self.reader_last_page = None;
             return;
         }
-        // Switching manga or chapter: flush previous session first (coalesced sync op).
+        // Switching title or chapter: flush previous session first (coalesced sync op).
         if self.reader_manga_id.is_some_and(|m| m != manga_id)
             || self.reader_chapter_id.is_some_and(|c| c != chapter_id)
         {
@@ -94,6 +130,7 @@ impl UsageTracker {
         }
         self.reader_manga_id = Some(manga_id);
         self.reader_chapter_id = Some(chapter_id);
+        self.reader_kind = kind;
 
         if let Some(prev_ms) = self.reader_last_activity_ms {
             if now_ms > prev_ms {
@@ -103,15 +140,20 @@ impl UsageTracker {
         }
         self.reader_last_activity_ms = Some(now_ms);
 
-        match self.reader_last_page {
-            Some(prev_page) if prev_page != page_idx => {
-                self.reader_pending_pages += 1;
-                self.reader_last_page = Some(page_idx);
+        // Count discrete page turns only for manga (`kind == 0`); novels use continuous permille scroll.
+        if kind == 0 {
+            match self.reader_last_page {
+                Some(prev_page) if prev_page != page_idx => {
+                    self.reader_pending_pages += 1;
+                    self.reader_last_page = Some(page_idx);
+                }
+                None => {
+                    self.reader_last_page = Some(page_idx);
+                }
+                _ => {}
             }
-            None => {
-                self.reader_last_page = Some(page_idx);
-            }
-            _ => {}
+        } else {
+            self.reader_last_page = Some(page_idx);
         }
 
         if self.reader_pending_ms >= USAGE_LOCAL_FLUSH_MS {
@@ -119,7 +161,7 @@ impl UsageTracker {
         }
     }
 
-    /// Flushes any accumulated manga reading time/pages to SQLite.
+    /// Flushes any accumulated manga or novel reading time/pages to SQLite.
     pub fn flush_reader(&mut self, now_ms: i64, tz_offset_ms: i64, db: &MangaDb, queue_sync: bool) {
         let Some(manga_id) = self.reader_manga_id else {
             self.reader_pending_ms = 0;
@@ -133,7 +175,7 @@ impl UsageTracker {
             let _ = db.record_usage(
                 day_id,
                 manga_id,
-                0,
+                self.reader_kind,
                 dow,
                 hour,
                 dur_s,
@@ -159,6 +201,7 @@ impl UsageTracker {
         if clear_target {
             self.reader_manga_id = None;
             self.reader_chapter_id = None;
+            self.reader_kind = 0;
             self.reader_last_page = None;
             self.reader_pending_ms = 0;
             self.reader_pending_pages = 0;
@@ -284,7 +327,7 @@ pub struct StatsUiState {
 #[derive(Clone, Debug, Default)]
 pub struct StatsLayout {
     pub content_h: f32,
-    pub media_pills: [(StatsMedia, Rect); 3],
+    pub media_pills: [(StatsMedia, Rect); 4],
     pub range_pills: [(StatsRange, Rect); 4],
     pub device_pills: Vec<(Option<i64>, Rect)>,
     pub overview_cards: [Rect; 4],
@@ -422,7 +465,29 @@ impl AppState {
         );
     }
 
-    /// Called when closing the manga reader screen.
+    /// Called from novel reader interaction hooks (open, scroll settle, page turn, chapter switch).
+    pub(crate) fn note_novel_reader_usage(&mut self, now_ms: i64, db: &MangaDb) {
+        let Some(nr) = self.novel_reader.as_ref() else { return };
+        let Some(ch) = nr.chapters.get(nr.chapter_idx) else { return };
+        let manga_id = nr.manga.id;
+        let chapter_id = ch.id;
+        let page_idx = nr.current_page;
+        let is_private = nr.manga.is_private;
+        let incognito = self.settings.incognito_mode;
+        self.usage_tracker.note_reader_activity_kind(
+            now_ms,
+            self.tz_offset_ms,
+            manga_id,
+            chapter_id,
+            2,
+            page_idx,
+            is_private,
+            incognito,
+            db,
+        );
+    }
+
+    /// Called when closing the manga or novel reader screen.
     pub(crate) fn close_reader_usage(&mut self, now_ms: i64, db: &MangaDb) {
         self.usage_tracker.pause_reader(now_ms, self.tz_offset_ms, db, true);
     }
@@ -457,23 +522,14 @@ impl AppState {
         let mut layout = StatsLayout::default();
         let mut y = top_start;
 
-        // 1. Media switcher (All | Manga | Anime) — matches Liquid Glass segmented geometry in Modern
-        let seg_w = avail_w.min(420.0 * d);
-        let medias = [StatsMedia::All, StatsMedia::Manga, StatsMedia::Anime];
-        let seg_h = if self.glass_page() {
-            let seg = glass_parts::segmented(left, y - scroll, seg_w, 3, d);
-            for (i, m) in medias.iter().enumerate() {
-                layout.media_pills[i] = (*m, seg.taps[i]);
-            }
-            seg.track.h
-        } else {
-            let h = 36.0 * d;
-            let sw = seg_w / 3.0;
-            for (i, m) in medias.iter().enumerate() {
-                layout.media_pills[i] = (*m, Rect::new(left + i as f32 * sw, y - scroll, sw, h));
-            }
-            h
-        };
+        // 1. Media switcher (All | Manga | Anime | Novels) — matches Liquid Glass segmented geometry in Modern
+        let seg_w = avail_w.min(460.0 * d);
+        let medias = [StatsMedia::All, StatsMedia::Manga, StatsMedia::Anime, StatsMedia::Novel];
+        let seg_h = if self.glass_page() { glass_parts::SEG_H_DP * d } else { 36.0 * d };
+        let sw = seg_w / medias.len() as f32;
+        for (i, m) in medias.iter().enumerate() {
+            layout.media_pills[i] = (*m, Rect::new(left + i as f32 * sw, y - scroll, sw, seg_h));
+        }
         y += seg_h + 12.0 * d;
 
         // 2. Range pills (7D | 30D | Year | All) — aligned flush with the media switcher width

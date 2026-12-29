@@ -271,7 +271,7 @@ impl AppState {
             return;
         };
         let Ok(Some(manga)) = db.get_manga_by_id(ch.manga_id) else {
-            self.toast(self.tr("That manga is no longer in the library"));
+            self.toast(self.tr("That title is no longer in the library"));
             return;
         };
         self.press_translate(&ch, &manga, db, 0, true);

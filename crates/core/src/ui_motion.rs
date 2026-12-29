@@ -77,7 +77,7 @@ impl AppState {
         }
         let key = page_key(&self.screen);
         let main = matches!(self.screen, Screen::Main(_));
-        let plain = matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_));
+        let plain = matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_));
         let hint = std::mem::take(&mut self.page_back_hint);
         let prev = self.page_seen.replace((key, main, plain))?;
         if prev.0 != key {
@@ -225,6 +225,7 @@ impl AppState {
     fn bars_goal(&self) -> f32 {
         let on = match self.screen {
             Screen::Reader => self.reader.as_ref().is_some_and(|r| r.hud_visible),
+            Screen::NovelReader => self.novel_reader.as_ref().is_some_and(|r| r.hud_visible),
             Screen::Player => self.player.as_ref().is_some_and(|p| p.osd_visible && !p.locked),
             _ => false,
         };
@@ -299,7 +300,7 @@ impl AppState {
         // The bars of the reader and the player form and fade; on any other page they are not
         // there, so there is nothing to fade out slowly.
         let bg = self.bars_goal();
-        if !matches!(self.screen, Screen::Reader | Screen::Player) {
+        if !matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
             self.motion.bars.x = bg;
             self.motion.bars.to = bg;
             self.motion.bars.v = 0.0;

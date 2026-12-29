@@ -97,15 +97,25 @@ impl AppState {
     }
 
     /// Whether `ext` is a converted desktop/iOS module package (`.wasm` or `.js`).
+    fn ext_path_ends_with_ci(apk: &str, suffix: &str) -> bool {
+        let path = apk.split(['?', '#']).next().unwrap_or(apk).as_bytes();
+        let suf = suffix.as_bytes();
+        path.len() >= suf.len() && path[path.len() - suf.len()..].eq_ignore_ascii_case(suf)
+    }
+
     pub fn is_converted_ext(ext: &RepoExtension) -> bool {
-        let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
-        path.ends_with(".wasm") || path.ends_with(".wasm.gz") || path.ends_with(".js") || path.ends_with(".js.gz")
+        Self::ext_path_ends_with_ci(&ext.apk, ".wasm")
+            || Self::ext_path_ends_with_ci(&ext.apk, ".wasm.gz")
+            || Self::ext_path_ends_with_ci(&ext.apk, ".js")
+            || Self::ext_path_ends_with_ci(&ext.apk, ".js.gz")
     }
 
     /// Whether `ext` is a QuickJS/JSC `.js` or `.js.gz` module package.
     pub fn is_js_ext(ext: &RepoExtension) -> bool {
-        let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
-        path.ends_with(".js") || path.ends_with(".js.gz")
+        if ext.pkg.starts_with("lnreader.") {
+            return true;
+        }
+        Self::ext_path_ends_with_ci(&ext.apk, ".js") || Self::ext_path_ends_with_ci(&ext.apk, ".js.gz")
     }
 
     /// Whether `ext` can be installed on this platform (or has an empty filename in unit fixtures).
@@ -471,8 +481,21 @@ impl AppState {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page(), self.big_on()).hash(&mut h);
+        self.repo_extensions.len().hash(&mut h);
         for e in &self.repo_extensions {
-            (&e.pkg, Self::is_js_ext(e), e.code, e.installed_code, &e.unpacked_sha256, &e.installed_sha256).hash(&mut h);
+            (
+                e.pkg.as_ptr() as usize,
+                e.pkg.len(),
+                e.apk.as_ptr() as usize,
+                e.apk.len(),
+                e.kind,
+                e.nsfw,
+                e.code,
+                e.installed_code,
+                e.unpacked_sha256.as_deref().map(|s| (s.as_ptr() as usize, s.len())),
+                e.installed_sha256.as_deref().map(|s| (s.as_ptr() as usize, s.len())),
+            )
+                .hash(&mut h);
         }
         for s in &self.sources {
             s.id.hash(&mut h);
@@ -496,10 +519,7 @@ impl AppState {
         std::sync::Arc::new(self.filtered_repo_extensions_counted())
     }
 
-    /// The extensions list as shown, with each one's "needed for N manga" count,
-    /// kept between frames and rebuilt only when what it depends on changes.
-    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
-        let key = self.ext_view_key();
+    fn extensions_view_with_key(&mut self, key: u64) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
         if let Some((k, list)) = &self.ext_view_cache {
             if *k == key {
                 return list.clone();
@@ -510,10 +530,17 @@ impl AppState {
         list
     }
 
-    fn ext_meta_key(&self) -> u64 {
+    /// The extensions list as shown, with each one's "needed for N manga" count,
+    /// kept between frames and rebuilt only when what it depends on changes.
+    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+        let key = self.ext_view_key();
+        self.extensions_view_with_key(key)
+    }
+
+    fn ext_meta_key_from(&self, view_key: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.ext_view_key().hash(&mut h);
+        view_key.hash(&mut h);
         (self.width.to_bits(), self.density.to_bits(), self.desktop, self.side_frame().to_bits(), self.repos.len()).hash(&mut h);
         for r in &self.repos {
             r.url.hash(&mut h);
@@ -521,21 +548,32 @@ impl AppState {
         h.finish()
     }
 
+    fn ext_meta_key(&self) -> u64 {
+        self.ext_meta_key_from(self.ext_view_key())
+    }
+
+    /// Returns the cached `ExtMetaSnap` if still fresh (zero allocations, O(N_ints) key check).
+    pub(crate) fn ext_meta_if_fresh(&self) -> Option<std::sync::Arc<ExtMetaSnap>> {
+        let key = self.ext_meta_key();
+        self.ext_meta_cache.as_ref().and_then(|(k, snap)| (*k == key).then(|| snap.clone()))
+    }
+
     /// Cached Extensions-screen summary, banners, group counts, and filtered list so scrolling is O(visible rows).
     pub fn ext_meta_cached(&mut self) -> std::sync::Arc<ExtMetaSnap> {
-        let key = self.ext_meta_key();
+        let view_key = self.ext_view_key();
+        let key = self.ext_meta_key_from(view_key);
         if let Some((k, snap)) = &self.ext_meta_cache {
             if *k == key {
                 return snap.clone();
             }
         }
-        let filtered = self.extensions_view();
+        let filtered = self.extensions_view_with_key(view_key);
         let updates = self.extension_updates();
         let missing = self.missing_extensions();
-        let top_rows = self.ext_top_rows();
+        let top_rows = self.ext_top_rows_with(!updates.is_empty(), !missing.is_empty());
         let group_counts = Self::ext_group_counts(&filtered);
-        let manage_y = self.ext_manage_row_y(filtered.len());
         let list_start = top_rows.last().map_or(0.0, |(y, h, _)| y + h);
+        let manage_y = self.ext_manage_row_y_with(filtered.len(), list_start, group_counts);
         let empty_reason = if filtered.is_empty() { self.ext_empty_reason() } else { None };
         let kind = self.kind();
         let kind_count = self.repo_extensions.iter().filter(|e| e.kind == kind).count();

@@ -60,6 +60,8 @@ pub struct LibraryRead {
     pub kind: i32,
     pub library: Vec<MangaItem>,
     pub other_side_count: usize,
+    pub library_kind_counts: [usize; 3],
+    pub private_kind_counts: [usize; 3],
     pub private: Option<Vec<MangaItem>>,
     pub private_count: usize,
     pub updates: Option<Vec<UpdateEntry>>,
@@ -110,15 +112,29 @@ pub fn library_list(db: &MangaDb, kind: i32, dedup: bool, private: bool) -> Vec<
 /// Reads what `ask` names (any thread, any connection to the same database).
 pub fn read_library(db: &MangaDb, ask: &LibraryReadAsk) -> LibraryRead {
     let library = library_list(db, ask.kind, ask.dedup, false);
+    let library_kind_counts = [db.count_library(0), db.count_library(1), db.count_library(2)];
+    let private_kind_counts = [
+        db.count_private_library(0),
+        db.count_private_library(1),
+        db.count_private_library(2),
+    ];
+    let other_side_count = library_kind_counts
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i as i32 != ask.kind)
+        .map(|(_, &c)| c)
+        .sum();
     LibraryRead {
         generation: ask.generation,
         updates_generation: ask.updates_generation,
         kind: ask.kind,
         continue_items: super::ui_continue::continue_items_for(&library, ask.kind, db),
         library,
-        other_side_count: db.count_library(1 - ask.kind),
+        other_side_count,
+        library_kind_counts,
+        private_kind_counts,
         private: ask.private.then(|| library_list(db, ask.kind, ask.dedup, true)),
-        private_count: db.count_private_library(ask.kind),
+        private_count: private_kind_counts.get(ask.kind as usize).copied().unwrap_or(0),
         updates: ask.updates.then(|| db.list_updates(120, ask.kind).unwrap_or_default()),
     }
 }
@@ -260,6 +276,8 @@ impl AppState {
                 self.library = r.library;
                 self.list_generation += 1;
                 self.other_side_count = r.other_side_count;
+                self.library_kind_counts = r.library_kind_counts;
+                self.private_kind_counts = r.private_kind_counts;
                 if let Some(p) = r.private.filter(|_| self.private_unlocked) {
                     self.private_library = p;
                     self.list_generation += 1;

@@ -63,7 +63,7 @@ impl AppState {
             Screen::Statistics => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::TrackingLinkLibrary if !self.library_header_word().is_empty() => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::AiringSchedule => (HeaderKind::Opened, Trailing::Text(text())),
-            Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
+            Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_) => return None,
             // The two-pane Settings: the section's name over its page. Back is above the list.
             Screen::SettingsSub(_) if self.settings_two_pane() => (HeaderKind::Tab, Trailing::None),
             // The two-column More page: the section's name over its column; the form of the AI
@@ -140,7 +140,7 @@ impl AppState {
     /// first-start guide). A click on it goes back. Modern's is the header's round button;
     /// Classic's is its 54 dp zone at the left of the header.
     pub fn back_rect(&self) -> Option<Rect> {
-        if matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
+        if matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_)) {
             return None;
         }
         if matches!(self.screen, Screen::Main(_)) && !self.ext_has_back() {

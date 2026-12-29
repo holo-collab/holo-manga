@@ -21,6 +21,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | FetchMangaDetails { .. }
             | FetchChapters { .. }
             | FetchPageList { .. }
+            | FetchNovelChapter { .. }
             | LoadDownloadedPages { .. }
             | DownloadChapter { .. }
             | DownloadEpisode { .. }

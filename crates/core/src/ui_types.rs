@@ -88,6 +88,12 @@ pub fn titles_label(n: usize) -> String {
     if n == 1 { "1 title".into() } else { format!("{n} titles") }
 }
 
+/// Converts Light Novel permille scroll progress (`0..=1000` stored in `last_page_read`) to a
+/// clamped `1..=99` display percentage for in-progress chapters.
+pub fn novel_progress_pct(permille: i32) -> i32 {
+    ((permille as f32) / 10.0).round().clamp(1.0, 99.0) as i32
+}
+
 impl AppState {
     pub fn titles_label_tr(&self, n: usize) -> String {
         if n == 1 {
@@ -211,6 +217,7 @@ pub enum Screen {
     GlobalSearch,
     MangaDetail,
     Reader,
+    NovelReader,
     Extensions,
     Categories,
     MigrateSource,
@@ -413,6 +420,11 @@ pub enum AppCmd {
         background: bool,
     },
     FetchPageList {
+        source_id: i64,
+        chapter_url: String,
+    },
+    /// Fetches a Light Novel chapter's parsed rich-text document (local EPUB/TXT or LNReader JS plugin).
+    FetchNovelChapter {
         source_id: i64,
         chapter_url: String,
     },
@@ -913,6 +925,7 @@ pub const PROMPT_LAN_CACHE_PEER: i32 = 26;
 pub const PROMPT_SYNC_LAN_URL: i32 = 27;
 /// Pasted `holosync://setup?...` link on Desktop (or manual fallback).
 pub const PROMPT_SYNC_SETUP_LINK: i32 = 28;
+pub const PROMPT_SETUP_NOVEL_LIST: i32 = 29;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 pub(crate) const STOP_NOT_TAP: f32 = 150.0;

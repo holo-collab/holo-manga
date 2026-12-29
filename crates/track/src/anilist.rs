@@ -17,7 +17,7 @@ const ENTRY_FIELDS: &str = "id status progress scoreRaw: score(format: POINT_100
 
 pub(crate) fn media_word(m: Media) -> &'static str {
     match m {
-        Media::Manga => "MANGA",
+        Media::Manga | Media::Novel => "MANGA",
         Media::Anime => "ANIME",
     }
 }
@@ -75,7 +75,11 @@ fn post(query: &str, vars: &[(&str, String)], t: &Token) -> HttpRequest {
 
 /// Looks up an AniList entry by its MyAnimeList ID (for cross-tracker linking).
 pub fn by_mal_id(mal_id: i64, m: Media, t: &Token) -> HttpRequest {
-    let skip = if m == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
+    let skip = match m {
+        Media::Manga => ", format_not_in: [NOVEL]",
+        Media::Novel => ", format_in: [NOVEL]",
+        Media::Anime => "",
+    };
     let q = format!(
         "query ($idMal: Int, $type: MediaType) {{ Page(perPage: 1) {{ media(idMal: $idMal, type: $type{skip}) {{ {MEDIA_FIELDS} }} }} }}"
     );
@@ -100,8 +104,11 @@ pub(crate) fn parse_anilist_alt_titles(x: &Value, primary: &str) -> Vec<String> 
 }
 
 fn media_query(m: Media, by_id: bool) -> String {
-    // Novels are not manga for tracking.
-    let skip = if m == Media::Manga { ", format_not_in: [NOVEL]" } else { "" };
+    let skip = match m {
+        Media::Manga => ", format_not_in: [NOVEL]",
+        Media::Novel => ", format_in: [NOVEL]",
+        Media::Anime => "",
+    };
     let (declare, selector, per_page) = if by_id { ("$id: Int", "id: $id", 1) } else { ("$search: String", "search: $search", 50) };
     format!(
         "query ({declare}, $type: MediaType) {{ Page(perPage: {per_page}) {{ media({selector}, type: $type{skip}) {{ {MEDIA_FIELDS} }} }} }}"
@@ -141,6 +148,7 @@ fn kind_word(format: &str, m: Media) -> String {
         "" => match m {
             Media::Manga => "Manga",
             Media::Anime => "Anime",
+            Media::Novel => "Novel",
         }
         .to_string(),
         "MANGA" => "Manga".into(),
@@ -168,7 +176,7 @@ fn read_entry_value(e: &Value, total: i32) -> ListEntry {
 }
 
 fn total_of(media: &Value, m: Media) -> i32 {
-    let k = if m == Media::Manga { "chapters" } else { "episodes" };
+    let k = if m == Media::Anime { "episodes" } else { "chapters" };
     media[k].as_i64().unwrap_or(0) as i32
 }
 
@@ -306,7 +314,7 @@ impl Api for AniList {
     }
 
     fn entry_url(&self, remote_id: i64, m: Media) -> String {
-        format!("https://anilist.co/{}/{remote_id}", if m == Media::Manga { "manga" } else { "anime" })
+        format!("https://anilist.co/{}/{remote_id}", if m == Media::Anime { "anime" } else { "manga" })
     }
 }
 

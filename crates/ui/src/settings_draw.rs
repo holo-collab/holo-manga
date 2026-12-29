@@ -230,13 +230,13 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
             open = Some((open.map_or(at.y, |(a, _)| a), at.y + at.h));
         } else if let Some((a, b)) = open.take() {
             if top + b >= hb && top + a <= st.height {
-                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (hb, st.height));
             }
         }
     }
     if let Some((a, b)) = open {
         if top + b >= hb && top + a <= st.height {
-            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (hb, st.height));
         }
     }
     let mut desc = std::mem::take(&mut st.note_buf);

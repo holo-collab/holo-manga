@@ -457,9 +457,9 @@ impl AppState {
                 ("Default sort", String::new(), SetRowKind::Value(self.tr(self.settings.library_sort.label()).into())),
                 ("Sort direction", String::new(), SetRowKind::Value(if self.settings.library_sort_asc { self.tr("Ascending") } else { self.tr("Descending") }.into())),
                 ("Show category tabs", String::new(), SetRowKind::Toggle(self.settings.show_category_tabs)),
-                ("Update: skip completed manga", String::new(), SetRowKind::Toggle(self.settings.update_skip_completed)),
-                ("Update: skip manga not started", String::new(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
-                ("Update: skip manga with unread", String::new(), SetRowKind::Toggle(self.settings.update_skip_unread)),
+                ("Update: skip completed titles", String::new(), SetRowKind::Toggle(self.settings.update_skip_completed)),
+                ("Update: skip titles not started", String::new(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
+                ("Update: skip titles with unread", String::new(), SetRowKind::Toggle(self.settings.update_skip_unread)),
                 (
                     "Check for updates automatically",
                     String::new(),
@@ -643,7 +643,7 @@ impl AppState {
                         SetRowKind::Value(self.tr(cache_ttl_label(self.settings.cache_ttl_days)).into()),
                     ),
                     DataRow::ClearHistory => ("Clear all history", String::new(), SetRowKind::Action("Clear")),
-                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
+                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} downloaded", titles_label(self.downloaded_manga_ids.len())), SetRowKind::Action("Clear")),
                     DataRow::ClearPrivate => (
                         "Clear private library",
                         titles_label(self.private_count),
@@ -657,18 +657,7 @@ impl AppState {
             SettingsSection::Extension => return self.ext_settings_rows(),
             SettingsSection::Tracking => return self.tracking_rows(),
             SettingsSection::About => vec![
-                (
-                    "Holo Manga",
-                    if cfg!(feature = "appstore") {
-                        let v = option_env!("HOLO_VERSION")
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").split('-').next().unwrap_or(env!("CARGO_PKG_VERSION")));
-                        format!("Version {v}")
-                    } else {
-                        concat!("Version ", env!("CARGO_PKG_VERSION")).into()
-                    },
-                    SetRowKind::Info,
-                ),
+                ("Holo Manga", app_version_display(), SetRowKind::Info),
                 ("Renderer", self.renderer_words(), SetRowKind::Info),
                 ("Library stats", format!("{} · {}", titles_label(self.library.len() + self.other_side_count), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Info),
                 ("Open-source licenses", String::new(), SetRowKind::Action("View")),
@@ -984,5 +973,21 @@ impl AppState {
         if let Some(b) = lay.boxes.iter().find(|b| b.sec == sec) {
             self.scroll_y = (b.label.y - gp::PAGE_TOP_DP * self.density).max(0.0);
         }
+    }
+}
+
+/// Human-readable app version string shown in `Settings > About` and Classic `More > About`.
+/// Non-App-Store builds append `HOLO_BUILD_STAMP` (timestamp + short commit when auto-generated)
+/// so preview downloads can be verified at a glance against browser/phone caches.
+pub fn app_version_display() -> String {
+    if cfg!(feature = "appstore") {
+        let v = option_env!("HOLO_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").split('-').next().unwrap_or(env!("CARGO_PKG_VERSION")));
+        return format!("Version {v}");
+    }
+    match option_env!("HOLO_BUILD_STAMP").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(stamp) => format!("Version {} ({stamp})", env!("CARGO_PKG_VERSION")),
+        None => concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
     }
 }

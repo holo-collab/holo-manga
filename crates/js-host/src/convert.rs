@@ -18,16 +18,16 @@ pub fn source_info(s: &SourceDesc, pkg: &str, nsfw: bool) -> SourceInfo {
         is_nsfw: nsfw,
         is_local: false,
         base_url: s.site.clone(),
-        kind: i32::from(s.anime),
+        kind: s.effective_kind(),
         configurable: s.settings,
     }
 }
 
 /// A title as a feed or the details listed it.
-pub fn manga_item(source_id: i64, anime: bool, t: &Title) -> MangaItem {
+pub fn manga_item(source_id: i64, kind: i32, t: &Title) -> MangaItem {
     MangaItem {
         source_id,
-        kind: i32::from(anime),
+        kind,
         url: t.url.clone(),
         title: t.title.clone(),
         author: t.author.clone(),
@@ -73,7 +73,11 @@ pub fn index_entry_extension(e: &index::Entry, repo_url: &str, base: &str, insta
         unpacked_sha256: (!e.unpacked_sha256.is_empty()).then(|| e.unpacked_sha256.clone()),
         installed_sha256: None,
         source_ids: e.sources.iter().map(|s| s.id).collect(),
-        kind: i32::from(e.kind == "anime"),
+        kind: match e.kind.as_str() {
+            "anime" => 1,
+            "novel" => 2,
+            _ => 0,
+        },
         stand_in: false,
     }
 }
@@ -106,14 +110,33 @@ mod tests {
     use super::*;
 
     fn source(anime: bool) -> SourceDesc {
-        SourceDesc { id: 42, name: "Pahe".into(), lang: "en".into(), anime, settings: true, latest: true, site: "https://pahe.example".into() }
+        SourceDesc { id: 42, name: "Pahe".into(), lang: "en".into(), anime, kind: i32::from(anime), settings: true, latest: true, site: "https://pahe.example".into() }
     }
 
     #[test]
     fn a_title_from_an_anime_source_is_anime() {
         let t = Title { url: "/a/1".into(), title: "Show".into(), ..Default::default() };
-        assert_eq!(manga_item(7, true, &t).kind, 1);
-        assert_eq!(manga_item(7, false, &t).kind, 0);
+        assert_eq!(manga_item(7, 1, &t).kind, 1);
+        assert_eq!(manga_item(7, 0, &t).kind, 0);
+        assert_eq!(manga_item(7, 2, &t).kind, 2);
+    }
+
+    #[test]
+    fn novel_kind_roundtrips_through_source_and_index_entry() {
+        let src = SourceDesc { id: 99, name: "Royal Road".into(), lang: "en".into(), anime: false, kind: 2, latest: false, settings: false, site: "https://rr.example".into() };
+        assert_eq!(source_info(&src, "lnreader.royalroad", false).kind, 2);
+        let e = index::Entry {
+            name: "Royal Road".into(),
+            pkg: "lnreader.royalroad".into(),
+            version: "1.0.0".into(),
+            lang: "en".into(),
+            kind: "novel".into(),
+            module: "https://rr.example/p.js".into(),
+            build: index::BUILD_LNREADER.into(),
+            sources: vec![index::IndexSource { id: 99, name: "Royal Road".into(), lang: "en".into() }],
+            ..Default::default()
+        };
+        assert_eq!(index_entry_extension(&e, "https://rr.example/plugins.min.json", "https://rr.example", 0).kind, 2);
     }
 
     #[test]

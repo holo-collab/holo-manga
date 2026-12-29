@@ -2086,3 +2086,70 @@ fn background_cover_prefetch_stays_off_gpu_until_requested_and_source_clear_is_s
     assert!(!st.cover_failures.contains_key("cov:10:/m/1"));
     assert!(st.cover_failures.contains_key("cov:20:/blocked/1"));
 }
+
+#[test]
+fn priority_page_keys_follow_reading_mode_and_dual_page() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.on_page_list_loaded(
+        9,
+        "/c",
+        (0..12)
+            .map(|index| PageInfo { index, url: format!("/page/{index}"), image_url: String::new() })
+            .collect(),
+        None,
+        0,
+        &db,
+    );
+    let r = st.reader.as_mut().unwrap();
+    r.current_page = 4;
+    r.mode = ReaderMode::Ltr;
+    let expected_single: Vec<String> = [4, 5, 6, 3, 7, 8, 2].iter().map(|&i| r.page_key(i)).collect();
+    assert_eq!(r.priority_page_keys(false), expected_single);
+
+    let expected_dual: Vec<String> = [4, 5, 6, 7, 2, 3, 8, 9].iter().map(|&i| r.page_key(i)).collect();
+    assert_eq!(r.priority_page_keys(true), expected_dual);
+
+    r.mode = ReaderMode::Webtoon;
+    assert_eq!(r.priority_page_keys(false), expected_single);
+}
+
+#[test]
+fn warm_reader_next_pages_requeues_evicted_forward_pages_once_and_respects_cooldown() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.on_page_list_loaded(
+        9,
+        "/c",
+        (0..6)
+            .map(|index| PageInfo { index, url: format!("/page/{index}"), image_url: String::new() })
+            .collect(),
+        None,
+        0,
+        &db,
+    );
+    let keys: Vec<_> = (0..6).map(|i| st.reader.as_ref().unwrap().page_key(i)).collect();
+    for (idx, k) in keys.iter().enumerate() {
+        st.on_page_arrived(k, idx as i32);
+    }
+    st.cmds.clear();
+    // Simulate pages 1 and 2 evicted from GPU cache when stepping onto page 0.
+    st.warm_reader_next_pages(|k| k == keys[0]);
+    let got: Vec<i32> = st
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchPageImage { page_index, .. } => Some(*page_index),
+            _ => None,
+        })
+        .collect();
+    assert!(got.contains(&1) && got.contains(&2), "expected forward pages 1 & 2 re-queued, got {got:?}");
+    // Calling again before reload cooldown expires must not spam re-fetches.
+    st.cmds.clear();
+    st.on_page_arrived(&keys[1], 1);
+    st.on_page_arrived(&keys[2], 2);
+    st.warm_reader_next_pages(|k| k == keys[0]);
+    assert!(st.cmds.is_empty(), "cooldown must prevent immediate re-fetch loops");
+    // Stationary reconcile_reader_pictures still does not refetch missing offscreen preloads.
+    assert!(st.reader.as_ref().unwrap().page_reload_after.contains_key(&1));
+}

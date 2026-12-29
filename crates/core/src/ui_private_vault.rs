@@ -14,6 +14,8 @@ impl AppState {
                 && self.detail_manga.as_ref().is_some_and(|m| m.is_private))
             || (self.screen == Screen::Reader
                 && self.reader.as_ref().is_some_and(|r| r.manga.is_private))
+            || (self.screen == Screen::NovelReader
+                && self.novel_reader.as_ref().is_some_and(|r| r.manga.is_private))
             || (self.screen == Screen::Player
                 && self.player.as_ref().is_some_and(|p| p.manga.is_private))
     }
@@ -25,9 +27,11 @@ impl AppState {
             Screen::Main(MainTab::Library) if self.private_view() => "the private library is open",
             Screen::MangaDetail if self.should_secure_screen() => "a private title is open",
             Screen::Reader if self.should_secure_screen() => "a private title is being read",
+            Screen::NovelReader if self.should_secure_screen() => "a private novel is being read",
             Screen::Player if self.should_secure_screen() => "a private title is playing",
             Screen::MangaDetail => "the title page is not private",
             Screen::Reader => "the title being read is not private",
+            Screen::NovelReader => "the novel being read is not private",
             Screen::Player => "the title playing is not private",
             _ => "nothing private is open",
         }
@@ -299,7 +303,15 @@ impl AppState {
             self.toast(if everything { self.tr("History is already empty") } else { self.tr("This history is already empty") });
             return;
         }
-        let title = if everything { self.tr("Clear all history?").to_string() } else if kind == 1 { self.tr("Clear anime history?").to_string() } else { self.tr("Clear manga history?").to_string() };
+        let title = if everything {
+            self.tr("Clear all history?").to_string()
+        } else {
+            match kind {
+                1 => self.tr("Clear anime history?").to_string(),
+                2 => self.tr("Clear novel history?").to_string(),
+                _ => self.tr("Clear manga history?").to_string(),
+            }
+        };
         let text = if n == 1 { self.tr("This removes 1 entry.").to_string() } else { self.tr("This removes {n} entries.").replace("{n}", &n.to_string()) };
         self.ask_wipe(title, text, self.tr("Clear"), ui_history::Confirm::ClearHistory { everything });
     }

@@ -630,6 +630,8 @@ pub struct AppState {
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
     /// Cached summary + header layout for the Extensions body (avoids rescanning all titles on every frame).
     pub ext_meta_cache: Option<(u64, std::sync::Arc<ExtMetaSnap>)>,
+    /// Cached fitted extension row subtitles keyed by `(meta_key, (row_idx, room_px_rounded))`.
+    pub ext_sub_cache: (u64, HashMap<(usize, u32), String>),
     /// Cached Browse -> Sources row cells (avoids sorting/grouping all sources 20x per scroll frame).
     pub source_cells_cache: Option<(u64, std::sync::Arc<Vec<ui_sources::SrcCell>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
@@ -894,6 +896,17 @@ pub struct AppState {
     pub(crate) tab_stash: Vec<((MainTab, i32), ui_tabs::TabStash)>,
     /// Titles in the library on the other side (anime when showing manga, and back).
     pub other_side_count: usize,
+    /// Counts across all three media kinds (`[manga, anime, novel]`) in the open library.
+    pub library_kind_counts: [usize; 3],
+    /// Counts across all three media kinds (`[manga, anime, novel]`) in the private library.
+    pub private_kind_counts: [usize; 3],
+    /// Number of local novel files/folders discovered under the local folder.
+    pub local_novel_count: usize,
+    /// Active Light Novel chapter fetch / parsed document (ready for GPU Novel Reader).
+    pub novel_chapter_loading: Option<String>,
+    pub novel_chapter_doc: Option<crate::novel::NovelDocument>,
+    pub novel_chapter_err: Option<String>,
+    pub novel_reader: Option<ui_novel_reader::NovelReaderState>,
     /// A site's failure page shows the raw error.
     pub browse_error_details_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
@@ -1334,6 +1347,7 @@ impl AppState {
             reader_text_key: [usize::MAX; 7],
             ext_view_cache: None,
             ext_meta_cache: None,
+            ext_sub_cache: (0, HashMap::new()),
             source_cells_cache: None,
             downloading_chapters: HashMap::new(),
             sharpening_chapters: HashSet::new(),
@@ -1492,6 +1506,13 @@ impl AppState {
             tab_scroll: Vec::new(),
             tab_stash: Vec::new(),
             other_side_count: 0,
+            library_kind_counts: [0; 3],
+            private_kind_counts: [0; 3],
+            local_novel_count: 0,
+            novel_chapter_loading: None,
+            novel_chapter_doc: None,
+            novel_chapter_err: None,
+            novel_reader: None,
             browse_error_details_open: false,
             title_menu: None,
             dl_snapshot: None,
@@ -1670,7 +1691,11 @@ impl AppState {
 
     /// Queues one bar-icon command when the drawn look's darkness differs from what the bars were last told.
     pub fn note_bars(&mut self) {
-        let dark = self.dark();
+        let dark = if self.screen == Screen::NovelReader {
+            matches!(self.novel_theme(), NovelTheme::Dark | NovelTheme::Amoled)
+        } else {
+            self.dark()
+        };
         if self.bars_dark != Some(dark) {
             self.bars_dark = Some(dark);
             self.cmds.push(AppCmd::SystemBars { dark });
@@ -1733,6 +1758,7 @@ impl AppState {
         }
         self.backup_source_names = db.list_source_names();
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        self.refresh_local_novels();
         self.private_vault_exists = security::has_vault(db);
         self.private_count = db.count_private_library(self.kind());
         if let Some(cid) = self.active_category {
@@ -1784,7 +1810,7 @@ impl AppState {
     }
 
     pub fn has_installed_source(&self, source_id: i64) -> bool {
-        source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
+        source_id == LOCAL_SOURCE_ID || source_id == crate::model::LOCAL_NOVEL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
     }
 
     pub(crate) fn repo_source_entry(&self, source_id: i64) -> Option<(String, String)> {
@@ -1797,7 +1823,7 @@ impl AppState {
     /// An error from a title's site, in words: when the site isn't installed that is the
     /// whole story, whatever the helper said.
     pub fn site_error(&self, source_id: i64, err: String) -> String {
-        if source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
+        if source_id == LOCAL_SOURCE_ID || source_id == crate::model::LOCAL_NOVEL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
             return plain_module_error(&err);
         }
         // One of the add-on's sources while the add-on is not here: Torrentio is what is needed.
@@ -1816,7 +1842,7 @@ impl AppState {
     }
 
     pub fn source_display_name(&self, source_id: i64) -> String {
-        if source_id == LOCAL_SOURCE_ID {
+        if source_id == LOCAL_SOURCE_ID || source_id == crate::model::LOCAL_NOVEL_SOURCE_ID {
             return "Local source".into();
         }
         if let Some(s) = self.resolve_source_info(source_id) {
@@ -2287,7 +2313,7 @@ impl AppState {
     pub fn queue_library_cover_prefetch(&mut self, db: Option<&MangaDb>, only_sources: Option<&HashSet<i64>>) {
         let mut items: Vec<(i64, String, String)> = Vec::new();
         if let Some(db) = db {
-            for kind in [0, 1] {
+            for kind in [0, 1, 2] {
                 for m in db.list_library(None, "", kind).unwrap_or_default() {
                     if !m.thumbnail_url.is_empty() {
                         items.push((m.source_id, m.cover_key(), m.thumbnail_url));
@@ -2295,7 +2321,7 @@ impl AppState {
                 }
             }
             if self.private_unlocked {
-                for kind in [0, 1] {
+                for kind in [0, 1, 2] {
                     for m in db.list_private_library("", kind).unwrap_or_default() {
                         if !m.thumbnail_url.is_empty() {
                             items.push((m.source_id, m.cover_key(), m.thumbnail_url));
@@ -2457,6 +2483,23 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
         self.toast(self.tr("Local manga folder updated"));
         self.add_local_source();
+        self.refresh_local_novels();
+    }
+
+    pub fn refresh_local_novels(&mut self) {
+        let dir = self.settings.local_dir.trim();
+        if dir.is_empty() || dir.starts_with("content://") {
+            self.local_novel_count = 0;
+            self.sources.retain(|s| s.id != crate::model::LOCAL_NOVEL_SOURCE_ID);
+            return;
+        }
+        let count = crate::novel::scan_local_novels(std::path::Path::new(dir)).len();
+        self.local_novel_count = count;
+        if count > 0 {
+            self.add_local_novel_source();
+        } else {
+            self.sources.retain(|s| s.id != crate::model::LOCAL_NOVEL_SOURCE_ID);
+        }
     }
 
     /// The installed extensions' sources, with the local folder's in front when one is chosen.
@@ -2464,12 +2507,16 @@ impl AppState {
         self.sources_loaded = true;
         let prev_ids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         // The add-on's sources are ours to add, only while it is here: never taken from the host's list.
-        self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID && !is_torrentio_source(s.id)).collect();
+        self.sources = list
+            .into_iter()
+            .filter(|s| s.id != LOCAL_SOURCE_ID && s.id != crate::model::LOCAL_NOVEL_SOURCE_ID && !is_torrentio_source(s.id))
+            .collect();
         if self.torrentio_ready {
             self.sources.extend(torrentio_sources());
         }
         if !self.settings.local_dir.is_empty() {
             self.add_local_source();
+            self.refresh_local_novels();
         }
         self.sync_installed_flags();
         let newly_loaded: HashSet<i64> = self
@@ -2520,6 +2567,50 @@ impl AppState {
                     is_local: true,
                     base_url: String::new(),
                     ..Default::default()
+                },
+            );
+        }
+    }
+
+    /// Handles a loaded Light Novel chapter (local EPUB/TXT or online LNReader JS plugin).
+    pub fn on_novel_chapter_loaded(
+        &mut self,
+        source_id: i64,
+        chapter_url: String,
+        doc: Option<crate::novel::NovelDocument>,
+        error: Option<String>,
+    ) {
+        if self.novel_chapter_loading.as_deref() == Some(chapter_url.as_str()) {
+            self.novel_chapter_loading = None;
+        }
+        let err = error.filter(|s| !s.trim().is_empty());
+        if let Some(d) = doc.clone() {
+            self.novel_chapter_doc = Some(d);
+            self.novel_chapter_err = None;
+        } else {
+            self.novel_chapter_doc = None;
+            self.novel_chapter_err = err.clone().or_else(|| Some("Couldn't load chapter".into()));
+        }
+        self.on_novel_chapter_doc(source_id, &chapter_url, doc, err);
+        self.needs_redraw = true;
+    }
+
+    pub fn add_local_novel_source(&mut self) {
+        let id = crate::model::LOCAL_NOVEL_SOURCE_ID;
+        if !self.sources.iter().any(|s| s.id == id) {
+            self.sources.insert(
+                0,
+                SourceInfo {
+                    id,
+                    name: "Local novels".into(),
+                    lang: "local".into(),
+                    pkg_name: "local.novel".into(),
+                    supports_latest: false,
+                    is_nsfw: false,
+                    is_local: true,
+                    base_url: String::new(),
+                    kind: MediaKind::Novel.as_i32(),
+                    configurable: false,
                 },
             );
         }
@@ -2986,6 +3077,13 @@ mod big_tabs_tests;
 mod big_review_tests;
 #[path = "ui_modal.rs"]
 mod ui_modal;
+#[path = "ui_novel_reader.rs"]
+pub mod ui_novel_reader;
+pub use ui_novel_reader::{
+    LaidBlock, LaidBlockKind, LaidLine, LaidSpan, LaidTableCell, LaidTableRow, NovelHudBot,
+    NovelHudTop, NovelLayout, NovelLayoutKey, NovelPage, NovelPalette, NovelReaderState,
+    NovelSelPill, NovelSelection, NovelSheetControl, NovelTextMetrics, NovelTheme,
+};
 pub use ui_modal::{ModalKind, SheetDrag};
 #[cfg(any(test, feature = "samples"))]
 #[path = "modal_samples.rs"]
@@ -2998,6 +3096,9 @@ mod select_tests;
 #[cfg(test)]
 #[path = "reader_sheet_tests.rs"]
 mod reader_sheet_tests;
+#[cfg(test)]
+#[path = "novel_reader_tests.rs"]
+mod novel_reader_tests;
 #[cfg(test)]
 #[path = "title_page_tests.rs"]
 mod title_page_tests;

@@ -169,6 +169,12 @@ enum Msg {
         pages_json: String,
         error: String,
     },
+    NovelChapterLoaded {
+        source_id: i64,
+        chapter_url: String,
+        doc: Option<manga_core::novel::NovelDocument>,
+        error: Option<String>,
+    },
     PageImageLoaded {
         page_key: String,
         page_index: i32,
@@ -406,6 +412,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::MangaDetailsLoaded { .. } => "MangaDetailsLoaded",
         Msg::ChaptersLoaded { .. } => "ChaptersLoaded",
         Msg::PageListLoaded { .. } => "PageListLoaded",
+        Msg::NovelChapterLoaded { .. } => "NovelChapterLoaded",
         Msg::PageImageLoaded { .. } => "PageImageLoaded",
         Msg::PageProgress { .. } => "PageProgress",
         Msg::PageFailed { .. } => "PageFailed",
@@ -1463,7 +1470,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         HostMsg::Chapters { source_id, url, chapters, err } => {
                             if let Some(d) = db.as_ref() {
                                 state.on_chapters_loaded(source_id, &url, chapters, err, now_ms(), d);
-                                if !matches!(state.screen, Screen::Reader | Screen::Player) {
+                                if !matches!(state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                                     dirty = true;
                                 }
                             }
@@ -1474,13 +1481,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 dirty = true;
                             }
                         }
+                        HostMsg::NovelChapter { source_id, url, doc, err } => {
+                            state.on_novel_chapter_loaded(source_id, url, doc, err);
+                            dirty = true;
+                        }
                         HostMsg::Page { key, index, w, h, rgba } => {
                             state.on_page_arrived(&key, index);
                             let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
                             if let Some(d) = db.as_ref() {
                                 state.on_page_size(&key, index, w, h, d);
                             }
-                            if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
+                            if state.reader.is_some() && state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                                 let prio = (index - cur_pg).abs() <= 2;
                                 #[cfg(feature = "upscale")]
                                 let epoch = upscale::reader_epoch();
@@ -1511,7 +1522,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         HostMsg::DownloadProgress { chapter_id, done, total } => {
                             if state.on_chapter_download_progress(chapter_id, done, total)
-                                && !matches!(state.screen, Screen::Reader | Screen::Player)
+                                && !matches!(state.screen, Screen::Reader | Screen::NovelReader | Screen::Player)
                             {
                                 dirty = true;
                             }
@@ -1625,6 +1636,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(d) = db.as_ref()
                         && state.screen != Screen::Translations
                         && state.screen != Screen::Reader
+                        && state.screen != Screen::NovelReader
                         && state.screen != Screen::Player
                     {
                         state.open_translations(d);
@@ -2039,7 +2051,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     last_activity = std::time::Instant::now();
                     if let Some(d) = db.as_ref() {
                         state.handle_back(d);
-                        if state.reader.is_none() {
+                        if state.reader.is_none() && state.novel_reader.is_none() {
                             if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                                 pp.clear_all(g.gl());
                             }
@@ -2102,6 +2114,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
+                Msg::NovelChapterLoaded { source_id, chapter_url, doc, error } => {
+                    state.on_novel_chapter_loaded(source_id, chapter_url, doc, error);
+                    dirty = true;
+                }
                 Msg::PageProgress { page_key, page_index, percent } => {
                     state.on_page_progress(&page_key, page_index, percent);
                     dirty = true;
@@ -2136,7 +2152,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Records the size; may switch a long-strip manga to webtoon mode.
                         state.on_page_size(&page_key, page_index, w, h, d);
                     }
-                    if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
+                    if state.reader.is_some() && state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                         let prio = (page_index - cur_pg).abs() <= 2;
                         #[cfg(feature = "upscale")]
                         let epoch = upscale::reader_epoch();
@@ -2294,7 +2310,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.lock_private_library(d);
                         state.close_lan_qr_if_listening(d);
                         if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                            if state.reader.is_none() {
+                            if state.reader.is_none() && state.novel_reader.is_none() {
                                 pp.clear_all(g.gl());
                             }
                         }
@@ -2489,7 +2505,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Db(reply) => {
                     if let Some(d) = db.as_ref() {
                         state.on_db_reply(reply, d);
-                        if !matches!(state.screen, Screen::Reader | Screen::Player) {
+                        if !matches!(state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                             dirty = true;
                         }
                     }
@@ -2559,6 +2575,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
             let vel = r.strip_vel.abs().max(state.fling_vel.abs());
             upscale::set_reader_scroll_state(state.is_actively_scrolling(), vel);
+        } else if let Some(nr) = state.novel_reader.as_ref() {
+            upscale::set_reader_scroll_state(state.is_actively_scrolling(), nr.scroll_vel.abs());
         } else {
             upscale::set_reader_scroll_state(false, 0.0);
         }
@@ -2573,9 +2591,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         // spreads and newly loaded Webtoon strips appear immediately without stalling 120 Hz scroll.
         if !pending_pages.is_empty() {
             if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
-                pending_pages.retain(|(k, _, _, _, _)| state.reader.as_ref().is_some_and(|r| r.wants_page_key(k)));
+                pending_pages.retain(|(k, _, _, _, _)| state.wants_page_key(k));
                 let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-                let dual = state.is_dual_page_active();
                 let scrolling = state.is_actively_scrolling();
                 let budget_start = std::time::Instant::now();
                 let mut uploaded = 0usize;
@@ -2583,11 +2600,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if uploaded > 0 && (scrolling || budget_start.elapsed() >= Duration::from_micros(5000)) {
                         break;
                     }
-                    let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| (idx - cur_pg).abs()) else {
+                    let Some((best_i, _)) = pending_pages.iter().enumerate().min_by_key(|(_, (_, idx, _, _, _))| ((idx - cur_pg).abs(), *idx < cur_pg)) else {
                         break;
                     };
                     if let Some((key, _, w, h, rgba)) = pending_pages.swap_remove_front(best_i) {
-                        pp.set_reader_pages(state.reader.as_ref().map(|r| r.protected_page_keys(dual)).unwrap_or_default());
+                        pp.set_reader_pages(state.protected_page_keys());
+                        pp.set_reader_priority_pages(state.priority_page_keys());
                         pp.upload_rgba(g.gl(), key, w, h, &rgba);
                         dirty = true;
                         uploaded += 1;
@@ -3622,6 +3640,54 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             });
             true
         }
+        AppCmd::FetchSourceFeed { source_id, query, .. } if *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID => {
+            let dir = state.settings.local_dir.clone();
+            let ql = query.trim().to_ascii_lowercase();
+            spawn_bg(move || {
+                let mut items = manga_core::novel::scan_local_novels(Path::new(&dir));
+                if !ql.is_empty() {
+                    items.retain(|m| m.title.to_ascii_lowercase().contains(&ql));
+                }
+                let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+                send(Msg::SourceFeedLoaded {
+                    source_id: manga_core::model::LOCAL_NOVEL_SOURCE_ID,
+                    page: 1,
+                    items_json: json,
+                    has_next: false,
+                    error: String::new(),
+                });
+            });
+            true
+        }
+        AppCmd::FetchChapters { source_id, manga_url, .. } if *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID => {
+            let url = manga_url.clone();
+            spawn_bg(move || {
+                let chapters = manga_core::novel::list_local_novel_chapters(&url);
+                send(Msg::ChaptersLoaded {
+                    source_id: manga_core::model::LOCAL_NOVEL_SOURCE_ID,
+                    manga_url: url,
+                    chapters,
+                    error: String::new(),
+                });
+            });
+            true
+        }
+        AppCmd::FetchNovelChapter { source_id, chapter_url } if *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID => {
+            let url = chapter_url.clone();
+            spawn_bg(move || {
+                let (doc, error) = match manga_core::novel::load_local_novel_chapter(&url) {
+                    Ok(d) => (Some(d), None),
+                    Err(e) => (None, Some(e)),
+                };
+                send(Msg::NovelChapterLoaded {
+                    source_id: manga_core::model::LOCAL_NOVEL_SOURCE_ID,
+                    chapter_url: url,
+                    doc,
+                    error,
+                });
+            });
+            true
+        }
         AppCmd::LoadDownloadedEpisode { path } => {
             let dir = path.clone();
             spawn_bg(move || {
@@ -3648,14 +3714,22 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             true
         }
         AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
-            if *source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") || is_saf_uri(image_url) =>
+            if *source_id == LOCAL_SOURCE_ID
+                || *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID
+                || image_url.starts_with("file://")
+                || image_url.starts_with("cbz://")
+                || image_url.starts_with(manga_core::novel::EPUB_SCHEME)
+                || is_saf_uri(image_url) =>
         {
             let key = page_key.clone();
             let idx = *page_index;
             let uri = image_url.clone();
             let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
             spawn_bg(move || {
-                let decoded = if let Some(act) = act {
+                let decoded = if uri.starts_with(manga_core::novel::EPUB_SCHEME) {
+                    manga_core::novel::load_local_novel_resource(&uri)
+                        .and_then(|(b, _)| local::decode_local_bytes(&b, 2400))
+                } else if let Some(act) = act {
                     saf_read_bytes(&act, &uri).and_then(|b| local::decode_local_bytes(&b, 2400))
                 } else {
                     local::decode_local_image(&uri, 2400)
@@ -3713,12 +3787,20 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             });
             true
         }
-        AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only: _ } if *source_id == LOCAL_SOURCE_ID || is_saf_uri(url) => {
+        AppCmd::FetchCoverImage { source_id, cover_key, url, prefetch_only: _ }
+            if *source_id == LOCAL_SOURCE_ID
+                || *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID
+                || url.starts_with(manga_core::novel::EPUB_SCHEME)
+                || is_saf_uri(url) =>
+        {
             let key = cover_key.clone();
             let uri = url.clone();
             let act = is_saf_uri(&uri).then(|| clone_activity(activity)).flatten();
             spawn_bg(move || {
-                let decoded = if let Some(act) = act {
+                let decoded = if uri.starts_with(manga_core::novel::EPUB_SCHEME) {
+                    manga_core::novel::load_local_novel_resource(&uri)
+                        .and_then(|(b, _)| local::decode_local_bytes(&b, 360))
+                } else if let Some(act) = act {
                     saf_read_bytes(&act, &uri).and_then(|b| local::decode_local_bytes(&b, 360))
                 } else {
                     local::decode_local_image(&uri, 360)
@@ -4111,7 +4193,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_dire
                     ],
                 )?;
             }
-            AppCmd::LoadDownloadedEpisode { .. } => {}
+            AppCmd::LoadDownloadedEpisode { .. } | AppCmd::FetchNovelChapter { .. } => {}
             AppCmd::CancelDownload { chapter_id } => {
                 env.call_method(obj, jni_str!("onCancelDownload"), jni_sig!("(J)V"), &[JValue::Long(chapter_id)])?;
             }

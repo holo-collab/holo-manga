@@ -108,10 +108,15 @@ impl AppState {
     /// The Migrate question's words: an anime is watched, never read; the glass look's lines
     /// are short enough for the room before the switch.
     pub fn migrate_words(&self) -> MigrateWords {
-        let anime = self.migrate_confirm.as_ref().is_some_and(|m| m.old_manga.kind == 1);
+        let kind = self.migrate_confirm.as_ref().map_or(0, |m| m.old_manga.kind);
+        let anime = kind == 1;
         let glass = self.pop_glass();
         MigrateWords {
-            title: if anime { self.tr("Migrate anime?") } else { self.tr("Migrate manga?") },
+            title: match kind {
+                1 => self.tr("Migrate anime?"),
+                2 => self.tr("Migrate novel?"),
+                _ => self.tr("Migrate manga?"),
+            },
             progress: match (anime, glass) {
                 (true, true) => self.tr("Keep my watching progress"),
                 (true, false) => self.tr("Transfer watched episode progress"),

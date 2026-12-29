@@ -120,8 +120,13 @@ fn step_request(step: Step, r: &Remote, w: &Write, t: &Token) -> HttpRequest {
 }
 
 impl Api for MangaUpdates {
-    fn search(&self, q: &str, _m: Media, t: &Token) -> HttpRequest {
-        request("POST", "/v1/series/search", Some(json!({ "search": q, "filter_types": ["drama cd", "novel"] })), t)
+    fn search(&self, q: &str, m: Media, t: &Token) -> HttpRequest {
+        let body = if m == Media::Novel {
+            json!({ "search": q, "type": ["Novel"] })
+        } else {
+            json!({ "search": q, "filter_types": ["drama cd", "novel"] })
+        };
+        request("POST", "/v1/series/search", Some(body), t)
     }
 
     fn by_id(&self, id: i64, _m: Media, t: &Token) -> HttpRequest {
@@ -139,10 +144,21 @@ impl Api for MangaUpdates {
     }
 
     /// Reads a search (`results[].record`) or one title (the id search).
-    fn read_found(&self, body: &str, _m: Media) -> Result<Vec<Found>, TrackError> {
+    fn read_found(&self, body: &str, m: Media) -> Result<Vec<Found>, TrackError> {
         let v = parse(body)?;
         if let Some(list) = v["results"].as_array() {
-            return Ok(list.iter().filter_map(|x| found_of(&x["record"], self)).collect());
+            let all: Vec<Found> = list.iter().filter_map(|x| found_of(&x["record"], self)).collect();
+            if m == Media::Novel {
+                let novels: Vec<Found> = all
+                    .iter()
+                    .filter(|f| f.kind_word.eq_ignore_ascii_case("novel"))
+                    .cloned()
+                    .collect();
+                if !novels.is_empty() {
+                    return Ok(novels);
+                }
+            }
+            return Ok(all);
         }
         Ok(found_of(&v, self).into_iter().collect())
     }

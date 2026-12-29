@@ -1496,7 +1496,7 @@ class ExtensionHost(private val context: Context) {
     /**
      * Decodes a reader page at the size `fit_page` in manga-core picks: ordinary
      * pages fit in 2400 x 2400; long webtoon strips keep their width (up to 1440,
-     * under 16 million pixels). Fitting a strip's height into 2400 left it a few
+     * under 8 million pixels on mobile to match `crates/core/src/avif.rs`). Fitting a strip's height into 2400 left it a few
      * hundred pixels wide and blurry on screen.
      */
     private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? =
@@ -1558,7 +1558,7 @@ class ExtensionHost(private val context: Context) {
         val wf = w.toDouble()
         val hf = h.toDouble()
         if (hf > 2.0 * wf) {
-            val scale = minOf(1440.0 / wf, Math.sqrt(16_000_000.0 / (wf * hf)), 1.0)
+            val scale = minOf(1440.0 / wf, Math.sqrt(8_000_000.0 / (wf * hf)), 1.0)
             return Pair((wf * scale).toInt().coerceAtLeast(1), (hf * scale).toInt().coerceAtLeast(1))
         }
         val scale = minOf(2400.0 / maxOf(wf, hf), 1.0)
@@ -1736,11 +1736,20 @@ internal fun arrayHasConvertedModuleEntries(arr: JSONArray): Boolean {
         if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) {
             return true
         }
+        // LNReader v3.0.0 plugins.min.json entry: { id, name, site, lang, version, url }
+        if (o.optString("pkg", "").isEmpty()
+            && o.optString("apk", "").isEmpty()
+            && o.optString("id", "").isNotEmpty()
+            && o.optString("site", "").isNotEmpty()
+            && o.optString("url", "").isNotEmpty()
+        ) {
+            return true
+        }
     }
     return false
 }
 
-/** Parses a Mihon/Aniyomi `index.min.json` array while skipping torrent and converted Wasm/JS entries. */
+/** Parses a Mihon/Aniyomi `index.min.json` array while skipping torrent, converted Wasm/JS, and LNReader entries. */
 internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersions: Map<String, Long>): JSONArray {
     val out = JSONArray()
     for (i in 0 until arr.length()) {
@@ -1748,6 +1757,7 @@ internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersio
         if (o.optInt("torrent", 0) == 1) continue
         if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) continue
         val pkg = o.optString("pkg", "")
+        if (pkg.isEmpty() || o.optString("apk", "").isEmpty()) continue
         val sids = JSONArray()
         val srcs = o.optJSONArray("sources")
         if (srcs != null) {

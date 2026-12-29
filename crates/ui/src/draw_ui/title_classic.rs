@@ -364,7 +364,7 @@ fn draw_detail_chapters(
 
     let modern = pal.round;
     if modern && !visible_chs.is_empty() {
-        crate::parts::draw_list_card_at(batch, pal, d, ch_x, ch_w, ch_list_top_y, visible_chs.len(), ch_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, ch_x, ch_w, ch_list_top_y, visible_chs.len(), ch_h, CARD_INSET, (ch_clip_top, st.height));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     let wide_cols = two_pane && st.title_cols().0 > 1;
@@ -471,7 +471,12 @@ fn draw_detail_chapters(
             push_sep(&mut sub, group);
         }
         if ch.last_page_read > 0 && !ch.read {
-            push_sep(&mut sub, &interpolate(st.tr("Page {n}"), &[("n", &(ch.last_page_read + 1).to_string())]));
+            let novel_row = st.detail_manga.as_ref().is_some_and(|m| m.kind == 2);
+            if novel_row {
+                push_sep(&mut sub, &format!("{}%", manga_core::ui::novel_progress_pct(ch.last_page_read)));
+            } else {
+                push_sep(&mut sub, &interpolate(st.tr("Page {n}"), &[("n", &(ch.last_page_read + 1).to_string())]));
+            }
         }
         if AppState::episode_progress(ch).is_some() {
             push_sep(&mut sub, &interpolate(st.tr("Stopped at {pos} of {total}"), &[("pos", &fmt_ms(ch.position_ms)), ("total", &fmt_ms(ch.duration_ms))]));

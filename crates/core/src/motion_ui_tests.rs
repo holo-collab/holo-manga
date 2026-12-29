@@ -465,11 +465,11 @@ fn scrubbing_navbar_and_media_switch_works_in_frosted_off_and_classic() {
         run_to_rest(&mut st);
         assert_eq!(st.tab_mark_place(), 2.0);
 
-        // Segmented Manga | Anime switch also scrubs and glides.
+        // Segmented Manga | Anime | Novels switch also scrubs and glides.
         let p = st.media_switch_rect();
         let sy = p.y + p.h * 0.5;
-        let sx0 = p.x + p.w * 0.25;
-        let sx1 = p.x + p.w * 0.75;
+        let sx0 = p.x + p.w * 0.16;
+        let sx1 = p.x + p.w * 0.50;
         st.on_touch(0, sx0, sy, 0, &db);
         assert!(st.seg_drag_active, "{label}: touching media switch starts scrub");
         let mut t2 = 16u64;
@@ -1270,7 +1270,7 @@ fn scrubbing_the_top_media_switch_lifts_tracks_finger_without_page_swipe_and_sel
 
     st.on_touch(2, x1, y, t, &db);
     assert!(!st.seg_drag_active);
-    assert_eq!(st.media_kind(), crate::model::MediaKind::Anime, "releasing on right side selects Anime");
+    assert_eq!(st.media_kind(), crate::model::MediaKind::Novel, "releasing on right side selects Novel");
 }
 
 #[test]
@@ -1345,20 +1345,20 @@ fn scrubbing_theme_stats_and_library_sheet_pills_selects_on_release() {
     st.on_touch(2, x2, y, 120, &db);
     assert_eq!(st.settings.theme_mode, ThemeMode::System);
 
-    // 2. Statistics -> All | Manga | Anime
+    // 2. Statistics -> All | Manga | Anime | Novels
     st.screen = Screen::Statistics;
     st.scroll_y = 0.0;
     let sr = st.stats_media_track_rect().expect("stats media track visible");
     let sy = sr.y + sr.h * 0.5;
-    let sx0 = sr.x + sr.w * (1.0 / 6.0);
-    let sx2 = sr.x + sr.w * (5.0 / 6.0);
+    let sx0 = sr.x + sr.w * (1.0 / 8.0);
+    let sx3 = sr.x + sr.w * (7.0 / 8.0);
     st.on_touch(0, sx0, sy, 200, &db);
     assert_eq!(st.seg_drag_kind, Some(SegDragKind::StatsMedia));
     for step in 1..=6 {
-        st.on_touch(1, sx0 + (sx2 - sx0) * (step as f32 / 6.0), sy, 200 + step as u64 * 16, &db);
+        st.on_touch(1, sx0 + (sx3 - sx0) * (step as f32 / 6.0), sy, 200 + step as u64 * 16, &db);
     }
-    st.on_touch(2, sx2, sy, 320, &db);
-    assert_eq!(st.stats_ui.filter.media, crate::stats::StatsMedia::Anime);
+    st.on_touch(2, sx3, sy, 320, &db);
+    assert_eq!(st.stats_ui.filter.media, crate::stats::StatsMedia::Novel);
 
     // 3. Library modal sheet -> Filter | Sort | Display and Compact | Comfort | List
     st.screen = Screen::Main(MainTab::Library);

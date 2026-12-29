@@ -134,6 +134,9 @@ impl AppState {
             self.reader_spots(&mut out);
             return out;
         }
+        if self.screen == Screen::NovelReader {
+            return out;
+        }
         // What is open over the page covers it: only its own parts light up.
         if self.overlay_spots(&mut out) {
             return out;
@@ -574,18 +577,25 @@ impl AppState {
                 p = Rect::new(p.x, hb, p.w, p.y + p.h - hb);
             }
         }
-        let anime = self.media_kind() == MediaKind::Anime;
-        let half = if anime { 0 } else { 1 };
-        let rect = if self.modern() && p.h >= glass_parts::SEG_H_DP * d - 0.5 && p.y >= self.header_bottom() - 0.5 * d || self.modern() && !scrolls {
-            glass_parts::segmented(p.x, p.y, p.w, 2, d).thumbs[half]
-        } else if self.modern() {
-            let h = glass_parts::segmented(p.x, p.y, p.w, 2, d).thumbs[half];
-            Rect::new(h.x, h.y.max(p.y), h.w, (h.y + h.h).min(p.y + p.h) - h.y.max(p.y))
-        } else {
-            Rect::new(p.x + p.w * 0.5 * half as f32, p.y, p.w * 0.5, p.h)
-        };
-        if rect.h > 1.0 {
-            out.push(HoverSpot { rect, tip: "" });
+        let kinds = self.available_media_kinds();
+        let n = kinds.len();
+        let cur = kinds.iter().position(|&k| k == self.media_kind()).unwrap_or(0);
+        for idx in 0..n {
+            if idx == cur {
+                continue;
+            }
+            let rect = if self.modern() && p.h >= glass_parts::SEG_H_DP * d - 0.5 && p.y >= self.header_bottom() - 0.5 * d || self.modern() && !scrolls {
+                glass_parts::segmented(p.x, p.y, p.w, n, d).thumbs[idx]
+            } else if self.modern() {
+                let h = glass_parts::segmented(p.x, p.y, p.w, n, d).thumbs[idx];
+                Rect::new(h.x, h.y.max(p.y), h.w, (h.y + h.h).min(p.y + p.h) - h.y.max(p.y))
+            } else {
+                let seg_w = p.w / n as f32;
+                Rect::new(p.x + seg_w * idx as f32, p.y, seg_w, p.h)
+            };
+            if rect.h > 1.0 {
+                out.push(HoverSpot { rect, tip: "" });
+            }
         }
     }
 
@@ -1185,19 +1195,35 @@ impl AppState {
         let d = self.density;
         let top = self.page_top();
         let (cx, cw) = (self.content_left(), self.content_width());
-        for (ry, rh, row) in self.ext_top_rows() {
+        let glass = self.glass_page();
+        let (top_rows, view, list_start, counts, manage_y) = if let Some(snap) = self.ext_meta_if_fresh() {
+            (snap.top_rows.clone(), snap.filtered.clone(), snap.list_start, snap.group_counts, snap.manage_y)
+        } else {
+            let tr = self.ext_top_rows();
+            let v = self.extensions_view_cached();
+            let ls = tr.last().map_or(0.0, |(y, h, _)| y + h);
+            let c = if glass { Self::ext_group_counts(&v) } else { (0, 0) };
+            let my = self.ext_manage_row_y_with(v.len(), ls, c);
+            (tr, v, ls, c, my)
+        };
+        for (ry, rh, row) in top_rows {
             let y = top + ry - self.scroll_y;
             match row {
                 ExtRow::KindTabs => {
                     let (x, w) = (cx + 16.0 * d, cw - 32.0 * d);
-                    let anime = self.media_kind() == MediaKind::Anime;
-                    let half_idx = if anime { 0 } else { 1 };
-                    if self.modern() {
-                        self.push_clipped(out, glass_parts::segmented(x, y, w, 2, d).thumbs[half_idx], "");
-                    } else {
-                        let half = w * 0.5;
-                        let rx = if anime { x } else { x + half };
-                        self.push_clipped(out, Rect::new(rx, y, half, rh), "");
+                    let kinds = self.available_media_kinds();
+                    let n = kinds.len();
+                    let cur = kinds.iter().position(|&k| k == self.media_kind()).unwrap_or(0);
+                    for idx in 0..n {
+                        if idx == cur {
+                            continue;
+                        }
+                        if self.modern() {
+                            self.push_clipped(out, glass_parts::segmented(x, y, w, n, d).thumbs[idx], "");
+                        } else {
+                            let seg_w = w / n as f32;
+                            self.push_clipped(out, Rect::new(x + seg_w * idx as f32, y, seg_w, rh), "");
+                        }
                     }
                 }
                 ExtRow::RepoCard => self.push_clipped(out, Rect::new(cx, y, cw, rh), ""),
@@ -1215,11 +1241,7 @@ impl AppState {
                 ExtRow::Summary | ExtRow::Header => {}
             }
         }
-        let view = self.extensions_view_cached();
         let n = view.len();
-        let list_start = self.ext_list_start();
-        let glass = self.glass_page();
-        let counts = if glass { Self::ext_group_counts(&view) } else { (0, 0) };
         let row_y = |i: usize| top + list_start - self.scroll_y + self.ext_item_y(i, counts);
         let pitch = self.ext_row_dp() * d;
         let wide = self.ext_columns().0 > 1;
@@ -1245,12 +1267,9 @@ impl AppState {
             let (x, w) = if glass { (fx + 16.0 * d, fw - 32.0 * d) } else { (fx, fw) };
             self.push_clipped(out, Rect::new(x, row_y(i), w, pitch), "");
         }
-        let manage_y = top + list_start - self.scroll_y + self.ext_manage_row_y(n) - list_start;
-        let _ = manage_y;
-        let manage = top - self.scroll_y + self.ext_manage_row_y(n);
+        let manage = top - self.scroll_y + manage_y;
         let (mx, mw) = self.ext_manage_frame();
         self.push_clipped(out, Rect::new(mx, manage, mw, EXT_MANAGE_H * d), "");
-        let _ = (cx, cw);
     }
 
     fn more_spots(&self, out: &mut Vec<HoverSpot>) {

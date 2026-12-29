@@ -17,7 +17,7 @@ use holo_ext_js::net::{Net, Request};
 use holo_ext_js::stream::{Client, Pool, fetch_through, fetch_with_jar};
 use manga_core::addons::is_torrentio_source;
 use manga_core::app_update::{MAX_RELEASE_JSON_BYTES, ReleaseInfo, UpdateTarget, is_allowed_url_with, parse_release_json_for};
-use manga_core::model::{ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo, TRACKER_COVERS_SOURCE_ID};
+use manga_core::model::{ChapterItem, LOCAL_NOVEL_SOURCE_ID, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo, TRACKER_COVERS_SOURCE_ID};
 use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::repo;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -475,6 +475,7 @@ pub enum HostMsg {
     Details { item: Box<MangaItem>, err: Option<String> },
     Chapters { source_id: i64, url: String, chapters: Vec<ChapterItem>, err: Option<String> },
     PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
+    NovelChapter { source_id: i64, url: String, doc: Option<manga_core::novel::NovelDocument>, err: Option<String> },
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
     /// A cover's pixels; 0 x 0 when it couldn't be fetched or decoded.
@@ -921,7 +922,17 @@ impl SharedCore {
     }
 
     pub fn local_page(&self, key: String, index: i32, uri: &str) {
-        match manga_core::local::decode_local_image(uri, 4096) {
+        let decoded = if let Some(raw_path) = uri.strip_prefix("file://") {
+            std::fs::read(raw_path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| manga_core::avif::decode_page_rgba(&bytes).map_err(|e| e.to_string()))
+        } else if uri.starts_with(manga_core::novel::EPUB_SCHEME) {
+            manga_core::novel::load_local_novel_resource(uri)
+                .and_then(|(bytes, _)| manga_core::avif::decode_page_rgba(&bytes).map_err(|e| e.to_string()))
+        } else {
+            manga_core::local::decode_local_image(uri, 4096)
+        };
+        match decoded {
             Ok((w, h, rgba)) => self.send(HostMsg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(HostMsg::PageFailed { key, index, err }),
         }
@@ -939,7 +950,10 @@ impl SharedCore {
         if let Some(raw_path) = image_url.strip_prefix("file://") {
             return read_file_url(raw_path);
         }
-        if source == LOCAL_SOURCE_ID || image_url.starts_with("cbz://") {
+        if image_url.starts_with(manga_core::novel::EPUB_SCHEME) {
+            return manga_core::novel::load_local_novel_resource(&image_url).map(|(b, _)| b);
+        }
+        if source == LOCAL_SOURCE_ID || source == LOCAL_NOVEL_SOURCE_ID || image_url.starts_with("cbz://") {
             return manga_core::local::read_local_image_bytes(&image_url);
         }
         let p = PageRef { index, url: page_url, image_url };
@@ -1237,7 +1251,21 @@ impl SharedCore {
 
     pub fn cover_opt(&self, source: i64, key: String, url: &str, prefetch_only: bool) -> HostMsg {
         let cover_px = self.cfg.cover_px;
-        if source == LOCAL_SOURCE_ID || url.starts_with("file://") || url.starts_with("cbz://") {
+        if url.starts_with(manga_core::novel::EPUB_SCHEME) {
+            return match manga_core::novel::load_local_novel_resource(url)
+                .and_then(|(bytes, _)| manga_core::avif::decode_rgba(&bytes).map_err(|e| e.to_string()))
+            {
+                Ok((w, h, rgba)) => {
+                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px);
+                    HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq }
+                }
+                Err(e) => {
+                    log::debug!("epub cover {url}: {e}");
+                    HostMsg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
+                }
+            };
+        }
+        if source == LOCAL_SOURCE_ID || source == LOCAL_NOVEL_SOURCE_ID || url.starts_with("file://") || url.starts_with("cbz://") {
             return match manga_core::local::decode_local_image(url, cover_px * 3) {
                 Ok((w, h, rgba)) => {
                     let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, cover_px);
@@ -1459,8 +1487,12 @@ impl SharedCore {
         Ok(out_path)
     }
 
-    /// Downloads a chapter's pages into `downloads/s<source>/m<manga>/c<chapter>` via a `.part` folder.
+    /// Downloads a chapter's pages (or a Light Novel's `novel.json` + inline illustrations) into
+    /// `downloads/s<source>/m<manga>/c<chapter>` via a `.part` folder.
     pub fn download_chapter(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
+        if self.engine.source_kind(source) == 2 {
+            return self.download_novel_chapter(source, manga, chapter, url);
+        }
         let parent = self.cfg.paths.downloads.join(format!("s{source}")).join(format!("m{manga}"));
         let done = parent.join(format!("c{chapter}"));
         let part = parent.join(format!("c{chapter}.part"));
@@ -1508,6 +1540,75 @@ impl SharedCore {
             }
             let _ = std::fs::remove_dir_all(&done);
             std::fs::rename(&part, &done).map_err(|e| e.to_string())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        r.map(|_| done)
+    }
+
+    /// Downloads a Light Novel chapter (`novel.json` + best-effort inline illustrations).
+    pub fn download_novel_chapter(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
+        let parent = self.cfg.paths.downloads.join(format!("s{source}")).join(format!("m{manga}"));
+        let done = parent.join(format!("c{chapter}"));
+        let part = parent.join(format!("c{chapter}.part"));
+        let _ = std::fs::remove_dir_all(&part);
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        let r = (|| {
+            let html = self.engine.chapter_html(source, url)?;
+            let base = self.engine.source_site(source);
+            let mut doc = manga_core::novel::parse_chapter_html(&html, base.as_deref());
+            if doc.blocks.is_empty() {
+                return Err("Empty chapter returned".to_string());
+            }
+            let img_count = doc
+                .blocks
+                .iter()
+                .filter(|b| matches!(b, manga_core::novel::NovelBlock::Image { .. }))
+                .count();
+            let total = (1 + img_count) as i32;
+            self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: 0, total });
+            let mut img_idx = 0usize;
+            for blk in &mut doc.blocks {
+                if self.cancelled.lock().unwrap().contains(&chapter) {
+                    return Err("Cancelled".to_string());
+                }
+                if let manga_core::novel::NovelBlock::Image { url: img_url, .. } = blk {
+                    if img_url.starts_with("http") {
+                        let req = Request { method: "GET".into(), url: img_url.clone(), headers: Vec::new(), body: Vec::new() };
+                        let cf = self.cfg.paths.pages.join(manga_core::disk_cache::page_cache_name(source, img_url));
+                        let bytes = manga_core::disk_cache::read_hit(&cf)
+                            .or_else(|| self.lan_cache.fetch_page(source, img_url, Some(url), Some(img_idx as i32)))
+                            .or_else(|| self.cloud_cache.fetch_page_or_tee(source, img_url, &[]))
+                            .or_else(|| self.fetch(&req).ok());
+                        if let Some(b) = bytes {
+                            let ext = if b.starts_with(b"\x89PNG") {
+                                "png"
+                            } else if b.starts_with(b"\xFF\xD8\xFF") {
+                                "jpg"
+                            } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+                                "webp"
+                            } else if b.starts_with(b"GIF8") {
+                                "gif"
+                            } else {
+                                "img"
+                            };
+                            let fname = format!("img_{img_idx:03}.{ext}");
+                            if std::fs::write(part.join(&fname), &b).is_ok() {
+                                *img_url = format!("file://{}", done.join(&fname).display());
+                            }
+                        }
+                    }
+                    img_idx += 1;
+                    self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: img_idx as i32, total });
+                }
+            }
+            let json = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+            std::fs::write(part.join("novel.json"), json).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_dir_all(&done);
+            std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
+            self.send(HostMsg::DownloadProgress { chapter_id: chapter, done: total, total });
+            Ok(())
         })();
         if r.is_err() {
             let _ = std::fs::remove_dir_all(&part);
@@ -1774,6 +1875,49 @@ impl HostCore {
                 let err = pages.is_empty().then(|| "No pages in this folder".to_string());
                 s.send(HostMsg::PageList { source_id: LOCAL_SOURCE_ID, url: chapter_url, pages, err });
             }),
+            AppCmd::FetchSourceFeed { source_id: LOCAL_NOVEL_SOURCE_ID, query, page, .. } => {
+                let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
+                let epoch = if page <= 1 {
+                    s.feed_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    s.feed_epoch.load(Ordering::Acquire)
+                };
+                self.lists.run(move || {
+                    if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let mut items = manga_core::novel::scan_local_novels(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.send(HostMsg::Feed { source_id: LOCAL_NOVEL_SOURCE_ID, page, items, more: false, err: None });
+                })
+            }
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_NOVEL_SOURCE_ID, query }
+            | AppCmd::FetchMigrateMatch { source_id: LOCAL_NOVEL_SOURCE_ID, query } => {
+                let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
+                let epoch = s.search_epoch.load(Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let mut items = manga_core::novel::scan_local_novels(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.send(HostMsg::GlobalSearch { source_id: LOCAL_NOVEL_SOURCE_ID, query, items, err: None });
+                });
+            }
+            AppCmd::FetchMangaDetails { source_id: LOCAL_NOVEL_SOURCE_ID, .. } => {}
+            AppCmd::FetchChapters { source_id: LOCAL_NOVEL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
+                let chapters = manga_core::novel::list_local_novel_chapters(&manga_url);
+                s.send(HostMsg::Chapters { source_id: LOCAL_NOVEL_SOURCE_ID, url: manga_url, chapters, err: None });
+            }),
+            AppCmd::FetchNovelChapter { source_id: LOCAL_NOVEL_SOURCE_ID, chapter_url } => self.lists.run(move || {
+                match manga_core::novel::load_local_novel_chapter(&chapter_url) {
+                    Ok(doc) => s.send(HostMsg::NovelChapter { source_id: LOCAL_NOVEL_SOURCE_ID, url: chapter_url, doc: Some(doc), err: None }),
+                    Err(e) => s.send(HostMsg::NovelChapter { source_id: LOCAL_NOVEL_SOURCE_ID, url: chapter_url, doc: None, err: Some(e) }),
+                }
+            }),
             other => return Some(other),
         }
         None
@@ -1804,7 +1948,7 @@ impl HostCore {
                         BrowseFeed::Search => Feed::Filtered(&query, &filters),
                     };
                     let t = Instant::now();
-                    let anime = s.engine.is_anime(source_id);
+                    let kind = s.engine.source_kind(source_id);
                     let got = s.engine.feed(source_id, f, page.max(1) as u32);
                     if s.feed_epoch.load(Ordering::Acquire) != epoch {
                         return;
@@ -1816,7 +1960,7 @@ impl HostCore {
                     );
                     let err = got.as_ref().err().cloned();
                     let (items, more) = got.unwrap_or_default();
-                    let items = items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect();
+                    let items = items.iter().map(|t| convert::manga_item(source_id, kind, t)).collect();
                     s.send(HostMsg::Feed { source_id, page, items, more, err });
                 })
             }
@@ -1829,14 +1973,14 @@ impl HostCore {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
-                    let anime = s.engine.is_anime(source_id);
+                    let kind = s.engine.source_kind(source_id);
                     let got = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let err = got.as_ref().err().cloned();
                     let items = got
-                        .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, anime, t)).collect())
+                        .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect())
                         .unwrap_or_default();
                     s.send(HostMsg::GlobalSearch { source_id, query, items, err });
                 });
@@ -1861,7 +2005,7 @@ impl HostCore {
                 let updates_state = self.updates.state.clone();
                 self.lists.run(move || {
                     let t = Instant::now();
-                    let anime = s.engine.is_anime(source_id);
+                    let kind = s.engine.source_kind(source_id);
                     let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
                     if got.is_ok() {
                         updates_state.0.lock().unwrap().failures.remove(&source_id);
@@ -1869,8 +2013,8 @@ impl HostCore {
                     log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
                     let err = got.as_ref().err().cloned();
                     let item = match got {
-                        Ok(t) => convert::manga_item(source_id, anime, &t),
-                        Err(_) => MangaItem { source_id, url: manga_url, ..Default::default() },
+                        Ok(t) => convert::manga_item(source_id, kind, &t),
+                        Err(_) => MangaItem { source_id, kind, url: manga_url, ..Default::default() },
                     };
                     s.send(HostMsg::Details { item: Box::new(item), err });
                 });
@@ -1917,11 +2061,43 @@ impl HostCore {
                 let pages = got.unwrap_or_default().iter().map(convert::page_info).collect();
                 s.send(HostMsg::PageList { source_id, url: chapter_url, pages, err });
             }),
+            AppCmd::FetchNovelChapter { source_id, chapter_url } => self.lists.run(move || {
+                let t = Instant::now();
+                let res = s.engine.chapter_html(source_id, &chapter_url);
+                log::info!(
+                    "novel chapter {source_id}: {} in {} ms",
+                    res.as_ref().map_or_else(|e| e.clone(), |h| format!("{} B", h.len())),
+                    t.elapsed().as_millis()
+                );
+                match res {
+                    Ok(html) => {
+                        let base = s.engine.source_site(source_id);
+                        let doc = manga_core::novel::parse_chapter_html(&html, base.as_deref());
+                        if doc.blocks.is_empty() {
+                            s.send(HostMsg::NovelChapter {
+                                source_id,
+                                url: chapter_url,
+                                doc: None,
+                                err: Some("This chapter has no readable content or was removed from the site.".into()),
+                            });
+                        } else {
+                            s.send(HostMsg::NovelChapter { source_id, url: chapter_url, doc: Some(doc), err: None });
+                        }
+                    }
+                    Err(e) => {
+                        s.send(HostMsg::NovelChapter { source_id, url: chapter_url, doc: None, err: Some(e) });
+                    }
+                }
+            }),
             AppCmd::CancelReaderPages => {
                 s.page_epoch.fetch_add(1, Ordering::SeqCst);
             }
             AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
-                if source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") =>
+                if source_id == LOCAL_SOURCE_ID
+                    || source_id == LOCAL_NOVEL_SOURCE_ID
+                    || image_url.starts_with("file://")
+                    || image_url.starts_with("cbz://")
+                    || image_url.starts_with(manga_core::novel::EPUB_SCHEME) =>
             {
                 let epoch = s.page_epoch.load(Ordering::Acquire);
                 self.pages.run(move || {

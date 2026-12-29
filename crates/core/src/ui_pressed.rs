@@ -19,7 +19,7 @@ impl AppState {
     }
 
     fn press_target_in_page(&self, x: f32, y: f32) -> Option<Rect> {
-        if self.desktop || matches!(self.screen, Screen::Reader | Screen::Player) {
+        if self.desktop || matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
             return None;
         }
         // Frosted segmented pills lift their own glass droplet: never paint a flat pressed patch over them.

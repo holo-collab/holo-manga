@@ -72,9 +72,11 @@ impl AppState {
         // Cold launch or headless background wake before extensions finish loading: defer instead
         // of queuing 0 titles and stamping `last_auto_update = now_s` for another 24 hours.
         // Only genuinely empty libraries finish immediately without waiting for sources.
-        let manga_all = db.list_library(None, "", 0).unwrap_or_default();
+        let mut manga_all = db.list_library(None, "", 0).unwrap_or_default();
         let anime_all = db.list_library(None, "", 1).unwrap_or_default();
-        let has_any = !manga_all.is_empty() || !anime_all.is_empty();
+        let novel_all = db.list_library(None, "", 2).unwrap_or_default();
+        let has_any = !manga_all.is_empty() || !anime_all.is_empty() || !novel_all.is_empty();
+        manga_all.extend(novel_all);
         if has_any && !self.sources_loaded && self.sources.is_empty() {
             self.pending_auto_update = true;
             return 0;

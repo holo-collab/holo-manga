@@ -39,7 +39,8 @@ impl AppState {
         let Screen::Main(tab) = self.screen else { return false };
         let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
         let title_w = ((self.tr(tab.label()).chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
-        let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
+        let w = if self.available_media_kinds().len() >= 3 { 300.0 * d } else { DESK_SWITCH_W_DP * d };
+        let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + w + glass_parts::HEADER_GAP_DP * d;
         self.content_left() + need > right
     }
 
@@ -146,7 +147,7 @@ impl AppState {
     /// look alike (Categories and Translations beside the rail like Downloads). Only the
     /// reader, the player and the first-start pages take the whole screen.
     pub fn rail_screen(&self) -> bool {
-        !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+        !matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_))
     }
 
     /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide, on a screen tall enough
@@ -284,7 +285,7 @@ impl AppState {
                 _ => min_w,
             };
         }
-        if self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
+        if self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_)) {
             return 0.0;
         }
         // Classic's Library keeps the sidebar inside its own layout; Modern's is framed like
@@ -321,7 +322,7 @@ impl AppState {
     }
 
     pub fn desk_modern_page(&self) -> bool {
-        self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+        self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player | Screen::Setup(_))
     }
 
     /// How much horizontal space is reserved on the left edge of the window before page content.

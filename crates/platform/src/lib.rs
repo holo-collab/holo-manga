@@ -12,4 +12,5 @@ pub use gpu::Gl;
 #[cfg(feature = "wgpu")]
 mod nis_coef;
 pub mod holo;
+pub mod novel_fonts;
 pub mod page_pass;

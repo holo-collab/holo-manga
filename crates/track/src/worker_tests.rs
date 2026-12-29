@@ -2227,3 +2227,96 @@ fn meta_proxy_failure_falls_back_to_direct_api_and_cools_proxy_down() {
     drop(w);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn novel_title_meta_resolves_via_manga_adaptation_relation_when_novel_search_misses() {
+    let clk = clk!();
+    (clk.set)(T0);
+    let empty_novel = r#"{"data":{"Page":{"media":[]}}}"#;
+    let manga_with_novel_rel = r#"{
+        "data": { "Page": { "media": [{
+            "id": 151360,
+            "idMal": 151183,
+            "format": "MANGA",
+            "popularity": 6595,
+            "title": { "userPreferred": "Douka Ore wo Houtte Oitekure", "english": "Let Me Be Single in Peace!" },
+            "relations": { "edges": [{
+                "relationType": "ADAPTATION",
+                "node": { "id": 142243, "type": "MANGA", "format": "NOVEL", "title": { "userPreferred": "Douka Ore wo Houtte Oitekure" }, "coverImage": { "large": "" }, "startDate": { "year": 2021 } }
+            }] }
+        }] } }
+    }"#;
+    let novel_detail = r#"{
+        "data": { "Media": {
+            "id": 142243,
+            "idMal": 145372,
+            "format": "NOVEL",
+            "title": { "userPreferred": "Douka Ore wo Houtte Oitekure" },
+            "genres": ["Comedy", "Romance"],
+            "status": "RELEASING",
+            "volumes": 4
+        } }
+    }"#;
+    let site = FakeSite::start(vec![
+        // 1. Direct format_in:[NOVEL] search misses
+        FakeAnswer::Json(200, empty_novel),
+        // 2. Unfiltered MANGA fallback returns Manga with NOVEL relation 142243
+        FakeAnswer::Json(200, manga_with_novel_rel),
+        // 3. Follow NOVEL relation ID 142243
+        FakeAnswer::Json(200, novel_detail),
+        // 4. Secondary score lookups (return 404/empty quickly)
+        FakeAnswer::Json(404, "{}"),
+        FakeAnswer::Json(404, "{}"),
+        FakeAnswer::Json(404, "{}"),
+        FakeAnswer::Json(404, "{}"),
+        FakeAnswer::Json(404, "{}"),
+        FakeAnswer::Json(404, "{}"),
+    ]);
+    let dir = test_dir("worker-novel-rel-fallback");
+    let _conn = store::test_support::open(Some(&dir.join("manga.db")));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = WorkerConfig {
+        data_dir: dir.clone(),
+        db_path: dir.join("manga.db"),
+        on: Platform::Desktop,
+        net: Box::new(RedirectNet { to: site.addr }),
+        clients: test_clients,
+        clock: clk.now,
+        loopback_port: 0,
+        loopback_wait: crate::loopback::LOOPBACK_WAIT,
+        gate: None,
+    };
+    let w = Worker::spawn(cfg, move |e| {
+        let _ = tx.send(e);
+    });
+    loop {
+        if matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Idle) {
+            break;
+        }
+    }
+    w.send(Job::FetchTitleMeta {
+        manga_id: 0,
+        media: Media::Novel,
+        anilist_id: None,
+        mal_id: None,
+        title: "Please Leave Me Alone".into(),
+        alt_titles: vec![],
+        ticket: 1,
+    });
+    let mut got_id = None;
+    let mut got_fmt = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if let Ok(Event::TitleMeta { ticket: 1, result: Ok(Some(m)), .. }) = rx.recv_timeout(Duration::from_secs(2)) {
+            got_id = Some(m.anilist_id);
+            got_fmt = m.format.clone();
+            if m.scores_complete {
+                break;
+            }
+        }
+    }
+    assert_eq!(got_id, Some(142243));
+    assert_eq!(got_fmt, "Novel");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}

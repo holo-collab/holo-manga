@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const LOCAL_SOURCE_ID: i64 = 0;
+/// Local Light Novel source (`.epub` / `.txt` files & folders), kept separate from local manga.
+pub const LOCAL_NOVEL_SOURCE_ID: i64 = -10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReaderMode {
@@ -229,12 +231,13 @@ pub fn look_change(old: &VideoLook, new: &VideoLook, engine_rtx: bool, rtx_ready
     }
 }
 
-/// Whether a title, source or extension is manga or anime. Stored as 0 / 1.
+/// Whether a title, source or extension is manga, anime, or light novel. Stored as 0 / 1 / 2.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
     #[default]
     Manga,
     Anime,
+    Novel,
 }
 
 impl MediaKind {
@@ -242,11 +245,28 @@ impl MediaKind {
         match self {
             MediaKind::Manga => 0,
             MediaKind::Anime => 1,
+            MediaKind::Novel => 2,
         }
     }
 
     pub fn from_i32(v: i32) -> MediaKind {
-        if v == 1 { MediaKind::Anime } else { MediaKind::Manga }
+        match v {
+            1 => MediaKind::Anime,
+            2 => MediaKind::Novel,
+            _ => MediaKind::Manga,
+        }
+    }
+
+    pub fn is_novel(self) -> bool {
+        self == MediaKind::Novel
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaKind::Manga => "Manga",
+            MediaKind::Anime => "Anime",
+            MediaKind::Novel => "Novels",
+        }
     }
 }
 
@@ -260,12 +280,18 @@ pub struct SourceInfo {
     pub is_nsfw: bool,
     pub is_local: bool,
     pub base_url: String,
-    /// 0 manga, 1 anime.
+    /// 0 manga, 1 anime, 2 novel.
     #[serde(default)]
     pub kind: i32,
     /// The extension has its own settings screen.
     #[serde(default)]
     pub configurable: bool,
+}
+
+impl SourceInfo {
+    pub fn is_novel(&self) -> bool {
+        self.kind == MediaKind::Novel.as_i32()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -307,7 +333,7 @@ pub struct MangaItem {
     pub latest_upload_ms: i64,
     #[serde(default)]
     pub has_started: bool,
-    /// 0 manga, 1 anime.
+    /// 0 manga, 1 anime, 2 novel.
     #[serde(default)]
     pub kind: i32,
     /// Opt-in per-anime airing alert bell (used when `settings.third_party_airing` is on).
@@ -316,6 +342,9 @@ pub struct MangaItem {
 }
 
 impl MangaItem {
+    pub fn is_novel(&self) -> bool {
+        self.kind == MediaKind::Novel.as_i32()
+    }
     pub fn status_label(&self) -> &'static str {
         match self.status {
             1 => "Ongoing",
@@ -476,7 +505,7 @@ pub struct RepoExtension {
     pub installed_sha256: Option<String>,
     #[serde(default)]
     pub source_ids: Vec<i64>,
-    /// 0 manga, 1 anime.
+    /// 0 manga, 1 anime, 2 novel.
     #[serde(default)]
     pub kind: i32,
     /// Not from a list: made from an installed extension while its list entry is not known (no network).
@@ -485,6 +514,9 @@ pub struct RepoExtension {
 }
 
 impl RepoExtension {
+    pub fn is_novel(&self) -> bool {
+        self.kind == MediaKind::Novel.as_i32()
+    }
     /// Whether this entry belongs to the extension repo list at `url`.
     /// Matches the exact list URL when recorded so sibling indexes in the same directory
     /// (such as `index.json` and `index-adult.json`) never overwrite or miscount each other,
@@ -1003,7 +1035,36 @@ pub struct AppSettings {
     pub hls_cache_enabled: bool,
     /// Desktop only: run embedded `holo-server` on this PC (starts on launch when enabled).
     pub desktop_server_enabled: bool,
+    /// Light Novel reader layout: `"scroll"` or `"paged"`.
+    #[serde(default = "default_novel_mode")]
+    pub novel_mode: String,
+    /// Light Novel reader theme: `"auto"`, `"light"`, `"sepia"`, `"dark"`, or `"amoled"`.
+    #[serde(default = "default_novel_theme")]
+    pub novel_theme: String,
+    /// Light Novel reader font family: `"serif"` or `"sans"`.
+    #[serde(default = "default_novel_font")]
+    pub novel_font: String,
+    /// Light Novel reader font size in sp (`12.0..=32.0`).
+    #[serde(default = "default_novel_font_size")]
+    pub novel_font_size_sp: f32,
+    /// Light Novel reader line height multiplier (`1.2..=2.2`).
+    #[serde(default = "default_novel_line_height")]
+    pub novel_line_height: f32,
+    /// Light Novel reader horizontal margin in dp (`8.0..=64.0`).
+    #[serde(default = "default_novel_margin_dp")]
+    pub novel_margin_dp: f32,
+    /// Light Novel reader paragraph gap in em (`0.2..=2.0`).
+    #[serde(default = "default_novel_para_spacing")]
+    pub novel_para_spacing_em: f32,
 }
+
+fn default_novel_mode() -> String { "scroll".into() }
+fn default_novel_theme() -> String { "auto".into() }
+fn default_novel_font() -> String { "serif".into() }
+fn default_novel_font_size() -> f32 { 18.0 }
+fn default_novel_line_height() -> f32 { 1.6 }
+fn default_novel_margin_dp() -> f32 { 20.0 }
+fn default_novel_para_spacing() -> f32 { 0.75 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
 pub const PLAYER_UPSCALERS: [(&str, &str); 8] = [
@@ -1147,6 +1208,13 @@ impl Default for AppSettings {
             cloud_cache_enabled: false,
             hls_cache_enabled: false,
             desktop_server_enabled: false,
+            novel_mode: default_novel_mode(),
+            novel_theme: default_novel_theme(),
+            novel_font: default_novel_font(),
+            novel_font_size_sp: default_novel_font_size(),
+            novel_line_height: default_novel_line_height(),
+            novel_margin_dp: default_novel_margin_dp(),
+            novel_para_spacing_em: default_novel_para_spacing(),
         }
     }
 }

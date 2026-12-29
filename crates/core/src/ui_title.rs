@@ -76,6 +76,8 @@ pub enum RowStatus {
     Sharpening,
     /// Left part way through: the page it stopped on, from 1.
     Page(i32),
+    /// Left part way through a Light Novel chapter: clamped percentage (1..=99).
+    Percent(i32),
     Read,
     /// An episode seen to the end (an anime's word for `Read`).
     Watched,
@@ -96,6 +98,9 @@ impl RowStatus {
             RowStatus::Page(p) => {
                 let _ = write!(out, "Page {p}");
             }
+            RowStatus::Percent(p) => {
+                let _ = write!(out, "{p}%");
+            }
             RowStatus::Read => out.push_str("Read"),
             RowStatus::Watched => out.push_str("Watched"),
             RowStatus::None => {}
@@ -109,6 +114,10 @@ impl RowStatus {
             RowStatus::Waiting => out.push_str(st.tr("Waiting")),
             RowStatus::Sharpening => out.push_str(st.tr("Sharpening…")),
             RowStatus::Page(p) => out.push_str(&crate::i18n::interpolate(st.tr("Page {n}"), &[("n", &p.to_string())])),
+            RowStatus::Percent(p) => {
+                use std::fmt::Write;
+                let _ = write!(out, "{p}%");
+            }
             RowStatus::Read => out.push_str(st.tr("Read")),
             RowStatus::Watched => out.push_str(st.tr("Watched")),
             RowStatus::None => {}
@@ -446,7 +455,11 @@ impl AppState {
         if self.sharpening_chapters.contains(&ch.id) {
             RowStatus::Sharpening
         } else if !ch.read && ch.last_page_read > 0 {
-            RowStatus::Page(ch.last_page_read + 1)
+            if self.detail_manga.as_ref().is_some_and(|m| m.kind == 2) {
+                RowStatus::Percent(novel_progress_pct(ch.last_page_read))
+            } else {
+                RowStatus::Page(ch.last_page_read + 1)
+            }
         } else if ch.read {
             if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) { RowStatus::Watched } else { RowStatus::Read }
         } else {
@@ -473,16 +486,28 @@ impl AppState {
         let (chs, i) = self.detail_fab_target()?;
         let ch = &chs[i];
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
-        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let kind = self.detail_manga.as_ref().map_or(0, |m| m.kind);
+        let anime = kind == 1;
+        let novel = kind == 2;
         let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
         let verb = if started { "Continue" } else if anime { "Start watching" } else { "Start reading" };
-        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(" · page {}", ch.last_page_read + 1) } else { String::new() };
+        let end = if !anime && !ch.read && ch.last_page_read > 0 {
+            if novel {
+                format!(" · {}%", novel_progress_pct(ch.last_page_read))
+            } else {
+                format!(" · page {}", ch.last_page_read + 1)
+            }
+        } else {
+            String::new()
+        };
         Some((format!("{verb} · {name}"), end))
     }
 
     fn title_fab_parts_from(&self, deduped: &[ChapterItem]) -> (String, String) {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
-        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let kind = self.detail_manga.as_ref().map_or(0, |m| m.kind);
+        let anime = kind == 1;
+        let novel = kind == 2;
         let verb = match (started, anime) {
             (true, false) => self.tr("Continue reading"),
             (true, true) => self.tr("Continue watching"),
@@ -496,7 +521,15 @@ impl AppState {
         let i = part_way.or_else(|| deduped.iter().rposition(|c| !c.read)).unwrap_or(0);
         let ch = &deduped[i];
         let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
-        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(", page {}", ch.last_page_read + 1) } else { String::new() };
+        let end = if !anime && !ch.read && ch.last_page_read > 0 {
+            if novel {
+                format!(", {}%", novel_progress_pct(ch.last_page_read))
+            } else {
+                format!(", page {}", ch.last_page_read + 1)
+            }
+        } else {
+            String::new()
+        };
         (format!("{verb} · {name}"), end)
     }
 

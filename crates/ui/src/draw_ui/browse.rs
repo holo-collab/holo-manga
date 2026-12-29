@@ -64,7 +64,11 @@ pub(super) fn draw_source_browse(gl: &manga_platform::Gl, r: &mut Renderer, batc
     }
     if st.browse_loading && st.browse_items.is_empty() {
         let ph = st.spin_phase();
-        let msg = if st.kind() == 1 { st.tr("Loading anime...") } else { st.tr("Loading manga...") };
+        let msg = match st.kind() {
+            1 => st.tr("Loading anime..."),
+            2 => st.tr("Loading novels..."),
+            _ => st.tr("Loading manga..."),
+        };
         let (cx, room) = (st.content_left() + st.content_width() * 0.5, st.content_width() - 32.0 * d);
         draw_wait_label(gl, r, batch, pal, &mut st.indicator_drawn, ph, d, cx, grid_top + view_h * 0.4, msg, room);
     } else if let Some(p) = st.source_empty_page() {
@@ -536,6 +540,29 @@ fn missing_banner_text<'a>(
     (title, sub, st.tr("Add repo"))
 }
 
+struct ExtBtnWidths {
+    install: f32,
+    open: f32,
+    update: f32,
+    installing: f32,
+    removing: f32,
+}
+
+impl ExtBtnWidths {
+    fn measure(r: &mut Renderer, st: &AppState, pal: &Palette, d: f32) -> Self {
+        let px = pal.px(Role::Button, d);
+        let w = pal.weight(Role::Button);
+        let cap = 180.0 * d;
+        Self {
+            install: r.measure(st.tr("Install"), px, cap, w),
+            open: r.measure(st.tr("Open"), px, cap, w),
+            update: r.measure(st.tr("Update"), px, cap, w),
+            installing: r.measure(st.tr("Installing"), px, cap, w),
+            removing: r.measure(st.tr("Removing"), px, cap, w),
+        }
+    }
+}
+
 pub(super) fn draw_extensions_body(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -550,13 +577,26 @@ pub(super) fn draw_extensions_body(
     let cw = st.content_width();
     let y0 = top - st.scroll_y;
     let cull = if st.rows_under_header() { 0.0 } else { top };
+    let bot = st.content_bottom();
 
     let snap = st.ext_meta_cached();
+    let meta_key = st.ext_meta_cache.as_ref().map_or(0, |(k, _)| *k);
+    if st.ext_sub_cache.0 != meta_key {
+        st.ext_sub_cache.0 = meta_key;
+        st.ext_sub_cache.1.clear();
+    }
     let missing = &snap.missing;
     let updates = &snap.updates;
     let mut hdr_y = y0;
     for &(ry, rh, row) in &snap.top_rows {
         let y = y0 + ry;
+        if row == ExtRow::Header {
+            hdr_y = y;
+            continue;
+        }
+        if y + rh < cull || y > bot {
+            continue;
+        }
         match row {
             ExtRow::KindTabs => draw_media_switch_in(gl, r, batch, st, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), 1.0),
             ExtRow::RepoCard => {
@@ -611,7 +651,7 @@ pub(super) fn draw_extensions_body(
                 let tile = Rect::new(lead.x, y + (rh - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
                 batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), gp::INNER_R_DP * d);
                 let (ix, iy) = rect_center(tile);
-                glass::draw_lead_icon(batch, LineIcon::Puzzle, ix, iy, 22.0 * d, Rgba::hex(pal.accent));
+                glass::draw_line_icon_cached(gl, r, batch, LineIcon::Puzzle, ix, iy, 22.0 * d, Rgba::hex(pal.accent));
                 let b = st.ext_banner_button(y);
                 let tx = g.text_x;
                 let tw = if label.is_empty() { g.text_w } else { b.x - tx - 8.0 * d };
@@ -644,7 +684,7 @@ pub(super) fn draw_extensions_body(
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
                 crate::parts::draw_card(batch, pal, d, Rect::new(bx, y, bw, rh));
-                let n = st.repo_extensions.iter().filter(|e| e.kind == st.kind() && e.installed_code > 0).count();
+                let n = snap.installed_count;
                 let (title, sub) = if n == 0 {
                     (st.tr("None installed").to_string(), String::new())
                 } else {
@@ -700,18 +740,21 @@ pub(super) fn draw_extensions_body(
     let filtered = &snap.filtered;
     let glass = st.glass_page();
     let quiet_header = glass && st.ext_query.is_empty();
-    if !quiet_header {
-        let hdr = if st.ext_query.is_empty() {
-            interpolate(st.tr("Extensions ({shown} of {total})"), &[("shown", &filtered.len().to_string()), ("total", &snap.kind_count.to_string())])
-        } else {
-            interpolate(st.tr("Search \"{query}\" in all ({n})"), &[("query", &st.ext_query), ("n", &filtered.len().to_string())])
-        };
-        draw_section_label(gl, r, batch, pal, d, &hdr, cx + 16.0 * d, y + 21.0 * d, cw - 104.0 * d);
+    let hdr_h = snap.top_rows.last().map_or(if quiet_header { 4.0 * d } else { 32.0 * d }, |r| r.1);
+    if y + hdr_h >= cull && y <= bot {
+        if !quiet_header {
+            let hdr = if st.ext_query.is_empty() {
+                interpolate(st.tr("Extensions ({shown} of {total})"), &[("shown", &filtered.len().to_string()), ("total", &snap.kind_count.to_string())])
+            } else {
+                interpolate(st.tr("Search \"{query}\" in all ({n})"), &[("query", &st.ext_query), ("n", &filtered.len().to_string())])
+            };
+            draw_section_label(gl, r, batch, pal, d, &hdr, cx + 16.0 * d, y + 21.0 * d, cw - 104.0 * d);
+        }
+        if !st.ext_query.is_empty() {
+            r.text(gl, batch, st.tr("Clear"), st.width - 66.0 * d, y + 21.0 * d, pal.px(Role::Chip, d), 56.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+        }
     }
-    if !st.ext_query.is_empty() {
-        r.text(gl, batch, st.tr("Clear"), st.width - 66.0 * d, y + 21.0 * d, pal.px(Role::Chip, d), 56.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
-    }
-    y += snap.top_rows.last().map_or(if quiet_header { 4.0 * d } else { 32.0 * d }, |r| r.1);
+    y += hdr_h;
 
     let row_h = st.ext_row_dp() * d;
     let manage_y = y0 + snap.manage_y;
@@ -721,27 +764,28 @@ pub(super) fn draw_extensions_body(
         draw_wrapped_text(gl, r, batch, why, cx + 16.0 * d, y + 24.0 * d, pal.px(Role::RowDesc, d), 18.0 * d, cw - 32.0 * d, 3, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     }
 
+    let btn_w = ExtBtnWidths::measure(r, st, pal, d);
     if glass {
-        draw_ext_groups(gl, r, batch, st, filtered, snap.group_counts, y, (top, cull), view_h);
+        draw_ext_groups(gl, r, batch, st, filtered, snap.group_counts, y, (cull, bot), &btn_w);
     }
     let cols = st.ext_columns().0;
-    let first = if glass { filtered.len() } else { ((((top - y) / row_h).floor().max(0.0) as usize) * cols).min(filtered.len()) };
+    let first = if glass { filtered.len() } else { ((((cull - y) / row_h).floor().max(0.0) as usize) * cols).min(filtered.len()) };
     let modern = pal.round;
     if modern && !glass && !filtered.is_empty() {
-        crate::parts::draw_list_card_at(batch, pal, d, cx, cw, y, filtered.len(), row_h, CARD_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, y, filtered.len(), row_h, CARD_INSET, (cull, bot));
     }
     let list_y = y;
     for (k, (ext, need_cnt)) in filtered[first..].iter().enumerate() {
         let row_no = first + k;
         let y = list_y + st.ext_item_y(row_no, (0, 0));
-        if y > top + view_h + row_h {
+        if y > bot + row_h {
             break;
         }
         let (cx, cw) = st.ext_item_frame(row_no, (0, 0));
-        draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), row_no, ext, *need_cnt, false);
+        draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), row_no, row_no, ext, *need_cnt, false, &btn_w);
     }
 
-    if manage_y < top + view_h && manage_y + manga_core::ui::EXT_MANAGE_H * d > cull {
+    if manage_y < bot && manage_y + manga_core::ui::EXT_MANAGE_H * d > cull {
         let mh = manga_core::ui::EXT_MANAGE_H * d;
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
@@ -773,9 +817,11 @@ fn draw_ext_row_body(
     d: f32,
     (cx, cw, y, row_h): (f32, f32, f32, f32),
     idx_in_card: usize,
+    global_idx: usize,
     ext: &manga_core::model::RepoExtension,
     need_cnt: usize,
     grouped_glass: bool,
+    btn_w: &ExtBtnWidths,
 ) {
     let modern = grouped_glass || pal.round;
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
@@ -803,19 +849,20 @@ fn draw_ext_row_body(
     }
 
     let installed = ext.installed_code > 0;
-    let ext_busy = st.ext_removing.contains(&ext.pkg) || st.ext_installing.contains(&ext.pkg);
-    let lbl = if st.ext_removing.contains(&ext.pkg) {
-        st.tr("Removing")
-    } else if st.ext_installing.contains(&ext.pkg) {
-        st.tr("Installing")
+    let removing = st.ext_removing.contains(&ext.pkg);
+    let installing = !removing && st.ext_installing.contains(&ext.pkg);
+    let ext_busy = removing || installing;
+    let (lbl, lbl_w) = if removing {
+        (st.tr("Removing"), btn_w.removing)
+    } else if installing {
+        (st.tr("Installing"), btn_w.installing)
     } else if installed && !ext.has_update() {
-        st.tr("Open")
+        (st.tr("Open"), btn_w.open)
     } else if installed {
-        st.tr("Update")
+        (st.tr("Update"), btn_w.update)
     } else {
-        st.tr("Install")
+        (st.tr("Install"), btn_w.install)
     };
-    let lbl_w = r.measure(lbl, pal.px(Role::Button, d), 180.0 * d, pal.weight(Role::Button));
     let min_w_dp = ((lbl_w / d) + 12.0).ceil();
     let base_w_dp = if st.glass_page() { 68.0 } else { 80.0 };
     let extra_w_dp = (min_w_dp - base_w_dp).max(0.0);
@@ -837,9 +884,15 @@ fn draw_ext_row_body(
     }
     let sub_role = if !grouped_glass && need_cnt > 0 { Role::Chip } else { Role::Meta };
     let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(sub_role));
-    let sub = st.ext_row_subtitle_fit_for(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
+    let sub_key = (global_idx, sub_room.max(0.0).round() as u32);
     let sub_col = if !grouped_glass && need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
-    r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, sub_px, sub_room, sub_col, sub_w);
+    if let Some(cached) = st.ext_sub_cache.1.get(&sub_key) {
+        r.text(gl, batch, cached, tx, y + row_h * 0.5 + 16.0 * d, sub_px, sub_room, sub_col, sub_w);
+    } else {
+        let sub = st.ext_row_subtitle_fit_for(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
+        r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, sub_px, sub_room, sub_col, sub_w);
+        st.ext_sub_cache.1.insert(sub_key, sub);
+    }
 
     let (main_b, more_b) = st.ext_row_buttons_for_w(cx, cw, y, installed, min_w_dp);
     crate::parts::draw_nested_button_loading(gl, r, batch, pal, st, main_b, lbl, ButtonKind::Quiet, false, ext_busy);
@@ -849,31 +902,41 @@ fn draw_ext_row_body(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], counts: (usize, usize), y0: f32, (top, cull): (f32, f32), view_h: f32) {
+fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], counts: (usize, usize), y0: f32, (cull, bot): (f32, f32), btn_w: &ExtBtnWidths) {
     let pal = palette(st);
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
-    let wide = st.ext_columns().0 > 1;
+    let cols = st.ext_columns().0.max(1);
+    let wide = cols > 1;
     let row_h = st.ext_row_dp() * d;
+    let vgap = if wide { manga_core::ui::ui_flow::GAP_DP * d } else { 0.0 };
+    let pitch = (row_h + vgap).max(1.0);
     let bounds = [(0, counts.0), (counts.0, counts.0 + counts.1), (counts.0 + counts.1, list.len())];
     for (g, (a, b)) in bounds.iter().enumerate() {
         let Some(ly) = st.ext_label_y(g, counts, list.len()) else { continue };
         let (label_y, card_y) = (y0 + ly, y0 + ly + st.ext_label_dp() * d);
-        let card_h = if b > a { st.ext_item_y(b - 1, counts) + row_h - st.ext_item_y(*a, counts) } else { 0.0 };
-        if card_y + card_h < cull || label_y > top + view_h + row_h {
+        let group_len = b.saturating_sub(*a);
+        let card_h = if group_len > 0 { st.ext_item_y(b - 1, counts) + row_h - st.ext_item_y(*a, counts) } else { 0.0 };
+        if card_y + card_h < cull || label_y > bot + row_h {
             continue;
         }
         crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, manga_core::ui::EXT_GROUPS[g]);
         if !wide {
-            crate::parts::draw_card(batch, pal, d, Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d));
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d), (cull, bot));
         }
-        for (k, (ext, need)) in list[*a..*b].iter().enumerate() {
-            let (cx, cw) = st.ext_item_frame(a + k, counts);
-            let y = y0 + st.ext_item_y(a + k, counts);
-            if y + row_h < cull || y > top + view_h {
+        let first_row = ((cull - card_y) / pitch).floor().max(0.0) as usize;
+        let last_row = ((bot - card_y) / pitch).ceil().max(0.0) as usize + 1;
+        let k_start = (first_row * cols).min(group_len);
+        let k_end = (last_row * cols).min(group_len);
+        for k in k_start..k_end {
+            let global_idx = a + k;
+            let (ext, need) = &list[global_idx];
+            let (fx, fw) = st.ext_item_frame(global_idx, counts);
+            let y = y0 + st.ext_item_y(global_idx, counts);
+            if y + row_h < cull || y > bot {
                 continue;
             }
-            draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), k, ext, *need, true);
+            draw_ext_row_body(gl, r, batch, st, pal, d, (fx, fw, y, row_h), k, global_idx, ext, *need, true, btn_w);
         }
     }
 }
@@ -895,7 +958,7 @@ pub(super) fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let wide = st.deep_columns().0 > 1;
     let modern = pal.round;
     if modern && !wide {
-        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET);
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET, (hb, st.height));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, row) in rows.iter().enumerate() {
