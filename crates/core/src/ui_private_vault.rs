@@ -383,6 +383,14 @@ impl AppState {
                 self.maybe_auto_sync(db);
                 self.toast(self.tr("Statistics reset"));
             }
+            Confirm::LeaveBulkMigrate => {
+                self.bulk = None;
+                if self.screen == Screen::BulkMigrate {
+                    self.page_back_hint = true;
+                    self.leave_current_screen(db);
+                    self.pop_screen_state(db);
+                }
+            }
         }
     }
 

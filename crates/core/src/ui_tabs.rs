@@ -106,6 +106,7 @@ impl AppState {
             || self.addons.asking_delete.is_some()
             || self.addons.asking_source.is_some()
             || self.migrate_confirm.is_some()
+            || (self.screen == Screen::BulkMigrate && self.bulk.as_ref().is_some_and(|b| b.migrating()))
             || self.big_layer().is_some()
             || self.big.host_owns
     }

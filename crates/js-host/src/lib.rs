@@ -1967,7 +1967,7 @@ impl HostCore {
             AppCmd::CancelGlobalSearch => {
                 s.search_epoch.fetch_add(1, Ordering::SeqCst);
             }
-            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => {
+            AppCmd::FetchGlobalSearch { source_id, query } => {
                 let epoch = s.search_epoch.load(Ordering::Acquire);
                 self.search.run(move || {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
@@ -1978,6 +1978,18 @@ impl HostCore {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
+                    let err = got.as_ref().err().cloned();
+                    let items = got
+                        .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect())
+                        .unwrap_or_default();
+                    s.send(HostMsg::GlobalSearch { source_id, query, items, err });
+                });
+            }
+            // Bulk migration matches must not be dropped when the user opens/closes a manual MigrateSearch.
+            AppCmd::FetchMigrateMatch { source_id, query } => {
+                self.search.run(move || {
+                    let kind = s.engine.source_kind(source_id);
+                    let got = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
                     let err = got.as_ref().err().cloned();
                     let items = got
                         .map(|(i, _)| i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect())

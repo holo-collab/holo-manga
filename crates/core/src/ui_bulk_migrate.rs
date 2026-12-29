@@ -112,6 +112,20 @@ impl BulkMigrate {
     pub fn active_migrates(&self) -> usize {
         self.items.iter().filter(|i| i.state == BulkState::Migrating).count()
     }
+    /// True when leaving `Screen::BulkMigrate` would discard unfinished searches,
+    /// matched titles, manual selections, or failed items needing review.
+    pub fn needs_leave_confirm(&self) -> bool {
+        self.items.iter().any(|i| {
+            matches!(
+                i.state,
+                BulkState::Waiting
+                    | BulkState::Searching
+                    | BulkState::Found { .. }
+                    | BulkState::NotFound
+                    | BulkState::Failed(_)
+            )
+        })
+    }
 }
 
 /// Lowercase letters and digits only, words split by single spaces.
@@ -363,6 +377,9 @@ impl AppState {
         if let Some((prev, prev_scroll)) = self.back_stack.pop() {
             self.screen = prev;
             self.scroll_y = prev_scroll;
+            self.max_scroll = self.max_scroll.max(prev_scroll);
+            self.bar_mini = false;
+            self.bar_scroll = self.scroll_y;
             self.fling_vel = 0.0;
             self.refresh_secure_screen();
             self.sync_inline_search();
@@ -654,8 +671,15 @@ impl AppState {
             it.include = true;
         }
         let freed = b.active_searches.remove(&i).is_some();
-        if let Some((prev, _)) = self.back_stack.pop() {
+        self.cmds.push(AppCmd::CancelGlobalSearch);
+        self.page_back_hint = true;
+        if let Some((prev, prev_scroll)) = self.back_stack.pop() {
             self.screen = prev;
+            self.scroll_y = prev_scroll;
+            self.max_scroll = self.max_scroll.max(prev_scroll);
+            self.bar_mini = false;
+            self.bar_scroll = self.scroll_y;
+            self.fling_vel = 0.0;
             self.refresh_secure_screen();
             self.sync_inline_search();
         }
@@ -773,12 +797,39 @@ impl AppState {
         true
     }
 
-    /// Back on the bulk page: not while manga are moving; otherwise it ends.
+    /// Back on the bulk page: blocked while moving, asks for confirmation while
+    /// a session has unfinished searches or unmoved selections so accidental
+    /// swipe-back/Back presses never discard migration progress.
     pub(super) fn bulk_back(&mut self) -> bool {
         match self.screen {
             Screen::BulkMigrate => {
                 if self.bulk.as_ref().is_some_and(|b| b.migrating()) {
+                    self.page_back_hint = false;
                     self.toast(self.tr("Wait until migration finishes"));
+                    return true;
+                }
+                if let Some(b) = self.bulk.as_ref().filter(|b| b.needs_leave_confirm()) {
+                    let searching = b.searching();
+                    let found = b.found();
+                    let text = if searching {
+                        self.tr("Searching is still in progress. Leaving will discard your current matches.").to_string()
+                    } else if found == 1 {
+                        self.tr("1 matched title hasn't been migrated yet. Leaving will discard your selections.").to_string()
+                    } else if found > 1 {
+                        crate::i18n::interpolate(
+                            self.tr("{n} matched titles haven't been migrated yet. Leaving will discard your selections."),
+                            &[("n", &found.to_string())],
+                        )
+                    } else {
+                        self.tr("Leaving will discard your current migration session.").to_string()
+                    };
+                    self.page_back_hint = false;
+                    self.ask_wipe(
+                        self.tr("Leave migration?").into(),
+                        text,
+                        self.tr("Leave"),
+                        ui_history::Confirm::LeaveBulkMigrate,
+                    );
                     return true;
                 }
                 self.bulk = None;

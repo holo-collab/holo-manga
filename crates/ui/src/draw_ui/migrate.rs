@@ -162,6 +162,7 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let row_h = 68.0 * d;
     let all_h = manga_core::ui::MIGRATE_ALL_ROW_H * d;
     st.max_scroll = (all_h + items.len() as f32 * row_h - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
 
     let y = hb - st.scroll_y;
     if y + all_h >= hb {
@@ -218,6 +219,7 @@ pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let Some(bulk) = st.bulk.clone() else { return };
     let row_h = BULK_ROW_H * d;
     st.max_scroll = (bulk.items.len() as f32 * row_h - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let modern = pal.round;
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     let half = (st.width - 72.0 * d - 2.0 * sh) * 0.5;

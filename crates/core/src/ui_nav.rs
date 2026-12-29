@@ -414,6 +414,15 @@ impl AppState {
         };
         let from_tab = self.tab_owner().or_else(|| leaving.map(|(t, _)| t));
         let same_tab = self.tab_owner() == Some(tab) && kind.is_none_or(|k| k == self.settings.media_kind);
+        // Re-tapping the owning tab while on an active bulk migration asks instead of wiping the stack.
+        if same_tab
+            && entry != ui_tabs::TabEntry::Fresh
+            && self.screen == Screen::BulkMigrate
+            && self.bulk.as_ref().is_some_and(|b| b.migrating() || b.needs_leave_confirm())
+        {
+            self.bulk_back();
+            return;
+        }
         if let Some((t, y)) = leaving {
             let key = self.tab_scroll_key(t);
             self.tab_scroll.retain(|(k, _)| *k != key);
@@ -970,7 +979,7 @@ impl AppState {
         false
     }
 
-    fn leave_current_screen(&mut self, db: &MangaDb) {
+    pub(super) fn leave_current_screen(&mut self, db: &MangaDb) {
         if matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch) {
             self.cmds.push(AppCmd::CancelGlobalSearch);
         }
@@ -1027,7 +1036,7 @@ impl AppState {
         }
     }
 
-    fn pop_screen_state(&mut self, db: &MangaDb) {
+    pub(super) fn pop_screen_state(&mut self, db: &MangaDb) {
         // The two-column page, with only the tab under it: Back leaves the tab.
         if self.more_page_is_root() {
             self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press, None);

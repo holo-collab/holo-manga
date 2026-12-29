@@ -559,3 +559,144 @@ fn hold_click_and_right_click_preview_replacement_manga_detail_and_return_cleanl
     assert_eq!(st.screen, Screen::MangaDetail);
     assert_eq!(st.detail_manga.as_ref().unwrap().url, cand.url);
 }
+
+#[test]
+fn manual_pick_and_back_preserve_bulk_migrate_scroll_position() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for i in 1..=25 {
+        let m = db.upsert_manga(&hit(5, &format!("Series {i:02}"))).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+    }
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&db);
+    st.sources = vec![src(5, "Old"), src(6, "Six")];
+    st.migrate_source_id = 5;
+    st.push_screen(Screen::MigrateSource);
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+    assert_eq!(st.screen, Screen::BulkMigrate);
+
+    // Scroll far down the bulk list, then open item 14 for manual matching.
+    st.scroll_y = 1420.0;
+    st.max_scroll = 3600.0;
+    st.bulk_pick(14);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    assert_eq!(st.scroll_y, 0.0);
+
+    // Backing out without picking restores BulkMigrate at the exact scroll offset.
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert_eq!(st.scroll_y, 1420.0);
+    assert!(st.max_scroll >= 1420.0);
+    assert!(st.bulk.as_ref().unwrap().pick.is_none());
+
+    // Open item 14 again, pick a replacement cover, and verify BulkMigrate stays at 1420.0.
+    st.bulk_pick(14);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    let q = st.migrate_query.clone();
+    st.on_global_search_loaded(6, &q, vec![hit(6, "Series 15 Alternate")], None);
+    let y = st.header_bottom()
+        + st.search_page_layout(true)
+            .into_iter()
+            .find(|r| matches!(r.2, SearchRow::Carousel(_)))
+            .map(|r| r.0 + r.1 * 0.5)
+            .unwrap();
+    st.cmds.clear();
+    st.handle_tap(st.search_card_x(0) + 20.0, y, 0, &db);
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert_eq!(st.scroll_y, 1420.0, "manual pick must return to the same scroll position");
+    assert!(st.max_scroll >= 1420.0);
+    assert_eq!(st.bar_scroll, 1420.0);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CancelGlobalSearch)));
+    assert!(matches!(
+        &st.bulk.as_ref().unwrap().items[14].state,
+        BulkState::Found { new, .. } if new.title == "Series 15 Alternate"
+    ));
+}
+
+#[test]
+fn accidental_back_asks_before_leaving_active_bulk_migration() {
+    let (db, mut st, _) = state();
+    st.back_stack = vec![(Screen::Main(MainTab::More), 0.0)];
+    st.scroll_y = 320.0;
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    st.scroll_y = 480.0;
+    st.max_scroll = 1000.0;
+
+    // Resolve one match so the session has concrete user progress.
+    let q0 = st.bulk.as_ref().unwrap().items[0].old.title.clone();
+    st.on_global_search_loaded(6, &q0, vec![hit(6, &q0)], None);
+
+    // First accidental Back / edge-swipe opens the confirmation dialog and keeps everything intact.
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert!(st.bulk.is_some());
+    assert_eq!(st.scroll_y, 480.0);
+    assert!(!st.page_back_hint, "blocked Back must not leave page_back_hint armed");
+    let dlg = st.history_dialog.as_ref().expect("confirmation dialog opened");
+    assert_eq!(dlg.title, "Leave migration?");
+    assert_eq!(dlg.confirm, Some(Confirm::LeaveBulkMigrate));
+
+    // A second accidental Back only dismisses the dialog — never destroys the migration.
+    st.handle_back(&db);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert!(st.bulk.is_some());
+    assert_eq!(st.scroll_y, 480.0);
+
+    // Re-tapping the owning More tab also opens the guard instead of wiping back_stack.
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert!(st.history_dialog.as_ref().is_some_and(|d| d.confirm == Some(Confirm::LeaveBulkMigrate)));
+
+    // Tapping Cancel dismisses the dialog and preserves the session.
+    let (_, [cancel, _]) = st.history_dialog_rects().unwrap();
+    st.handle_tap(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, 100, &db);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert!(st.bulk.is_some());
+    assert_eq!(st.scroll_y, 480.0);
+
+    // Explicitly confirming "Leave" clears self.bulk and returns to MigrateSource at its saved scroll.
+    st.handle_back(&db);
+    let (_, [_, leave]) = st.history_dialog_rects().unwrap();
+    st.handle_tap(leave.x + leave.w * 0.5, leave.y + leave.h * 0.5, 200, &db);
+    assert!(st.history_dialog.is_none());
+    assert!(st.bulk.is_none());
+    assert_eq!(st.screen, Screen::MigrateSource);
+    assert_eq!(st.scroll_y, 320.0);
+}
+
+#[test]
+fn finished_bulk_migration_leaves_without_confirmation_and_active_move_blocks_back() {
+    let (db, mut st, _) = started();
+    let titles: Vec<String> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.old.title.clone()).collect();
+    for t in &titles {
+        st.on_global_search_loaded(6, t, vec![hit(6, t)], None);
+        st.on_global_search_loaded(7, t, vec![], None);
+    }
+
+    // While actively migrating, Back is blocked with a toast (no leave dialog).
+    st.run_bulk_migrate(true, 1000, &db);
+    assert!(st.tab_switch_blocked());
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    assert!(st.history_dialog.is_none());
+    assert!(st.toast_msg.contains("Wait until migration finishes"));
+
+    // Finish moving every item -> all Done.
+    for t in &titles {
+        st.on_chapters_loaded(6, &format!("/6/{t}"), destination_chapters(), None, 2000, &db);
+    }
+    assert!(!st.bulk.as_ref().unwrap().needs_leave_confirm());
+
+    // Now Back exits cleanly with a single press and no confirmation dialog.
+    st.handle_back(&db);
+    assert!(st.history_dialog.is_none());
+    assert!(st.bulk.is_none());
+    assert_eq!(st.screen, Screen::MigrateSource);
+}

@@ -56,6 +56,8 @@ pub enum Confirm {
     AddDeepLinkRepo { repo_url: String, name: Option<String> },
     /// Add its repository if needed and install an extension requested by a website deep link.
     InstallDeepLinkExtension { repo_url: Option<String>, pkg: String, display: String },
+    /// Leave an unfinished bulk migration session, discarding unmatched/unmoved selections.
+    LeaveBulkMigrate,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
