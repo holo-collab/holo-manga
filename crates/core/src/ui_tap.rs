@@ -328,7 +328,7 @@ impl AppState {
                         self.open_language_picker();
                     } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
                         let cur = self.ext_query.clone();
-                        self.open_inline_search(cur, self.tr("Search 1,700+ extensions..."));
+                        self.open_inline_search(cur, self.tr("Search extensions..."));
                     }
                 }
                 BrowseSubTab::Migrate => {}
@@ -381,16 +381,16 @@ impl AppState {
             }
             Screen::GlobalSearch if self.glass_page() => {
                 if self.search_clear_rect().is_some_and(|c| c.contains(x, y)) {
-                    self.open_inline_search(String::new(), "Global search...");
+                    self.open_inline_search(String::new(), self.tr("Search all sources..."));
                 } else if self.search_field_rect().is_some_and(|f| f.contains(x, y)) {
                     let cur = self.global_query.clone();
-                    self.open_inline_search(cur, "Global search...");
+                    self.open_inline_search(cur, self.tr("Search all sources..."));
                 }
             }
             Screen::GlobalSearch => {
                 if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                     let cur = self.global_query.clone();
-                    self.open_inline_search(cur, "Global search...");
+                    self.open_inline_search(cur, self.tr("Search all sources..."));
                 } else if self.header_box_hit(0, x, y, x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d) {
                     self.open_language_picker();
                 }
@@ -572,7 +572,12 @@ impl AppState {
                         self.library_query.clear();
                         self.close_inline_search();
                         self.clear_library_filters(db);
-                        self.toast(self.tr("Showing all library manga"));
+                        let msg = match self.kind() {
+                            1 => self.tr("Showing all library anime"),
+                            2 => self.tr("Showing all library novels"),
+                            _ => self.tr("Showing all library manga"),
+                        };
+                        self.toast(msg);
                     }
                     return;
                 }

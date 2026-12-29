@@ -187,7 +187,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
                 newItems == 0 -> if (anime) uiText("No new episodes") else uiText("No new chapters")
                 newItems == 1 -> if (anime) uiText("1 new episode") else uiText("1 new chapter")
                 updatedTitles > 1 -> if (anime) uiText("{n} new episodes in {titles} anime")
-                    else uiText("{n} new chapters in {titles} manga")
+                    else uiText("{n} new chapters in {titles} titles")
                 else -> if (anime) uiText("{n} new episodes") else uiText("{n} new chapters")
             }
             return text.replace("{n}", newItems.toString()).replace("{titles}", updatedTitles.toString())

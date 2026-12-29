@@ -424,6 +424,11 @@ impl AppState {
         let Some(imp) = self.tracking.import.as_ref() else { return PageView::default() };
         let site = tracker_name_or_empty(imp.tracker);
         let anime = imp.media == Media::Anime;
+        let media_lbl = match imp.media {
+            Media::Anime => "Anime",
+            Media::Novel => "Novels",
+            Media::Manga => "Manga",
+        };
         let can_flip_site = self.import_trackers().len() > 1;
         let can_flip_media = trackers::tracker(imp.tracker).is_some_and(|t| t.media.len() > 1);
         let mut top = vec![PageRow {
@@ -436,7 +441,7 @@ impl AppState {
         if can_flip_media {
             top.push(PageRow {
                 name: self.tr("Titles").into(),
-                end: PageEnd::Value(self.tr(if anime { "Anime" } else { "Manga" }).into()),
+                end: PageEnd::Value(self.tr(media_lbl).into()),
                 act: PageAct::Titles,
                 ..Default::default()
             });

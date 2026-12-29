@@ -101,7 +101,15 @@ impl AppState {
         }
         let d = self.density;
         let area = if self.private_view() { self.tr("Private Library") } else { self.tr("Library") };
-        let (title, text) = (format!("No matching manga in {area}"), format!("{total} manga hidden by active search or filters"));
+        let what = match self.kind() {
+            1 => "anime",
+            2 => "novels",
+            _ => "manga",
+        };
+        let (title, text) = (
+            format!("No matching {what} in {area}"),
+            format!("{total} {what} hidden by active search or filters"),
+        );
         let (left, width) = self.empty_column();
         let lines = empty_text_lines(&text, width - 4.0 * gp::SIDE_DP * d, d);
         let top = self.library_flow_layout().map_or_else(|| self.library_grid_top(), |f| f.grid_top);
@@ -154,7 +162,11 @@ impl AppState {
         }
         let anime = self.kind() == 1;
         if self.library.is_empty() {
-            let title = if anime { self.tr("Add anime to see updates") } else { self.tr("Add manga to see updates") };
+            let title = match self.kind() {
+                1 => self.tr("Add anime to see updates"),
+                2 => self.tr("Add novels to see updates"),
+                _ => self.tr("Add manga to see updates"),
+            };
             return Some(self.one_button_page(EmptyIcon::Compass, title, "", Some(self.tr("Open Browse"))));
         }
         if self.update_errors_has_reasons() {

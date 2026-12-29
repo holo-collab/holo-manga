@@ -1217,10 +1217,11 @@ impl AppState {
         let source_id = manga.source_id;
         let ch_url = ch.url.clone();
         let offline = Self::load_downloaded_novel_doc(&ch.downloaded_path, self.settings.show_translated);
-        self.usage_tracker.start_reader_session(
+        self.usage_tracker.start_reader_session_kind(
             ui_player::wall_ms(),
             manga.id,
             ch.id,
+            2,
             pending_permille.unwrap_or(0) as usize,
             manga.is_private,
             self.settings.incognito_mode,
@@ -1568,6 +1569,7 @@ impl AppState {
             nr.last_saved_permille = saved_perm;
             nr.progress_dirty = false;
         }
+        self.note_novel_reader_usage(now_ms, db);
         if let Some((manga_id, ch_id)) = finished_info {
             self.usage_tracker.record_unit_completed(
                 now_ms,

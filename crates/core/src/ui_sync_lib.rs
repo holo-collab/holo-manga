@@ -236,7 +236,11 @@ impl AppState {
     /// What to tell the user after pressing update; `n` is what `queue_library_sync` returned.
     pub fn library_sync_message(&self, n: usize) -> String {
         let k = self.lib_sync_skipped;
-        let (what, new) = if self.kind() == 1 { ("anime", "episodes") } else { ("manga", "chapters") };
+        let (what, new) = match self.kind() {
+            1 => ("anime", "episodes"),
+            2 => ("novels", "chapters"),
+            _ => ("manga", "chapters"),
+        };
         if n > 0 && k > 0 {
             format!("Checking {n} {what} for new {new} ({k} skipped by your settings)")
         } else if n > 0 {

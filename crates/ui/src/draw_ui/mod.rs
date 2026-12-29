@@ -508,7 +508,7 @@ fn draw_screen_body(
                 draw_manga_detail(gl, r, batch, st);
                 scroll_cache::record_title_seen(st, r, pal);
             }
-            let title = st.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_else(|| "Manga".into());
+            let title = st.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_else(|| "Title".into());
             if st.selecting_chapters() {
                 draw_selection_header(gl, r, batch, st);
             } else {

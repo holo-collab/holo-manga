@@ -252,7 +252,7 @@ pub fn update_text(st: &manga_core::ui::AppState, new_items: usize, updated_titl
         0 => (if anime { st.tr("No new episodes") } else { st.tr("No new chapters") }).to_string(),
         1 => (if anime { st.tr("1 new episode") } else { st.tr("1 new chapter") }).to_string(),
         n if updated_titles > 1 => {
-            let tpl = if anime { st.tr("{n} new episodes in {titles} anime") } else { st.tr("{n} new chapters in {titles} manga") };
+            let tpl = if anime { st.tr("{n} new episodes in {titles} anime") } else { st.tr("{n} new chapters in {titles} titles") };
             manga_core::i18n::interpolate(tpl, &[("n", &n.to_string()), ("titles", &updated_titles.to_string())])
         }
         n => {
@@ -306,7 +306,7 @@ mod tests {
         let st = manga_core::ui::AppState::new(1.0);
         let t = vec![("One Piece".to_string(), 2), ("Bleach".to_string(), 1)];
         let (head, body) = update_text(&st, 3, 2, 0, &t, false, false, 0, 10, false, 10).unwrap();
-        assert_eq!(head, "3 new chapters in 2 manga");
+        assert_eq!(head, "3 new chapters in 2 titles");
         assert_eq!(body, "2 new · One Piece\n1 new · Bleach");
         assert!(update_text(&st, 0, 0, 0, &[], true, false, 0, 4, false, 4).is_none(), "nothing new, nothing to say");
         assert_eq!(update_text(&st, 0, 0, 2, &[], true, false, 0, 4, false, 4).unwrap().1, "2 couldn't be checked");

@@ -195,7 +195,7 @@ mod tests {
         for kept in ["Secure address lookup", "Secure lookup service", "Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
             assert!(names.contains(&kept.to_string()), "{kept} is there");
         }
-        assert!(names.contains(&"Update: skip completed manga".to_string()), "the manual update choices stay");
+        assert!(names.contains(&"Update: skip completed titles".to_string()), "the manual update choices stay");
         // An unlocked private library has the Face ID row.
         st.private_vault_exists = true;
         st.private_unlocked = true;

@@ -303,7 +303,15 @@ impl AppState {
             self.toast(if everything { self.tr("History is already empty") } else { self.tr("This history is already empty") });
             return;
         }
-        let title = if everything { self.tr("Clear all history?").to_string() } else if kind == 1 { self.tr("Clear anime history?").to_string() } else { self.tr("Clear manga history?").to_string() };
+        let title = if everything {
+            self.tr("Clear all history?").to_string()
+        } else {
+            match kind {
+                1 => self.tr("Clear anime history?").to_string(),
+                2 => self.tr("Clear novel history?").to_string(),
+                _ => self.tr("Clear manga history?").to_string(),
+            }
+        };
         let text = if n == 1 { self.tr("This removes 1 entry.").to_string() } else { self.tr("This removes {n} entries.").replace("{n}", &n.to_string()) };
         self.ask_wipe(title, text, self.tr("Clear"), ui_history::Confirm::ClearHistory { everything });
     }

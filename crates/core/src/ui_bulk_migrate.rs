@@ -712,7 +712,7 @@ impl AppState {
             self.toast(self.tr("Nothing ticked and matched to move"));
         } else {
             self.fill_bulk_migrates();
-            let tpl = if delete_old { self.tr("Migrating {n} manga...") } else { self.tr("Copying {n} manga...") };
+            let tpl = if delete_old { self.tr("Migrating {n} titles...") } else { self.tr("Copying {n} titles...") };
             self.toast(crate::i18n::interpolate(tpl, &[("n", &n.to_string())]));
         }
     }
@@ -760,7 +760,8 @@ impl AppState {
                 )
             });
             let verb = if delete_old { "Migrated" } else { "Copied" };
-            let msg = if failed > 0 { format!("{verb} {done} manga, {failed} failed") } else { format!("{verb} {done} manga") };
+            let count = titles_label(done);
+            let msg = if failed > 0 { format!("{verb} {count}, {failed} failed") } else { format!("{verb} {count}") };
             self.reload_library(db);
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             self.updates_generation += 1;
@@ -777,7 +778,7 @@ impl AppState {
         match self.screen {
             Screen::BulkMigrate => {
                 if self.bulk.as_ref().is_some_and(|b| b.migrating()) {
-                    self.toast(self.tr("Wait until the manga have moved"));
+                    self.toast(self.tr("Wait until migration finishes"));
                     return true;
                 }
                 self.bulk = None;

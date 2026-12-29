@@ -417,7 +417,7 @@ impl AppState {
                 } else if !self.clear_private_armed {
                     self.clear_private_armed = true;
                     self.toast(format!(
-                        "{} Clear private library again to remove {} private manga",
+                        "{} Clear private library again to remove {} private titles",
                         self.click_word(),
                         self.private_count
                     ));

@@ -1415,14 +1415,14 @@ impl AppState {
         None
     }
 
-    /// Screen-space rect of the Statistics `All | Manga | Anime` segmented track, when shown.
+    /// Screen-space rect of the Statistics `All | Manga | Anime | Novels` segmented track, when shown.
     pub fn stats_media_track_rect(&self) -> Option<Rect> {
         if self.screen != Screen::Statistics {
             return None;
         }
         let lay = self.statistics_layout();
         let first = lay.media_pills[0].1;
-        let last = lay.media_pills[2].1;
+        let last = lay.media_pills[3].1;
         let w = (last.x + last.w) - first.x;
         (w > 0.0 && first.h > 0.0).then(|| Rect::new(first.x, first.y, w, first.h))
     }
@@ -1521,8 +1521,8 @@ impl AppState {
             }
             SegDragKind::StatsMedia => {
                 let p = self.stats_media_track_rect()?;
-                let step = p.w / 3.0;
-                Some((p.x + step * 0.5, step, 3))
+                let step = p.w / 4.0;
+                Some((p.x + step * 0.5, step, 4))
             }
             SegDragKind::LibPanelTab => {
                 let p = self.lib_panel()?.tabs.track;
@@ -1581,7 +1581,12 @@ impl AppState {
                 self.set_theme_mode(modes[idx], db);
             }
             SegDragKind::StatsMedia => {
-                let modes = [crate::stats::StatsMedia::All, crate::stats::StatsMedia::Manga, crate::stats::StatsMedia::Anime];
+                let modes = [
+                    crate::stats::StatsMedia::All,
+                    crate::stats::StatsMedia::Manga,
+                    crate::stats::StatsMedia::Anime,
+                    crate::stats::StatsMedia::Novel,
+                ];
                 let m = modes[idx];
                 if self.stats_ui.filter.media != m {
                     self.stats_ui.filter.media = m;

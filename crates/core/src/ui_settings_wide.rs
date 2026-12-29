@@ -457,9 +457,9 @@ impl AppState {
                 ("Default sort", String::new(), SetRowKind::Value(self.tr(self.settings.library_sort.label()).into())),
                 ("Sort direction", String::new(), SetRowKind::Value(if self.settings.library_sort_asc { self.tr("Ascending") } else { self.tr("Descending") }.into())),
                 ("Show category tabs", String::new(), SetRowKind::Toggle(self.settings.show_category_tabs)),
-                ("Update: skip completed manga", String::new(), SetRowKind::Toggle(self.settings.update_skip_completed)),
-                ("Update: skip manga not started", String::new(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
-                ("Update: skip manga with unread", String::new(), SetRowKind::Toggle(self.settings.update_skip_unread)),
+                ("Update: skip completed titles", String::new(), SetRowKind::Toggle(self.settings.update_skip_completed)),
+                ("Update: skip titles not started", String::new(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
+                ("Update: skip titles with unread", String::new(), SetRowKind::Toggle(self.settings.update_skip_unread)),
                 (
                     "Check for updates automatically",
                     String::new(),
@@ -643,7 +643,7 @@ impl AppState {
                         SetRowKind::Value(self.tr(cache_ttl_label(self.settings.cache_ttl_days)).into()),
                     ),
                     DataRow::ClearHistory => ("Clear all history", String::new(), SetRowKind::Action("Clear")),
-                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
+                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} downloaded", titles_label(self.downloaded_manga_ids.len())), SetRowKind::Action("Clear")),
                     DataRow::ClearPrivate => (
                         "Clear private library",
                         titles_label(self.private_count),

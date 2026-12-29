@@ -64,7 +64,11 @@ pub(super) fn draw_source_browse(gl: &manga_platform::Gl, r: &mut Renderer, batc
     }
     if st.browse_loading && st.browse_items.is_empty() {
         let ph = st.spin_phase();
-        let msg = if st.kind() == 1 { st.tr("Loading anime...") } else { st.tr("Loading manga...") };
+        let msg = match st.kind() {
+            1 => st.tr("Loading anime..."),
+            2 => st.tr("Loading novels..."),
+            _ => st.tr("Loading manga..."),
+        };
         let (cx, room) = (st.content_left() + st.content_width() * 0.5, st.content_width() - 32.0 * d);
         draw_wait_label(gl, r, batch, pal, &mut st.indicator_drawn, ph, d, cx, grid_top + view_h * 0.4, msg, room);
     } else if let Some(p) = st.source_empty_page() {

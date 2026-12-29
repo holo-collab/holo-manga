@@ -792,7 +792,12 @@ impl AppState {
             self.toast_with(Addon::Torrentio.title_needs_line(), ToastAction::Addons);
         } else if is_priv {
             if self.detail_chapters.is_empty() {
-                self.toast(self.tr("Private manga"));
+                let msg = match self.kind() {
+                    1 => self.tr("Private anime"),
+                    2 => self.tr("Private novels"),
+                    _ => self.tr("Private manga"),
+                };
+                self.toast(msg);
             }
         } else if needs_fetch {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone(), manga_title: manga_title.clone() });

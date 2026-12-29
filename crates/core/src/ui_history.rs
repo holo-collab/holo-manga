@@ -534,7 +534,11 @@ impl AppState {
             self.toast(self.tr("This history is already empty"));
             return;
         }
-        let title = if kind == 1 { self.tr("Clear anime history?") } else { self.tr("Clear manga history?") };
+        let title = match kind {
+            1 => self.tr("Clear anime history?"),
+            2 => self.tr("Clear novel history?"),
+            _ => self.tr("Clear manga history?"),
+        };
         self.history_dialog = Some(HistoryDialog {
             count: n,
             title: title.into(),

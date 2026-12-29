@@ -1532,7 +1532,12 @@ impl AppState {
             self.library_query.clear();
             self.close_inline_search();
             self.clear_library_filters(db);
-            self.toast(self.tr("Showing all library manga"));
+            let msg = match self.kind() {
+                1 => self.tr("Showing all library anime"),
+                2 => self.tr("Showing all library novels"),
+                _ => self.tr("Showing all library manga"),
+            };
+            self.toast(msg);
         }
     }
 

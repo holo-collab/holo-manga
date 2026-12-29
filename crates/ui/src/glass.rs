@@ -126,12 +126,18 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
 /// The shared track with an optional feed selection; actions never receive the thumb.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_optional(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: Option<usize>, fade: f32) {
-    draw_segmented_live(gl, r, batch, pal, d, seg, labels, active.map(|a| a as f32), fade, false, false, None, false, None);
+    draw_segmented_live(gl, r, batch, pal, d, seg.track, seg.n, labels, active.map(|a| a as f32), fade, false, false, None, false, None);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_interactive(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, bar_fill: Option<(Fill, u32)>) {
-    draw_segmented_live(gl, r, batch, pal, d, seg, labels, target, fade, held, true, bar_fill, false, None);
+    draw_segmented_live(gl, r, batch, pal, d, seg.track, seg.n, labels, target, fade, held, true, bar_fill, false, None);
+}
+
+/// Interactive N-segment Liquid Glass pill (supports 4+ segments such as `All | Manga | Anime | Novels`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented_interactive_n(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, track: Rect, labels: &[&str], target: Option<f32>, fade: f32, held: bool, bar_fill: Option<(Fill, u32)>) {
+    draw_segmented_live(gl, r, batch, pal, d, track, labels.len().max(2), labels, target, fade, held, true, bar_fill, false, None);
 }
 
 /// Interactive segmented pill for a sticky bar whose `(x, y)` does not move with `scroll_y`
@@ -139,31 +145,33 @@ pub(crate) fn draw_segmented_interactive(gl: &manga_platform::Gl, r: &mut Render
 /// touching trailing action segments (`Filter`) does not falsely lift the feed droplet.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_sticky(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, bar_fill: Option<(Fill, u32)>, lift_rect: Rect) {
-    draw_segmented_live(gl, r, batch, pal, d, seg, labels, target, fade, held, true, bar_fill, true, Some(lift_rect));
+    draw_segmented_live(gl, r, batch, pal, d, seg.track, seg.n, labels, target, fade, held, true, bar_fill, true, Some(lift_rect));
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, overlay: bool, bar_fill: Option<(Fill, u32)>, sticky: bool, lift_rect: Option<Rect>) {
+fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, track: Rect, n: usize, labels: &[&str], target: Option<f32>, fade: f32, held: bool, overlay: bool, bar_fill: Option<(Fill, u32)>, sticky: bool, lift_rect: Option<Rect>) {
     if fade <= 0.0 || (bar_fill.is_some() && fade < 0.02) {
         return;
     }
     let tone = |c: Rgba| Rgba([c.0[0], c.0[1], c.0[2], c.0[3] * fade]);
     if let Some((fill, under)) = bar_fill {
         let live_track = manga_draw::glass::Live { materialise: fade, ..Default::default() };
-        glass_surface_live(batch, pal, d, seg.track, seg.track.h * 0.5, fill, under, true, live_track);
+        glass_surface_live(batch, pal, d, track, track.h * 0.5, fill, under, true, live_track);
     } else {
-        batch.rect(seg.track, tone(ctl_fill(pal)), seg.track.h * 0.5);
+        batch.rect(track, tone(ctl_fill(pal)), track.h * 0.5);
     }
     let em = pal.px(Role::TabLabel, d);
-    let t0 = seg.thumbs[0];
+    let pad = gp::SEG_PAD_DP * d;
+    let pw = (track.w - 2.0 * pad) / n.max(1) as f32;
+    let t0 = Rect::new(track.x + pad, track.y + pad, pw, track.h - 2.0 * pad);
     let (place, vel) = target.map(|goal| {
         if pal.round && !pal.square {
             let (p, v, _) = if sticky {
-                manga_core::motion::knob_motion_sticky_slots(seg.track.x, seg.track.y, seg.n, goal)
+                manga_core::motion::knob_motion_sticky_slots(track.x, track.y, n, goal)
             } else {
-                manga_core::motion::knob_motion(seg.track.x, seg.track.y, goal)
+                manga_core::motion::knob_motion(track.x, track.y, goal)
             };
-            let max_slot = seg.n.saturating_sub(1) as f32;
+            let max_slot = n.saturating_sub(1) as f32;
             (p.clamp(0.0, max_slot), v)
         } else {
             (goal, 0.0)
@@ -176,7 +184,7 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     };
     let thumb = Rect::new(t0.x + place * t0.w - stretch * 0.5, t0.y, t0.w + stretch, t0.h);
     let moving = target.is_some_and(|goal| held || (place - goal).abs() > 0.08);
-    let lr = lift_rect.unwrap_or(seg.track);
+    let lr = lift_rect.unwrap_or(track);
     let lens_active = target.is_some() && pal.round && !pal.square && manga_core::motion::lens_on();
     let lift = if target.is_some() && pal.round && !pal.square {
         if manga_core::motion::lens_on() {
@@ -226,8 +234,8 @@ fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             batch.rect(thumb, chosen_capsule(pal).with_alpha(fade), thumb.h * 0.5);
         }
     }
-    for (i, label) in labels.iter().enumerate().take(seg.n) {
-        let t = seg.thumbs[i];
+    for (i, label) in labels.iter().enumerate().take(n) {
+        let t = Rect::new(t0.x + i as f32 * pw, t0.y, pw, t0.h);
         let near = if target.is_some() { (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
         let (on_c, off_c) = if overlay && pal.round && !pal.square {
             (tab_ink(pal, true), tab_ink(pal, false))

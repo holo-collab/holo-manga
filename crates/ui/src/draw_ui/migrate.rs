@@ -173,7 +173,7 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
             st.tr("Select all ({total})").replace("{total}", &items.len().to_string())
         };
         r.text(gl, batch, &lbl, 16.0 * d, y + all_h * 0.5 + 5.0 * d, pal.px(Role::SectionLabel, d), st.width - 120.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-        r.text(gl, batch, st.tr("Tick manga to migrate many at once"), 16.0 * d, y + all_h - 6.0 * d, pal.px(Role::RowDesc, d), st.width - 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        r.text(gl, batch, st.tr("Tick titles to migrate many at once"), 16.0 * d, y + all_h - 6.0 * d, pal.px(Role::RowDesc, d), st.width - 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     }
     let modern = pal.round;
     if modern {
