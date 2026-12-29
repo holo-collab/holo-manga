@@ -893,3 +893,96 @@ fn private_or_opt_out_titles_never_emit_migrate_meta_requests() {
     st.start_migrate_for_manga(priv_m);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::Tracking(holo_track::Job::FetchMigrateMeta { .. }))));
 }
+
+#[test]
+fn migrate_targets_filters_by_language_nsfw_and_search_query_and_scoped_select_all() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.show_nsfw_sources = true;
+    st.sources = vec![
+        SourceInfo { id: 10, name: "MangaDex".into(), lang: "en".into(), base_url: "https://mangadex.org".into(), is_nsfw: false, ..Default::default() },
+        SourceInfo { id: 11, name: "Bato".into(), lang: "en".into(), base_url: "https://bato.to".into(), is_nsfw: false, ..Default::default() },
+        SourceInfo { id: 12, name: "AdultEN".into(), lang: "en".into(), base_url: "https://adult-en.example".into(), is_nsfw: true, ..Default::default() },
+        SourceInfo { id: 13, name: "RawJP".into(), lang: "ja".into(), base_url: "https://rawjp.example".into(), is_nsfw: false, ..Default::default() },
+        SourceInfo { id: 14, name: "AdultJP".into(), lang: "ja".into(), base_url: "https://adult-jp.example".into(), is_nsfw: true, ..Default::default() },
+    ];
+    st.open_migrate_targets(MigrateTargetsNext::Configure);
+    assert_eq!(st.screen, Screen::MigrateTargets);
+    assert!(st.migrate_targets_show_nsfw_chips());
+
+    let visible_ids = |st: &AppState| -> Vec<i64> {
+        st.migrate_targets_layout()
+            .into_iter()
+            .filter_map(|(_, _, r)| match r {
+                MigrateTargetRow::Selected { source_id, .. } | MigrateTargetRow::Unselected { source_id } => Some(source_id),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Initially all 5 sources are shown.
+    assert_eq!(visible_ids(&st).len(), 5);
+    assert_eq!(st.migrate_targets_lang_chip_label(), "Lang: All");
+
+    // Tap Language chip -> opens Choice::MigrateTargetLang with All + English + Japanese.
+    let chips = st.migrate_targets_filter_chips();
+    assert_eq!(chips.len(), 4, "Language + All + SFW + NSFW");
+    st.handle_tap(chips[0].0.x + chips[0].0.w * 0.5, chips[0].0.y + chips[0].0.h * 0.5, 100, &db);
+    assert!(matches!(st.choice_menu, Some((Choice::MigrateTargetLang, _))));
+    let (labels, cur) = st.choice_options(Choice::MigrateTargetLang);
+    assert_eq!(cur, 0);
+    let en_idx = labels.iter().position(|l| l.contains("English (EN)")).expect("English option present");
+    st.apply_choice(Choice::MigrateTargetLang, en_idx, &db);
+    st.choice_menu = None;
+    assert_eq!(st.migrate_targets_lang_chip_label(), "Lang: EN");
+    assert_eq!(visible_ids(&st), vec![12, 11, 10].into_iter().filter(|_| true).collect::<Vec<_>>().into_iter().filter(|id| visible_ids(&st).contains(id)).collect::<Vec<_>>());
+    assert_eq!(visible_ids(&st).len(), 3);
+    assert!(visible_ids(&st).iter().all(|id| [10, 11, 12].contains(id)));
+
+    // Tap SFW chip -> hides AdultEN (12), leaving only MangaDex (10) & Bato (11).
+    let chips = st.migrate_targets_filter_chips();
+    st.handle_tap(chips[2].0.x + chips[2].0.w * 0.5, chips[2].0.y + chips[2].0.h * 0.5, 200, &db);
+    let sfw_en = visible_ids(&st);
+    assert_eq!(sfw_en.len(), 2);
+    assert!(sfw_en.contains(&10) && sfw_en.contains(&11) && !sfw_en.contains(&12));
+
+    // Tap "Select all" while filtered -> selects ONLY the 2 matching EN SFW sources!
+    let quick = st.migrate_targets_quick_chips();
+    st.handle_tap(quick[1].x + quick[1].w * 0.5, quick[1].y + quick[1].h * 0.5, 300, &db);
+    let sel = st.migrate_targets.as_ref().unwrap().selected.clone();
+    assert_eq!(sel.len(), 2);
+    assert!(sel.contains(&10) && sel.contains(&11));
+
+    // Tap NSFW chip -> shows only AdultEN (12) while preserving the 2 selected SFW sources!
+    let chips = st.migrate_targets_filter_chips();
+    st.handle_tap(chips[3].0.x + chips[3].0.w * 0.5, chips[3].0.y + chips[3].0.h * 0.5, 400, &db);
+    assert_eq!(visible_ids(&st), vec![12]);
+    assert_eq!(st.migrate_targets.as_ref().unwrap().selected.len(), 2);
+
+    // Switch back to All languages + All content, then use SearchBar to filter by name/domain.
+    st.set_migrate_targets_lang_filter(None);
+    st.set_migrate_targets_nsfw_filter(MigrateNsfwFilter::All);
+    let srect = st.migrate_targets_search_rect();
+    st.handle_tap(srect.x + srect.w * 0.5, srect.y + srect.h * 0.5, 500, &db);
+    assert!(st.search_active);
+    st.on_inline_search_changed("rawjp".into());
+    assert_eq!(visible_ids(&st), vec![13]);
+
+    // Non-matching query yields Empty row cleanly.
+    st.on_inline_search_changed("doesnotexist".into());
+    assert!(st.migrate_targets_layout().iter().any(|(_, _, r)| matches!(r, MigrateTargetRow::Empty)));
+
+    // Closing inline search keeps the SearchBar row visible with clear x button -> tap x restores all 5 sources.
+    st.close_inline_search();
+    let clr = st.migrate_targets_search_clear_rect().expect("clear button visible");
+    st.handle_tap(clr.x + clr.w * 0.5, clr.y + clr.h * 0.5, 600, &db);
+    assert_eq!(st.migrate_targets_query(), "");
+    assert_eq!(visible_ids(&st).len(), 5);
+
+    // Confirm saves the 2 EN SFW selected sources cleanly.
+    st.confirm_migrate_targets(&db);
+    assert_eq!(st.settings.migrate_sources.len(), 2);
+    assert!(st.settings.migrate_sources.contains(&10) && st.settings.migrate_sources.contains(&11));
+}

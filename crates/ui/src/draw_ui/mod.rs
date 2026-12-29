@@ -659,7 +659,7 @@ fn draw_screen_body(
         }
         Screen::MigrateTargets => {
             draw_migrate_targets(gl, r, batch, st);
-            draw_sub_header(gl, r, batch, st, st.tr("Migration sources"), &[]);
+            draw_sub_header_with_search(gl, r, batch, st, st.tr("Migration sources"), false, false);
         }
         Screen::MigrateSearch => {
             draw_grouped_search(gl, r, batch, st, true);

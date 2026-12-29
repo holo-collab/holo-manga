@@ -123,6 +123,8 @@ pub enum Choice {
     TrackingDate { tracker: i32, finish: bool },
     /// A pick list on an extension's settings page: the row's place on it.
     ExtList(usize),
+    /// Language filter dropdown on `Screen::MigrateTargets`.
+    MigrateTargetLang,
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -824,6 +826,15 @@ impl AppState {
                     cur,
                 )
             }
+            Choice::MigrateTargetLang => {
+                let opts = self.migrate_targets_lang_options();
+                let cur_lang = self.migrate_targets.as_ref().and_then(|t| t.lang_filter.as_deref());
+                let cur = opts
+                    .iter()
+                    .position(|(code, _)| code.as_deref() == cur_lang)
+                    .unwrap_or(0);
+                (opts.into_iter().map(|(_, lbl)| lbl).collect(), cur)
+            }
         }
     }
 
@@ -1199,6 +1210,13 @@ impl AppState {
             }
             Choice::TrackingStatus(_) | Choice::TrackingScore(_) | Choice::TrackingDate { .. } => {
                 self.tracking_choice_pick(c, i, db);
+                return;
+            }
+            Choice::MigrateTargetLang => {
+                let opts = self.migrate_targets_lang_options();
+                if let Some((code, _)) = opts.into_iter().nth(i) {
+                    self.set_migrate_targets_lang_filter(code);
+                }
                 return;
             }
         }

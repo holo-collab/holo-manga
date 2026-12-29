@@ -72,23 +72,54 @@ pub enum MigrateTargetsNext {
     Research,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MigrateNsfwFilter {
+    #[default]
+    All,
+    Sfw,
+    Nsfw,
+}
+
 #[derive(Clone, Debug)]
 pub struct MigrateTargetsState {
     /// Ordered list of selected target source IDs (index 0 = highest priority).
     pub selected: Vec<i64>,
     pub next: MigrateTargetsNext,
+    /// Live search text filtering target sources by name, language, or domain.
+    pub query: String,
+    /// Optional lowercase language code filter (e.g. `"en"`, `"ja"`, `"all"`). `None` = all.
+    pub lang_filter: Option<String>,
+    /// Content rating filter (`All`, `Sfw`, `Nsfw`).
+    pub nsfw_filter: MigrateNsfwFilter,
+}
+
+impl MigrateTargetsState {
+    pub fn new(selected: Vec<i64>, next: MigrateTargetsNext) -> Self {
+        Self {
+            selected,
+            next,
+            query: String::new(),
+            lang_filter: None,
+            nsfw_filter: MigrateNsfwFilter::All,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MigrateTargetRow {
+    SearchBar,
+    FilterBar,
     QuickBar,
     Section(String),
     Selected { rank: usize, source_id: i64 },
     Unselected { source_id: i64 },
+    Empty,
 }
 
 pub const MIGRATE_TARGET_ROW_H: f32 = 64.0;
-pub const MIGRATE_TARGET_QUICK_H: f32 = 48.0;
+pub const MIGRATE_TARGET_SEARCH_H: f32 = 50.0;
+pub const MIGRATE_TARGET_FILTER_H: f32 = 44.0;
+pub const MIGRATE_TARGET_QUICK_H: f32 = 44.0;
 pub const MIGRATE_TARGET_SEC_H: f32 = 34.0;
 
 #[derive(Clone, Debug, Default)]
@@ -499,8 +530,187 @@ impl AppState {
     /// Opens the migration target & priority picker screen.
     pub fn open_migrate_targets(&mut self, next: MigrateTargetsNext) {
         let selected = self.active_migrate_target_ids();
-        self.migrate_targets = Some(MigrateTargetsState { selected, next });
+        self.migrate_targets = Some(MigrateTargetsState::new(selected, next));
         self.push_screen(Screen::MigrateTargets);
+    }
+
+    pub fn migrate_targets_query(&self) -> &str {
+        self.migrate_targets.as_ref().map(|t| t.query.as_str()).unwrap_or("")
+    }
+
+    pub fn set_migrate_targets_lang_filter(&mut self, lang: Option<String>) {
+        if let Some(t) = self.migrate_targets.as_mut() {
+            t.lang_filter = lang.map(|l| l.to_ascii_lowercase());
+        }
+        self.scroll_y = 0.0;
+    }
+
+    pub fn set_migrate_targets_nsfw_filter(&mut self, filter: MigrateNsfwFilter) {
+        if let Some(t) = self.migrate_targets.as_mut() {
+            t.nsfw_filter = filter;
+        }
+        self.scroll_y = 0.0;
+    }
+
+    /// True when the SFW/NSFW filter chips should be displayed on `Screen::MigrateTargets`.
+    pub fn migrate_targets_show_nsfw_chips(&self) -> bool {
+        self.settings.show_nsfw_sources
+            || self.migrate_available_sources().iter().any(|s| self.source_is_nsfw(s))
+    }
+
+    /// Distinct language choices among installed migration target sources:
+    /// `(Option<lowercase_code>, display_label)`.
+    pub fn migrate_targets_lang_options(&self) -> Vec<(Option<String>, String)> {
+        let avail = self.migrate_available_sources();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for s in &avail {
+            let code = s.lang.trim().to_ascii_lowercase();
+            let code = if code.is_empty() { "all".to_string() } else { code };
+            *counts.entry(code).or_insert(0) += 1;
+        }
+        let mut entries: Vec<(String, String, usize)> = counts
+            .into_iter()
+            .map(|(code, count)| {
+                let name = if code == "all" || code == "none" {
+                    self.tr("All / Multi").to_string()
+                } else {
+                    language_name(&code)
+                };
+                (code, name, count)
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            let a_multi = a.0 == "all" || a.0 == "none";
+            let b_multi = b.0 == "all" || b.0 == "none";
+            a_multi.cmp(&b_multi).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        });
+        let mut out = vec![(
+            None,
+            crate::i18n::interpolate(
+                self.tr("All languages ({n})"),
+                &[("n", &avail.len().to_string())],
+            ),
+        )];
+        for (code, name, count) in entries {
+            let label = if code == "all" || code == "none" {
+                format!("{name} · {count}")
+            } else {
+                format!("{name} ({}) · {count}", code.to_ascii_uppercase())
+            };
+            out.push((Some(code), label));
+        }
+        out
+    }
+
+    pub fn migrate_targets_lang_chip_label(&self) -> String {
+        match self.migrate_targets.as_ref().and_then(|t| t.lang_filter.as_deref()) {
+            None => self.tr("Lang: All").to_string(),
+            Some("all" | "none") => self.tr("Lang: Multi").to_string(),
+            Some(code) => crate::i18n::interpolate(
+                self.tr("Lang: {code}"),
+                &[("code", &code.to_ascii_uppercase())],
+            ),
+        }
+    }
+
+    /// True if `s` passes the active `MigrateTargetsState` language, SFW/NSFW, and search filters.
+    pub fn migrate_source_matches_filter(&self, s: &SourceInfo) -> bool {
+        let Some(t) = self.migrate_targets.as_ref() else { return true };
+        if let Some(ref lang) = t.lang_filter {
+            let sl = s.lang.trim().to_ascii_lowercase();
+            let sl = if sl.is_empty() { "all" } else { sl.as_str() };
+            if sl != lang.as_str() {
+                return false;
+            }
+        }
+        match t.nsfw_filter {
+            MigrateNsfwFilter::All => {}
+            MigrateNsfwFilter::Sfw => {
+                if self.source_is_nsfw(s) {
+                    return false;
+                }
+            }
+            MigrateNsfwFilter::Nsfw => {
+                if !self.source_is_nsfw(s) {
+                    return false;
+                }
+            }
+        }
+        let q = t.query.trim().to_ascii_lowercase();
+        if !q.is_empty() {
+            let lname = language_name(&s.lang).to_ascii_lowercase();
+            let hit = s.name.to_ascii_lowercase().contains(&q)
+                || s.lang.to_ascii_lowercase().contains(&q)
+                || lname.contains(&q)
+                || s.base_url.to_ascii_lowercase().contains(&q);
+            if !hit {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn migrate_targets_has_active_filter(&self) -> bool {
+        self.migrate_targets.as_ref().is_some_and(|t| {
+            t.lang_filter.is_some() || t.nsfw_filter != MigrateNsfwFilter::All || !t.query.trim().is_empty()
+        })
+    }
+
+    /// Rounded search bar at the top of `Screen::MigrateTargets`.
+    pub fn migrate_targets_search_rect(&self) -> Rect {
+        let d = self.density;
+        let h = 38.0 * d;
+        let y = self.header_bottom() - self.scroll_y + (MIGRATE_TARGET_SEARCH_H * d - h) * 0.5;
+        Rect::new(self.content_left() + 16.0 * d, y, (self.content_width() - 32.0 * d).max(40.0 * d), h)
+    }
+
+    /// Clear `x` button inside the `Screen::MigrateTargets` search bar when a query is active.
+    pub fn migrate_targets_search_clear_rect(&self) -> Option<Rect> {
+        if self.migrate_targets_query().trim().is_empty() {
+            return None;
+        }
+        let s = self.migrate_targets_search_rect();
+        let sz = s.h;
+        Some(Rect::new(s.x + s.w - sz, s.y, sz, sz))
+    }
+
+    /// Height occupied by the inline SearchBar row (0 while the header inline search bar is open
+    /// so two search bars are never stacked).
+    fn migrate_targets_search_row_h(&self) -> f32 {
+        if self.search_active { 0.0 } else { MIGRATE_TARGET_SEARCH_H * self.density }
+    }
+
+    /// Filter chips on row 2 of `Screen::MigrateTargets`: Language dropdown + optional [All, SFW, NSFW].
+    pub fn migrate_targets_filter_chips(&self) -> Vec<(Rect, String, bool)> {
+        let d = self.density;
+        let per = if self.desktop { 8.4 } else { 7.4 };
+        let upper = if self.desktop { 10.8 } else { 10.2 };
+        let y = self.header_bottom() - self.scroll_y
+            + self.migrate_targets_search_row_h()
+            + (MIGRATE_TARGET_FILTER_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
+        let mut x = self.content_left() + 16.0 * d;
+        let lang_lbl = self.migrate_targets_lang_chip_label();
+        let lang_chosen = self.migrate_targets.as_ref().is_some_and(|t| t.lang_filter.is_some());
+        let mut items: Vec<(String, bool)> = vec![(lang_lbl, lang_chosen)];
+        if self.migrate_targets_show_nsfw_chips() {
+            let nsfw = self.migrate_targets.as_ref().map(|t| t.nsfw_filter).unwrap_or_default();
+            items.push((self.tr("All").to_string(), nsfw == MigrateNsfwFilter::All));
+            items.push((self.tr("SFW").to_string(), nsfw == MigrateNsfwFilter::Sfw));
+            items.push((self.tr("NSFW").to_string(), nsfw == MigrateNsfwFilter::Nsfw));
+        }
+        items
+            .into_iter()
+            .map(|(lbl, chosen)| {
+                let text_dp: f32 = lbl
+                    .chars()
+                    .map(|c| if c.is_ascii_uppercase() { upper } else { per })
+                    .sum();
+                let w = ((text_dp + 2.0 * super::glass_parts::CHIP_PAD_DP + 4.0).max(50.0)) * d;
+                let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
+                x += w + super::glass_parts::CHIP_GAP_DP * d;
+                (r, lbl, chosen)
+            })
+            .collect()
     }
 
     /// Opens target & priority picker before bulk-migrating the manga ticked on `Screen::MigrateSource`.
@@ -526,15 +736,18 @@ impl AppState {
         self.open_migrate_targets(MigrateTargetsNext::Bulk(olds));
     }
 
-    /// Quick chips at the top of `Screen::MigrateTargets`: [Pinned, Select all, All sources].
+    /// Quick chips on `Screen::MigrateTargets`: [Pinned, Select all, Use all].
     pub fn migrate_targets_quick_chips(&self) -> [Rect; 3] {
         let d = self.density;
-        let per = if self.desktop { 8.4 } else { 7.2 };
+        let per = if self.desktop { 8.4 } else { 7.4 };
         let labels = [self.tr("Pinned"), self.tr("Select all"), self.tr("Use all")];
-        let y = self.header_bottom() - self.scroll_y + (MIGRATE_TARGET_QUICK_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
+        let y = self.header_bottom() - self.scroll_y
+            + self.migrate_targets_search_row_h()
+            + MIGRATE_TARGET_FILTER_H * d
+            + (MIGRATE_TARGET_QUICK_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
         let mut x = self.content_left() + 16.0 * d;
         std::array::from_fn(|i| {
-            let w = (labels[i].chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP) * d;
+            let w = (labels[i].chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP + 4.0) * d;
             let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
             x += w + super::glass_parts::CHIP_GAP_DP * d;
             r
@@ -544,31 +757,56 @@ impl AppState {
     /// Layout rows for `Screen::MigrateTargets`: `(y_from_header, height, row)`.
     pub fn migrate_targets_layout(&self) -> Vec<(f32, f32, MigrateTargetRow)> {
         let d = self.density;
-        let mut out = vec![(0.0, MIGRATE_TARGET_QUICK_H * d, MigrateTargetRow::QuickBar)];
-        let mut y = MIGRATE_TARGET_QUICK_H * d;
+        let mut out = Vec::new();
+        let mut y = 0.0;
+        if !self.search_active {
+            out.push((y, MIGRATE_TARGET_SEARCH_H * d, MigrateTargetRow::SearchBar));
+            y += MIGRATE_TARGET_SEARCH_H * d;
+        }
+        out.push((y, MIGRATE_TARGET_FILTER_H * d, MigrateTargetRow::FilterBar));
+        y += MIGRATE_TARGET_FILTER_H * d;
+        out.push((y, MIGRATE_TARGET_QUICK_H * d, MigrateTargetRow::QuickBar));
+        y += MIGRATE_TARGET_QUICK_H * d;
         let avail = self.migrate_available_sources();
-        let avail_set: HashSet<i64> = avail.iter().map(|s| s.id).collect();
-        let selected: Vec<i64> = self
+        let avail_by_id: HashMap<i64, &SourceInfo> = avail.iter().map(|s| (s.id, s)).collect();
+        let selected_all: Vec<i64> = self
             .migrate_targets
             .as_ref()
-            .map(|t| t.selected.iter().copied().filter(|id| avail_set.contains(id)).collect())
+            .map(|t| t.selected.iter().copied().filter(|id| avail_by_id.contains_key(id)).collect())
             .unwrap_or_default();
-        let sel_set: HashSet<i64> = selected.iter().copied().collect();
-        if !selected.is_empty() {
-            let lbl = crate::i18n::interpolate(
-                self.tr("Priority order ({n}) · searched first"),
-                &[("n", &selected.len().to_string())],
-            );
+        let sel_set: HashSet<i64> = selected_all.iter().copied().collect();
+        let visible_selected: Vec<(usize, i64)> = selected_all
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, sid)| avail_by_id.get(sid).is_some_and(|s| self.migrate_source_matches_filter(s)))
+            .collect();
+        if !visible_selected.is_empty() {
+            let lbl = if visible_selected.len() == selected_all.len() {
+                crate::i18n::interpolate(
+                    self.tr("Priority order ({n}) · searched first"),
+                    &[("n", &selected_all.len().to_string())],
+                )
+            } else {
+                crate::i18n::interpolate(
+                    self.tr("Priority order ({shown} of {n}) · searched first"),
+                    &[("shown", &visible_selected.len().to_string()), ("n", &selected_all.len().to_string())],
+                )
+            };
             out.push((y, MIGRATE_TARGET_SEC_H * d, MigrateTargetRow::Section(lbl)));
             y += MIGRATE_TARGET_SEC_H * d;
-            for (rank, sid) in selected.iter().copied().enumerate() {
-                out.push((y, MIGRATE_TARGET_ROW_H * d, MigrateTargetRow::Selected { rank, source_id: sid }));
+            for (rank, sid) in &visible_selected {
+                out.push((y, MIGRATE_TARGET_ROW_H * d, MigrateTargetRow::Selected { rank: *rank, source_id: *sid }));
                 y += MIGRATE_TARGET_ROW_H * d;
             }
         }
-        let unselected: Vec<i64> = avail.iter().map(|s| s.id).filter(|id| !sel_set.contains(id)).collect();
+        let unselected: Vec<i64> = avail
+            .iter()
+            .filter(|s| !sel_set.contains(&s.id) && self.migrate_source_matches_filter(s))
+            .map(|s| s.id)
+            .collect();
         if !unselected.is_empty() {
-            let lbl = if selected.is_empty() {
+            let lbl = if visible_selected.is_empty() {
                 crate::i18n::interpolate(
                     self.tr("Installed sources ({n}) · tap to select & prioritize"),
                     &[("n", &unselected.len().to_string())],
@@ -585,6 +823,8 @@ impl AppState {
                 out.push((y, MIGRATE_TARGET_ROW_H * d, MigrateTargetRow::Unselected { source_id: sid }));
                 y += MIGRATE_TARGET_ROW_H * d;
             }
+        } else if visible_selected.is_empty() {
+            out.push((y, 96.0 * d, MigrateTargetRow::Empty));
         }
         out
     }
@@ -665,9 +905,36 @@ impl AppState {
         };
         let (cx, cw) = (self.content_left(), self.content_width());
         match row {
+            MigrateTargetRow::SearchBar => {
+                if self.migrate_targets_search_clear_rect().is_some_and(|c| c.contains(x, y)) {
+                    if let Some(t) = self.migrate_targets.as_mut() {
+                        t.query.clear();
+                    }
+                    self.scroll_y = 0.0;
+                    self.close_inline_search();
+                } else if self.migrate_targets_search_rect().contains(x, y) {
+                    let cur = self.migrate_targets_query().to_string();
+                    self.open_inline_search(cur, self.tr("Search sources..."));
+                }
+            }
+            MigrateTargetRow::FilterBar => {
+                let chips = self.migrate_targets_filter_chips();
+                let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
+                match chips.iter().position(|(c, _, _)| x >= c.x - half && x < c.x + c.w + half) {
+                    Some(0) => {
+                        let anchor = chips[0].0;
+                        self.open_choice(Choice::MigrateTargetLang, anchor);
+                    }
+                    Some(1) => self.set_migrate_targets_nsfw_filter(MigrateNsfwFilter::All),
+                    Some(2) => self.set_migrate_targets_nsfw_filter(MigrateNsfwFilter::Sfw),
+                    Some(3) => self.set_migrate_targets_nsfw_filter(MigrateNsfwFilter::Nsfw),
+                    _ => {}
+                }
+            }
             MigrateTargetRow::QuickBar => {
                 let chips = self.migrate_targets_quick_chips();
                 let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
+                let filtered = self.migrate_targets_has_active_filter();
                 match chips.iter().position(|c| x >= c.x - half && x < c.x + c.w + half) {
                     Some(0) => {
                         let pinned_names = self.pinned_source_names();
@@ -675,21 +942,43 @@ impl AppState {
                             .migrate_available_sources()
                             .into_iter()
                             .filter(|s| {
-                                self.settings.pinned_sources.contains(&s.id)
-                                    || pinned_names.contains(&s.name.to_lowercase())
+                                self.migrate_source_matches_filter(s)
+                                    && (self.settings.pinned_sources.contains(&s.id)
+                                        || pinned_names.contains(&s.name.to_lowercase()))
                             })
                             .map(|s| s.id)
                             .collect();
                         if pinned.is_empty() {
-                            self.toast(self.tr("No pinned sources yet"));
+                            self.toast(self.tr(if filtered { "No matching pinned sources" } else { "No pinned sources yet" }));
                         } else if let Some(t) = self.migrate_targets.as_mut() {
-                            t.selected = pinned;
+                            if filtered {
+                                for id in pinned {
+                                    if !t.selected.contains(&id) {
+                                        t.selected.push(id);
+                                    }
+                                }
+                            } else {
+                                t.selected = pinned;
+                            }
                         }
                     }
                     Some(1) => {
-                        let all: Vec<i64> = self.migrate_available_sources().into_iter().map(|s| s.id).collect();
+                        let matching: Vec<i64> = self
+                            .migrate_available_sources()
+                            .into_iter()
+                            .filter(|s| self.migrate_source_matches_filter(s))
+                            .map(|s| s.id)
+                            .collect();
                         if let Some(t) = self.migrate_targets.as_mut() {
-                            t.selected = all;
+                            if filtered {
+                                for id in matching {
+                                    if !t.selected.contains(&id) {
+                                        t.selected.push(id);
+                                    }
+                                }
+                            } else {
+                                t.selected = matching;
+                            }
                         }
                     }
                     Some(2) => {
@@ -700,7 +989,7 @@ impl AppState {
                     _ => {}
                 }
             }
-            MigrateTargetRow::Section(_) => {}
+            MigrateTargetRow::Section(_) | MigrateTargetRow::Empty => {}
             MigrateTargetRow::Selected { rank, source_id } => {
                 let right = cx + cw;
                 if x >= right - 134.0 * d && x < right - 96.0 * d {

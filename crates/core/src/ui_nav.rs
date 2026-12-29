@@ -68,6 +68,7 @@ impl AppState {
             Screen::MigrateSearch => Some((self.migrate_query.clone(), self.tr("Search migration target..."))),
             Screen::Languages => Some((self.lang_query.clone(), "Find a language...")),
             Screen::TranslateModels => Some((self.translate_model_query.clone(), "Find a model...")),
+            Screen::MigrateTargets => Some((self.migrate_targets_query().to_string(), self.tr("Search sources..."))),
             _ => None,
         }
     }
@@ -243,6 +244,12 @@ impl AppState {
             }
             Screen::MigrateSearch => {
                 self.migrate_query = text;
+            }
+            Screen::MigrateTargets => {
+                if let Some(t) = self.migrate_targets.as_mut() {
+                    t.query = text;
+                }
+                self.scroll_y = 0.0;
             }
             _ => {}
         }

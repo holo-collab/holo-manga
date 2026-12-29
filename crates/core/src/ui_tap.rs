@@ -374,6 +374,12 @@ impl AppState {
                     self.open_inline_search(cur, "Find a model...");
                 }
             }
+            Screen::MigrateTargets => {
+                if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
+                    let cur = self.migrate_targets_query().to_string();
+                    self.open_inline_search(cur, self.tr("Search sources..."));
+                }
+            }
             Screen::Statistics => {
                 if self.header_box_hit(0, x, y, x > self.classic_zone_left(86.0)) {
                     self.ask_reset_statistics();

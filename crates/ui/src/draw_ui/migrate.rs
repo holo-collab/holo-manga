@@ -13,7 +13,8 @@ use crate::palette::{palette, Role};
 
 use super::widgets::{
     counted_tr, draw_bottom_action_bar, draw_chevron_v, draw_cover_thumb_or_request,
-    draw_pill_badge, draw_wait_mark, pill, thumb_r, wrap_lines, CARD_INSET, INSET_SHIFT,
+    draw_pill_badge, draw_search_icon, draw_wait_mark, pill, thumb_r, wrap_lines, CARD_INSET,
+    INSET_SHIFT,
 };
 use super::{bg, control_glass};
 
@@ -287,6 +288,7 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let layout = st.migrate_targets_layout();
     let total_h = layout.last().map(|(ry, rh, _)| ry + rh).unwrap_or(0.0);
     st.max_scroll = (total_h + 12.0 * d - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let top = hb - st.scroll_y;
     let modern = pal.round;
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
@@ -320,6 +322,43 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let y = top + *ry;
         let visible = y + *rh >= hb && y <= bar_top;
         match row {
+            MigrateTargetRow::SearchBar => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                let s = st.migrate_targets_search_rect();
+                crate::parts::draw_text_field(batch, pal, d, s, if pal.round { s.h * 0.5 } else { 4.0 * d }, 1.0);
+                draw_search_icon(batch, s.x + 20.0 * d, s.y + s.h * 0.5, d, Rgba::hex(crate::glass::field_hint_ink(pal)));
+                let q = st.migrate_targets_query().trim();
+                let em = pal.px(Role::Body, d);
+                let text_y = label_baseline(s.y, s.h, em);
+                let right_pad = if q.is_empty() { 16.0 * d } else { s.h + 4.0 * d };
+                let tw = (s.w - 38.0 * d - right_pad).max(24.0 * d);
+                if q.is_empty() {
+                    r.text(gl, batch, st.tr("Search sources..."), s.x + 38.0 * d, text_y, em, tw, Rgba::hex(crate::glass::field_hint_ink(pal)), pal.weight(Role::Body));
+                } else {
+                    r.text(gl, batch, q, s.x + 38.0 * d, text_y, em, tw, Rgba::hex(pal.text), pal.weight(Role::Body));
+                    if let Some(clr) = st.migrate_targets_search_clear_rect() {
+                        crate::glass::draw_cross(
+                            batch,
+                            clr.x + clr.w * 0.5,
+                            clr.y + clr.h * 0.5,
+                            d,
+                            Rgba::hex(pal.sub),
+                        );
+                    }
+                }
+            }
+            MigrateTargetRow::FilterBar => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                for (chip, lbl, chosen) in st.migrate_targets_filter_chips() {
+                    crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &lbl, chosen, st.settings.frosted_glass);
+                }
+            }
             MigrateTargetRow::QuickBar => {
                 prev_group_row = false;
                 if !visible {
@@ -331,6 +370,16 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 for (idx, chip) in chips.into_iter().enumerate() {
                     crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, labels[idx], chosen[idx], st.settings.frosted_glass);
                 }
+            }
+            MigrateTargetRow::Empty => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                let msg = st.tr("No sources match these filters");
+                let em = pal.px(Role::RowDesc, d);
+                let mw = r.measure(msg, em, cw - 32.0 * d, pal.weight(Role::RowDesc));
+                r.text(gl, batch, msg, cx + (cw - mw) * 0.5, label_baseline(y, *rh, em), em, cw - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             }
             MigrateTargetRow::Section(label) => {
                 prev_group_row = false;
@@ -355,13 +404,20 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 let badge = Rect::new(cx + 14.0 * d + sh, cy - 13.0 * d, 26.0 * d, 26.0 * d);
                 draw_pill_badge(gl, r, batch, badge, pill(pal, badge.h), Some(Rgba::hex(pal.accent).with_alpha(0.18)), None, &num, cy + 5.0 * d, pal.px(Role::Chip, d), badge.w, Rgba::hex(pal.accent), pal.weight(Role::Chip));
 
-                let name = st.source_by_id(*source_id).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
-                let sub = st.source_second_line(*source_id);
+                let src = st.source_by_id(*source_id);
+                let name = src.map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
+                let is_nsfw = src.is_some_and(|s| st.source_is_nsfw(s));
+                let raw_sub = st.source_second_line(*source_id);
+                let sub = if is_nsfw {
+                    if raw_sub.is_empty() { "18+".to_string() } else { format!("18+ · {raw_sub}") }
+                } else {
+                    raw_sub
+                };
                 let tx = badge.x + badge.w + 12.0 * d;
                 let right = cx + cw;
                 let text_w = (right - 142.0 * d - sh - tx).max(40.0 * d);
                 r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
 
                 let up_col = if *rank > 0 { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
                 let dn_col = if *rank + 1 < sel_count { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
@@ -383,13 +439,20 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 }
                 crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, *rh, draw_div, 16.0, CARD_INSET);
                 let cy = y + *rh * 0.5;
-                let name = st.source_by_id(*source_id).map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
-                let sub = st.source_second_line(*source_id);
+                let src = st.source_by_id(*source_id);
+                let name = src.map(|s| s.name.clone()).unwrap_or_else(|| format!("Source {source_id}"));
+                let is_nsfw = src.is_some_and(|s| st.source_is_nsfw(s));
+                let raw_sub = st.source_second_line(*source_id);
+                let sub = if is_nsfw {
+                    if raw_sub.is_empty() { "18+".to_string() } else { format!("18+ · {raw_sub}") }
+                } else {
+                    raw_sub
+                };
                 let tx = cx + 16.0 * d + sh;
                 let right = cx + cw;
                 let text_w = (right - 68.0 * d - sh - tx).max(40.0 * d);
                 r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
                 crate::parts::draw_tri_tick(batch, pal, right - 36.0 * d - sh, cy, d, 0);
             }
         }

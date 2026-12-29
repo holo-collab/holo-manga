@@ -237,12 +237,20 @@ impl AppState {
                 for (ry, rh, row) in self.migrate_targets_layout() {
                     let y = top + ry;
                     match row {
+                        MigrateTargetRow::SearchBar => {
+                            add(self.migrate_targets_search_rect(), &mut out);
+                        }
+                        MigrateTargetRow::FilterBar => {
+                            for (c, _, _) in self.migrate_targets_filter_chips() {
+                                add(c, &mut out);
+                            }
+                        }
                         MigrateTargetRow::QuickBar => {
                             for c in self.migrate_targets_quick_chips() {
                                 add(c, &mut out);
                             }
                         }
-                        MigrateTargetRow::Section(_) => {}
+                        MigrateTargetRow::Section(_) | MigrateTargetRow::Empty => {}
                         MigrateTargetRow::Selected { .. } | MigrateTargetRow::Unselected { .. } => {
                             add(self.card_row_rect(Rect::new(0.0, y, w, rh)), &mut out);
                         }

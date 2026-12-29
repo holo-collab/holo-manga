@@ -216,10 +216,7 @@ pub fn kept_sample(p: KeptPage, s: SampleSetup) -> (MangaDb, AppState) {
                 .collect();
         }
         KeptPage::MigrateTargets => {
-            st.migrate_targets = Some(MigrateTargetsState {
-                selected: vec![5],
-                next: MigrateTargetsNext::Configure,
-            });
+            st.migrate_targets = Some(MigrateTargetsState::new(vec![5], MigrateTargetsNext::Configure));
         }
         KeptPage::BulkMigrate => {
             st.bulk = Some(BulkMigrate {

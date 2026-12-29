@@ -640,6 +640,7 @@ impl AppState {
             Screen::GlobalSearch | Screen::MigrateSearch if !self.glass_page() => vec!["Language", find_tip!("Search")],
             Screen::Languages => vec![find_tip!("Find a language")],
             Screen::TranslateModels => vec![find_tip!("Find a model")],
+            Screen::MigrateTargets => vec![find_tip!("Search sources")],
             Screen::MangaDetail if self.selecting_chapters() => vec![""],
             Screen::MangaDetail if self.desk_title() => vec![check_new, "More"],
             Screen::MangaDetail if self.title_flow_on() => vec!["More"],
@@ -701,6 +702,7 @@ impl AppState {
             }
             Screen::Languages => out.push(icon(30.0, find_tip!("Find a language"))),
             Screen::TranslateModels => out.push(icon(32.0, find_tip!("Find a model"))),
+            Screen::MigrateTargets => out.push(icon(32.0, find_tip!("Search sources"))),
             Screen::MangaDetail if !self.selecting_chapters() => out.push(icon(28.0, check_new)),
             Screen::Extensions => out.push(icon(28.0, "Add repo")),
             Screen::Categories => out.push(text(80.0, 0.0, "")),

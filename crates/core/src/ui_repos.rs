@@ -48,13 +48,17 @@ impl AppState {
         self.toast(self.tr("Refreshing details & chapters..."));
     }
 
-    /// With 18+ off, an adult source still shows when the library reads from it.
-    pub(super) fn source_shown_for_age(&self, s: &SourceInfo) -> bool {
-        // The extension list's rating wins over the extension's own label when it is known.
-        let adult = match self.repo_extensions.iter().find(|e| e.pkg == s.pkg_name && !s.pkg_name.is_empty()) {
+    /// Whether `s` is classified as 18+ / NSFW (extension index rating overrides the source flag).
+    pub fn source_is_nsfw(&self, s: &SourceInfo) -> bool {
+        match self.repo_extensions.iter().find(|e| e.pkg == s.pkg_name && !s.pkg_name.is_empty()) {
             Some(e) => e.nsfw != 0,
             None => s.is_nsfw && !self.settings.all_ages_pkgs.contains(&s.pkg_name),
-        };
+        }
+    }
+
+    /// With 18+ off, an adult source still shows when the library reads from it.
+    pub(super) fn source_shown_for_age(&self, s: &SourceInfo) -> bool {
+        let adult = self.source_is_nsfw(s);
         self.settings.show_nsfw_sources
             || !adult
             || self.library.iter().any(|m| m.source_id == s.id)

@@ -76,9 +76,10 @@ pub use ui_check_writes::{library_list, read_library, save_check_answer, CheckAn
 #[path = "ui_bulk_migrate.rs"]
 mod ui_bulk_migrate;
 pub use ui_bulk_migrate::{
-    title_match, BulkItem, BulkMigrate, BulkState, MigrateTargetRow, MigrateTargetsNext,
-    MigrateTargetsState, BULK_MIGRATE_CONCURRENCY, BULK_ROW_H, BULK_SEARCH_CONCURRENCY,
-    MIGRATE_TARGET_QUICK_H, MIGRATE_TARGET_ROW_H, MIGRATE_TARGET_SEC_H,
+    title_match, BulkItem, BulkMigrate, BulkState, MigrateNsfwFilter, MigrateTargetRow,
+    MigrateTargetsNext, MigrateTargetsState, BULK_MIGRATE_CONCURRENCY, BULK_ROW_H,
+    BULK_SEARCH_CONCURRENCY, MIGRATE_TARGET_FILTER_H, MIGRATE_TARGET_QUICK_H, MIGRATE_TARGET_ROW_H,
+    MIGRATE_TARGET_SEARCH_H, MIGRATE_TARGET_SEC_H,
 };
 /// The "Select all" line on a source's migrate list.
 pub const MIGRATE_ALL_ROW_H: f32 = 48.0;
