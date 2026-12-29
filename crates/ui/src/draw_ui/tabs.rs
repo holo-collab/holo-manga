@@ -595,7 +595,11 @@ fn draw_history_tab(
         r.text(gl, batch, &h.manga_title, cx + 63.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         sub_buf.clear();
         sub_buf.push_str(&h.chapter_name);
-        if st.kind() != 1 {
+        if st.kind() == 2 {
+            if h.last_page_read > 0 {
+                let _ = write!(sub_buf, "{SEP}{}%", manga_core::ui::novel_progress_pct(h.last_page_read));
+            }
+        } else if st.kind() != 1 {
             let _ = write!(sub_buf, "{SEP}{}", interpolate(st.tr("Page {n}"), &[("n", &(h.last_page_read + 1).to_string())]));
         }
         r.text(gl, batch, &sub_buf, cx + 63.0 * d + sh, y + 51.0 * d, rem_em, text_w, Rgba::hex(pal.accent), rem_w);

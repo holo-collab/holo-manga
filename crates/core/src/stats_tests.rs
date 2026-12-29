@@ -541,4 +541,30 @@ fn novel_statistics_parity_reader_sync_backup_and_media_copy() {
     let empty_ani = st.library_filtered_empty_page().expect("filtered empty page for anime");
     assert_eq!(empty_ani.title, "No matching anime in Library");
     assert!(empty_ani.text.contains("anime hidden"), "got: {}", empty_ani.text);
+
+    // Light Novel permille progress (`344` -> `34%`, NEVER `page 344` / `Page 345`) across Title CTA, chapter row, history, and continue!
+    let mut ln_ch = n_chs[0].clone();
+    ln_ch.read = false;
+    ln_ch.last_page_read = 344;
+    st.settings.media_kind = MediaKind::Novel;
+    st.detail_manga = Some(n.clone());
+    st.detail_chapters = vec![ln_ch.clone()];
+    let (main, tail) = st.title_main_words().expect("novel continue words");
+    assert!(main.starts_with("Continue"), "got {main}");
+    assert_eq!(tail, " · 34%", "novel permille must format as percentage, not page 345");
+    assert_eq!(st.chapter_status(&ln_ch), crate::ui::RowStatus::Percent(34));
+    assert_eq!(crate::ui::RowStatus::Percent(34).words(), "34%");
+    st.history = vec![crate::model::HistoryEntry {
+        manga_id: n.id,
+        source_id: n.source_id,
+        manga_url: n.url.clone(),
+        manga_title: n.title.clone(),
+        chapter_id: ln_ch.id,
+        chapter_url: ln_ch.url.clone(),
+        chapter_name: ln_ch.name.clone(),
+        last_page_read: 344,
+        last_read_ms: base_ms,
+        ..Default::default()
+    }];
+    assert_eq!(st.history_line(0), "Ch 1 · 34% · 20:00");
 }

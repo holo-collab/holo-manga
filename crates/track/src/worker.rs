@@ -1698,22 +1698,38 @@ impl Core {
             }
         }
         // 2b. For Light Novels whose English title only matches a Manga adaptation on AniList,
-        // run one unfiltered MANGA search and follow any `NOVEL` relation edge to its Light Novel entry.
+        // run unfiltered MANGA searches and follow any `NOVEL` relation edge to its Light Novel entry.
         if matches!(res, Ok(None)) && media == Media::Novel && self.latest.meta.load(Ordering::Relaxed) == ticket {
-            let adapted = self
-                .anilist_public_or_authed(&|t| extras::title_meta_req_unfiltered_manga(primary_query, t))
-                .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, primary_query));
-            if let Ok(Some(cand_meta)) = adapted {
-                if cand_meta.format == "Novel" {
-                    res = Ok(Some(cand_meta));
-                } else if let Some(rel) = cand_meta.relations.iter().find(|r| r.media == 2 && r.anilist_id > 0) {
-                    if self.latest.meta.load(Ordering::Relaxed) == ticket {
-                        let novel_res = self
-                            .anilist_public_or_authed(&|t| extras::title_meta_req(Media::Novel, Some(rel.anilist_id), None, primary_query, t))
-                            .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, primary_query))
-                            .map_err(|e| plain(&e));
-                        if matches!(novel_res, Ok(Some(_))) {
-                            res = novel_res;
+            for cand in candidates.iter().take(2) {
+                if self.latest.meta.load(Ordering::Relaxed) != ticket {
+                    return;
+                }
+                let adapted = self
+                    .anilist_public_or_authed(&|t| extras::title_meta_req_unfiltered_manga(cand, t))
+                    .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, cand));
+                if let Ok(Some(mut cand_meta)) = adapted {
+                    if cand_meta.format == "Novel" {
+                        if !cand.is_empty() && !cand_meta.alt_titles.iter().any(|x| x.eq_ignore_ascii_case(cand)) {
+                            cand_meta.alt_titles.push(cand.clone());
+                        }
+                        res = Ok(Some(cand_meta));
+                        break;
+                    } else if let Some(rel) = cand_meta.relations.iter().find(|r| r.media == 2 && r.anilist_id > 0) {
+                        if self.latest.meta.load(Ordering::Relaxed) == ticket {
+                            let novel_res = self
+                                .anilist_public_or_authed(&|t| extras::title_meta_req(Media::Novel, Some(rel.anilist_id), None, cand, t))
+                                .and_then(|r| extras::read_title_meta_for(&r.body, Media::Novel, now, cand))
+                                .map_err(|e| plain(&e));
+                            if let Ok(Some(mut novel_meta)) = novel_res {
+                                if !cand.is_empty()
+                                    && !novel_meta.title.eq_ignore_ascii_case(cand)
+                                    && !novel_meta.alt_titles.iter().any(|x| x.eq_ignore_ascii_case(cand))
+                                {
+                                    novel_meta.alt_titles.push(cand.clone());
+                                }
+                                res = Ok(Some(novel_meta));
+                                break;
+                            }
                         }
                     }
                 }
@@ -1918,8 +1934,8 @@ impl Core {
 
     fn fetch_discover(&mut self, kind: DiscoverKind, media: Media, page: u32, season: Option<(String, i32)>, ticket: u64) {
         let s_ref = season.as_ref().map(|(s, y)| (s.as_str(), *y));
-        // Skip proxy for Media::Novel until the edge proxy supports `?media=novel`.
-        if media != Media::Novel {
+        // Skip proxy for Media::Novel and Popular until the edge proxy supports `?media=novel` & `kind=popular`.
+        if media != Media::Novel && kind != DiscoverKind::Popular {
             if let Some(body) = self.try_meta_proxy(|b, k| extras::proxy_discover_req(b, k, kind, media, page, s_ref)) {
                 if let Ok(parsed) = extras::read_proxy_discover(&body) {
                     self.say(Event::Discover { ticket, kind, media, page, result: Ok(parsed) });

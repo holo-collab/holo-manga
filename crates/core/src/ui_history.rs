@@ -437,6 +437,12 @@ impl AppState {
         let (hh, mm) = (s / 3600, s / 60 % 60);
         if self.kind() == 1 {
             let _ = write!(buf, "{} · {hh:02}:{mm:02}", h.chapter_name);
+        } else if self.kind() == 2 {
+            if h.last_page_read > 0 {
+                let _ = write!(buf, "{} · {}% · {hh:02}:{mm:02}", h.chapter_name, novel_progress_pct(h.last_page_read));
+            } else {
+                let _ = write!(buf, "{} · {hh:02}:{mm:02}", h.chapter_name);
+            }
         } else {
             let _ = write!(buf, "{} · page {} · {hh:02}:{mm:02}", h.chapter_name, h.last_page_read + 1);
         }

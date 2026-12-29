@@ -932,7 +932,9 @@ impl AppState {
     /// (", page 4", or nothing) is always shown whole.
     pub fn detail_fab_label_parts(&self) -> (String, String) {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
-        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let kind = self.detail_manga.as_ref().map_or(0, |m| m.kind);
+        let anime = kind == 1;
+        let novel = kind == 2;
         let verb = match (started, anime) {
             (true, false) => self.tr("Continue reading"),
             (true, true) => self.tr("Continue watching"),
@@ -943,7 +945,15 @@ impl AppState {
         let ch = &chs[i];
         // An episode called only "3" reads better as "Episode 3".
         let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
-        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(", page {}", ch.last_page_read + 1) } else { String::new() };
+        let end = if !anime && !ch.read && ch.last_page_read > 0 {
+            if novel {
+                format!(", {}%", novel_progress_pct(ch.last_page_read))
+            } else {
+                format!(", page {}", ch.last_page_read + 1)
+            }
+        } else {
+            String::new()
+        };
         (format!("{verb} · {name}"), end)
     }
 

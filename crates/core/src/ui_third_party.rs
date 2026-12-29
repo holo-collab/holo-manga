@@ -53,6 +53,7 @@ fn discover_cache_key(kind: DiscoverKind, media: Media, now_ms: i64) -> String {
     let k = match kind {
         DiscoverKind::Trending => "trending",
         DiscoverKind::Seasonal => "seasonal",
+        DiscoverKind::Popular => "popular",
         DiscoverKind::TopRated => "top",
     };
     if kind == DiscoverKind::Seasonal && media == Media::Anime {
@@ -546,10 +547,21 @@ impl AppState {
             ..Default::default()
         });
         let now = self.tracking_now();
+        let cids = if m.id > 0 {
+            holo_track::store::cross_ids_for_manga(db.conn(), m.id).unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let has_explicit_id = cids.anilist.is_some_and(|n| n > 0) || cids.mal.is_some_and(|n| n > 0);
+        let alt_titles = extras::extract_alt_titles_from_description(&m.description);
+        let cache_valid = |meta: &TitleMetadata| -> bool {
+            title_meta_fresh(meta, now)
+                && (has_explicit_id || extras::cached_meta_matches_title(meta, &m.title, &alt_titles))
+        };
         // Reuse in-memory metadata if it belongs to this exact title and is fresh + complete.
         if self.detail_meta_key.as_ref() == Some(&key) {
             if let Some(meta) = self.detail_meta.as_ref() {
-                if title_meta_fresh(meta, now) {
+                if cache_valid(meta) {
                     self.detail_meta_loading = false;
                     return;
                 }
@@ -569,12 +581,17 @@ impl AppState {
                 .and_then(|(_, raw)| serde_json::from_str::<TitleMetadata>(&raw).ok())
         };
         if let Some(cached) = cached {
-            let fresh = title_meta_fresh(&cached, now);
-            self.detail_meta = Some(std::sync::Arc::new(cached));
-            self.detail_meta_key = Some(key.clone());
-            if fresh {
+            if cache_valid(&cached) {
+                self.detail_meta = Some(std::sync::Arc::new(cached));
+                self.detail_meta_key = Some(key.clone());
                 self.detail_meta_loading = false;
                 return;
+            }
+            if has_explicit_id || extras::cached_meta_matches_title(&cached, &m.title, &alt_titles) {
+                self.detail_meta = Some(std::sync::Arc::new(cached));
+                self.detail_meta_key = Some(key.clone());
+            } else {
+                self.detail_meta = None;
             }
         } else if self.detail_meta_key.as_ref() != Some(&key) {
             self.detail_meta = None;
@@ -1528,7 +1545,9 @@ impl AppState {
         let need_fetch = self.discover.items.is_empty() || self.discover.media != media;
         self.discover.media = media;
         if media != Media::Anime && self.discover.kind == DiscoverKind::Seasonal {
-            self.discover.kind = DiscoverKind::Trending;
+            self.discover.kind = DiscoverKind::Popular;
+        } else if media == Media::Anime && self.discover.kind == DiscoverKind::Popular {
+            self.discover.kind = DiscoverKind::Seasonal;
         }
         self.push_screen(Screen::Discover);
         if need_fetch {
@@ -1546,6 +1565,7 @@ impl AppState {
         } else {
             vec![
                 (DiscoverKind::Trending, self.tr("Trending")),
+                (DiscoverKind::Popular, self.tr("Popular")),
                 (DiscoverKind::TopRated, self.tr("Top Rated")),
             ]
         }
@@ -1575,7 +1595,9 @@ impl AppState {
         }
         self.discover.media = media;
         if media != Media::Anime && self.discover.kind == DiscoverKind::Seasonal {
-            self.discover.kind = DiscoverKind::Trending;
+            self.discover.kind = DiscoverKind::Popular;
+        } else if media == Media::Anime && self.discover.kind == DiscoverKind::Popular {
+            self.discover.kind = DiscoverKind::Seasonal;
         }
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
@@ -1703,7 +1725,7 @@ impl AppState {
             let seg_rect = Rect::new(x0, y0 + h + 10.0 * d, avail, h);
             (seg_rect, media_rect)
         } else {
-            let media_w = 240.0 * d;
+            let media_w = 270.0 * d;
             let gap = 14.0 * d;
             let seg_w = (avail - media_w - gap).max(200.0 * d);
             (Rect::new(x0, y0, seg_w, h), Rect::new(x0 + seg_w + gap, y0, media_w, h))

@@ -88,6 +88,12 @@ pub fn titles_label(n: usize) -> String {
     if n == 1 { "1 title".into() } else { format!("{n} titles") }
 }
 
+/// Converts Light Novel permille scroll progress (`0..=1000` stored in `last_page_read`) to a
+/// clamped `1..=99` display percentage for in-progress chapters.
+pub fn novel_progress_pct(permille: i32) -> i32 {
+    ((permille as f32) / 10.0).round().clamp(1.0, 99.0) as i32
+}
+
 impl AppState {
     pub fn titles_label_tr(&self, n: usize) -> String {
         if n == 1 {

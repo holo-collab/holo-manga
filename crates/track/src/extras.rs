@@ -283,6 +283,7 @@ pub struct TitleMetadata {
 pub enum DiscoverKind {
     Trending,
     Seasonal,
+    Popular,
     TopRated,
 }
 
@@ -1234,16 +1235,111 @@ pub fn title_search_candidates(title: &str, alt_titles: &[String]) -> Vec<String
     out
 }
 
-fn title_similarity_bonus(query: &str, m: &Value) -> i64 {
+/// Strips a trailing parenthetical (`(...)`, `[...]`, `【...】`) or subtitle (`: ...`, ` - ...`,
+/// ` – ...`, ` — ...`) to extract the main base title for exact-prefix comparison.
+fn title_base_form(raw: &str) -> String {
+    let mut s = strip_any_trailing_brackets(raw);
+    for sep in [": ", " - ", " \u{2013} ", " \u{2014} ", " (", " ["] {
+        if let Some((left, _)) = s.split_once(sep) {
+            let trimmed = left.trim();
+            if trimmed.chars().count() >= 4 {
+                s = trimmed.to_string();
+            }
+        }
+    }
+    s
+}
+
+/// Scores how closely a single candidate title string `cand` matches `query`.
+/// Exact match: 1_000_000; base-exact (ignoring trailing subtitle/parenthetical): 920_000;
+/// word-boundary prefix: 550_000..800_000; mid-string substring: 200_000..400_000;
+/// word overlap: 0..180_000.
+fn title_str_similarity(query: &str, cand: &str) -> i64 {
     let nq = norm_cmp(query);
-    if nq.is_empty() {
+    let nt = norm_cmp(cand);
+    if nq.is_empty() || nt.is_empty() {
         return 0;
+    }
+    if nt == nq {
+        return 1_000_000;
+    }
+    // Exact match after stripping parenthetical/subtitle on either side:
+    // e.g. "Please Leave Me Alone" vs "Please Leave Me Alone (For Some Reason, She Wants...)"
+    // must decisively beat unrelated titles that merely end with the phrase ("Your Grace, Please Leave Me Alone").
+    let base_t = norm_cmp(&title_base_form(cand));
+    let base_q = norm_cmp(&title_base_form(query));
+    if (!base_t.is_empty() && base_t == nq) || (!base_q.is_empty() && base_q == nt) || (!base_t.is_empty() && !base_q.is_empty() && base_t == base_q) {
+        return 920_000;
     }
     let q_words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(|w| w.to_lowercase())
         .collect();
+    let t_words: Vec<String> = cand
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect();
+    if nt.len() >= 4 && nq.len() >= 4 {
+        let ratio = (nt.len().min(nq.len()) as f64) / (nt.len().max(nq.len()) as f64);
+        let word_prefix = !q_words.is_empty()
+            && !t_words.is_empty()
+            && ((t_words.len() >= q_words.len() && t_words[..q_words.len()] == q_words[..])
+                || (q_words.len() >= t_words.len() && q_words[..t_words.len()] == t_words[..]));
+        if word_prefix || nt.starts_with(&nq) || nq.starts_with(&nt) {
+            return 550_000 + (ratio * 250_000.0) as i64;
+        }
+        if nt.contains(&nq) || nq.contains(&nt) {
+            return 200_000 + (ratio * 200_000.0) as i64;
+        }
+    }
+    if !q_words.is_empty() && !t_words.is_empty() {
+        let hits = q_words.iter().filter(|w| t_words.contains(w)).count();
+        if hits > 0 {
+            let denom = q_words.len().max(t_words.len());
+            return ((hits as f64 / denom as f64) * 180_000.0) as i64;
+        }
+    }
+    0
+}
+
+/// Returns true if a cached `TitleMetadata` still plausibly belongs to `title` / `alt_titles`.
+/// Used to auto-refresh stale cached entries that were previously matched to an unrelated book.
+pub fn cached_meta_matches_title(meta: &TitleMetadata, title: &str, alt_titles: &[String]) -> bool {
+    let queries = title_search_candidates(title, alt_titles);
+    if queries.is_empty() {
+        return true;
+    }
+    let mut meta_titles: Vec<&str> = Vec::new();
+    if !meta.title.trim().is_empty() {
+        meta_titles.push(meta.title.as_str());
+    }
+    if !meta.native_title.trim().is_empty() {
+        meta_titles.push(meta.native_title.as_str());
+    }
+    for a in &meta.alt_titles {
+        if !a.trim().is_empty() {
+            meta_titles.push(a.as_str());
+        }
+    }
+    if meta_titles.is_empty() {
+        return false;
+    }
+    for q in &queries {
+        for mt in &meta_titles {
+            if title_str_similarity(q, mt) >= 450_000 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn title_similarity_bonus(query: &str, m: &Value) -> i64 {
+    if norm_cmp(query).is_empty() {
+        return 0;
+    }
     let mut best = 0i64;
     let mut titles: Vec<&str> = Vec::new();
     for k in ["userPreferred", "english", "romaji", "native"] {
@@ -1259,36 +1355,21 @@ fn title_similarity_bonus(query: &str, m: &Value) -> i64 {
         }
     }
     for t in titles {
-        let nt = norm_cmp(t);
-        if nt.is_empty() {
-            continue;
-        }
-        if nt == nq {
-            return 1_000_000;
-        }
-        if nt.len() >= 4 && nq.len() >= 4 && (nt.contains(&nq) || nq.contains(&nt)) {
-            let ratio = (nt.len().min(nq.len()) as f64) / (nt.len().max(nq.len()) as f64);
-            let sc = 350_000 + (ratio * 350_000.0) as i64;
-            best = best.max(sc);
-            continue;
-        }
-        if !q_words.is_empty() {
-            let t_words: Vec<String> = t
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .map(|w| w.to_lowercase())
-                .collect();
-            if !t_words.is_empty() {
-                let hits = q_words.iter().filter(|w| t_words.contains(w)).count();
-                if hits > 0 {
-                    let denom = q_words.len().max(t_words.len());
-                    let sc = ((hits as f64 / denom as f64) * 300_000.0) as i64;
-                    best = best.max(sc);
-                }
-            }
+        best = best.max(title_str_similarity(query, t));
+        if best >= 1_000_000 {
+            return best;
         }
     }
     best
+}
+
+fn has_novel_relation(m: &Value) -> bool {
+    m["relations"]["edges"].as_array().is_some_and(|edges| {
+        edges.iter().any(|e| {
+            e["node"]["format"].as_str().is_some_and(|f| f.eq_ignore_ascii_case("NOVEL"))
+                && e["node"]["id"].as_i64().is_some_and(|id| id > 0)
+        })
+    })
 }
 
 pub fn title_meta_req(
@@ -1313,7 +1394,7 @@ pub fn title_meta_req(
         anilist::post_opt(&q, &[("idMal", mid.to_string()), ("type", mt)], token)
     } else {
         let q = format!(
-            "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 5) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{skip}{adult_filter}) {{ format popularity {META_FIELDS} }} }} }}"
+            "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 10) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{skip}{adult_filter}) {{ format popularity {META_FIELDS} }} }} }}"
         );
         anilist::post_opt(&q, &[("search", anilist::json(title)), ("type", mt)], token)
     }
@@ -1324,7 +1405,7 @@ pub fn title_meta_req(
 pub fn title_meta_req_unfiltered_manga(title: &str, token: Option<&Token>) -> HttpRequest {
     let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
     let q = format!(
-        "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 5) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{adult_filter}) {{ format popularity {META_FIELDS} }} }} }}"
+        "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 10) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]{adult_filter}) {{ format popularity {META_FIELDS} }} }} }}"
     );
     anilist::post_opt(&q, &[("search", anilist::json(title)), ("type", anilist::json("MANGA"))], token)
 }
@@ -1350,8 +1431,10 @@ pub fn read_title_meta_for(body: &str, media: Media, now_ms: i64, query: &str) -
                 let fmt = x["format"].as_str().unwrap_or("");
                 let fmt_bonus: i64 = if media == Media::Novel {
                     match fmt {
-                        "NOVEL" => 100_000,
+                        "NOVEL" => 250_000,
+                        "MANGA" if has_novel_relation(x) => 170_000,
                         "MANGA" => 20_000,
+                        _ if has_novel_relation(x) => 150_000,
                         _ => 0,
                     }
                 } else {
@@ -2007,7 +2090,7 @@ pub fn discover_req(
         Media::Novel => ", format_in: [NOVEL]",
         Media::Anime => "",
     };
-    let fields = "id idMal title { userPreferred } coverImage { large } averageScore startDate { year } format chapters episodes nextAiringEpisode { episode airingAt }";
+    let fields = "id idMal title { userPreferred english } coverImage { large } averageScore startDate { year } format chapters episodes nextAiringEpisode { episode airingAt }";
     let p = page.max(1).to_string();
     let adult_filter = if cfg!(feature = "appstore") { ", isAdult: false" } else { "" };
     match (kind, media, season) {
@@ -2016,6 +2099,12 @@ pub fn discover_req(
                 "query ($page: Int, $season: MediaSeason, $year: Int) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC{adult_filter}) {{ {fields} }} }} }}"
             );
             anilist::post_opt(&q, &[("page", p), ("season", anilist::json(s)), ("year", y.to_string())], token)
+        }
+        (DiscoverKind::Popular, _, _) => {
+            let q = format!(
+                "query ($page: Int, $type: MediaType) {{ Page(page: $page, perPage: 24) {{ pageInfo {{ hasNextPage }} media(type: $type, sort: POPULARITY_DESC{skip}{adult_filter}) {{ {fields} }} }} }}"
+            );
+            anilist::post_opt(&q, &[("page", p), ("type", mt)], token)
         }
         (DiscoverKind::TopRated, _, _) => {
             let q = format!(
@@ -2041,7 +2130,19 @@ pub fn read_discover(body: &str, media: Media) -> Result<(Vec<DiscoverItem>, boo
     let mut out = Vec::with_capacity(list.len());
     for m in list {
         let Some(id) = m["id"].as_i64() else { continue };
-        let title = m["title"]["userPreferred"].as_str().unwrap_or("").to_string();
+        // For Light Novels, prefer English title when available so Discover cards are immediately
+        // recognizable and tapping them matches English LNReader extensions cleanly.
+        let title = if media == Media::Novel {
+            m["title"]["english"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| m["title"]["userPreferred"].as_str().map(str::trim))
+                .unwrap_or("")
+                .to_string()
+        } else {
+            m["title"]["userPreferred"].as_str().unwrap_or("").to_string()
+        };
         if title.is_empty() {
             continue;
         }
@@ -2184,6 +2285,7 @@ pub fn proxy_discover_req(
     let k = match kind {
         DiscoverKind::Trending => "trending",
         DiscoverKind::Seasonal => "seasonal",
+        DiscoverKind::Popular => "popular",
         DiscoverKind::TopRated => "top",
     };
     let mut url = format!("{}/v1/discover?media={m}&kind={k}&page={}", base.trim_end_matches('/'), page.max(1));
@@ -2536,5 +2638,69 @@ mod tests {
         let mu = read_mangaupdates_fallback_meta_for(mu_body, &["Demo Title".into()], Media::Novel, 99).unwrap();
         assert_eq!(mu.format, "Novel");
         assert_eq!(mu.scores[0].score_x100, 840);
+    }
+
+    #[test]
+    fn novel_base_exact_synonym_beats_unrelated_suffix_and_discover_popular_uses_english() {
+        // Real AniList response for "Please Leave Me Alone":
+        // 186926 ("Koushaku-sama...", synonym "Your Grace, Please Leave Me Alone") must NOT beat
+        // 151360 ("Douka Ore wo Houtte Oitekure", synonym "Please Leave Me Alone (For Some Reason...)")!
+        let page_json = r#"{
+            "data": { "Page": { "media": [
+                {
+                    "id": 186926, "format": "MANGA", "popularity": 529,
+                    "title": { "romaji": "Koushaku-sama, Akusai no Watashi wa Mou Houtteoite Kudasai", "english": "Your Grace, Please Just Forget About This Wicked Wife!", "native": "公爵様、悪妻の私はもう放っておいてください", "userPreferred": "Koushaku-sama, Akusai no Watashi wa Mou Houtteoite Kudasai" },
+                    "synonyms": ["Your Grace, Please Leave Me Alone", "Duke, please leave me alone as a bad wife."],
+                    "relations": { "edges": [{ "relationType": "ADAPTATION", "node": { "id": 186927, "type": "MANGA", "format": "NOVEL", "title": { "userPreferred": "Koushaku-sama, Akusai no Watashi wa Mou Houtteoite Kudasai" } } }] }
+                },
+                {
+                    "id": 151214, "format": "MANGA", "popularity": 28,
+                    "title": { "romaji": "Yan Dong Xiansheng Bie Guolai", "userPreferred": "Yan Dong Xiansheng Bie Guolai" },
+                    "synonyms": ["Please Leave Me Alone, Mr. Yan Dong!"],
+                    "relations": { "edges": [] }
+                },
+                {
+                    "id": 151360, "format": "MANGA", "popularity": 6595,
+                    "title": { "romaji": "Douka Ore wo Houtte Oitekure: Naze ka Bocchi no Owatta Koukou Seikatsu wo Kanojo ga Kaeyou to Shitekuru", "english": "Let Me Be Single in Peace!", "userPreferred": "Douka Ore wo Houtte Oitekure: Naze ka Bocchi no Owatta Koukou Seikatsu wo Kanojo ga Kaeyou to Shitekuru" },
+                    "synonyms": ["Please Leave Me Alone (For Some Reason, She Wants to Change a Lone Wolf's Helpless High School Life)", "Bochikano"],
+                    "relations": { "edges": [{ "relationType": "ADAPTATION", "node": { "id": 142243, "type": "MANGA", "format": "NOVEL", "title": { "userPreferred": "Douka Ore wo Houtte Oitekure" } } }] }
+                }
+            ] } }
+        }"#;
+        let picked = read_title_meta_for(page_json, Media::Novel, 1234, "Please Leave Me Alone").unwrap().unwrap();
+        assert_eq!(picked.anilist_id, 151360, "base-exact parenthetical synonym must beat unrelated suffix");
+        assert!(picked.relations.iter().any(|r| r.media == 2 && r.anilist_id == 142243));
+
+        // Cache validation rejects stale wrong Koushaku-sama cache and accepts Douka Ore with matched alt title.
+        let wrong_cache = TitleMetadata {
+            anilist_id: 186927,
+            title: "Koushaku-sama, Akusai no Watashi wa Mou Houtteoite Kudasai".into(),
+            native_title: "公爵様、悪妻の私はもう放っておいてください".into(),
+            alt_titles: vec!["Your Grace, Please Just Forget About This Wicked Wife!".into()],
+            ..Default::default()
+        };
+        assert!(!cached_meta_matches_title(&wrong_cache, "Please Leave Me Alone", &[]));
+        let right_cache = TitleMetadata {
+            anilist_id: 142243,
+            title: "Douka Ore wo Houtte Oitekure".into(),
+            alt_titles: vec!["Please Leave Me Alone".into()],
+            ..Default::default()
+        };
+        assert!(cached_meta_matches_title(&right_cache, "Please Leave Me Alone", &[]));
+
+        // Discover Popular for Novels uses POPULARITY_DESC + format_in: [NOVEL] and prefers English titles.
+        let pop_req = discover_req(DiscoverKind::Popular, Media::Novel, 1, None, None);
+        let body = pop_req.body.as_deref().unwrap();
+        assert!(body.contains("sort: POPULARITY_DESC") && body.contains("format_in: [NOVEL]"));
+        let disc_json = r#"{
+            "data": { "Page": { "pageInfo": { "hasNextPage": true }, "media": [
+                { "id": 99026, "idMal": 86769, "format": "NOVEL", "averageScore": 88, "title": { "userPreferred": "Kusuriya no Hitorigoto", "english": "The Apothecary Diaries" }, "coverImage": { "large": "https://img/a.jpg" } },
+                { "id": 221719, "format": "NOVEL", "title": { "userPreferred": "Ao no Hako Epilogue", "english": null }, "coverImage": { "large": "https://img/b.jpg" } }
+            ] } }
+        }"#;
+        let (items, has_more) = read_discover(disc_json, Media::Novel).unwrap();
+        assert!(has_more);
+        assert_eq!(items[0].title, "The Apothecary Diaries");
+        assert_eq!(items[1].title, "Ao no Hako Epilogue");
     }
 }
