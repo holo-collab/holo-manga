@@ -14,7 +14,7 @@ class UpdateWordingTest {
             }""")
             val items = listOf(LibraryUpdateNotifier.Companion.Updated("Chapter {n}", 3))
             val text = n.doneText(3, 2, 0, items, false, false)!!
-            assertEquals("3 bab baru dalam 2 manga", text.title)
+            assertEquals("3 bab baru dalam 2 judul", text.title)
             assertEquals("3 baru · Chapter {n}", text.collapsed)
             assertEquals("1 new episode", n.summaryTitle(1, 1, true))
         } finally {
