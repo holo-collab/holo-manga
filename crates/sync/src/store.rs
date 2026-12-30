@@ -155,6 +155,21 @@ fn manga_key(source_id: i64, url: &str) -> String {
     format!("{source_id}:{url}")
 }
 
+fn parse_manga_key(key: &str) -> Option<(i64, &str)> {
+    let (sid, url) = key.split_once(':')?;
+    Some((sid.parse::<i64>().ok()?, url))
+}
+
+fn has_library_updated_col(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE name = 'library_updated_ms')",
+        [],
+        |r| r.get::<_, i32>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
 pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Result<()> {
     let device_id = ensure_device_id(conn);
     match op {
@@ -394,6 +409,8 @@ pub fn export_snapshot(
         }
     }
 
+    let has_lib_updated = has_library_updated_col(conn);
+    let lib_updated_expr = if has_lib_updated { "m.library_updated_ms" } else { "0" };
     let mut manga_rows = Vec::new();
     {
         let usage_clause = if has_usage_tables {
@@ -405,7 +422,7 @@ pub fn export_snapshot(
             format!(
                 "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
                         m.status, m.thumbnail_url, m.in_library, m.is_private, m.category_id, m.reader_mode,
-                        m.last_updated, m.date_added, m.kind
+                        m.last_updated, m.date_added, m.kind, {lib_updated_expr}
                  FROM manga m
                  WHERE m.in_library != 0
                     OR EXISTS (SELECT 1 FROM chapters c WHERE c.manga_id = m.id AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0))
@@ -416,7 +433,7 @@ pub fn export_snapshot(
             format!(
                 "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
                         m.status, m.thumbnail_url, m.in_library, m.is_private, m.category_id, m.reader_mode,
-                        m.last_updated, m.date_added, m.kind
+                        m.last_updated, m.date_added, m.kind, {lib_updated_expr}
                  FROM manga m
                  WHERE m.is_private = 0
                    AND (
@@ -447,6 +464,7 @@ pub fn export_snapshot(
                 r.get::<_, i64>(14)?,
                 r.get::<_, i64>(15)?,
                 r.get::<_, i32>(16)?,
+                r.get::<_, i64>(17)?,
             ))
         })?;
         for row in mapped.flatten() {
@@ -516,7 +534,12 @@ pub fn export_snapshot(
             .flatten()
             .collect();
 
-        let category_name = if m.12 > 0 { cat_names.get(&m.12).cloned() } else { None };
+        let mk = manga_key(m.1, &m.2);
+        let del_ts = tombstone_time(conn, "manga", &mk);
+        let lib_ts = m.17.max(m.15);
+        // Never export a tombstoned title as `in_library: true` unless it was re-added after deletion.
+        let in_library = m.10 && (del_ts == 0 || lib_ts > del_ts);
+        let category_name = if in_library && m.12 > 0 { cat_names.get(&m.12).cloned() } else { None };
         let usage_daily = if m.11 {
             Vec::new()
         } else {
@@ -532,12 +555,13 @@ pub fn export_snapshot(
             genre: m.7,
             status: m.8,
             thumbnail_url: m.9,
-            in_library: m.10,
-            is_private: m.11,
+            in_library,
+            is_private: in_library && m.11,
             category_name,
             reader_mode: m.13,
             last_updated: m.14,
             date_added: m.15,
+            library_updated_ms: m.17,
             kind: m.16,
             chapters,
             tracks,
@@ -795,18 +819,67 @@ fn apply_snapshot(
     include_private: bool,
     report: &mut ApplyReport,
 ) -> rusqlite::Result<()> {
+    let has_lib_updated = has_library_updated_col(conn);
     for t in &snap.tombstones {
         let _ = upsert_tombstone(conn, &t.kind, &t.key, t.deleted_ms);
     }
 
+    // Actively enforce every merged tombstone (both local and from `snap.tombstones`) against
+    // existing local library rows, categories, and repos. Without this step, compacted snapshots
+    // (whose server pruned earlier removal deltas) never removed migrated/deleted titles on other
+    // devices, which then re-exported them in later snapshots.
+    let all_tombstones: Vec<(String, String, i64)> = {
+        let mut stmt = conn.prepare("SELECT kind, key, deleted_ms FROM sync_tombstones")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .flatten()
+            .collect()
+    };
+    for (kind, key, del_ts) in &all_tombstones {
+        match kind.as_str() {
+            "manga" => {
+                if let Some((sid, url)) = parse_manga_key(key) {
+                    let sql = if has_lib_updated {
+                        "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0, airing_notify = 0
+                         WHERE source_id = ?1 AND url = ?2 AND in_library != 0
+                           AND MAX(date_added, library_updated_ms) <= ?3"
+                    } else {
+                        "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0, airing_notify = 0
+                         WHERE source_id = ?1 AND url = ?2 AND in_library != 0
+                           AND date_added <= ?3"
+                    };
+                    if let Ok(changed) = conn.execute(sql, params![sid, url, del_ts])
+                        && changed > 0
+                    {
+                        report.titles_touched += changed;
+                    }
+                }
+            }
+            "category" => {
+                if let Some(cid) = conn
+                    .query_row("SELECT id FROM categories WHERE name = ?1", params![key], |r| r.get::<_, i64>(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+                {
+                    let _ = conn.execute("UPDATE manga SET category_id = 0 WHERE category_id = ?1", params![cid]);
+                    let _ = conn.execute("DELETE FROM categories WHERE id = ?1", params![cid]);
+                }
+            }
+            "repo" => {
+                let _ = conn.execute("DELETE FROM repos WHERE url = ?1", params![key]);
+            }
+            _ => {}
+        }
+    }
+
     for cat in &snap.categories {
-        if tombstone_time(conn, "category", &cat.name) <= snap.created_ms {
+        if tombstone_time(conn, "category", &cat.name) == 0 {
             let _ = ensure_category(conn, &cat.name, cat.sort_order);
         }
     }
 
     for repo in &snap.repos {
-        if tombstone_time(conn, "repo", &repo.url) <= snap.created_ms {
+        if tombstone_time(conn, "repo", &repo.url) == 0 {
             let inserted = conn.execute(
                 "INSERT OR IGNORE INTO repos (url, name, sides) VALUES (?1, ?2, ?3)",
                 params![repo.url, repo.name, repo.sides],
@@ -854,7 +927,11 @@ fn apply_snapshot(
         }
         let mk = manga_key(m.source_id, &m.url);
         let del_ts = tombstone_time(conn, "manga", &mk);
-        let manga_ts = m.date_added.max(m.last_updated).max(snap.created_ms);
+        // Compare tombstones ONLY against actual library add/re-add time (`library_updated_ms` /
+        // `date_added`). Never use `snap.created_ms` or `m.last_updated` (background chapter checks),
+        // or any newer snapshot/update from another device will resurrect migrated/deleted titles.
+        let manga_added_ts = m.library_updated_ms.max(m.date_added);
+        let allow_in_library = m.in_library && (del_ts == 0 || manga_added_ts > del_ts);
         let manga_id = upsert_manga_row(
             conn,
             m.source_id,
@@ -868,17 +945,40 @@ fn apply_snapshot(
             &m.thumbnail_url,
             m.kind,
         )?;
-        if m.in_library && del_ts < manga_ts {
+        if allow_in_library {
+            if del_ts > 0 {
+                let _ = clear_tombstone(conn, "manga", &mk);
+            }
             let cat_id = category_id_opt(conn, m.category_name.as_deref());
-            conn.execute(
-                "UPDATE manga SET in_library = 1,
-                 is_private = CASE WHEN ?1 != 0 THEN 1 ELSE is_private END,
-                 category_id = CASE WHEN category_id = 0 THEN ?2 ELSE category_id END,
-                 reader_mode = COALESCE(reader_mode, ?3),
-                 date_added = CASE WHEN date_added = 0 THEN ?4 ELSE date_added END
-                 WHERE id = ?5",
-                params![if m.is_private { 1 } else { 0 }, cat_id, m.reader_mode, m.date_added, manga_id],
-            )?;
+            if has_lib_updated {
+                conn.execute(
+                    "UPDATE manga SET in_library = 1,
+                     is_private = CASE WHEN ?1 != 0 THEN 1 ELSE is_private END,
+                     category_id = CASE WHEN category_id = 0 THEN ?2 ELSE category_id END,
+                     reader_mode = COALESCE(reader_mode, ?3),
+                     date_added = CASE WHEN date_added = 0 THEN ?4 ELSE date_added END,
+                     library_updated_ms = MAX(library_updated_ms, ?5)
+                     WHERE id = ?6",
+                    params![
+                        if m.is_private { 1 } else { 0 },
+                        cat_id,
+                        m.reader_mode,
+                        m.date_added,
+                        manga_added_ts,
+                        manga_id
+                    ],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE manga SET in_library = 1,
+                     is_private = CASE WHEN ?1 != 0 THEN 1 ELSE is_private END,
+                     category_id = CASE WHEN category_id = 0 THEN ?2 ELSE category_id END,
+                     reader_mode = COALESCE(reader_mode, ?3),
+                     date_added = CASE WHEN date_added = 0 THEN ?4 ELSE date_added END
+                     WHERE id = ?5",
+                    params![if m.is_private { 1 } else { 0 }, cat_id, m.reader_mode, m.date_added, manga_id],
+                )?;
+            }
             report.titles_touched += 1;
         }
         let hist_cleared_kind = tombstone_time(conn, "history", &format!("kind:{}", m.kind)).max(hist_cleared_all);
@@ -1013,8 +1113,9 @@ fn apply_op(
                 return Ok(());
             }
             let mk = manga_key(*source_id, url);
+            let has_lib_updated = has_library_updated_col(conn);
             if *in_library {
-                if tombstone_time(conn, "manga", &mk) > *updated_ms {
+                if tombstone_time(conn, "manga", &mk) >= *updated_ms {
                     return Ok(());
                 }
                 let _ = clear_tombstone(conn, "manga", &mk);
@@ -1032,23 +1133,40 @@ fn apply_op(
                     *kind,
                 )?;
                 let cat_id = category_id_opt(conn, category_name.as_deref());
-                conn.execute(
-                    "UPDATE manga SET in_library = 1, is_private = ?1, category_id = ?2,
-                     reader_mode = COALESCE(?3, reader_mode),
-                     date_added = CASE WHEN date_added = 0 THEN ?4 ELSE date_added END
-                     WHERE id = ?5",
-                    params![if *is_private { 1 } else { 0 }, cat_id, reader_mode, date_added, id],
-                )?;
+                if has_lib_updated {
+                    conn.execute(
+                        "UPDATE manga SET in_library = 1, is_private = ?1, category_id = ?2,
+                         reader_mode = COALESCE(?3, reader_mode),
+                         date_added = CASE WHEN date_added = 0 THEN ?4 ELSE date_added END,
+                         library_updated_ms = MAX(library_updated_ms, ?5)
+                         WHERE id = ?6",
+                        params![if *is_private { 1 } else { 0 }, cat_id, reader_mode, date_added, updated_ms, id],
+                    )?;
+                } else {
+                    conn.execute(
+                        "UPDATE manga SET in_library = 1, is_private = ?1, category_id = ?2,
+                         reader_mode = COALESCE(?3, reader_mode),
+                         date_added = CASE WHEN date_added = 0 THEN ?4 ELSE date_added END
+                         WHERE id = ?5",
+                        params![if *is_private { 1 } else { 0 }, cat_id, reader_mode, date_added, id],
+                    )?;
+                }
                 if *is_private {
                     let _ = conn.execute("DELETE FROM history WHERE manga_id = ?1", params![id]);
                 }
                 report.titles_touched += 1;
             } else {
                 let _ = upsert_tombstone(conn, "manga", &mk, *updated_ms);
-                conn.execute(
-                    "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0 WHERE source_id = ?1 AND url = ?2",
-                    params![source_id, url],
-                )?;
+                let sql = if has_lib_updated {
+                    "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0, airing_notify = 0
+                     WHERE source_id = ?1 AND url = ?2
+                       AND MAX(date_added, library_updated_ms) <= ?3"
+                } else {
+                    "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0, airing_notify = 0
+                     WHERE source_id = ?1 AND url = ?2
+                       AND date_added <= ?3"
+                };
+                conn.execute(sql, params![source_id, url, updated_ms])?;
                 report.titles_touched += 1;
             }
         }

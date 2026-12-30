@@ -599,6 +599,34 @@ impl EmbeddedSyncServer {
         }
         self.clear_auth_failures(ip);
 
+        let prev_head_seq = head_seq;
+        // Detect whether another device has already written a snapshot or delta past `since`.
+        // If so, we still accept `body.deltas`, but refuse to let a stale client's snapshot
+        // overwrite the vault snapshot and wipe unseen migration/removal deltas.
+        let has_unseen_remote = if body.snapshot.is_some() && prev_head_seq > 0 {
+            if since == 0 {
+                true
+            } else {
+                let newer_snap: i64 = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM snapshots WHERE vault_id = ?1 AND seq > ?2)",
+                        params![vault_id, since],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                let newer_delta: i64 = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM deltas WHERE vault_id = ?1 AND seq > ?2 AND device_id != ?3)",
+                        params![vault_id, since, device_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                newer_snap != 0 || newer_delta != 0
+            }
+        } else {
+            false
+        };
+
         let mut acked = 0usize;
         let mut wrote = false;
         for d in &body.deltas {
@@ -629,7 +657,9 @@ impl EmbeddedSyncServer {
             }
         }
 
-        if let Some(snap) = body.snapshot {
+        if let Some(snap) = body.snapshot
+            && !has_unseen_remote
+        {
             head_seq += 1;
             wrote = true;
             let created = if snap.created_ms > 0 { snap.created_ms } else { now };
@@ -1056,6 +1086,61 @@ mod tests {
         let lib_b = db_b.list_library(None, "", 0).unwrap();
         assert_eq!(lib_b.len(), 1);
         assert_eq!(lib_b[0].title, "Embedded Sync Manga");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stale_client_snapshot_push_cannot_overwrite_newer_server_snapshot() {
+        let base = std::env::temp_dir().join(format!("holo-srv-stale-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let srv_dir = base.join("srv");
+        std::fs::create_dir_all(&srv_dir).unwrap();
+
+        let pass = "holo-server-stale-snap-pass";
+        let keys = derive_vault_keys(pass).unwrap();
+        let srv = EmbeddedSyncServer::open(&srv_dir, EmbeddedSyncPolicy::default()).unwrap();
+        let transport = srv.local_transport();
+
+        // Device A uploads snapshot #1 (e.g. after bulk-migrating Weeb Central).
+        let snap_a = holo_sync_client::PushSnapshotWire {
+            created_ms: 1_000,
+            cipher_b64: "SNAP_A_CLEAN".into(),
+        };
+        let req_a = PushSyncRequest {
+            device_id: "dev_a".into(),
+            since: 0,
+            deltas: Vec::new(),
+            snapshot: Some(snap_a),
+        };
+        let resp_a = transport.push("http://local", &keys, None, &req_a).unwrap();
+        assert_eq!(resp_a.head_seq, 1);
+
+        // Stale Device B (still at since=0, unaware of Device A's snapshot!) pushes a delta AND
+        // a stale snapshot. Server MUST keep Device A's snapshot intact, store Device B's delta,
+        // and return Device A's snapshot back to Device B!
+        let req_b = PushSyncRequest {
+            device_id: "dev_b".into(),
+            since: 0,
+            deltas: vec![holo_sync_client::PushDeltaWire {
+                client_id: "b-1".into(),
+                created_ms: 2_000,
+                cipher_b64: "DELTA_B".into(),
+            }],
+            snapshot: Some(holo_sync_client::PushSnapshotWire {
+                created_ms: 2_000,
+                cipher_b64: "SNAP_B_STALE".into(),
+            }),
+        };
+        let resp_b = transport.push("http://local", &keys, None, &req_b).unwrap();
+        assert_eq!(resp_b.acked, 1);
+        assert_eq!(resp_b.snapshot.as_ref().map(|s| s.cipher_b64.as_str()), Some("SNAP_A_CLEAN"));
+
+        // Fresh Device C pulling from since=0 must STILL see SNAP_A_CLEAN + DELTA_B!
+        let pull_c = transport.pull("http://local", &keys, None, 0, "dev_c").unwrap();
+        assert_eq!(pull_c.snapshot.as_ref().map(|s| s.cipher_b64.as_str()), Some("SNAP_A_CLEAN"));
+        assert_eq!(pull_c.deltas.len(), 1);
+        assert_eq!(pull_c.deltas[0].cipher_b64, "DELTA_B");
 
         let _ = std::fs::remove_dir_all(&base);
     }

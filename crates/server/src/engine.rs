@@ -944,7 +944,7 @@ impl ServerEngine {
                 deltas,
                 ..
             }) => {
-                let snap_ref = snapshot.as_ref().map(|(_, s)| s);
+                let snap_ref = if uploaded_snapshot { None } else { snapshot.as_ref().map(|(_, s)| s) };
                 let apply = {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
                     db.apply_sync_result(

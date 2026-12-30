@@ -1177,6 +1177,7 @@ impl AppState {
                     && !is_restore
                     && (push_merged_after
                         || db.sync_needs_snapshot()
+                        || db.sync_dirty_ops() >= 25
                         || (self.settings.sync_include_private
                             && db.has_private_sync_data()
                             && !db.sync_private_synced())
@@ -1226,6 +1227,10 @@ impl AppState {
                             } else {
                                 (0, false)
                             };
+                        if !is_restore && !acked_outbox_ids.is_empty() && db.sync_pending_count() > 0 {
+                            self.trigger_sync(db, manual, false);
+                            return;
+                        }
                         if follow_up_snapshot && !self.sync_seed_tried {
                             self.sync_seed_tried = true;
                             self.trigger_sync(db, manual, true);

@@ -1881,3 +1881,167 @@ fn changing_sync_passphrase_resets_cursor_and_avoids_cache_race() {
     assert!(db.sync_head_seq() > 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bulk_migrated_source_never_resurrects_across_compacted_snapshots_and_stale_devices() {
+    let srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("mig_resurrect_a");
+    let dir_b = temp_dir_for("mig_resurrect_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+
+    // Seed 20 titles on Weeb Central (source 777) on Device A and sync both A and B.
+    let mut wc_ids = Vec::new();
+    for i in 0..20 {
+        let m = db_a
+            .upsert_manga(&sample_manga(777, &format!("/wc/{i}"), &format!("WC Title {i}"), 0))
+            .unwrap();
+        db_a.set_in_library(m.id, true, 0).unwrap();
+        db_a.sync_chapters(m.id, &[sample_chapter(&format!("/wc/{i}/1"), "Ch 1", 1.0)], 1_000)
+            .unwrap();
+        wc_ids.push(m.id);
+    }
+
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_b.list_library(None, "", 0).unwrap().len(), 20);
+
+    // Ensure migration timestamp is strictly newer than initial add timestamp.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // Device A bulk-migrates all 20 Weeb Central titles to MangaDex (source 888), creating
+    // 40+ dirty ops -> compacted snapshot upload on server (pruning older deltas!).
+    for (i, old_id) in wc_ids.iter().enumerate() {
+        let new_m = sample_manga(888, &format!("/md/{i}"), &format!("WC Title {i}"), 0);
+        let new_ch = [sample_chapter(&format!("/md/{i}/1"), "Ch 1", 1.0)];
+        db_a.migrate_manga(*old_id, &new_m, &new_ch, true, true, true, 5_000).unwrap();
+    }
+    assert_eq!(
+        db_a.list_library(None, "", 0).unwrap().iter().filter(|m| m.source_id == 777).count(),
+        0,
+        "Device A has zero Weeb Central titles after migration"
+    );
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // Meanwhile on Device B (BEFORE syncing A's migration):
+    // 1. Background library check bumps `last_updated` far into the future on every Weeb Central row.
+    // 2. Device B accumulates >= 25 dirty ops so it wants to upload a compacted snapshot too!
+    let future_ms = crate::db_sync::now_ms() + 300_000;
+    let b_lib = db_b.list_library(None, "", 0).unwrap();
+    for m in &b_lib {
+        db_b.touch_last_updated(m.id, future_ms).unwrap();
+        let chs = db_b.list_chapters(m.id).unwrap();
+        if let Some(c) = chs.first() {
+            db_b.update_chapter_progress(c.id, m.id, 5, 20, false, future_ms, true).unwrap();
+        }
+    }
+    let extra = db_b.upsert_manga(&sample_manga(999, "/extra/1", "Extra Kept", 0)).unwrap();
+    db_b.set_in_library(extra.id, true, 0).unwrap();
+    for i in 0..26 {
+        db_b.sync_chapters(extra.id, &[sample_chapter(&format!("/extra/ch/{i}"), "Ch", i as f32)], 1_000)
+            .unwrap();
+        if let Some(c) = db_b.list_chapters(extra.id).unwrap().into_iter().find(|c| c.url == format!("/extra/ch/{i}")) {
+            db_b.update_chapter_progress(c.id, extra.id, 10, 10, true, future_ms + i as i64, true)
+                .unwrap();
+        }
+    }
+    assert!(db_b.sync_dirty_ops() >= 25, "Device B is poised to push a compacted snapshot");
+
+    // Device B syncs: MUST pull/apply Device A's snapshot + tombstones FIRST (removing all 20
+    // Weeb Central titles on B), merge Extra Kept, and push a clean merged snapshot!
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+
+    // Device A syncs again: MUST receive Extra Kept and NEVER resurrect any Weeb Central title!
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    let lib_a = db_a.list_library(None, "", 0).unwrap();
+    let lib_b = db_b.list_library(None, "", 0).unwrap();
+    assert_eq!(lib_a.iter().filter(|m| m.source_id == 777).count(), 0, "Device A must have 0 Weeb Central titles");
+    assert_eq!(lib_b.iter().filter(|m| m.source_id == 777).count(), 0, "Device B must have 0 Weeb Central titles");
+    assert_eq!(lib_a.iter().filter(|m| m.source_id == 888).count(), 20, "Device A keeps all 20 migrated MangaDex titles");
+    assert_eq!(lib_b.iter().filter(|m| m.source_id == 888).count(), 20, "Device B receives all 20 migrated MangaDex titles");
+    assert_eq!(lib_a.iter().filter(|m| m.source_id == 999).count(), 1, "Device A receives Device B's new title");
+    assert_eq!(lib_b.iter().filter(|m| m.source_id == 999).count(), 1, "Device B keeps its new title");
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn stale_unpatched_snapshot_cannot_resurrect_tombstones_but_genuine_readd_wins() {
+    let db_a = MangaDb::open_in_memory().unwrap();
+    db_a.set_sync_active(true);
+
+    let cat = db_a.add_category("Old Cat").unwrap();
+    db_a.add_repo("https://old-repo.example/index.min.json", "Old Repo").unwrap();
+    let repo_id = db_a.list_repos().unwrap()[0].id;
+    let wc = db_a.upsert_manga(&sample_manga(777, "/wc/solo", "Solo WC", 0)).unwrap();
+    db_a.set_in_library(wc.id, true, cat).unwrap();
+    let stale_before_delete = db_a.export_sync_snapshot(false, vec![]).unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // Delete/migrate title, delete category and repo on Device A.
+    let md = sample_manga(888, "/md/solo", "Solo WC", 0);
+    db_a.migrate_manga(wc.id, &md, &[sample_chapter("/md/1", "Ch 1", 1.0)], true, true, true, 10_000)
+        .unwrap();
+    db_a.delete_category(cat).unwrap();
+    db_a.remove_repo(repo_id).unwrap();
+
+    // Simulate an older unpatched device exporting a stale snapshot MUCH later (`created_ms`
+    // and `last_updated` far in the future, `library_updated_ms = 0`) still containing the
+    // deleted Weeb Central title, deleted category, and deleted repo.
+    let mut poisoned = stale_before_delete.clone();
+    poisoned.created_ms = crate::db_sync::now_ms() + 600_000;
+    for m in &mut poisoned.manga {
+        m.last_updated = poisoned.created_ms;
+        m.library_updated_ms = 0;
+    }
+
+    db_a.apply_sync_result(Some(&poisoned), &[], false, &[], 5, false).unwrap();
+
+    let lib_a = db_a.list_library(None, "", 0).unwrap();
+    assert_eq!(lib_a.iter().filter(|m| m.source_id == 777).count(), 0, "poisoned snapshot must NOT resurrect tombstoned Weeb Central title");
+    assert_eq!(lib_a.iter().filter(|m| m.source_id == 888).count(), 1, "migrated MangaDex title stays in library");
+    assert!(db_a.list_categories().unwrap().is_empty(), "deleted category must NOT resurrect");
+    assert!(db_a.list_repos().unwrap().is_empty(), "deleted repo must NOT resurrect");
+
+    // Now genuinely re-add the previously tombstoned title at a later timestamp: MUST win
+    // even when synced to another device that still holds the older tombstone!
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let db_b = MangaDb::open_in_memory().unwrap();
+    db_b.set_sync_active(true);
+    let snap_with_tombstone = db_a.export_sync_snapshot(false, vec![]).unwrap();
+    db_b.apply_sync_result(Some(&snap_with_tombstone), &[], false, &[], 6, false).unwrap();
+    assert_eq!(db_b.list_library(None, "", 0).unwrap().iter().filter(|m| m.source_id == 777).count(), 0);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db_a.set_in_library(wc.id, true, 0).unwrap();
+    let readd_snap = db_a.export_sync_snapshot(false, vec![]).unwrap();
+    db_b.apply_sync_result(Some(&readd_snap), &[], false, &[], 7, false).unwrap();
+    assert_eq!(
+        db_b.list_library(None, "", 0).unwrap().iter().filter(|m| m.source_id == 777).count(),
+        1,
+        "genuine re-add after deletion must supersede older tombstone"
+    );
+}

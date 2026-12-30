@@ -190,6 +190,7 @@ impl MangaDb {
                 reader_mode TEXT,
                 last_updated INTEGER NOT NULL DEFAULT 0,
                 date_added INTEGER NOT NULL DEFAULT 0,
+                library_updated_ms INTEGER NOT NULL DEFAULT 0,
                 airing_notify INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source_id, url)
             );
@@ -256,6 +257,7 @@ impl MangaDb {
         )?;
         // Upgrade existing DBs cleanly if `date_added` column did not exist yet.
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN date_added INTEGER NOT NULL DEFAULT 0", []);
+        let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN library_updated_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0", []);
         // Anime support: 0 manga, 1 anime. Old rows are manga.
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN kind INTEGER NOT NULL DEFAULT 0", []);
@@ -539,15 +541,17 @@ impl MangaDb {
     }
 
     pub fn set_in_library(&self, manga_id: i64, in_library: bool, category_id: i64) -> rusqlite::Result<()> {
+        let now = crate::db_sync::now_ms();
         self.conn.execute(
             "UPDATE manga SET in_library = ?1, category_id = ?2,
              is_private = CASE WHEN ?1 = 0 THEN 0 ELSE is_private END,
              airing_notify = CASE WHEN ?1 = 0 THEN 0 ELSE airing_notify END,
-             date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN strftime('%s','now') * 1000 ELSE date_added END
+             date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN ?4 ELSE date_added END,
+             library_updated_ms = MAX(library_updated_ms, ?4)
              WHERE id = ?3",
-            params![if in_library { 1 } else { 0 }, category_id, manga_id],
+            params![if in_library { 1 } else { 0 }, category_id, manga_id, now],
         )?;
-        self.queue_manga_sync(manga_id);
+        self.queue_manga_sync_at(manga_id, now);
         Ok(())
     }
 
@@ -569,16 +573,18 @@ impl MangaDb {
     }
 
     pub fn set_manga_private(&self, manga_id: i64, in_library: bool, is_private: bool) -> rusqlite::Result<()> {
+        let now = crate::db_sync::now_ms();
         self.conn.execute(
             "UPDATE manga SET in_library = ?1, is_private = ?2,
-             date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN strftime('%s','now') * 1000 ELSE date_added END
+             date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN ?4 ELSE date_added END,
+             library_updated_ms = MAX(library_updated_ms, ?4)
              WHERE id = ?3",
-            params![if in_library { 1 } else { 0 }, if is_private { 1 } else { 0 }, manga_id],
+            params![if in_library { 1 } else { 0 }, if is_private { 1 } else { 0 }, manga_id, now],
         )?;
         if is_private {
             let _ = self.conn.execute("DELETE FROM history WHERE manga_id = ?1", params![manga_id]);
         }
-        self.queue_manga_sync(manga_id);
+        self.queue_manga_sync_at(manga_id, now);
         Ok(())
     }
 

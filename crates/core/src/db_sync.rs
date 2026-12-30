@@ -42,6 +42,10 @@ impl MangaDb {
         pending_outbox_count(self.conn())
     }
 
+    pub fn sync_dirty_ops(&self) -> i64 {
+        get_dirty_ops(self.conn())
+    }
+
     pub fn reset_sync_cursor(&self) {
         let _ = holo_sync_client::reset_sync_cursor(self.conn());
     }
@@ -97,10 +101,13 @@ impl MangaDb {
     }
 
     pub(crate) fn queue_manga_sync(&self, manga_id: i64) {
+        self.queue_manga_sync_at(manga_id, now_ms());
+    }
+
+    pub(crate) fn queue_manga_sync_at(&self, manga_id: i64, ts: i64) {
         if !self.sync_active() {
             return;
         }
-        let ts = now_ms();
         let row: Option<SyncOp> = self
             .conn()
             .query_row(

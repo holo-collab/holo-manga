@@ -402,6 +402,9 @@ pub struct SnapshotManga {
     pub last_updated: i64,
     #[serde(default)]
     pub date_added: i64,
+    /// Exact millisecond timestamp when `in_library` was last toggled (for conflict-safe tombstone comparison).
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub library_updated_ms: i64,
     #[serde(default)]
     pub kind: i32,
     #[serde(default)]

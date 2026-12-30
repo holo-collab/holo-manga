@@ -565,6 +565,96 @@ fn run_sync(
         None => None,
     };
 
+    // Never push a compacted snapshot blindly when `since > 0`: another device may have already
+    // pushed migrations/deletions or a newer snapshot we haven't merged yet. Check/push deltas
+    // first without a snapshot; only upload our snapshot when the server confirms zero unseen
+    // remote changes. If remote changes exist, return them first so the client merges before
+    // uploading a compacted snapshot on the follow-up pass (works even against older servers).
+    if wire_snap.is_some() && since > 0 {
+        let mut last_err = String::new();
+        let mut pre_got = None;
+        let mut chosen_endpoint: Option<(String, bool)> = None;
+        for (url, is_lan) in &candidates {
+            let res = if wire_deltas.is_empty() {
+                transport.pull_on(url, &keys, access_key.as_deref(), since, &config.device_id, *is_lan)
+            } else {
+                let pre_req = PushSyncRequest {
+                    device_id: config.device_id.clone(),
+                    since,
+                    deltas: wire_deltas.clone(),
+                    snapshot: None,
+                };
+                transport.push_on(url, &keys, access_key.as_deref(), &pre_req, *is_lan)
+            };
+            match res {
+                Ok(w) => {
+                    if *is_lan {
+                        state.endpoint.mark_lan_up();
+                    }
+                    chosen_endpoint = Some((url.clone(), *is_lan));
+                    pre_got = Some(w);
+                    break;
+                }
+                Err(e) => {
+                    if *is_lan && (e.contains("reach") || e.contains("timed out")) {
+                        state.endpoint.mark_lan_down();
+                        last_err = e;
+                        continue;
+                    }
+                    return fail(e);
+                }
+            }
+        }
+        let pre_wire = match pre_got {
+            Some(w) => w,
+            None => return fail(last_err),
+        };
+        let (pre_snap, pre_deltas, mid_head_seq) = match decode_wire(&keys, pre_wire) {
+            Ok(v) => v,
+            Err(e) => return fail(e),
+        };
+        if pre_snap.is_some() || !pre_deltas.is_empty() {
+            return Event::Synced {
+                ok: true,
+                manual,
+                is_restore: false,
+                head_seq: mid_head_seq,
+                acked_outbox_ids: acked_ids,
+                uploaded_snapshot: false,
+                snapshot: pre_snap,
+                deltas: pre_deltas,
+                synced_at_ms: now_ms(),
+                error: None,
+            };
+        }
+        let (url, is_lan) = chosen_endpoint.unwrap();
+        let snap_req = PushSyncRequest {
+            device_id: config.device_id.clone(),
+            since: mid_head_seq,
+            deltas: Vec::new(),
+            snapshot: wire_snap,
+        };
+        let wire = match transport.push_on(&url, &keys, access_key.as_deref(), &snap_req, is_lan) {
+            Ok(w) => w,
+            Err(e) => return fail(e),
+        };
+        return match decode_wire(&keys, wire) {
+            Ok((snap, deltas, head_seq)) => Event::Synced {
+                ok: true,
+                manual,
+                is_restore: false,
+                head_seq,
+                acked_outbox_ids: acked_ids,
+                uploaded_snapshot: true,
+                snapshot: snap,
+                deltas,
+                synced_at_ms: now_ms(),
+                error: None,
+            },
+            Err(e) => fail(e),
+        };
+    }
+
     let req = PushSyncRequest {
         device_id: config.device_id.clone(),
         since,
