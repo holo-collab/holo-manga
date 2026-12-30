@@ -79,6 +79,33 @@ if [ -n "$DEX_HITS" ]; then
 fi
 echo "Static DEX compliance scan: CLEAN (0 forbidden hits)"
 
+# Android 15+ BOOT_COMPLETED / background JobService FGS guard: ensure neither AiringAlertReceiver
+# nor BackgroundHost references UpdateService or startForegroundService in the Play DEX.
+DEXDUMP="$(find "${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools" -name dexdump 2>/dev/null | sort -V | tail -n 1 || true)"
+if [ -n "$DEXDUMP" ]; then
+  python3 - "$DEXDUMP" "$TMP"/base/dex/*.dex <<'PY'
+import re, subprocess, sys
+dexdump = sys.argv[1]
+bad = []
+for dex in sys.argv[2:]:
+    out = subprocess.check_output([dexdump, "-d", dex], errors="ignore")
+    for cblock in re.split(r'\nClass #\d+', out)[1:]:
+        cm = re.search(r"Class descriptor\s+:\s+'([^']+)'", cblock)
+        if not cm:
+            continue
+        cls = cm.group(1)
+        if any(k in cls for k in ("AiringAlertReceiver", "BackgroundHost", "AutoUpdateJob", "AutoBackupJob", "TrackingJobService")):
+            for mblock in re.split(r'\n    #\d+\s+:\s+\(in ', cblock)[1:]:
+                if "UpdateService" in mblock or "startForegroundService" in mblock or "startForeground" in mblock:
+                    m = re.search(r"name\s+:\s+'([^']+)'", mblock)
+                    bad.append(f"{cls}->{m.group(1) if m else '?'}")
+if bad:
+    print("ERROR: Background/boot component references UpdateService or startForeground:", bad)
+    sys.exit(1)
+print("Android 15+ FGS/boot isolation scan: CLEAN (0 background/boot refs to UpdateService)")
+PY
+fi
+
 # Manifest check
 MANIFEST_STRINGS=$(strings "$TMP/base/manifest/AndroidManifest.xml")
 for bad in QUERY_ALL_PACKAGES REQUEST_INSTALL_PACKAGES AppUpdateInstallReceiver ExtensionSettingsActivity; do

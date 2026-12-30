@@ -90,4 +90,11 @@ class UpdateRunTest {
     @Test fun anAcceptedServiceStartIsReported() {
         assertTrue(UpdateRun.tryStart { })
     }
+
+    @Test fun backgroundProgressNeverNeedsServiceStart() {
+        val r = UpdateRun()
+        assertFalse(r.active)
+        assertEquals(UpdateRun.Step.NONE, r.finished())
+        assertEquals(UpdateRun.Step.NONE, r.stopTapped())
+    }
 }

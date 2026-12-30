@@ -624,6 +624,13 @@ class MainActivity : Activity() {
     private external fun nativeDebugSampleErrors()
     private external fun nativeDebugPlayUrl(url: String)
 
+    @Volatile private var activityForeground = false
+
+    override fun onStart() {
+        super.onStart()
+        activityForeground = true
+    }
+
     override fun onResume() {
         super.onResume()
         pickingDocument = false
@@ -729,6 +736,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        activityForeground = false
         super.onStop()
         if (pipClosedByUser) {
             // The picture-in-picture window was dismissed: leave the player (saves the spot, stops audio).
@@ -903,7 +911,7 @@ class MainActivity : Activity() {
         ioPool.shutdownNow()
         pagePool.shutdownNow()
         // A library update still running (its service keeps the app alive) needs its workers.
-        val keepUpdate = UpdateService.run.keepWorkersAfterWindowCloses()
+        val keepUpdate = UpdateStopReceiver.run.keepWorkersAfterWindowCloses()
         if (!keepUpdate) updatePool.shutdownNow()
         try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
         abandonHoloAudioFocus()
@@ -1366,8 +1374,10 @@ class MainActivity : Activity() {
         }
         main.post {
             libraryNotifier.progress(done, total, title, anime)
-            if (UpdateService.run.progress(done, total) == UpdateRun.Step.START_SERVICE) {
-                UpdateService.stopEngine = { nativeStopLibraryCheck() }
+            UpdateStopReceiver.stopEngine = { nativeStopLibraryCheck() }
+            // Only promote to a dataSync foreground service when the Activity is actively in the foreground;
+            // scheduled background JobService runs while the Activity is stopped must never start a dataSync FGS.
+            if (activityForeground && UpdateStopReceiver.run.progress(done, total) == UpdateRun.Step.START_SERVICE) {
                 UpdateService.start(applicationContext)
             }
         }
@@ -1384,7 +1394,8 @@ class MainActivity : Activity() {
     fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean, unreached: Int, total: Int, stopped: Boolean, checked: Int) {
         main.post {
             // The service goes first, so its notification is gone before the summary is posted.
-            if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(applicationContext)
+            UpdateStopReceiver.stopEngine = null
+            if (UpdateStopReceiver.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(applicationContext)
             libraryNotifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total, stopped, checked)
         }
     }

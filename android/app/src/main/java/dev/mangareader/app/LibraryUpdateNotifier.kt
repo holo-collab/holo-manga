@@ -28,7 +28,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
         // A new process has no update running: drop a progress bar left behind
         // if the app was closed in the middle of one.
         // (Not while the update service holds it: then the update is alive and this is its notification.)
-        if (!UpdateService.holdsNotification()) nm.cancel(ID_PROGRESS)
+        if (!UpdateStopReceiver.holdsNotification()) nm.cancel(ID_PROGRESS)
         UiMessages.restore(activity)
         refreshChannels()
     }
@@ -123,10 +123,10 @@ class LibraryUpdateNotifier(private val activity: Context) {
         } else {
             b.setProgress(total.coerceAtLeast(1), done, total <= 0)
         }
-        val stop = PendingIntent.getService(
+        val stop = PendingIntent.getBroadcast(
             activity,
             1,
-            Intent(activity, UpdateService::class.java).setAction(UpdateService.ACTION_STOP),
+            Intent(activity, UpdateStopReceiver::class.java).setAction(UpdateStopReceiver.ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         @Suppress("DEPRECATION")

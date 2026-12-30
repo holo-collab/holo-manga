@@ -55,11 +55,9 @@ class BackgroundHost(private val ctx: Context) {
     fun onLibraryUpdateProgress(done: Int, total: Int, title: String, anime: Boolean) {
         main.post {
             notifier.progress(done, total, title, anime)
-            // Tried here too: Android may refuse a service start from a job; then the job's own time is all there is.
-            if (UpdateService.run.progress(done, total) == UpdateRun.Step.START_SERVICE) {
-                UpdateService.stopEngine = { nativeStopLibraryCheck() }
-                UpdateService.start(ctx)
-            }
+            // Never launch a dataSync foreground service from a background / boot-persisted JobService
+            // (prohibited on Android 15+ and unnecessary because JobScheduler already holds the job window).
+            UpdateStopReceiver.stopEngine = { nativeStopLibraryCheck() }
         }
     }
 
@@ -67,7 +65,7 @@ class BackgroundHost(private val ctx: Context) {
         // A library update that woke the Torrentio add-on lets it go again, unless the app is open and may be using it.
         if (!MainActivity.live) TorrentioAddon.stop()
         main.post {
-            if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(ctx)
+            if (!UpdateStopReceiver.serviceRunning) UpdateStopReceiver.stopEngine = null
             notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total, stopped, checked)
         }
     }

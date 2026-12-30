@@ -1,7 +1,9 @@
 package dev.mangareader.app
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -10,7 +12,43 @@ import android.os.IBinder
 import android.util.Log
 
 /**
- * Keeps the app alive while a library update runs. Without it Android treats the app as idle as soon
+ * Handles the library update notification's Stop button without starting or referencing [UpdateService],
+ * so stopping both foreground updates and background JobScheduler updates works cleanly on Android 12–16+.
+ */
+class UpdateStopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_STOP) return
+        val step = run.stopTapped()
+        val stopper = stopEngine
+        if (step == UpdateRun.Step.STOP_ENGINE || !serviceRunning) {
+            if (stopper != null) {
+                stopper.invoke()
+            } else {
+                // Stale progress notification with no active run: dismiss it cleanly.
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                    ?.cancel(LibraryUpdateNotifier.ID_PROGRESS)
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_STOP = "dev.mangareader.app.STOP_UPDATE"
+
+        /** The one foreground-service update run in this process. */
+        val run = UpdateRun()
+
+        /** What ends the engine's check (set by whoever hosts the engine: MainActivity or BackgroundHost). */
+        @Volatile var stopEngine: (() -> Unit)? = null
+        @Volatile internal var foregroundStarted = false
+        @Volatile internal var serviceRunning = false
+
+        /** True while UpdateService currently holds the progress notification. */
+        fun holdsNotification(): Boolean = foregroundStarted
+    }
+}
+
+/**
+ * Keeps the app alive while a user-initiated foreground library update runs. Without it Android treats the app as idle as soon
  * as it leaves the screen: the network is cut while the screen is off and the process can be frozen,
  * so the count stops until the app is opened again. The update's own notification is this service's
  * notification, so the user sees it counting and can stop it from there.
@@ -21,10 +59,11 @@ class UpdateService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         pendingStart = false
         when (intent?.action) {
-            ACTION_STOP -> {
-                // The notification's Stop button: the engine ends the check and answers with its result.
-                if (UpdateService.run.stopTapped() == UpdateRun.Step.STOP_ENGINE) stopEngine?.invoke()
-                if (!foregroundStarted) stopSelf()
+            UpdateStopReceiver.ACTION_STOP -> {
+                if (UpdateStopReceiver.run.stopTapped() == UpdateRun.Step.STOP_ENGINE) {
+                    UpdateStopReceiver.stopEngine?.invoke()
+                }
+                if (!UpdateStopReceiver.foregroundStarted) stopSelf()
                 return START_NOT_STICKY
             }
         }
@@ -35,13 +74,13 @@ class UpdateService : Service() {
             } else {
                 startForeground(LibraryUpdateNotifier.ID_PROGRESS, n)
             }
-            foregroundStarted = true
+            UpdateStopReceiver.foregroundStarted = true
         } catch (t: Throwable) {
             Log.w(TAG, "could not go to the foreground", t)
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!running || !run.serviceShouldStay()) stopSelf()
+        if (!UpdateStopReceiver.serviceRunning || !UpdateStopReceiver.run.serviceShouldStay()) stopSelf()
         return START_NOT_STICKY
     }
 
@@ -57,13 +96,15 @@ class UpdateService : Service() {
     }
 
     private fun endEverything() {
-        if (run.taskRemoved() == UpdateRun.Step.STOP_ENGINE_AND_SERVICE) stopEngine?.invoke()
+        if (UpdateStopReceiver.run.taskRemoved() == UpdateRun.Step.STOP_ENGINE_AND_SERVICE) {
+            UpdateStopReceiver.stopEngine?.invoke()
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        foregroundStarted = false
+        UpdateStopReceiver.foregroundStarted = false
         pendingStart = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -71,43 +112,29 @@ class UpdateService : Service() {
 
     companion object {
         private const val TAG = "UpdateService"
-        const val ACTION_STOP = "dev.mangareader.app.STOP_UPDATE"
-
-        /** The one update in this process. */
-        val run = UpdateRun()
-
-        /** What ends the engine's check (set by whoever hosts the engine: the window or the background host). */
-        @Volatile var stopEngine: (() -> Unit)? = null
-        @Volatile private var foregroundStarted = false
         @Volatile private var pendingStart = false
-        @Volatile var running = false
-            private set
-
-        /** True while the service holds the progress notification. */
-        fun holdsNotification(): Boolean = foregroundStarted
 
         fun start(ctx: Context) {
-            running = true
+            UpdateStopReceiver.serviceRunning = true
             pendingStart = true
             val ok = UpdateRun.tryStart {
                 val i = Intent(ctx, UpdateService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
             }
             if (!ok) {
-                running = false
+                UpdateStopReceiver.serviceRunning = false
                 pendingStart = false
             }
-            // Not allowed from where the app is now: the update goes on as before, inside its window or job.
             Log.i(TAG, if (ok) "service start requested" else "service start refused, the update runs without it")
         }
 
         fun stop(ctx: Context) {
-            running = false
+            UpdateStopReceiver.serviceRunning = false
             // On Android 12+, calling stopService() before onStartCommand() runs cancels the
             // pending startForegroundService() before startForeground() is called, triggering
             // ForegroundServiceDidNotStartInTimeException. Let onStartCommand() call startForeground()
             // and stopSelf() cleanly when a start is still in flight.
-            if (foregroundStarted || !pendingStart) {
+            if (UpdateStopReceiver.foregroundStarted || !pendingStart) {
                 ctx.stopService(Intent(ctx, UpdateService::class.java))
             }
         }
