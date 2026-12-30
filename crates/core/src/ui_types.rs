@@ -405,6 +405,8 @@ pub enum AppCmd {
     },
     /// Drops any still-queued older global search jobs on the host before starting a new search.
     CancelGlobalSearch,
+    /// Drops any still-queued bulk migration search jobs when leaving or restarting bulk migration.
+    CancelMigrateSearch,
     /// Drops any still-queued reader page fetches when closing the reader or changing chapters.
     CancelReaderPages,
     FetchMangaDetails {

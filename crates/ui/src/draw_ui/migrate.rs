@@ -91,12 +91,14 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let d = st.density;
     let top = st.header_bottom();
     let (cx, cw) = (st.content_left(), st.content_width());
-    let bottom = st.height - st.bot_ins;
-    let view_h = (bottom - top).max(1.0);
     let list = st.migrate_sources();
+    let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
+    let bar_top = if !picked.is_empty() { st.migrate_sources_bar_top() } else { st.height - st.bot_ins };
+    let view_h = (bar_top - top).max(1.0);
     let sec_h = 34.0 * d;
     let row_h = 64.0 * d;
     st.max_scroll = (sec_h + list.len() as f32 * row_h - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     if list.is_empty() {
         crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(cx, top, cw, view_h), st.tr("Nothing in your library to move"), st.tr("Add titles or restore a backup first"));
         return;
@@ -111,12 +113,12 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
     );
     let modern = pal.round;
     if modern {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET, (top, bottom));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET, (top, bar_top));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, ms) in list.iter().enumerate() {
         let y = top + sec_h + i as f32 * row_h - st.scroll_y;
-        if y + row_h < top || y > bottom {
+        if y + row_h < top || y > bar_top {
             continue;
         }
         crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, row_h, i > 0, 26.0, CARD_INSET);
@@ -137,10 +139,8 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
         let ticked = st.migrate_sources_selected.contains(&ms.source_id);
         crate::parts::draw_tri_tick(batch, pal, cx + cw - 47.0 * d - sh, y + 31.0 * d, d, ticked as i32);
     }
-    let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
     if !picked.is_empty() {
         let manga: usize = picked.iter().map(|m| m.manga_count).sum();
-        let bar_top = st.migrate_sources_bar_top();
         let n = picked.len();
         let titles = st.titles_label_tr(manga);
         let lbl = if n == 1 {
@@ -148,7 +148,7 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
         } else {
             interpolate(st.tr("Review {n} sources · {titles}"), &[("n", &n.to_string()), ("titles", &titles)])
         };
-        draw_bottom_action_bar(gl, r, batch, st, pal, cx, cw, bar_top, bottom, false, (&lbl, ButtonKind::Primary), None);
+        draw_bottom_action_bar(gl, r, batch, st, pal, cx, cw, bar_top, st.height, true, (&lbl, ButtonKind::Primary), None);
     }
 }
 
@@ -350,6 +350,10 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let modern = pal.round;
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     let sel_count = st.migrate_targets.as_ref().map(|t| t.selected.len()).unwrap_or(0);
+    let vis_sel_ranks: Vec<usize> = layout
+        .iter()
+        .filter_map(|(_, _, r)| if let MigrateTargetRow::Selected { rank, .. } = r { Some(*rank) } else { None })
+        .collect();
 
     if modern {
         let mut i = 0usize;
@@ -423,11 +427,48 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 }
                 let chips = st.migrate_targets_quick_chips();
                 let exclude_cf = st.migrate_targets.as_ref().is_some_and(|t| t.exclude_cloudflare);
-                let labels = [st.tr("Pinned"), st.tr("Select all"), st.tr("Use all"), st.tr("No CF")];
+                let clear_lbl = if sel_count > 0 { st.tr("Clear") } else { st.tr("Auto") };
+                let labels = [st.tr("Pinned"), st.tr("Select all"), clear_lbl, st.tr("No CF")];
                 let chosen = [false, false, sel_count == 0 && !exclude_cf, exclude_cf];
                 for (idx, chip) in chips.into_iter().enumerate() {
                     crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, labels[idx], chosen[idx], st.settings.frosted_glass);
                 }
+            }
+            MigrateTargetRow::HiddenSelected(hidden_n) => {
+                prev_group_row = false;
+                if !visible {
+                    continue;
+                }
+                let pad_x = cx + 16.0 * d;
+                let bw = cw - 32.0 * d;
+                let pill_rect = Rect::new(pad_x, y + 4.0 * d, bw, *rh - 8.0 * d);
+                let bg = Rgba::hex(pal.warn_text).with_alpha(if pal.round { 0.14 } else { 0.18 });
+                batch.rect(pill_rect, bg, pill(pal, pill_rect.h * 0.45));
+                let btn_lbl = st.tr("Drop hidden");
+                let btn_w = (r.measure(btn_lbl, pal.px(Role::Chip, d), bw * 0.45, pal.weight(Role::Chip)) + 20.0 * d)
+                    .clamp(84.0 * d, bw * 0.45);
+                let btn_h = 26.0 * d;
+                let btn_rect = Rect::new(
+                    pill_rect.x + pill_rect.w - btn_w - 6.0 * d,
+                    pill_rect.y + (pill_rect.h - btn_h) * 0.5,
+                    btn_w,
+                    btn_h,
+                );
+                crate::parts::draw_nested_button(gl, r, batch, pal, d, btn_rect, btn_lbl, ButtonKind::Quiet, true);
+                let msg = format!("{hidden_n} hidden by filter");
+                let em = pal.px(Role::RowDesc, d);
+                let tw = (btn_rect.x - (pill_rect.x + 12.0 * d) - 8.0 * d).max(20.0 * d);
+                r.text(
+                    gl,
+                    batch,
+                    &msg,
+                    pill_rect.x + 12.0 * d,
+                    label_baseline(pill_rect.y, pill_rect.h, em),
+                    em,
+                    tw,
+                    Rgba::hex(pal.warn_text),
+                    pal.weight(Role::RowDesc),
+                );
             }
             MigrateTargetRow::Empty => {
                 prev_group_row = false;
@@ -459,7 +500,8 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, *rh, draw_div, 52.0, CARD_INSET);
                 let cy = y + *rh * 0.5;
                 let num = (*rank + 1).to_string();
-                let badge = Rect::new(cx + 14.0 * d + sh, cy - 13.0 * d, 26.0 * d, 26.0 * d);
+                let badge_w = (26.0 + (num.len().saturating_sub(2) as f32) * 7.0) * d;
+                let badge = Rect::new(cx + 14.0 * d + sh, cy - 13.0 * d, badge_w, 26.0 * d);
                 draw_pill_badge(gl, r, batch, badge, pill(pal, badge.h), Some(Rgba::hex(pal.accent).with_alpha(0.18)), None, &num, cy + 5.0 * d, pal.px(Role::Chip, d), badge.w, Rgba::hex(pal.accent), pal.weight(Role::Chip));
 
                 let src = st.source_by_id(*source_id);
@@ -484,8 +526,11 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 r.text(gl, batch, &name, tx, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(if is_nsfw || is_cf { pal.warn_text } else { pal.sub }), pal.weight(Role::RowDesc));
 
-                let up_col = if *rank > 0 { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
-                let dn_col = if *rank + 1 < sel_count { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
+                let vis_pos = vis_sel_ranks.iter().position(|&rk| rk == *rank);
+                let can_up = vis_pos.is_some_and(|p| p > 0);
+                let can_dn = vis_pos.is_some_and(|p| p + 1 < vis_sel_ranks.len());
+                let up_col = if can_up { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
+                let dn_col = if can_dn { Rgba::hex(pal.text) } else { Rgba::hex(pal.sub).with_alpha(0.32) };
                 let up_cx = right - 115.0 * d - sh * 0.4;
                 let dn_cx = right - 77.0 * d - sh * 0.4;
                 let btn_bg = Rgba::hex(pal.div).with_alpha(if pal.round { 0.45 } else { 0.3 });
@@ -531,40 +576,61 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
 
     let exclude_cf = st.migrate_targets.as_ref().is_some_and(|t| t.exclude_cloudflare);
-    let non_cf_count = if sel_count == 0 && exclude_cf {
-        st.migrate_available_sources().iter().filter(|s| !st.source_is_cloudflare(s)).count()
+    let effective_sel_count = if sel_count > 0 && exclude_cf {
+        let avail_by_id: std::collections::HashMap<i64, manga_core::model::SourceInfo> = st
+            .migrate_available_sources()
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect();
+        st.migrate_targets
+            .as_ref()
+            .map(|t| {
+                t.selected
+                    .iter()
+                    .filter(|id| avail_by_id.get(id).is_some_and(|s| !st.source_is_cloudflare(s)))
+                    .count()
+            })
+            .unwrap_or(0)
+    } else {
+        sel_count
+    };
+    let non_cf_count = if effective_sel_count == 0 && exclude_cf {
+        st.migrate_available_sources()
+            .iter()
+            .filter(|s| st.migrate_source_matches_filter(s))
+            .count()
     } else {
         0
     };
     let btn_lbl = match st.migrate_targets.as_ref().map(|t| &t.next) {
         Some(MigrateTargetsNext::Bulk(olds)) => {
             let titles = st.titles_label_tr(olds.len());
-            if sel_count == 0 && exclude_cf {
+            if effective_sel_count == 0 && exclude_cf {
                 interpolate(st.tr("Migrate {titles} · {n} non-CF"), &[("titles", &titles), ("n", &non_cf_count.to_string())])
-            } else if sel_count == 0 {
-                interpolate(st.tr("Migrate {titles} · all sources"), &[("titles", &titles)])
+            } else if effective_sel_count == 0 {
+                interpolate(st.tr("Migrate {titles} · auto sources"), &[("titles", &titles)])
             } else {
-                interpolate(st.tr("Migrate {titles} · {n} sources"), &[("titles", &titles), ("n", &sel_count.to_string())])
+                interpolate(st.tr("Migrate {titles} · {n} sources"), &[("titles", &titles), ("n", &effective_sel_count.to_string())])
             }
         }
         Some(MigrateTargetsNext::Research) => {
-            if sel_count == 0 && exclude_cf {
+            if effective_sel_count == 0 && exclude_cf {
                 let tpl = if non_cf_count == 1 { st.tr("Search 1 non-CF source") } else { st.tr("Search {n} non-CF sources") };
                 interpolate(tpl, &[("n", &non_cf_count.to_string())])
-            } else if sel_count == 0 {
+            } else if effective_sel_count == 0 {
                 st.tr("Search all sources").to_string()
             } else {
-                interpolate(st.tr("Search {n} sources"), &[("n", &sel_count.to_string())])
+                interpolate(st.tr("Search {n} sources"), &[("n", &effective_sel_count.to_string())])
             }
         }
         _ => {
-            if sel_count == 0 && exclude_cf {
+            if effective_sel_count == 0 && exclude_cf {
                 let tpl = if non_cf_count == 1 { st.tr("Use 1 non-CF source") } else { st.tr("Use {n} non-CF sources") };
                 interpolate(tpl, &[("n", &non_cf_count.to_string())])
-            } else if sel_count == 0 {
-                st.tr("Use all sources").to_string()
+            } else if effective_sel_count == 0 {
+                st.tr("Auto-match source language").to_string()
             } else {
-                interpolate(st.tr("Save {n} target sources"), &[("n", &sel_count.to_string())])
+                interpolate(st.tr("Save {n} target sources"), &[("n", &effective_sel_count.to_string())])
             }
         }
     };

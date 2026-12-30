@@ -276,6 +276,7 @@ impl AndroidJsHost {
             AppCmd::ReloadExtensions
             | AppCmd::CheckExtensions
             | AppCmd::CancelGlobalSearch
+            | AppCmd::CancelMigrateSearch
             | AppCmd::CancelReaderPages
             | AppCmd::StopLibraryFetch
             | AppCmd::CancelDownload { .. }

@@ -430,3 +430,32 @@ fn live_updates_row_hidden_by_default_and_opens_settings_when_supported() {
     st.settings_row_tap(SettingsSection::Library, idx, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenLiveUpdateSettings)));
 }
+
+#[test]
+fn failing_source_or_interrupted_update_never_loops_on_foreground_open() {
+    let (db, mut st) = state();
+    st.settings.auto_update_hours = 24;
+    st.sources = vec![
+        SourceInfo { id: 5, name: "DeadSite".into(), ..Default::default() },
+        SourceInfo { id: 9, name: "AnimeSite".into(), kind: 1, ..Default::default() },
+    ];
+    st.sources_loaded = true;
+    db.save_settings(&st.settings).unwrap();
+
+    // Auto-update starts and dead source fails with a connection error (`no_conn > 0` -> retry=true).
+    assert_eq!(st.start_auto_update(10 * DAY, &db), 1);
+    st.on_chapters_loaded(5, "/m", vec![], Some("Could not connect to host".into()), 10 * DAY * 1000, &db);
+    st.on_chapters_loaded(9, "/a", vec![], Some("Could not connect to host".into()), 10 * DAY * 1000 + 1, &db);
+
+    // Cycle MUST clear to 0 once all titles answer (even when retry=true), so opening the app
+    // 10 seconds later NEVER restarts the library update!
+    assert_eq!(db.load_settings().auto_update_cycle_ms, 0);
+    assert!(!st.auto_update_due(10 * DAY + 10));
+    assert!(!st.foreground_auto_update_due(10 * DAY + 10));
+
+    // Even if OS killed/force-quit mid-update leaving `auto_update_cycle_ms > 0`, foreground open
+    // (`foreground_auto_update_due`) MUST still respect the 24h interval instead of updating on every launch.
+    st.settings.auto_update_cycle_ms = 10 * DAY * 1000;
+    assert!(!st.foreground_auto_update_due(10 * DAY + 60));
+    assert!(st.foreground_auto_update_due(11 * DAY));
+}

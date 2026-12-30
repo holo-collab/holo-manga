@@ -47,6 +47,26 @@ impl AppState {
         now_s - self.settings.last_auto_update >= h as i64 * 3600
     }
 
+    /// True only when a brand-new scheduled automatic update interval has elapsed (`now_s` in
+    /// seconds). Used on foreground open / desktop ticks so an interrupted or partially-failing
+    /// update never restarts every single time the user opens the app.
+    pub fn foreground_auto_update_due(&self, now_s: i64) -> bool {
+        let h = self.settings.auto_update_hours;
+        if h == 0 {
+            return false;
+        }
+        now_s - self.settings.last_auto_update >= h as i64 * 3600
+    }
+
+    /// Clears a leftover `manual_sync_resume_ms` checkpoint when the user opens the app fresh
+    /// so an abandoned/force-quit manual check does not unexpectedly start updating on launch.
+    pub fn clear_abandoned_manual_sync_resume(&mut self, db: &MangaDb) {
+        if self.lib_sync.is_none() && self.settings.manual_sync_resume_ms != 0 {
+            self.settings.manual_sync_resume_ms = 0;
+            let _ = db.save_settings(&self.settings);
+        }
+    }
+
     /// True when either a scheduled auto-update cycle or an interrupted foreground manual update
     /// still has unchecked titles waiting to resume in background or on next open.
     pub fn has_pending_update_resume(&self, now_s: i64) -> bool {
@@ -252,7 +272,7 @@ impl AppState {
         if n == 0 {
             self.auto_update = None;
             let retry = std::mem::take(&mut self.auto_update_retry);
-            if !retry && self.settings.auto_update_cycle_ms != 0 {
+            if self.settings.auto_update_cycle_ms != 0 {
                 self.settings.auto_update_cycle_ms = 0;
                 let _ = db.save_settings(&self.settings);
             }
@@ -275,7 +295,7 @@ impl AppState {
             Some(false) => {
                 self.auto_update = None;
                 let retry = std::mem::take(&mut self.auto_update_retry);
-                if !retry && self.settings.auto_update_cycle_ms != 0 {
+                if self.settings.auto_update_cycle_ms != 0 {
                     self.settings.auto_update_cycle_ms = 0;
                     let _ = db.save_settings(&self.settings);
                 }
@@ -287,7 +307,7 @@ impl AppState {
 
     /// The desktop app's clock, called now and then while it is open.
     pub fn tick_auto_update(&mut self, now_s: i64, db: &MangaDb) {
-        if self.desktop && (self.sources_loaded || !self.sources.is_empty()) && self.lib_sync.is_none() && self.auto_update_due(now_s) {
+        if self.desktop && (self.sources_loaded || !self.sources.is_empty()) && self.lib_sync.is_none() && self.foreground_auto_update_due(now_s) {
             self.start_auto_update(now_s, db);
         }
     }

@@ -1073,6 +1073,9 @@ impl AppState {
             self.bar_scroll = self.scroll_y;
             self.fling_vel = 0.0;
             self.refresh_secure_screen();
+            if self.screen == Screen::BulkMigrate && self.bulk.is_some() {
+                self.fill_bulk_searches();
+            }
             self.sync_inline_search();
             if from_languages {
                 self.after_languages_closed();

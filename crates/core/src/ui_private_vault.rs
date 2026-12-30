@@ -391,6 +391,8 @@ impl AppState {
             }
             Confirm::LeaveBulkMigrate => {
                 self.bulk = None;
+                self.cmds.retain(|c| !matches!(c, AppCmd::FetchMigrateMatch { .. }));
+                self.cmds.push(AppCmd::CancelMigrateSearch);
                 if self.screen == Screen::BulkMigrate {
                     self.page_back_hint = true;
                     self.leave_current_screen(db);

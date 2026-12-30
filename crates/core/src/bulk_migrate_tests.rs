@@ -1117,3 +1117,67 @@ fn migrate_source_detects_duplicates_and_bulk_removes_without_touching_other_sou
     assert_eq!(st.screen, Screen::MigrateList);
     assert_eq!(db.list_library(None, "", 0).unwrap().len(), 2);
 }
+
+#[test]
+fn migrate_targets_no_cf_respects_filters_drop_hidden_and_cancel_migrate_search() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.show_nsfw_sources = true;
+    st.sources = vec![
+        SourceInfo { id: 10, name: "CleanEN".into(), lang: "en".into(), base_url: "https://clean-en.example".into(), is_nsfw: false, ..Default::default() },
+        SourceInfo { id: 11, name: "CfEN".into(), lang: "en".into(), base_url: "https://cf-en.example".into(), is_nsfw: false, ..Default::default() },
+        SourceInfo { id: 12, name: "CleanNsfwEN".into(), lang: "en".into(), base_url: "https://nsfw-en.example".into(), is_nsfw: true, ..Default::default() },
+        SourceInfo { id: 13, name: "CleanJP".into(), lang: "ja".into(), base_url: "https://clean-jp.example".into(), is_nsfw: false, ..Default::default() },
+        SourceInfo { id: 14, name: "CleanEN2".into(), lang: "en".into(), base_url: "https://clean-en2.example".into(), is_nsfw: false, ..Default::default() },
+    ];
+    st.repo_extensions = vec![
+        RepoExtension { name: "CfEN".into(), pkg: "p.cf".into(), lang: "en".into(), code: 1, installed_code: 1, cloudflare: true, source_ids: vec![11], ..Default::default() },
+    ];
+
+    // 1. No CF + Lang: EN + SFW with empty selection must save ONLY EN SFW non-CF sources (10, 14) — never JP (13) or NSFW (12)!
+    st.open_migrate_targets(MigrateTargetsNext::Configure);
+    st.set_migrate_targets_lang_filter(Some("en".into()));
+    st.set_migrate_targets_nsfw_filter(MigrateNsfwFilter::Sfw);
+    st.toggle_migrate_targets_exclude_cloudflare();
+    st.confirm_migrate_targets(&db);
+    assert_eq!(st.settings.migrate_sources, vec![10, 14]);
+
+    // 2. HiddenSelected banner appears when non-matching sources (12, 13) are selected alongside visible (10, 14),
+    // visible Up/Down arrows swap visible items cleanly, and Drop hidden keeps only (10, 14).
+    st.settings.migrate_sources = vec![13, 12, 10, 14];
+    st.open_migrate_targets(MigrateTargetsNext::Configure);
+    st.set_migrate_targets_lang_filter(Some("en".into()));
+    st.set_migrate_targets_nsfw_filter(MigrateNsfwFilter::Sfw);
+    let layout = st.migrate_targets_layout();
+    assert!(layout.iter().any(|(_, _, r)| matches!(r, MigrateTargetRow::HiddenSelected(2))));
+
+    // Moving rank 3 (CleanEN2) UP swaps with rank 2 (CleanEN), NOT hidden rank 1!
+    st.migrate_targets_move(3, true);
+    assert_eq!(st.migrate_targets.as_ref().unwrap().selected, vec![13, 12, 14, 10]);
+
+    // Tap HiddenSelected row -> drops 13 & 12, keeps [14, 10]!
+    let (hy, hh, _) = layout.iter().find(|(_, _, r)| matches!(r, MigrateTargetRow::HiddenSelected(_))).unwrap();
+    st.handle_tap(st.width * 0.5, st.header_bottom() + hy + hh * 0.5, 100, &db);
+    assert_eq!(st.migrate_targets.as_ref().unwrap().selected, vec![14, 10]);
+
+    // Select all toggles off when all visible matching sources are already selected.
+    st.toggle_migrate_targets_exclude_cloudflare(); // now visible matching = [10, 14], both selected!
+    let quick = st.migrate_targets_quick_chips();
+    st.handle_tap(quick[1].x + quick[1].w * 0.5, quick[1].y + quick[1].h * 0.5, 200, &db);
+    assert!(st.migrate_targets.as_ref().unwrap().selected.is_empty());
+
+    // 3. Leaving BulkMigrate emits CancelMigrateSearch immediately to kill queued bulk jobs!
+    st.confirm_migrate_targets(&db);
+    let m = db.upsert_manga(&hit(5, "Damedol")).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    st.reload_library(&db);
+    st.migrate_source_id = 5;
+    st.migrate_selected.insert(m.id);
+    st.start_bulk_migrate();
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CancelMigrateSearch)));
+    st.cmds.clear();
+    st.run_confirmed(Confirm::LeaveBulkMigrate, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CancelMigrateSearch)));
+}

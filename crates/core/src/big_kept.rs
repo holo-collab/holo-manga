@@ -255,6 +255,9 @@ impl AppState {
                                 add(c, &mut out);
                             }
                         }
+                        MigrateTargetRow::HiddenSelected(_) => {
+                            add(self.card_row_rect(Rect::new(0.0, top + ry, w, rh)), &mut out);
+                        }
                         MigrateTargetRow::Section(_) | MigrateTargetRow::Empty => {}
                         MigrateTargetRow::Selected { .. } | MigrateTargetRow::Unselected { .. } => {
                             add(self.card_row_rect(Rect::new(0.0, y, w, rh)), &mut out);

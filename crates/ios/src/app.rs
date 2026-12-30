@@ -2926,15 +2926,15 @@ impl App {
             return;
         }
         let now = crate::bg::now_s();
+        // Never unexpectedly resume an abandoned manual update when the user opens the app fresh;
+        // manual continuation is only for active OS background grace windows.
+        self.state.clear_abandoned_manual_sync_resume(&self.db);
         let s = &self.state.settings;
-        if self.state.lib_sync.is_none() && s.manual_sync_resume_ms > 0 {
-            let n = self.state.resume_interrupted_manual_sync(now, &self.db);
-            if n > 0 {
-                log::info!("resumed interrupted manual library update on open: {n} remaining titles");
-            }
-        }
-        let s = &self.state.settings;
-        if self.state.auto_update_due(now) && self.state.lib_sync.is_none() && !(s.auto_update_wifi_only && crate::bg::metered() == 1) {
+        if self.state.foreground_auto_update_due(now)
+            && self.state.lib_sync.is_none()
+            && !s.auto_update_charging
+            && !(s.auto_update_wifi_only && crate::bg::metered() == 1)
+        {
             let n = self.state.start_auto_update(now, &self.db);
             if n > 0 {
                 self.ask_gate.check_by_itself();

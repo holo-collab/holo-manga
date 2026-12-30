@@ -113,6 +113,7 @@ pub enum MigrateTargetRow {
     SearchBar,
     FilterBar,
     QuickBar,
+    HiddenSelected(usize),
     Section(String),
     Selected { rank: usize, source_id: i64 },
     Unselected { source_id: i64 },
@@ -123,6 +124,7 @@ pub const MIGRATE_TARGET_ROW_H: f32 = 64.0;
 pub const MIGRATE_TARGET_SEARCH_H: f32 = 50.0;
 pub const MIGRATE_TARGET_FILTER_H: f32 = 44.0;
 pub const MIGRATE_TARGET_QUICK_H: f32 = 44.0;
+pub const MIGRATE_TARGET_HIDDEN_H: f32 = 44.0;
 pub const MIGRATE_TARGET_SEC_H: f32 = 34.0;
 
 #[derive(Clone, Debug, Default)]
@@ -616,7 +618,32 @@ impl AppState {
     /// Opens the migration target & priority picker screen.
     pub fn open_migrate_targets(&mut self, next: MigrateTargetsNext) {
         let selected = self.active_migrate_target_ids();
-        self.migrate_targets = Some(MigrateTargetsState::new(selected, next));
+        let default_lang = if selected.is_empty() {
+            if let MigrateTargetsNext::Bulk(ref olds) = next {
+                let mut langs = olds
+                    .iter()
+                    .filter_map(|m| self.source_lang(m.source_id))
+                    .filter(|l| !l.is_empty() && l != "all" && l != "none");
+                let first = langs.next();
+                match first {
+                    Some(ref l) if langs.all(|other| other == *l) => {
+                        let has_target = self
+                            .migrate_available_sources()
+                            .iter()
+                            .any(|s| s.lang.eq_ignore_ascii_case(l));
+                        has_target.then(|| l.clone())
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut state = MigrateTargetsState::new(selected, next);
+        state.lang_filter = default_lang;
+        self.migrate_targets = Some(state);
         self.push_screen(Screen::MigrateTargets);
     }
 
@@ -706,9 +733,8 @@ impl AppState {
         }
     }
 
-    /// True if `s` passes the active `MigrateTargetsState` language, SFW/NSFW, and search filters.
-    pub fn migrate_source_matches_filter(&self, s: &SourceInfo) -> bool {
-        let Some(t) = self.migrate_targets.as_ref() else { return true };
+    /// True if `s` passes the given `MigrateTargetsState` language, SFW/NSFW, No-CF, and search filters.
+    pub fn migrate_source_matches_state(&self, t: &MigrateTargetsState, s: &SourceInfo) -> bool {
         if let Some(ref lang) = t.lang_filter {
             let sl = s.lang.trim().to_ascii_lowercase();
             let sl = if sl.is_empty() { "all" } else { sl.as_str() };
@@ -744,6 +770,31 @@ impl AppState {
             }
         }
         true
+    }
+
+    /// True if `s` passes the active `MigrateTargetsState` language, SFW/NSFW, and search filters.
+    pub fn migrate_source_matches_filter(&self, s: &SourceInfo) -> bool {
+        let Some(t) = self.migrate_targets.as_ref() else { return true };
+        self.migrate_source_matches_state(t, s)
+    }
+
+    /// Drops any selected migration targets currently hidden by active filters, keeping only visible ones.
+    pub fn drop_hidden_migrate_targets(&mut self) {
+        let avail_by_id: HashMap<i64, SourceInfo> = self
+            .migrate_available_sources()
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect();
+        let Some(state_snapshot) = self.migrate_targets.clone() else { return };
+        let keep: Vec<i64> = state_snapshot
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| avail_by_id.get(id).is_some_and(|s| self.migrate_source_matches_state(&state_snapshot, s)))
+            .collect();
+        if let Some(t) = self.migrate_targets.as_mut() {
+            t.selected = keep;
+        }
     }
 
     pub fn migrate_targets_has_active_filter(&self) -> bool {
@@ -835,13 +886,19 @@ impl AppState {
         self.open_migrate_targets(MigrateTargetsNext::Bulk(olds));
     }
 
-    /// Quick chips on `Screen::MigrateTargets`: [Pinned, Select all, Use all, No CF].
+    /// Quick chips on `Screen::MigrateTargets`: [Pinned, Select all, Clear/Auto, No CF].
     pub fn migrate_targets_quick_chips(&self) -> [Rect; 4] {
         let d = self.density;
         let per = if self.desktop { 7.8 } else { 6.6 };
         let upper = if self.desktop { 10.2 } else { 8.8 };
         let gap = 6.0 * d;
-        let labels = [self.tr("Pinned"), self.tr("Select all"), self.tr("Use all"), self.tr("No CF")];
+        let has_sel = self.migrate_targets.as_ref().is_some_and(|t| !t.selected.is_empty());
+        let labels = [
+            self.tr("Pinned"),
+            self.tr("Select all"),
+            if has_sel { self.tr("Clear") } else { self.tr("Auto") },
+            self.tr("No CF"),
+        ];
         let y = self.header_bottom() - self.scroll_y
             + self.migrate_targets_search_row_h()
             + MIGRATE_TARGET_FILTER_H * d
@@ -886,6 +943,11 @@ impl AppState {
             .enumerate()
             .filter(|(_, sid)| avail_by_id.get(sid).is_some_and(|s| self.migrate_source_matches_filter(s)))
             .collect();
+        let hidden_selected = selected_all.len().saturating_sub(visible_selected.len());
+        if hidden_selected > 0 {
+            out.push((y, MIGRATE_TARGET_HIDDEN_H * d, MigrateTargetRow::HiddenSelected(hidden_selected)));
+            y += MIGRATE_TARGET_HIDDEN_H * d;
+        }
         if !visible_selected.is_empty() {
             let lbl = if visible_selected.len() == selected_all.len() {
                 crate::i18n::interpolate(
@@ -944,26 +1006,52 @@ impl AppState {
     }
 
     pub fn migrate_targets_move(&mut self, rank: usize, up: bool) {
-        let Some(t) = self.migrate_targets.as_mut() else { return };
-        if up {
-            if rank > 0 && rank < t.selected.len() {
-                t.selected.swap(rank, rank - 1);
-            }
-        } else if rank + 1 < t.selected.len() {
-            t.selected.swap(rank, rank + 1);
+        let avail_by_id: HashMap<i64, SourceInfo> = self
+            .migrate_available_sources()
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect();
+        let Some(state_snapshot) = self.migrate_targets.clone() else { return };
+        let vis_ranks: Vec<usize> = state_snapshot
+            .selected
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| avail_by_id.get(id).is_some_and(|s| self.migrate_source_matches_state(&state_snapshot, s)))
+            .map(|(idx, _)| idx)
+            .collect();
+        let Some(pos) = vis_ranks.iter().position(|&r| r == rank) else { return };
+        let swap_with = if up {
+            pos.checked_sub(1).map(|p| vis_ranks[p])
+        } else {
+            vis_ranks.get(pos + 1).copied()
+        };
+        if let (Some(other), Some(t)) = (swap_with, self.migrate_targets.as_mut())
+            && rank < t.selected.len()
+            && other < t.selected.len()
+        {
+            t.selected.swap(rank, other);
         }
     }
 
     pub fn confirm_migrate_targets(&mut self, db: &MangaDb) {
         let Some(state) = self.migrate_targets.take() else { return };
         let all_avail = self.migrate_available_sources();
-        let avail: HashSet<i64> = all_avail.iter().map(|s| s.id).collect();
+        let avail_by_id: HashMap<i64, &SourceInfo> = all_avail.iter().map(|s| (s.id, s)).collect();
         let mut seen = HashSet::new();
-        let mut clean: Vec<i64> = state.selected.into_iter().filter(|id| avail.contains(id) && seen.insert(*id)).collect();
+        let mut clean: Vec<i64> = state
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| {
+                avail_by_id
+                    .get(id)
+                    .is_some_and(|s| (!state.exclude_cloudflare || !self.source_is_cloudflare(s)) && seen.insert(*id))
+            })
+            .collect();
         if state.exclude_cloudflare && clean.is_empty() {
             clean = all_avail
                 .iter()
-                .filter(|s| !self.source_is_cloudflare(s))
+                .filter(|s| self.migrate_source_matches_state(&state, s))
                 .map(|s| s.id)
                 .collect();
         }
@@ -1083,7 +1171,11 @@ impl AppState {
                             .map(|s| s.id)
                             .collect();
                         if let Some(t) = self.migrate_targets.as_mut() {
-                            if filtered {
+                            let all_selected = !matching.is_empty() && matching.iter().all(|id| t.selected.contains(id));
+                            if all_selected {
+                                let mset: HashSet<i64> = matching.into_iter().collect();
+                                t.selected.retain(|id| !mset.contains(id));
+                            } else if filtered {
                                 for id in matching {
                                     if !t.selected.contains(&id) {
                                         t.selected.push(id);
@@ -1102,6 +1194,9 @@ impl AppState {
                     Some(3) => self.toggle_migrate_targets_exclude_cloudflare(),
                     _ => {}
                 }
+            }
+            MigrateTargetRow::HiddenSelected(_) => {
+                self.drop_hidden_migrate_targets();
             }
             MigrateTargetRow::Section(_) | MigrateTargetRow::Empty => {}
             MigrateTargetRow::Selected { rank, source_id } => {
@@ -1172,6 +1267,8 @@ impl AppState {
                 BulkItem { old, state, include, target: None, targets }
             })
             .collect();
+        self.cmds.retain(|c| !matches!(c, AppCmd::FetchMigrateMatch { .. }));
+        self.cmds.push(AppCmd::CancelMigrateSearch);
         self.bulk = Some(BulkMigrate { items, ..Default::default() });
         self.push_screen(Screen::BulkMigrate);
         self.fill_bulk_searches();
@@ -1182,7 +1279,10 @@ impl AppState {
     }
 
     /// Launch searches for waiting manga up to `BULK_SEARCH_CONCURRENCY` in flight at once.
-    fn fill_bulk_searches(&mut self) {
+    pub(super) fn fill_bulk_searches(&mut self) {
+        if self.screen == Screen::MigrateSearch {
+            return;
+        }
         let len = match self.bulk.as_ref() {
             Some(b) => b.items.len(),
             None => return,
@@ -1745,6 +1845,8 @@ impl AppState {
                     return true;
                 }
                 self.bulk = None;
+                self.cmds.retain(|c| !matches!(c, AppCmd::FetchMigrateMatch { .. }));
+                self.cmds.push(AppCmd::CancelMigrateSearch);
                 false
             }
             Screen::MigrateTargets => {

@@ -79,6 +79,87 @@ impl Drop for LifoPool {
     }
 }
 
+/// Two-priority cancellable search pool: interactive `FetchGlobalSearch` jobs always preempt
+/// background bulk-migration `FetchMigrateMatch` jobs, and either queue can be dropped in O(1)
+/// when the user cancels/leaves search or bulk migration (preventing zombie JS VM thrashing).
+#[derive(Default)]
+struct SearchQueues {
+    interactive: VecDeque<Box<dyn FnOnce() + Send>>,
+    migrate: VecDeque<Box<dyn FnOnce() + Send>>,
+    stopped: bool,
+}
+
+pub struct SearchPool {
+    state: Arc<(Mutex<SearchQueues>, Condvar)>,
+}
+
+impl SearchPool {
+    pub fn new(threads: usize, name: &'static str) -> Self {
+        let state: Arc<(Mutex<SearchQueues>, Condvar)> =
+            Arc::new((Mutex::new(SearchQueues::default()), Condvar::new()));
+        for i in 0..threads.max(1) {
+            let st = state.clone();
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                holo_ext_js::stream::set_thread_qos(true);
+                loop {
+                    let job = {
+                        let mut g = st.0.lock().unwrap();
+                        while g.interactive.is_empty() && g.migrate.is_empty() && !g.stopped {
+                            g = st.1.wait(g).unwrap();
+                        }
+                        if g.stopped && g.interactive.is_empty() && g.migrate.is_empty() {
+                            break;
+                        }
+                        g.interactive.pop_front().or_else(|| g.migrate.pop_front())
+                    };
+                    if let Some(job) = job
+                        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err()
+                    {
+                        log::error!("a {name} job crashed");
+                    }
+                }
+            });
+        }
+        Self { state }
+    }
+
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
+        self.run_interactive(job);
+    }
+
+    pub fn run_interactive(&self, job: impl FnOnce() + Send + 'static) {
+        let mut g = self.state.0.lock().unwrap();
+        if !g.stopped {
+            g.interactive.push_back(Box::new(job));
+            self.state.1.notify_one();
+        }
+    }
+
+    pub fn run_migrate(&self, job: impl FnOnce() + Send + 'static) {
+        let mut g = self.state.0.lock().unwrap();
+        if !g.stopped {
+            g.migrate.push_back(Box::new(job));
+            self.state.1.notify_one();
+        }
+    }
+
+    pub fn clear_interactive(&self) {
+        self.state.0.lock().unwrap().interactive.clear();
+    }
+
+    pub fn clear_migrate(&self) {
+        self.state.0.lock().unwrap().migrate.clear();
+    }
+}
+
+impl Drop for SearchPool {
+    fn drop(&mut self) {
+        let mut g = self.state.0.lock().unwrap();
+        g.stopped = true;
+        self.state.1.notify_all();
+    }
+}
+
 struct UpdateJob {
     source_id: i64,
     epoch: u64,
@@ -689,6 +770,7 @@ pub struct SharedCore {
     cover_intercept_lock: Mutex<()>,
     pub cancelled: Mutex<HashSet<i64>>,
     pub search_epoch: AtomicU64,
+    pub migrate_epoch: AtomicU64,
     pub page_epoch: AtomicU64,
     pub feed_epoch: AtomicU64,
     pub update_epoch: AtomicU64,
@@ -1721,7 +1803,7 @@ pub struct HostCore {
     pub lists: Pool,
     /// Per-source non-blocking dispatcher for background library update checks.
     pub updates: UpdateDispatcher,
-    pub search: Pool,
+    pub search: SearchPool,
     /// Dedicated pool for anime video/hoster/resolve/subtitle requests so playback never queues behind browse/details.
     pub playback: Pool,
     /// Dedicated pool for active reader pages so cover prefetches never delay Page 1.
@@ -1759,6 +1841,7 @@ impl HostCore {
             cover_intercept_lock: Mutex::default(),
             cancelled: Mutex::default(),
             search_epoch: AtomicU64::new(0),
+            migrate_epoch: AtomicU64::new(0),
             page_epoch: AtomicU64::new(0),
             feed_epoch: AtomicU64::new(0),
             update_epoch: AtomicU64::new(0),
@@ -1821,7 +1904,7 @@ impl HostCore {
             shared,
             lists: Pool::new(pools.lists, "lists"),
             updates,
-            search: Pool::new_background(pools.search, "search"),
+            search: SearchPool::new(pools.search, "search"),
             playback: Pool::new(4, "playback"),
             pages: Pool::new(page_threads, "pages"),
             images: LifoPool::new(pools.images, "images"),
@@ -1992,10 +2075,15 @@ impl HostCore {
             }
             AppCmd::CancelGlobalSearch => {
                 s.search_epoch.fetch_add(1, Ordering::SeqCst);
+                self.search.clear_interactive();
+            }
+            AppCmd::CancelMigrateSearch => {
+                s.migrate_epoch.fetch_add(1, Ordering::SeqCst);
+                self.search.clear_migrate();
             }
             AppCmd::FetchGlobalSearch { source_id, query } => {
                 let epoch = s.search_epoch.load(Ordering::Acquire);
-                self.search.run(move || {
+                self.search.run_interactive(move || {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
@@ -2018,15 +2106,23 @@ impl HostCore {
                     s.send(HostMsg::GlobalSearch { source_id, query, items, err });
                 });
             }
-            // Bulk migration matches must not be dropped when the user opens/closes a manual MigrateSearch,
-            // and must always send a reply (even on panic) so no bulk slot ever hangs on "Searching...".
+            // Bulk migration matches use their own epoch & background queue so interactive manual
+            // searches always preempt them, and leaving/restarting bulk migration drops all queued
+            // jobs immediately instead of thrashing extension VMs.
             AppCmd::FetchMigrateMatch { source_id, query } => {
-                self.search.run(move || {
+                let epoch = s.migrate_epoch.load(Ordering::Acquire);
+                self.search.run_migrate(move || {
+                    if s.migrate_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
                     let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let kind = s.engine.source_kind(source_id);
                         let res = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
                         (kind, res)
                     }));
+                    if s.migrate_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
                     let (items, err) = match got {
                         Ok((kind, Ok((i, _)))) => (
                             i.iter().map(|t| convert::manga_item(source_id, kind, t)).collect(),
@@ -2475,5 +2571,69 @@ mod tests {
             q.failures.clear();
         }
         assert!(q.failures.is_empty(), "new retry sweep must never inherit stale tripped breaker");
+    }
+
+    #[test]
+    fn search_pool_preempts_migrate_and_clears_queued_migrate_jobs_instantly() {
+        use std::sync::atomic::AtomicUsize;
+        let pool = SearchPool::new(1, "test-search");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let mig_ran = Arc::new(AtomicUsize::new(0));
+
+        let g = gate.clone();
+        let e = entered.clone();
+        pool.run_migrate(move || {
+            {
+                let mut f = e.0.lock().unwrap();
+                *f = true;
+                e.1.notify_all();
+            }
+            let mut open = g.0.lock().unwrap();
+            while !*open {
+                open = g.1.wait(open).unwrap();
+            }
+        });
+        {
+            let mut f = entered.0.lock().unwrap();
+            while !*f {
+                f = entered.1.wait(f).unwrap();
+            }
+        }
+
+        for _ in 0..50 {
+            let c = mig_ran.clone();
+            pool.run_migrate(move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        pool.clear_migrate();
+
+        let o1 = order.clone();
+        let c1 = mig_ran.clone();
+        pool.run_migrate(move || {
+            c1.fetch_add(1, Ordering::SeqCst);
+            o1.lock().unwrap().push("migrate");
+        });
+        let o2 = order.clone();
+        pool.run_interactive(move || {
+            o2.lock().unwrap().push("interactive");
+        });
+
+        {
+            let mut open = gate.0.lock().unwrap();
+            *open = true;
+            gate.1.notify_all();
+        }
+        drop(pool);
+        for _ in 0..50 {
+            if order.lock().unwrap().len() == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(mig_ran.load(Ordering::SeqCst), 1, "all 50 cleared migrate jobs must be dropped");
+        assert_eq!(*order.lock().unwrap(), vec!["interactive", "migrate"], "interactive search must preempt bulk migrate");
     }
 }

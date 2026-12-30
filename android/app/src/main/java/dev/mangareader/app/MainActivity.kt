@@ -191,6 +191,7 @@ class MainActivity : Activity() {
     private val globalSearchWorkers = Executors.newCachedThreadPool(bgThreadFactory("gworker"))
     @Volatile private var latestGlobalSearch = ""
     @Volatile private var globalSearchEpoch = 0L
+    @Volatile private var migrateSearchEpoch = 0L
     @Volatile private var readerPageEpoch = 0L
     private val pageTaskSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var latestMigrateMatch = ""
@@ -2523,6 +2524,10 @@ class MainActivity : Activity() {
         globalSearchEpoch += 1
     }
 
+    fun onCancelMigrateSearch() {
+        migrateSearchEpoch += 1
+    }
+
     fun onCancelReaderPages() {
         val next = readerPageEpoch + 1
         readerPageEpoch = next
@@ -2540,10 +2545,13 @@ class MainActivity : Activity() {
         }
     }
 
-    /** A bulk migration's search (bounded parallel batch); a typed search never drops it. */
+    /** A bulk migration's search (bounded parallel batch); a typed search never drops it,
+     *  but leaving or restarting bulk migration cancels all queued jobs immediately. */
     fun onFetchMigrateMatch(sourceId: Long, query: String) {
         latestMigrateMatch = query
+        val epoch = migrateSearchEpoch
         globalSearchPool.execute {
+            if (epoch != migrateSearchEpoch) return@execute
             searchOneSource(sourceId, query)
         }
     }

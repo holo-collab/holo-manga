@@ -4134,6 +4134,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_dire
             AppCmd::CancelGlobalSearch => {
                 env.call_method(obj, jni_str!("onCancelGlobalSearch"), jni_sig!("()V"), &[])?;
             }
+            AppCmd::CancelMigrateSearch => {
+                env.call_method(obj, jni_str!("onCancelMigrateSearch"), jni_sig!("()V"), &[])?;
+            }
             AppCmd::CancelReaderPages => {
                 env.call_method(obj, jni_str!("onCancelReaderPages"), jni_sig!("()V"), &[])?;
             }
