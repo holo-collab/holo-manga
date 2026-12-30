@@ -1405,6 +1405,39 @@ fn left_to_right_guide_points_forward_on_the_right() {
     assert_eq!(labels, ["Menu"]);
 }
 
+#[test]
+fn swiping_or_scrolling_reader_dismisses_hint_and_still_moves() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.reader.as_mut().unwrap().hint = true;
+    st.settings.reader_hint_seen = false;
+    st.reader.as_mut().unwrap().mode = ReaderMode::Rtl;
+    assert!(!st.reader_hint_zones().is_empty());
+
+    // Horizontal swipe right in RTL advances to page 1 AND dismisses the tap-zone guide.
+    st.on_touch(0, 200.0, 1000.0, 1000, &db);
+    st.on_touch(1, 520.0, 1000.0, 1040, &db);
+    assert!(st.reader_hint_zones().is_empty(), "swiping dismisses the reader hint immediately");
+    assert!(db.load_settings().reader_hint_seen, "dismissal is persisted to settings");
+    st.on_touch(2, 760.0, 1000.0, 1080, &db);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 1, "the swipe still turns the page");
+
+    // Webtoon vertical scroll also dismisses the hint immediately while scrolling.
+    st.reader.as_mut().unwrap().mode = ReaderMode::Webtoon;
+    st.reader.as_mut().unwrap().strip_max_scroll = 5000.0;
+    st.reader.as_mut().unwrap().strip_scroll = 0.0;
+    st.reader.as_mut().unwrap().hint = true;
+    st.settings.reader_hint_seen = false;
+    let _ = db.save_settings(&st.settings);
+
+    st.on_touch(0, 500.0, 1400.0, 2000, &db);
+    st.on_touch(1, 500.0, 1100.0, 2040, &db);
+    st.on_touch(2, 500.0, 900.0, 2080, &db);
+    assert!(st.reader_hint_zones().is_empty(), "webtoon scroll dismisses the reader hint");
+    assert!(db.load_settings().reader_hint_seen, "webtoon dismissal is persisted");
+    assert!(st.reader.as_ref().unwrap().strip_scroll > 0.0, "webtoon strip still scrolled");
+}
+
 // --- The Start button stays off the chapter rows; messages sit above it ---
 
 #[test]

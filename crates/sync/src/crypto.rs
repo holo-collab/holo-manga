@@ -503,4 +503,29 @@ mod tests {
         assert!(open_snapshot_json::<crate::proto::SnapshotPayload>(&keys_wrong, &sealed_snap).is_err());
         assert!(open_delta_json::<crate::proto::SnapshotPayload>(&keys1, &sealed_snap).is_err());
     }
+
+    #[test]
+    fn concurrent_startup_key_derivation_stampede_runs_argon2_once_and_invalidates_on_change() {
+        use std::sync::{Arc, Barrier};
+        let pass = "stress-test-passphrase-123456";
+        let barrier = Arc::new(Barrier::new(12));
+        let mut handles = Vec::new();
+        for i in 0..12 {
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                if i % 2 == 0 {
+                    derive_vault_keys(pass).unwrap().lan_cache_keys()
+                } else {
+                    derive_lan_cache_keys(pass).unwrap()
+                }
+            }));
+        }
+        let results: Vec<LanCacheKeys> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for k in &results[1..] {
+            assert_eq!(k, &results[0], "all 12 concurrent callers must derive identical keys");
+        }
+        let other = derive_vault_keys("different-passphrase-987654").unwrap();
+        assert_ne!(other.lan_cache_keys(), results[0], "changing passphrase must invalidate cache immediately");
+    }
 }

@@ -977,6 +977,11 @@ impl AppState {
                         self.maybe_prefetch_next_novel_chapter();
                     }
                 } else if self.screen == Screen::Reader && !self.reader_sheet_open {
+                    if self.touch.moved && !self.edge_down {
+                        // Someone swiping pages or scrolling the strip already knows how to move:
+                        // put the tap-zone guide away without eating the gesture.
+                        self.dismiss_reader_hint(db);
+                    }
                     let dual = self.is_dual_page_active();
                     let mut zoomed_pan = false;
                     if let Some(r) = self.reader.as_mut() {
