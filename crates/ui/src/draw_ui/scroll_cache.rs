@@ -87,7 +87,8 @@ fn hash_val<H: Hash>(h: &mut u64, v: &H) {
 
 fn eligible_common(st: &AppState) -> bool {
     // Bypass during interactive overlays, selection, press highlights, pull-to-refresh,
-    // search morph, sidebar/desktop splits, hover, spinners, or automated text logging.
+    // search morph, sidebar/desktop splits, hover, spinners, page/tab slide animations,
+    // or automated text logging.
     if manga_platform::render::text_log_active() {
         return false;
     }
@@ -106,10 +107,18 @@ fn eligible_common(st: &AppState) -> bool {
         || st.browser_check.is_some()
         || st.bottom_bar_hidden_by_keyboard()
         || st.modal_open()
+        || st.page_slide_now(st.width).is_some()
     {
         return false;
     }
     true
+}
+
+/// Resting Modern animated frames bypass `RetainedUi` so the single settle frame after scrolling
+/// renders through `batch` and captures a fresh full-page `page_slide::OLD_PAGE` snapshot.
+/// Active dragging/flinging (`touch.active || needs_scroll_frame()`) still hits `RetainedUi`.
+fn resting_needs_slide_snapshot(st: &AppState) -> bool {
+    st.animate_ui() && !st.reduced_motion() && !st.touch.active && !st.needs_scroll_frame()
 }
 
 fn pal_fingerprint(st: &AppState, pal: &Palette) -> u64 {
@@ -159,6 +168,8 @@ fn main_key(st: &AppState, r: &Renderer, pal: &Palette, tab: MainTab) -> Option<
                 hash_val(&mut dh, &m.unread_count);
             }
             hash_val(&mut dh, &st.history.first().map(|e| (e.chapter_id, e.last_page_read)));
+            hash_val(&mut dh, &st.continue_items.len());
+            hash_val(&mut dh, &st.continue_items.first().map(|c| (c.manga.id, c.chapter_id, c.progress.to_bits())));
         }
         MainTab::Updates => {
             hash_val(&mut dh, &st.updates.len());
@@ -397,7 +408,7 @@ pub(super) fn try_draw_retained_main(
     screen: (i32, i32),
     tab: MainTab,
 ) -> bool {
-    if !eligible_common(st) || (st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active) {
+    if !eligible_common(st) || resting_needs_slide_snapshot(st) || (st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active) {
         return false;
     }
     let Some(key) = main_key(st, r, pal, tab) else {
@@ -438,7 +449,7 @@ pub(super) fn try_draw_retained_title_classic(
     pal: &Palette,
     screen: (i32, i32),
 ) -> bool {
-    if !eligible_common(st) || st.scroll_y < 1.0 {
+    if !eligible_common(st) || resting_needs_slide_snapshot(st) || st.scroll_y < 1.0 {
         return false;
     }
     let Some(key) = title_classic_key(st, r, pal) else {

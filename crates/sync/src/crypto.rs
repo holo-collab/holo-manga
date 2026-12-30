@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
@@ -230,6 +231,9 @@ pub fn open_cache_blob(keys: &CloudCacheKeys, object_key: &str, blob: &[u8]) -> 
         .map_err(|_| "cache decrypt failed".to_string())
 }
 
+static VAULT_KEY_CACHE: Mutex<Option<([u8; 32], VaultKeys)>> = Mutex::new(None);
+static SHORT_LAN_KEY_CACHE: Mutex<Option<([u8; 32], LanCacheKeys)>> = Mutex::new(None);
+
 /// Derives LAN cache credentials from a passphrase.
 /// Passphrases >= 12 chars match `derive_vault_keys(p).lan_cache_keys()` identically so devices
 /// sharing a DIY Sync passphrase authenticate on LAN with zero extra setup; shorter standalone
@@ -249,7 +253,14 @@ pub fn derive_lan_cache_keys(passphrase: &str) -> Result<LanCacheKeys, String> {
     let mut salt_hash = Sha256::new();
     salt_hash.update(LAN_CACHE_SHORT_DOMAIN);
     salt_hash.update(trimmed.as_bytes());
-    let salt_digest = salt_hash.finalize();
+    let salt_digest: [u8; 32] = salt_hash.finalize().into();
+
+    let mut cache = SHORT_LAN_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_digest, cached_keys)) = cache.as_ref()
+        && *cached_digest == salt_digest
+    {
+        return Ok(cached_keys.clone());
+    }
 
     let params = argon2::Params::new(ARGON_M_KIB, ARGON_T_COST, ARGON_P_COST, Some(64))
         .map_err(|e| format!("argon2 params: {e}"))?;
@@ -270,10 +281,14 @@ pub fn derive_lan_cache_keys(passphrase: &str) -> Result<LanCacheKeys, String> {
     let token = B64_URL.encode(tok_h.finalize());
 
     out.zeroize();
-    Ok(LanCacheKeys { tag, token })
+    let keys = LanCacheKeys { tag, token };
+    *cache = Some((salt_digest, keys.clone()));
+    Ok(keys)
 }
 
 /// Derives `(vault_id, auth_token, enc_key)` deterministically from `passphrase` via `Argon2id`.
+/// Serialized & memoized by salted passphrase digest so concurrent startup callers (`holo-sync`,
+/// `lan_cache`, `cloud_cache`) run Argon2id once instead of pegging every core in parallel.
 pub fn derive_vault_keys(passphrase: &str) -> Result<VaultKeys, String> {
     let trimmed = passphrase.trim();
     if trimmed.is_empty() {
@@ -285,7 +300,14 @@ pub fn derive_vault_keys(passphrase: &str) -> Result<VaultKeys, String> {
     let mut salt_hash = Sha256::new();
     salt_hash.update(SALT_DOMAIN);
     salt_hash.update(trimmed.as_bytes());
-    let salt_digest = salt_hash.finalize();
+    let salt_digest: [u8; 32] = salt_hash.finalize().into();
+
+    let mut cache = VAULT_KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_digest, cached_keys)) = cache.as_ref()
+        && *cached_digest == salt_digest
+    {
+        return Ok(cached_keys.clone());
+    }
 
     let params = argon2::Params::new(ARGON_M_KIB, ARGON_T_COST, ARGON_P_COST, Some(64))
         .map_err(|e| format!("argon2 params: {e}"))?;
@@ -307,7 +329,9 @@ pub fn derive_vault_keys(passphrase: &str) -> Result<VaultKeys, String> {
     let vault_id = hex_lower(&vault_digest[..16]);
 
     out.zeroize();
-    Ok(VaultKeys { vault_id, auth_token, enc_key })
+    let keys = VaultKeys { vault_id, auth_token, enc_key };
+    *cache = Some((salt_digest, keys.clone()));
+    Ok(keys)
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

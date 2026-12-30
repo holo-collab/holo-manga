@@ -122,8 +122,19 @@ fn flatten_glass(i: &mut Instance) {
 
 /// Called once per frame when the page and its controls are drawn: puts the slide in, or, when
 /// no slide is on, keeps this frame's page as the one a later slide will start from.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
+    finish_with(batch, st, true);
+}
+
+/// Same as `finish`, guarded by `page_in_batch`: when a GPU-retained pass (`RetainedUi`) already
+/// drew the page body directly to the framebuffer and cleared `batch`, never paint a full-screen
+/// opaque background rect over the framebuffer and never overwrite `OLD_PAGE` with an empty batch.
+pub(crate) fn finish_with(batch: &mut Batch, st: &AppState, page_in_batch: bool) {
     batch.mark_controls();
+    if !page_in_batch {
+        return;
+    }
     let pal = palette(st);
     if !pal.round || pal.square {
         return;

@@ -159,7 +159,7 @@ mod tests {
         let p = page_info(&PageRef { index: 3, url: "/p/3".into(), image_url: "https://i/3.jpg".into() });
         assert_eq!((p.index, p.image_url.as_str()), (3, "https://i/3.jpg"));
         let e = RepoEntry { name: "MangaDex".into(), pkg: "md".into(), apk: "md.apk".into(), lang: "all".into(), code: 9,
-            version: "1.4.9".into(), nsfw: 1, repo_base_url: "https://r".into(), installed_code: 0, source_ids: vec![1, 2], kind: 0 };
+            version: "1.4.9".into(), nsfw: 1, cloudflare: false, repo_base_url: "https://r".into(), installed_code: 0, source_ids: vec![1, 2], kind: 0 };
         let r = repo_extension(&e, &HashMap::from([("md".to_string(), 7i64)]));
         assert_eq!((r.pkg.as_str(), r.installed_code, r.source_ids.len()), ("md", 7, 2));
     }

@@ -51,8 +51,9 @@ fn set_proxy_qos() {
         unsafe extern "C" {
             fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
         }
+        let qos = if cfg!(target_os = "ios") { 0x09 } else { 0x11 }; // QOS_CLASS_BACKGROUND (E-cores) on iOS, UTILITY on macOS
         unsafe {
-            let _ = pthread_set_qos_class_self_np(0x11, 0); // QOS_CLASS_UTILITY
+            let _ = pthread_set_qos_class_self_np(qos, 0);
         }
     }
     #[cfg(target_os = "android")]

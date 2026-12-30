@@ -705,6 +705,9 @@ pub struct SharedCore {
     /// Whether `LanCacheService` may serve Private Vault titles (always `false` in client apps;
     /// optional opt-in for self-hosted `holo-server`).
     lan_allow_private: std::sync::atomic::AtomicBool,
+    /// Last full `pool_stats` snapshot `(at, used_bytes, files)` to throttle status broadcasts
+    /// without re-walking thousands of cache files on every LAN/cloud hit.
+    cache_status_last: Mutex<Option<(Instant, u64, usize)>>,
 }
 
 impl SharedCore {
@@ -734,6 +737,31 @@ impl SharedCore {
         let dirs = self.managed_cache_dirs();
         let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
         let (used_bytes, files) = manga_core::disk_cache::pool_stats(&refs);
+        *self.cache_status_last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), used_bytes, files));
+        let (data_dir, _) = self.lan_ctx.lock().unwrap().clone();
+        let lan_key_set = holo_sync_client::secret_exists(&holo_sync_client::lan_cache_key_path(&data_dir));
+        let lan = self.lan_cache.status();
+        let cloud = self.cloud_cache.status();
+        self.send(HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud });
+    }
+
+    /// Coalesced status update for background LAN/cloud cache events: at most once every 15 s and
+    /// reuses cached pool stats instead of walking thousands of cache files on hot image/page fetches.
+    pub fn send_cache_status_throttled(&self) {
+        const MIN_INTERVAL: Duration = Duration::from_secs(15);
+        let (used_bytes, files) = {
+            let mut g = self.cache_status_last.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, b, f)) = *g {
+                if at.elapsed() < MIN_INTERVAL {
+                    return;
+                }
+                *g = Some((Instant::now(), b, f));
+                (b, f)
+            } else {
+                *g = Some((Instant::now(), 0, 0));
+                (0, 0)
+            }
+        };
         let (data_dir, _) = self.lan_ctx.lock().unwrap().clone();
         let lan_key_set = holo_sync_client::secret_exists(&holo_sync_client::lan_cache_key_path(&data_dir));
         let lan = self.lan_cache.status();
@@ -810,7 +838,7 @@ impl SharedCore {
         if reuse && !incognito {
             self.lan_cache.probe_now();
         }
-        self.send_cache_status();
+        self.send_cache_status_throttled();
     }
 
     /// Sends installed extensions' sources, version codes, names, and checksums from disk metadata.
@@ -1059,7 +1087,6 @@ impl SharedCore {
             if self.page_epoch.load(Ordering::Acquire) == epoch {
                 self.send(HostMsg::Page { key, index, w, h, rgba });
             }
-            self.send_cache_status();
             if let Some(cf) = cache_file {
                 let managed = self.managed_cache_dirs();
                 self.cache_writer.run(move || {
@@ -1379,7 +1406,6 @@ impl SharedCore {
                     manga_core::disk_cache::trim_pool_throttled(&refs, encoded.len() as u64);
                 }
             }
-            self.send_cache_status();
             return HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq };
         }
 
@@ -1428,7 +1454,6 @@ impl SharedCore {
                             manga_core::disk_cache::trim_pool_throttled(&refs, encoded.len() as u64);
                         }
                     }
-                    self.send_cache_status();
                     return HostMsg::Cover { key, w: cover_px, h: cover_px, rgba: sq };
                 }
                 // 3. Persistent per-title fallback (`k_<hash>`) survives Cloudflare 403, HTTP 200 HTML
@@ -1744,18 +1769,19 @@ impl HostCore {
             cloud_cache: holo_sync_client::CloudCacheService::new(),
             lan_ctx: Mutex::new((default_data_dir, "Holo Manga".into())),
             lan_allow_private: std::sync::atomic::AtomicBool::new(false),
+            cache_status_last: Mutex::new(None),
         });
         let sig = shared.engine.idle_signal();
         let weak_lan = Arc::downgrade(&shared);
         shared.lan_cache.set_on_change(Arc::new(move || {
             if let Some(s) = weak_lan.upgrade() {
-                s.send_cache_status();
+                s.send_cache_status_throttled();
             }
         }));
         let weak_cloud = Arc::downgrade(&shared);
         shared.cloud_cache.set_on_change(Arc::new(move || {
             if let Some(s) = weak_cloud.upgrade() {
-                s.send_cache_status();
+                s.send_cache_status_throttled();
             }
         }));
         let weak = Arc::downgrade(&shared);
@@ -2163,7 +2189,7 @@ impl HostCore {
                     let dirs = s2.managed_cache_dirs();
                     let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
                     let _ = manga_core::disk_cache::trim_pool(&refs, manga_core::disk_cache::cache_policy());
-                    s2.send_cache_status();
+                    s2.send_cache_status_throttled();
                 })
             }
             AppCmd::ConfigureLanCache {

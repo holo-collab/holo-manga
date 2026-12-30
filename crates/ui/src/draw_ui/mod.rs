@@ -202,7 +202,7 @@ pub(super) fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
 }
 
 /// The sheets, questions, lists and notices of the normal interface over the page, and the toast.
-pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, page_in_batch: bool) {
     manga_platform::render::text_log_mark();
     let over_from = batch.len();
     #[cfg(test)]
@@ -280,7 +280,7 @@ pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let pill_to = batch.len();
     crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
     crate::pick_dissolve::finish(batch, st);
-    crate::page_slide::finish(batch, st);
+    crate::page_slide::finish_with(batch, st, page_in_batch);
 }
 
 fn draw_app_frame(
@@ -301,7 +301,7 @@ fn draw_app_frame(
     if crate::big_draw::owns_frame(st) {
         if st.big_kept_panel_over_page() {
             crate::big_draw::draw_page_behind_panel(gl, r, batch, st);
-            draw_overlay_pass(gl, r, batch, st);
+            draw_overlay_pass(gl, r, batch, st, true);
             crate::big_draw::draw_over(gl, r, batch, st);
             r.draw(gl, batch, screen);
         } else {
@@ -384,7 +384,7 @@ fn draw_app_frame(
     }
 
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
-    draw_screen_body(gl, r, batch, st, pal, screen);
+    let used_retained = draw_screen_body(gl, r, batch, st, pal, screen);
 
     if st.search_morphing() {
         let keep = 1.0 - st.search_cover();
@@ -406,7 +406,7 @@ fn draw_app_frame(
     begin_overlays(batch);
     draw_browser_check(gl, r, batch, st);
     let over = batch.len();
-    draw_overlay_pass(gl, r, batch, st);
+    draw_overlay_pass(gl, r, batch, st, !used_retained);
     let over_to = batch.len();
     let side = st.side_frame();
     let shift = st.frame_shift();
@@ -443,10 +443,13 @@ fn draw_screen_body(
     st: &mut AppState,
     pal: &Palette,
     screen: (i32, i32),
-) {
+) -> bool {
+    let mut used_retained = false;
     match st.screen.clone() {
         Screen::Main(tab) => {
-            if !scroll_cache::try_draw_retained_main(gl, r, batch, st, pal, screen, tab) {
+            if scroll_cache::try_draw_retained_main(gl, r, batch, st, pal, screen, tab) {
+                used_retained = true;
+            } else {
                 draw_main_content(gl, r, batch, st, tab);
                 if st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active {
                     st.scroll_y = st.max_scroll.max(0.0);
@@ -504,7 +507,9 @@ fn draw_screen_body(
         }
         Screen::MangaDetail if st.title_flow_on() => crate::title_draw::draw_title_glass(gl, r, batch, st, screen),
         Screen::MangaDetail => {
-            if !scroll_cache::try_draw_retained_title_classic(gl, r, batch, st, pal, screen) {
+            if scroll_cache::try_draw_retained_title_classic(gl, r, batch, st, pal, screen) {
+                used_retained = true;
+            } else {
                 draw_manga_detail(gl, r, batch, st);
                 scroll_cache::record_title_seen(st, r, pal);
             }
@@ -693,6 +698,7 @@ fn draw_screen_body(
         }
         Screen::Reader | Screen::NovelReader | Screen::Player => {}
     }
+    used_retained
 }
 
 /// The finger's grey light over what it is on (the phone's feedback for rows, covers and the

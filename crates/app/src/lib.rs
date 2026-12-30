@@ -1585,7 +1585,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                         HostMsg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
                             state.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
-                            dirty = true;
+                            if matches!(
+                                state.screen,
+                                Screen::Settings | Screen::SettingsSub(manga_core::ui::SettingsSection::DataStorage)
+                            ) {
+                                dirty = true;
+                            }
                         }
                         HostMsg::Toast(msg) => {
                             state.toast(msg);

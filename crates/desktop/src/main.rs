@@ -2218,7 +2218,11 @@ impl App {
             Msg::OpenPage { url, .. } => open_in_browser(&url),
             Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
                 st.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
-                if matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::NovelReader | manga_core::ui::Screen::Player) {
+                if !matches!(
+                    st.screen,
+                    manga_core::ui::Screen::Settings
+                        | manga_core::ui::Screen::SettingsSub(manga_core::ui::SettingsSection::DataStorage)
+                ) {
                     return;
                 }
             }

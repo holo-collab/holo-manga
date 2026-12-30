@@ -171,7 +171,7 @@ impl Host {
         let engine = Engine::new(
             paths.data.join("extensions"),
             net.clone(),
-            holo_ext_js::engine::Options { max_running: Some(6), ..holo_ext_js::engine::Options::default() },
+            holo_ext_js::engine::Options { max_running: Some(3), ..holo_ext_js::engine::Options::default() },
         )
         .with_js(Arc::new(crate::js::Jsc))
         .with_js_module(Arc::new(crate::js::Jsc));
@@ -216,7 +216,7 @@ impl Host {
                 covers: paths.covers(),
                 persistent_covers: Some(paths.persistent_covers()),
             },
-            pools: PoolSizes { lists: 4, search: 6, images: 4, downloads: 2 },
+            pools: PoolSizes { lists: 2, search: 3, images: 2, downloads: 2 },
             cover_px: COVER_PX,
             install_err_msg: "this extension has no iPhone version",
             toast_empty_settings: true,

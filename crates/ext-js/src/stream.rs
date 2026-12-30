@@ -429,13 +429,16 @@ pub fn pin_android_render_off_prime() {
 pub fn set_thread_qos(background: bool) {
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     {
-        // Apple Darwin <sys/qos.h>: QOS_CLASS_BACKGROUND = 0x09, QOS_CLASS_UTILITY = 0x11.
+        // Apple Darwin <sys/qos.h>: QOS_CLASS_BACKGROUND = 0x09 (strict E-cores), QOS_CLASS_UTILITY = 0x11.
+        // On iOS, pin all background/extension/JSC/decode worker threads strictly to E-cores so
+        // opening the app, running auto-updates, or loading covers/pages never pegs P-cores or
+        // heats up the phone (main UI/Metal thread stays interactive).
         const QOS_CLASS_BACKGROUND: u32 = 0x09;
         const QOS_CLASS_UTILITY: u32 = 0x11;
         unsafe extern "C" {
             fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
         }
-        let qos = if background { QOS_CLASS_BACKGROUND } else { QOS_CLASS_UTILITY };
+        let qos = if background || cfg!(target_os = "ios") { QOS_CLASS_BACKGROUND } else { QOS_CLASS_UTILITY };
         unsafe {
             let _ = pthread_set_qos_class_self_np(qos, 0);
         }

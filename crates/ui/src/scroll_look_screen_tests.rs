@@ -196,3 +196,63 @@ fn the_more_tabs_pane_settles_into_place() {
     let _ = slid;
     assert!(st.more_two_col());
 }
+
+/// Regression: scrolling Modern Library (populating GPU `RetainedUi` slot 0), opening a title's
+/// detail page (e.g. via the Continue card cover thumbnail), and pressing Back must NEVER paint
+/// a full-screen blank background over the Library grid during the Back slide animation, while
+/// active scrolling/flinging still hits `RetainedUi`.
+#[test]
+fn back_from_detail_after_scrolled_library_never_blanks_during_slide() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (db, mut st) = crate::library_screen_tests::state(18, true, Look::Modern);
+    st.settings.theme_mode = ThemeMode::Dark;
+    crate::library_screen_tests::paint_covers(&gl, &mut r, &st);
+    let mut b = Batch::new();
+
+    // 1. Initial resting draw records exact `max_scroll`.
+    let _ = crate::draw_ui::take_retained_stats();
+    draw(&gl, &mut r, &mut pages, &mut st, 4);
+
+    // 2. Actively scroll Library so `scroll_cache` builds & hits GPU `RetainedUi` slot 0.
+    st.touch.active = true;
+    for y in [2.0f32, 4.0, 6.0, 8.0, 0.0] {
+        st.scroll_y = y;
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    }
+    let (hits, builds, _) = crate::draw_ui::take_retained_stats();
+    assert!(builds > 0 && hits > 0, "active scroll must build & hit RetainedUi (hits={hits}, builds={builds})");
+    st.touch.active = false;
+    draw(&gl, &mut r, &mut pages, &mut st, 2);
+
+    // 3. Open MangaDetail (simulating tapping the Continue card cover thumbnail) and settle.
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    draw(&gl, &mut r, &mut pages, &mut st, 6);
+    assert_eq!(st.screen, Screen::MangaDetail);
+
+    // 4. Press Back to Library and sample every frame of the Back slide animation.
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    let w = st.window_w() as u32;
+    let d = st.density;
+    let y0 = st.header_bottom() + 120.0 * d;
+    let y1 = (st.nav_bar_rect().y - 12.0 * d).max(y0 + 20.0);
+    let mut saw_slide = false;
+    for step in 0..12 {
+        if step > 0 {
+            st.advance_motion_ms(24.0);
+        }
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        if st.page_slide_now(st.width).is_some() {
+            saw_slide = true;
+        }
+        let px = gl.capture((w, st.height as u32));
+        let sp = spread(&px, w, 16.0 * d, y0, st.width - 16.0 * d, y1);
+        assert!(
+            sp > 20,
+            "Library grid blanked during Back slide at step={step} (spread={sp}, sliding={})",
+            st.page_slide_now(st.width).is_some()
+        );
+    }
+    assert!(saw_slide, "expected Back from MangaDetail to trigger a Modern page_slide animation");
+}

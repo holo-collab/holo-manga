@@ -244,6 +244,7 @@ struct App {
     tier_guard: Option<manga_platform::AutoTierGuard>,
     gpu_key: String,
     last_present: Option<Instant>,
+    last_sync_draw: Option<Instant>,
     pending_pages: VecDeque<(String, i32, u32, u32, Vec<u8>)>,
     last_reader_chapter: Option<(i64, usize)>,
     pending_covers: VecDeque<(String, u32, u32, Vec<u8>)>,
@@ -1717,15 +1718,27 @@ impl App {
                 Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
                 Msg::CacheStatus { used_bytes, files, lan_key_set, lan, cloud } => {
                     self.state.on_cache_status(used_bytes, files, lan_key_set, lan, cloud);
-                    if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
+                    if !matches!(
+                        self.state.screen,
+                        Screen::Settings | Screen::SettingsSub(manga_core::ui::SettingsSection::DataStorage)
+                    ) {
                         continue;
                     }
                 }
                 Msg::Details { item, err } => self.state.on_manga_details_loaded(*item, err, &self.db),
                 Msg::Chapters { source_id, url, chapters, err } => {
+                    let was_sync = self.state.lib_sync.is_some();
                     self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db);
                     if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
+                    }
+                    // Coalesce full-screen Liquid Glass redraws during background library checks to <= 2 Hz.
+                    if was_sync && self.state.lib_sync.is_some() && self.state.screen != Screen::MangaDetail {
+                        let now_i = Instant::now();
+                        if self.last_sync_draw.is_some_and(|t| now_i.duration_since(t) < Duration::from_millis(500)) {
+                            continue;
+                        }
+                        self.last_sync_draw = Some(now_i);
                     }
                 }
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
@@ -1840,9 +1853,17 @@ impl App {
                     self.state.on_app_update_checked(quiet, manga_core::ui::AppState::repo_now(), result, &self.db);
                 }
                 Msg::Db(reply) => {
+                    let was_sync = self.state.lib_sync.is_some();
                     self.state.on_db_reply(reply, &self.db);
                     if matches!(self.state.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
                         continue;
+                    }
+                    if was_sync && self.state.lib_sync.is_some() && self.state.screen != Screen::MangaDetail {
+                        let now_i = Instant::now();
+                        if self.last_sync_draw.is_some_and(|t| now_i.duration_since(t) < Duration::from_millis(500)) {
+                            continue;
+                        }
+                        self.last_sync_draw = Some(now_i);
                     }
                 }
             }
@@ -2984,6 +3005,7 @@ impl App {
             tier_guard: None,
             gpu_key: String::new(),
             last_present: None,
+            last_sync_draw: None,
             pending_pages: VecDeque::new(),
             last_reader_chapter: None,
             pending_covers: VecDeque::new(),
