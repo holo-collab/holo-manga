@@ -974,6 +974,9 @@ impl AppState {
                     self.push_clipped(out, self.library_note_action_rect(*r), "");
                 }
                 if let Some(c) = f.continue_card {
+                    if let Some(t) = self.continue_thumb_rect() {
+                        self.push_clipped(out, t, "");
+                    }
                     self.push_clipped(out, c, "");
                 }
             }
@@ -1004,6 +1007,9 @@ impl AppState {
                 self.grid_spots(out, probe, f.grid_top, n, false);
             }
             return;
+        }
+        if let Some(t) = self.continue_thumb_rect() {
+            out.push(HoverSpot { rect: t, tip: "" });
         }
         out.extend(self.continue_cards().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
         let hb = self.header_bottom();

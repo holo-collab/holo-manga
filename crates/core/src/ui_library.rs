@@ -415,6 +415,13 @@ impl AppState {
         Some(Rect::new(c.x + c.w - 16.0 * d - s, c.y + (c.h - s) * 0.5, s, s))
     }
 
+    /// The Continue card's cover thumbnail: 44x66, 16 in from the card's left edge.
+    pub fn continue_thumb_rect(&self) -> Option<Rect> {
+        let c = self.continue_card()?;
+        let d = self.density;
+        Some(Rect::new(c.x + 16.0 * d, c.y + (c.h - CONTINUE_THUMB_H_DP * d) * 0.5, CONTINUE_THUMB_W_DP * d, CONTINUE_THUMB_H_DP * d))
+    }
+
     /// True when the phone Library shows its titles as rows.
     pub fn library_is_list(&self) -> bool {
         self.library_flow() && self.settings.library_display == LibraryDisplay::List
@@ -1485,7 +1492,7 @@ impl AppState {
                 }
             }
             if f.continue_card.is_some_and(|r| r.contains(x, y)) {
-                self.open_continue(db);
+                self.tap_continue_card(x, y, db);
                 return;
             }
         }

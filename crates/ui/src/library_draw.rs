@@ -294,8 +294,8 @@ pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let d = st.density;
     let Some(play) = st.continue_play_rect() else { return };
     crate::parts::draw_card(batch, pal, d, card);
+    let Some(thumb) = st.continue_thumb_rect() else { return };
     let Some(item) = st.continue_items.first() else { return };
-    let thumb = Rect::new(card.x + 16.0 * d, card.y + (card.h - manga_core::ui::CONTINUE_THUMB_H_DP * d) * 0.5, manga_core::ui::CONTINUE_THUMB_W_DP * d, manga_core::ui::CONTINUE_THUMB_H_DP * d);
     let key = item.manga.cover_key();
     if !draw_cover_thumb(r, batch, pal, thumb, gp::INNER_R_DP * d, &key) {
         let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());

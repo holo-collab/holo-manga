@@ -508,7 +508,7 @@ impl AppState {
                     let cat_h = self.cat_strip_h();
                     if y < content_top + cat_h {
                         if self.continue_card().is_some_and(|r| self.modern() && r.contains(x, y)) {
-                            self.open_continue(db);
+                            self.tap_continue_card(x, y, db);
                             return;
                         }
                         if !self.has_category_tabs() {

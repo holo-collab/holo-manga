@@ -184,3 +184,29 @@ fn the_switch_sits_at_the_right_of_both_computer_headers_and_the_phone_is_unchan
         st.density = 3.0;
     }
 }
+
+#[test]
+fn tapping_the_continue_card_cover_opens_detail_while_body_resumes_reading() {
+    for desktop in [false, true] {
+        for look in [Look::Modern, Look::Classic] {
+            let (db, mut st, ms) = library(desktop);
+            st.settings.look = look;
+            read(&db, &ms[1], "Ch 1", 19, true, 20);
+            st.reload_library(&db);
+            let thumb = st.continue_thumb_rect().expect("cover thumb");
+            let card = st.continue_card().expect("continue card");
+
+            // Tapping the cover image opens MangaDetail (matching History).
+            tap(&mut st, &db, thumb, 1000);
+            assert_eq!(st.screen, Screen::MangaDetail, "desktop={desktop} look={look:?}");
+            assert_eq!(st.detail_manga.as_ref().map(|m| m.title.as_str()), Some("B"));
+
+            // Going back and tapping the rest of the card resumes the chapter directly.
+            st.handle_back(&db);
+            assert_eq!(st.screen, Screen::Main(MainTab::Library));
+            tap(&mut st, &db, card, 2000);
+            assert_eq!(st.screen, Screen::Reader, "desktop={desktop} look={look:?}");
+            assert_eq!(st.reader.as_ref().unwrap().chapter().unwrap().name, "Ch 2");
+        }
+    }
+}

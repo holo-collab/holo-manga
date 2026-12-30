@@ -164,9 +164,26 @@ impl AppState {
     pub(crate) fn open_continue(&mut self, db: &MangaDb) {
         let Some(item) = self.continue_items.first().cloned() else { return };
         let chs = db.list_chapters(item.manga.id).unwrap_or_default();
-        if let Some(ci) = chs.iter().position(|c| c.id == item.chapter_id) {
-            self.open_reader(item.manga, chs, ci);
+        match chs.iter().position(|c| c.id == item.chapter_id) {
+            Some(ci) => self.open_reader(item.manga, chs, ci),
+            None => self.open_manga_detail(item.manga, db),
         }
+    }
+
+    /// Handles a tap on the Continue card: tapping the cover thumbnail opens the title's
+    /// detail page (matching History rows and pickup cards); tapping the rest carries on.
+    pub(crate) fn tap_continue_card(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let on_cover = self.continue_thumb_rect().is_some_and(|t| {
+            let pad = 6.0 * self.density;
+            x < t.x + t.w + pad && y >= t.y - pad && y <= t.y + t.h + pad
+        });
+        if on_cover {
+            if let Some(item) = self.continue_items.first().cloned() {
+                self.open_manga_detail(item.manga, db);
+            }
+            return;
+        }
+        self.open_continue(db);
     }
 
     /// A tap in Classic's flat strip. True when it was in the strip's band (handled or not).
@@ -176,7 +193,7 @@ impl AppState {
             return false;
         }
         if self.continue_card().is_some_and(|r| r.contains(x, y)) {
-            self.open_continue(db);
+            self.tap_continue_card(x, y, db);
         }
         true
     }
