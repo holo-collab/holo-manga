@@ -94,7 +94,7 @@ for dex in sys.argv[2:]:
         if not cm:
             continue
         cls = cm.group(1)
-        if any(k in cls for k in ("AiringAlertReceiver", "BackgroundHost", "AutoUpdateJob", "AutoBackupJob", "TrackingJobService")):
+        if any(k in cls for k in ("AiringAlertReceiver", "AiringAlertRescheduleJob", "BackgroundHost", "AutoUpdateJob", "AutoBackupJob", "TrackingJobService")):
             for mblock in re.split(r'\n    #\d+\s+:\s+\(in ', cblock)[1:]:
                 if "UpdateService" in mblock or "startForegroundService" in mblock or "startForeground" in mblock:
                     m = re.search(r"name\s+:\s+'([^']+)'", mblock)
@@ -108,7 +108,7 @@ fi
 
 # Manifest check
 MANIFEST_STRINGS=$(strings "$TMP/base/manifest/AndroidManifest.xml")
-for bad in QUERY_ALL_PACKAGES REQUEST_INSTALL_PACKAGES AppUpdateInstallReceiver ExtensionSettingsActivity; do
+for bad in QUERY_ALL_PACKAGES REQUEST_INSTALL_PACKAGES AppUpdateInstallReceiver ExtensionSettingsActivity android.intent.action.BOOT_COMPLETED; do
   if grep -q "$bad" <<<"$MANIFEST_STRINGS"; then
     echo "ERROR: Forbidden manifest entry found: $bad"
     exit 1

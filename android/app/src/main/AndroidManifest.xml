@@ -87,6 +87,10 @@
             android:name=".TrackingJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".AiringAlertRescheduleJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity
             android:name=".ExtensionSettingsActivity"
             android:exported="false"
@@ -106,11 +110,7 @@
         </receiver>
         <receiver
             android:name=".AiringAlertReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
+            android:exported="false" />
         <receiver
             android:name=".UpdateStopReceiver"
             android:exported="false" />

@@ -46,4 +46,17 @@ class AiringAlertTest {
             AiringAlertScheduler.notifIdFor(154587L, 8),
         )
     }
+
+    @Test fun persistLatencyPicksEarliestFutureAlertOrNull() {
+        val now = 1_000_000L
+        val active = AiringAlertScheduler.Alert(1L, 10L, "Now", 1, airingAtSec = 1_500L, leadMins = 30)
+        val later = AiringAlertScheduler.Alert(2L, 20L, "Later", 2, airingAtSec = 7_000L, leadMins = 30)
+        val sooner = AiringAlertScheduler.Alert(3L, 30L, "Sooner", 3, airingAtSec = 4_000L, leadMins = 30)
+        assertEquals(null, AiringAlertScheduler.nextPersistLatencyMs(emptyList(), now))
+        assertEquals(null, AiringAlertScheduler.nextPersistLatencyMs(listOf(active), now))
+        assertEquals(
+            sooner.triggerAtMs - now,
+            AiringAlertScheduler.nextPersistLatencyMs(listOf(active, later, sooner), now),
+        )
+    }
 }

@@ -6,7 +6,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +34,7 @@ object AiringAlertScheduler {
     private const val CH_AIRING = "anime_airing"
     private const val CH_AIRING_LIVE = "anime_airing_live"
     private const val MAX_ALERTS = 8
+    const val JOB_ID_RESCHEDULE = 4130
     const val ACTION_FIRE = "dev.mangareader.app.AIRING_FIRE"
     const val ACTION_DISMISS = "dev.mangareader.app.AIRING_DISMISS"
     private const val EXTRA_ANILIST_ID = "anilist_id"
@@ -83,6 +89,11 @@ object AiringAlertScheduler {
 
     fun shouldSchedule(a: Alert, nowMs: Long): Boolean = a.triggerAtMs > nowMs
 
+    /** Earliest latency (ms) until the next scheduled alert, for the reboot-persisted fallback job. */
+    fun nextPersistLatencyMs(alerts: List<Alert>, nowMs: Long): Long? =
+        alerts.filter { shouldSchedule(it, nowMs) }
+            .minOfOrNull { (it.triggerAtMs - nowMs).coerceAtLeast(0L) }
+
     fun notifIdFor(anilistId: Long, episode: Int): Int =
         0x4200_0000 or (((anilistId * 31L + episode) and 0x00FF_FFFFL).toInt())
 
@@ -96,6 +107,7 @@ object AiringAlertScheduler {
             .sortedBy { it.airingAtSec }
             .take(MAX_ALERTS)
         if (alerts.isEmpty()) {
+            schedulePersistedFallback(ctx, emptyList(), nowMs)
             return
         }
         ensureChannels(ctx)
@@ -110,7 +122,29 @@ object AiringAlertScheduler {
                 }.onFailure { Log.w(TAG, "failed to schedule airing alarm for ${a.title}", it) }
             }
         }
+        schedulePersistedFallback(ctx, alerts, nowMs)
         Log.i(TAG, "synced ${alerts.size} airing alerts ($slot scheduled)")
+    }
+
+    /**
+     * Persists a lightweight [JobScheduler] wakeup across device reboots (without needing a
+     * `BOOT_COMPLETED` BroadcastReceiver) so pending airing alerts survive phone restarts with
+     * zero boot-time wakeups when no episode is airing soon.
+     */
+    private fun schedulePersistedFallback(ctx: Context, alerts: List<Alert>, nowMs: Long) {
+        val js = ctx.getSystemService(JobScheduler::class.java) ?: return
+        val latencyMs = nextPersistLatencyMs(alerts, nowMs)
+        if (latencyMs == null) {
+            js.cancel(JOB_ID_RESCHEDULE)
+            return
+        }
+        val job = JobInfo.Builder(JOB_ID_RESCHEDULE, ComponentName(ctx, AiringAlertRescheduleJob::class.java))
+            .setPersisted(true)
+            .setMinimumLatency(latencyMs)
+            .setOverrideDeadline(latencyMs + 15 * 60_000L)
+            .build()
+        runCatching { js.schedule(job) }
+            .onFailure { Log.w(TAG, "failed to schedule persisted airing reschedule job", it) }
     }
 
     fun rescheduleFromPrefs(ctx: Context) {
@@ -269,7 +303,6 @@ object AiringAlertScheduler {
                     nm.cancel(id)
                 }
             }
-            Intent.ACTION_BOOT_COMPLETED -> rescheduleFromPrefs(ctx)
         }
     }
 }
@@ -278,4 +311,17 @@ class AiringAlertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         AiringAlertScheduler.handleBroadcast(context.applicationContext, intent)
     }
+}
+
+/**
+ * Reboot-persisted [JobService] that restores any pending anime airing alarms/notifications
+ * without requiring a `BOOT_COMPLETED` broadcast receiver.
+ */
+class AiringAlertRescheduleJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        AiringAlertScheduler.rescheduleFromPrefs(applicationContext)
+        return false
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean = false
 }
