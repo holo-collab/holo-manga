@@ -2413,6 +2413,11 @@ impl App {
             }
         };
         g.gl.begin_frame();
+        g.renderer.set_glyph_budget(if self.state.is_actively_scrolling() || self.state.needs_scroll_frame() {
+            Duration::from_millis(3)
+        } else {
+            Duration::from_millis(12)
+        });
         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
         big_host_focus::draw_over(&g.gl, &mut g.renderer, &mut self.batch, &self.state, self.settings.as_ref(), self.prompt.as_ref(), self.host_focus);
         let view = frame.texture.create_view(&Default::default());

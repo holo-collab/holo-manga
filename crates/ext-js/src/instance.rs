@@ -20,8 +20,12 @@ pub enum Code {
 
 impl Code {
     pub fn map(path: &std::path::Path) -> Result<Code, String> {
-        let f = std::fs::File::open(path).map_err(|e| format!("the extension's file is missing: {e}"))?;
         let cache = path.extension().is_some_and(|e| e == "js").then(|| path.with_extension("qjsb"));
+        Self::map_with_cache(path, cache)
+    }
+
+    pub fn map_with_cache(path: &std::path::Path, cache: Option<PathBuf>) -> Result<Code, String> {
+        let f = std::fs::File::open(path).map_err(|e| format!("the extension's file is missing: {e}"))?;
         // Safety: installed modules are only ever replaced by renaming a new file over them, never
         // written in place, so the mapped file does not change under the interpreter.
         unsafe { memmap2::Mmap::map(&f) }

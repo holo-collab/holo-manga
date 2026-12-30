@@ -1160,19 +1160,31 @@ pub fn extract_alt_titles_from_description(desc: &str) -> Vec<String> {
     let mut out = Vec::new();
     for marker in MARKERS {
         let Some(pos) = low.find(marker) else { continue };
-        let after = &desc[pos + marker.len()..];
+        let start = pos + marker.len();
+        if !desc.is_char_boundary(start) {
+            continue;
+        }
+        let after = &desc[start..];
         // Stop at double newline or common metadata labels ("Author:", "Genre:", "Status:", "Summary:", "Description:").
-        let end = after
+        let mut end = after
             .find("\n\n")
             .unwrap_or(after.len())
             .min(360);
-        let mut block = &after[..end];
+        while end > 0 && !after.is_char_boundary(end) {
+            end -= 1;
+        }
+        let block = &after[..end];
         let block_low = block.to_ascii_lowercase();
+        let mut cut = block.len();
         for stop in ["author:", "artist:", "genre:", "genres:", "status:", "summary:", "description:", "synopsis:", "release:", "views:"] {
             if let Some(sp) = block_low.find(stop) {
-                block = &block[..sp];
+                cut = cut.min(sp);
             }
         }
+        while cut > 0 && !block.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let block = &block[..cut];
         // Split on common alt-name delimiters (" - ", " / ", " ; ", " | ", newlines).
         for chunk in block.split(['\n', ';', '|', '/']) {
             for part in chunk.split(" - ") {
@@ -2702,5 +2714,25 @@ mod tests {
         assert!(has_more);
         assert_eq!(items[0].title, "The Apothecary Diaries");
         assert_eq!(items[1].title, "Ao no Hako Epilogue");
+    }
+
+    #[test]
+    fn extract_alt_titles_handles_multibyte_utf8_at_360_and_multiple_stops() {
+        // Repro #1 (Kun Manga Online / MangaGeko): 3-byte Japanese 'か' straddling byte 360 (bytes 359..362).
+        let pad_359 = "a".repeat(359);
+        let desc_jp = format!("Alternative Names: {pad_359}か remaining text");
+        let _ = extract_alt_titles_from_description(&desc_jp);
+
+        // Repro #2 (Toonily): 3-byte Vietnamese 'ồ' straddling byte 360 (bytes 359..362).
+        let desc_vi = format!("Alternative: First Alt / Second Alt / {pad_359}ồ trailing");
+        let alts_vi = extract_alt_titles_from_description(&desc_vi);
+        assert!(alts_vi.iter().any(|t| t == "First Alt"));
+        assert!(alts_vi.iter().any(|t| t == "Second Alt"));
+
+        // Repro #3: Earlier stop label ("Status:") appears BEFORE a later-checked label ("Author:")
+        // — must not panic with out-of-bounds slice on the second stop label!
+        let desc_multi_stop = "Alternative Titles: My Cool Manga / Ore no Manga Status: Ongoing Author: Some Author Views: 100";
+        let alts_stop = extract_alt_titles_from_description(desc_multi_stop);
+        assert_eq!(alts_stop, vec!["My Cool Manga".to_string(), "Ore no Manga".to_string()]);
     }
 }

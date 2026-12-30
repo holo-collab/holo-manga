@@ -626,6 +626,8 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 interpolate(st.tr("Migrate {titles} · {n} non-CF"), &[("titles", &titles), ("n", &non_cf_count.to_string())])
             } else if effective_sel_count == 0 {
                 interpolate(st.tr("Migrate {titles} · auto sources"), &[("titles", &titles)])
+            } else if effective_sel_count == 1 {
+                interpolate(st.tr("Migrate {titles} · 1 source"), &[("titles", &titles)])
             } else {
                 interpolate(st.tr("Migrate {titles} · {n} sources"), &[("titles", &titles), ("n", &effective_sel_count.to_string())])
             }
@@ -636,6 +638,8 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 interpolate(tpl, &[("n", &non_cf_count.to_string())])
             } else if effective_sel_count == 0 {
                 st.tr("Search all sources").to_string()
+            } else if effective_sel_count == 1 {
+                st.tr("Search 1 source").to_string()
             } else {
                 interpolate(st.tr("Search {n} sources"), &[("n", &effective_sel_count.to_string())])
             }
@@ -646,6 +650,8 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 interpolate(tpl, &[("n", &non_cf_count.to_string())])
             } else if effective_sel_count == 0 {
                 st.tr("Auto-match source language").to_string()
+            } else if effective_sel_count == 1 {
+                st.tr("Save 1 target source").to_string()
             } else {
                 interpolate(st.tr("Save {n} target sources"), &[("n", &effective_sel_count.to_string())])
             }

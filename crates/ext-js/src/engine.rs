@@ -455,9 +455,11 @@ impl Engine {
             return Err(format!("it was built for another interpreter ({})", e.build));
         }
         let part = self.store.download(&e)?;
+        let part_cache = (e.build == index::BUILD_JSC || e.build == index::BUILD_LNREADER)
+            .then(|| part.with_extension("qjsb.part"));
         let checked = (|| {
             // It must run here and list its sources before it replaces anything.
-            let inst = Instance::start(self.setup(pkg, Code::map(&part)?))?;
+            let inst = Instance::start(self.setup(pkg, Code::map_with_cache(&part, part_cache.clone())?))?;
             let limit = Duration::from_secs(60);
             let v = inst.ask("version", limit)?;
             if v.trim().parse::<u32>().unwrap_or(0) < index::RUNTIME {
@@ -473,6 +475,9 @@ impl Engine {
             Ok(s) => s,
             Err(err) => {
                 let _ = std::fs::remove_file(&part);
+                if let Some(ref pc) = part_cache {
+                    let _ = std::fs::remove_file(pc);
+                }
                 return Err(err);
             }
         };
@@ -480,7 +485,18 @@ impl Engine {
         self.running.lock().unwrap().remove(pkg);
         self.store.put(&part, &d).inspect_err(|_| {
             let _ = std::fs::remove_file(&part);
+            if let Some(ref pc) = part_cache {
+                let _ = std::fs::remove_file(pc);
+            }
         })?;
+        if let Some(ref pc) = part_cache
+            && pc.is_file()
+        {
+            let final_cache = self.store.bytecode_cache(pkg);
+            if std::fs::rename(pc, &final_cache).is_err() {
+                let _ = std::fs::remove_file(pc);
+            }
+        }
         Ok(d)
     }
 

@@ -2921,6 +2921,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // Single-plane hardware video scanout active: never acquire a hidden swapchain image.
                     want_more = false;
                 } else if let Some(token) = g.begin_frame() {
+                    rend.set_glyph_budget(if state.is_actively_scrolling() || state.needs_scroll_frame() {
+                        Duration::from_millis(3)
+                    } else {
+                        Duration::from_millis(12)
+                    });
                     draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                     perf.phase(perf::Phase::Draw);
                     // Keep Choreographer armed before present blocks on vsync so the first animation frame
@@ -3722,7 +3727,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
                     source_id: manga_core::model::LOCAL_NOVEL_SOURCE_ID,
                     query: q,
                     items_json: json,
-                    error: String::new(),
+                    error: None,
                 });
             });
             true

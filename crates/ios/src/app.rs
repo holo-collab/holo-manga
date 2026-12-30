@@ -1942,6 +1942,11 @@ impl App {
             paint_sample_covers(&g.gl, &mut g.renderer, &self.state);
             self.covers_painted = true;
         }
+        g.renderer.set_glyph_budget(if self.state.is_actively_scrolling() || self.state.needs_scroll_frame() {
+            Duration::from_millis(3)
+        } else {
+            Duration::from_millis(12)
+        });
         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
         let drawn = Instant::now();
         // Acquire CAMetalDrawable as late as possible (after CPU layout, glyph prep & UI encoding)
