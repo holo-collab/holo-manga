@@ -1058,3 +1058,62 @@ fn cloudflare_detection_persists_with_ttl_tags_extensions_and_no_cf_filters_migr
     st.confirm_migrate_targets(&db);
     assert_eq!(st.settings.migrate_sources, vec![10]);
 }
+
+#[test]
+fn migrate_source_detects_duplicates_and_bulk_removes_without_touching_other_sources() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2160.0;
+    st.load_from_db(&db);
+    st.sources = vec![src(5, "Weeb Central"), src(6, "MangaDex")];
+
+    let wc1 = db.upsert_manga(&hit(5, "Solo Leveling (Official)")).unwrap();
+    let wc2 = db.upsert_manga(&hit(5, "Frieren")).unwrap();
+    let wc3 = db.upsert_manga(&hit(5, "Not Migrated Yet")).unwrap();
+    let md1 = db.upsert_manga(&hit(6, "Solo Leveling")).unwrap();
+    let md2 = db.upsert_manga(&hit(6, "Frieren")).unwrap();
+    for id in [wc1.id, wc2.id, wc3.id, md1.id, md2.id] {
+        db.set_in_library(id, true, 0).unwrap();
+    }
+    st.reload_library(&db);
+    st.push_screen(Screen::MigrateList);
+    st.migrate_source_id = 5;
+    st.migrate_source_name = "Weeb Central".into();
+    st.push_screen(Screen::MigrateSource);
+
+    // Detects exact + edition-tag-stripped duplicates on another source, ignoring unmigrated wc3.
+    let dups = st.migrate_source_duplicate_ids();
+    assert_eq!(dups, HashSet::from([wc1.id, wc2.id]));
+    assert!(st.migrate_source_header_h() > MIGRATE_ALL_ROW_H * st.density);
+
+    // Tapping the "Select duplicates" band ticks ONLY wc1 and wc2.
+    let dup_y = st.header_bottom() + MIGRATE_ALL_ROW_H * st.density + 20.0 * st.density;
+    st.handle_tap(120.0, dup_y, 100, &db);
+    assert_eq!(st.migrate_selected, HashSet::from([wc1.id, wc2.id]));
+
+    // Tapping Remove (left half of bottom bar) opens confirmation dialog.
+    let bar_y = st.bulk_bar_top() + 30.0 * st.density;
+    st.handle_tap(st.width * 0.25, bar_y, 200, &db);
+    let dlg = st.history_dialog.clone().expect("confirmation dialog opened");
+    assert!(dlg.title.contains("2 titles"), "title: {}", dlg.title);
+    assert!(dlg.text.contains("Weeb Central"), "text: {}", dlg.text);
+    let confirm = dlg.confirm.expect("Confirm::RemoveTitles");
+
+    // Confirming removes ONLY wc1 & wc2, keeps md1, md2, and unmigrated wc3 intact!
+    st.history_dialog = None;
+    st.run_confirmed(confirm, &db);
+    assert_eq!(st.screen, Screen::MigrateSource, "stays on MigrateSource while wc3 remains");
+    assert!(st.migrate_selected.is_empty());
+    let rem_ids: HashSet<i64> = db.list_library(None, "", 0).unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(rem_ids, HashSet::from([wc3.id, md1.id, md2.id]));
+    assert!(st.migrate_source_duplicate_ids().is_empty());
+
+    // Removing the last remaining Weeb Central title pops back cleanly to MigrateList!
+    st.select_all_for_migrate();
+    st.handle_tap(st.width * 0.25, bar_y, 300, &db);
+    let confirm2 = st.history_dialog.take().unwrap().confirm.unwrap();
+    st.run_confirmed(confirm2, &db);
+    assert_eq!(st.screen, Screen::MigrateList);
+    assert_eq!(db.list_library(None, "", 0).unwrap().len(), 2);
+}

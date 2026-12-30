@@ -456,6 +456,89 @@ impl AppState {
         }
     }
 
+    /// IDs of titles on the open `Screen::MigrateSource` that already have a title with the same
+    /// normalized name in the library on another source (e.g., already migrated titles).
+    pub fn migrate_source_duplicate_ids(&self) -> HashSet<i64> {
+        let kind = self.kind();
+        let mut other_titles: HashSet<String> = HashSet::new();
+        for m in &self.library {
+            if m.source_id != self.migrate_source_id && m.kind == kind {
+                let n = normalise(&m.title);
+                if !n.is_empty() {
+                    other_titles.insert(n);
+                }
+                let stripped = strip_edition_tags(&m.title);
+                let sn = normalise(&stripped);
+                if !sn.is_empty() {
+                    other_titles.insert(sn);
+                }
+            }
+        }
+        if other_titles.is_empty() {
+            return HashSet::new();
+        }
+        self.migrate_source_mangas()
+            .into_iter()
+            .filter(|m| {
+                let n = normalise(&m.title);
+                let sn = normalise(&strip_edition_tags(&m.title));
+                (!n.is_empty() && other_titles.contains(&n))
+                    || (!sn.is_empty() && other_titles.contains(&sn))
+            })
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// Toggle selecting only the titles on this source that already exist on another source.
+    pub fn select_duplicates_for_migrate(&mut self) {
+        let dups = self.migrate_source_duplicate_ids();
+        if dups.is_empty() {
+            return;
+        }
+        if self.migrate_selected == dups {
+            self.migrate_selected.clear();
+        } else {
+            self.migrate_selected = dups;
+        }
+    }
+
+    /// Height of the top selection band on `Screen::MigrateSource` (expands cleanly when
+    /// duplicate titles exist to make room for the "Select duplicates" chip).
+    pub fn migrate_source_header_h(&self) -> f32 {
+        let d = self.density;
+        if self.migrate_source_duplicate_ids().is_empty() {
+            MIGRATE_ALL_ROW_H * d
+        } else {
+            (MIGRATE_ALL_ROW_H + 40.0) * d
+        }
+    }
+
+    /// Opens the confirmation dialog to bulk-remove ticked titles on `Screen::MigrateSource`
+    /// without touching copies on other sources.
+    pub fn ask_remove_migrate_selected(&mut self) {
+        let titles: Vec<MangaItem> = self
+            .migrate_source_mangas()
+            .into_iter()
+            .filter(|m| self.migrate_selected.contains(&m.id))
+            .collect();
+        if titles.is_empty() {
+            return;
+        }
+        let ids: Vec<i64> = titles.iter().map(|m| m.id).collect();
+        let src = if self.migrate_source_name.is_empty() {
+            self.source_display_name(self.migrate_source_id)
+        } else {
+            self.migrate_source_name.clone()
+        };
+        let title = if titles.len() == 1 {
+            self.tr("Remove from library?").to_string()
+        } else {
+            format!("Remove {}?", titles_label(titles.len()))
+        };
+        let text = format!("Removes them from {src} in your library. Copies on other sources stay untouched.");
+        self.ask_wipe(title, text, self.tr("Remove"), ui_history::Confirm::RemoveTitles { ids, picked: false });
+    }
+
     /// Bulk-migrate the manga ticked on one source's list.
     pub fn start_bulk_migrate(&mut self) {
         let olds: Vec<MangaItem> =

@@ -479,6 +479,37 @@ pub(super) fn draw_bottom_action_bar(
     primary: (&str, ButtonKind),
     secondary: Option<(&str, ButtonKind)>,
 ) {
+    draw_bottom_action_bar_ex(
+        gl,
+        r,
+        batch,
+        st,
+        pal,
+        x,
+        w,
+        bar_top,
+        bar_bottom,
+        divider,
+        primary,
+        secondary.map(|(l, k)| (l, k, false)),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_bottom_action_bar_ex(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    pal: &Palette,
+    x: f32,
+    w: f32,
+    bar_top: f32,
+    bar_bottom: f32,
+    divider: bool,
+    primary: (&str, ButtonKind),
+    secondary: Option<(&str, ButtonKind, bool)>,
+) {
     let d = st.density;
     batch.rect(Rect::new(x, bar_top, w, bar_bottom - bar_top), Rgba::hex(bar_fill(st, pal)), 0.0);
     if divider {
@@ -486,10 +517,10 @@ pub(super) fn draw_bottom_action_bar(
     }
     let by = bar_top + 10.0 * d;
     let bh = 44.0 * d;
-    if let Some((left_lbl, left_kind)) = secondary {
+    if let Some((left_lbl, left_kind, left_danger)) = secondary {
         let half = w * 0.5;
         let bw = half - 24.0 * d;
-        draw_button(gl, r, batch, pal, d, Rect::new(x + 16.0 * d, by, bw, bh), left_lbl, left_kind, false);
+        draw_button(gl, r, batch, pal, d, Rect::new(x + 16.0 * d, by, bw, bh), left_lbl, left_kind, left_danger);
         draw_button(gl, r, batch, pal, d, Rect::new(x + half + 8.0 * d, by, bw, bh), primary.0, primary.1, false);
     } else {
         draw_button(gl, r, batch, pal, d, Rect::new(x + 16.0 * d, by, w - 32.0 * d, bh), primary.0, primary.1, false);

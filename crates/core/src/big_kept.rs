@@ -180,16 +180,21 @@ impl AppState {
                 }
             }
             Screen::MigrateSource => {
-                let (all_h, rh, tick) = (MIGRATE_ALL_ROW_H * d, 68.0 * d, 82.0 * d);
+                let (all_h, hdr_h, rh, tick) = (MIGRATE_ALL_ROW_H * d, self.migrate_source_header_h(), 68.0 * d, 82.0 * d);
                 add(self.card_row_rect(Rect::new(0.0, top, w, all_h)), &mut out);
+                if hdr_h > all_h + 1.0 {
+                    add(self.card_row_rect(Rect::new(0.0, top + all_h, w, hdr_h - all_h)), &mut out);
+                }
                 for i in 0..self.migrate_source_mangas().len() {
-                    let y = top + all_h + i as f32 * rh;
+                    let y = top + hdr_h + i as f32 * rh;
                     let card = self.card_row_rect(Rect::new(0.0, y, w, rh));
                     add(overlap(Rect::new(0.0, y, w - tick, rh), card), &mut out);
                     add(overlap(Rect::new(w - tick, y, tick, rh), card), &mut out);
                 }
                 if !self.migrate_selected.is_empty() {
-                    add(Rect::new(0.0, self.bulk_bar_top(), w, 64.0 * d), &mut bars);
+                    let bar = self.bulk_bar_top();
+                    add(Rect::new(0.0, bar, w * 0.5, 64.0 * d), &mut bars);
+                    add(Rect::new(w * 0.5, bar, w * 0.5, 64.0 * d), &mut bars);
                 }
             }
             Screen::MigrateList => {

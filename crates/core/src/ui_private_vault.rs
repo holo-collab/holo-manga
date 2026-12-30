@@ -349,8 +349,14 @@ impl AppState {
             Confirm::RemoveTitles { ids, picked } => {
                 let titles: Vec<MangaItem> = self.library.iter().filter(|m| ids.contains(&m.id)).cloned().collect();
                 self.remove_titles(&titles, db);
+                self.migrate_selected.retain(|id| !ids.contains(id));
                 if picked {
                     self.clear_title_selection();
+                }
+                self.maybe_auto_sync(db);
+                if self.screen == Screen::MigrateSource && self.migrate_source_mangas().is_empty() {
+                    self.leave_current_screen(db);
+                    self.pop_screen_state(db);
                 }
             }
             Confirm::InstallAppUpdate => self.start_app_update_download(),

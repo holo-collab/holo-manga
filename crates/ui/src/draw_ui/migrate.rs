@@ -12,7 +12,7 @@ use manga_platform::render::Renderer;
 use crate::palette::{palette, Role};
 
 use super::widgets::{
-    counted_tr, draw_bottom_action_bar, draw_chevron_v, draw_cover_thumb_or_request,
+    counted_tr, draw_bottom_action_bar, draw_bottom_action_bar_ex, draw_chevron_v, draw_cover_thumb_or_request,
     draw_pill_badge, draw_search_icon, draw_wait_mark, pill, thumb_r, wrap_lines, CARD_INSET,
     INSET_SHIFT,
 };
@@ -157,12 +157,14 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let d = st.density;
     let hb = st.header_bottom();
     let items = st.migrate_source_mangas();
+    let dup_ids = st.migrate_source_duplicate_ids();
     let picked = st.migrate_selected.len();
     let bar_top = if picked > 0 { st.bulk_bar_top() } else { st.height - st.bot_ins };
     let view_h = (bar_top - hb).max(1.0);
     let row_h = 68.0 * d;
     let all_h = manga_core::ui::MIGRATE_ALL_ROW_H * d;
-    st.max_scroll = (all_h + items.len() as f32 * row_h - view_h).max(0.0);
+    let hdr_h = if dup_ids.is_empty() { all_h } else { (manga_core::ui::MIGRATE_ALL_ROW_H + 40.0) * d };
+    st.max_scroll = (hdr_h + items.len() as f32 * row_h - view_h).max(0.0);
     st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
 
     let y = hb - st.scroll_y;
@@ -175,14 +177,39 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
             st.tr("Select all ({total})").replace("{total}", &items.len().to_string())
         };
         r.text(gl, batch, &lbl, 16.0 * d, y + all_h * 0.5 + 5.0 * d, pal.px(Role::SectionLabel, d), st.width - 120.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-        r.text(gl, batch, st.tr("Tick titles to migrate many at once"), 16.0 * d, y + all_h - 6.0 * d, pal.px(Role::RowDesc, d), st.width - 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        r.text(gl, batch, st.tr("Tick titles to migrate or remove"), 16.0 * d, y + all_h - 6.0 * d, pal.px(Role::RowDesc, d), st.width - 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    }
+    if !dup_ids.is_empty() {
+        let chip_y = y + all_h + 4.0 * d;
+        if chip_y + 32.0 * d >= hb && chip_y <= bar_top {
+            let dups_selected = st.migrate_selected == dup_ids;
+            let chip_lbl = if dups_selected {
+                format!("Duplicates selected ({})", dup_ids.len())
+            } else {
+                format!("Select duplicates ({})", dup_ids.len())
+            };
+            let chip_w = (r.measure(&chip_lbl, pal.px(Role::Button, d), st.width - 32.0 * d, pal.weight(Role::Button)) + 28.0 * d)
+                .clamp(128.0 * d, st.width - 32.0 * d);
+            let chip_rect = Rect::new(16.0 * d, chip_y, chip_w, 30.0 * d);
+            crate::parts::draw_nested_button(
+                gl,
+                r,
+                batch,
+                pal,
+                d,
+                chip_rect,
+                &chip_lbl,
+                if dups_selected { ButtonKind::Primary } else { ButtonKind::Tinted },
+                false,
+            );
+        }
     }
     let modern = pal.round;
     if modern {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb + all_h - st.scroll_y, items.len(), row_h, CARD_INSET, (hb, bar_top));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb + hdr_h - st.scroll_y, items.len(), row_h, CARD_INSET, (hb, bar_top));
     }
     for (i, item) in items.iter().enumerate() {
-        let y = hb + all_h + i as f32 * row_h - st.scroll_y;
+        let y = hb + hdr_h + i as f32 * row_h - st.scroll_y;
         if y + row_h < hb || y > bar_top {
             continue;
         }
@@ -192,7 +219,8 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
         let key = item.cover_key();
         draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), item.source_id, &key, &item.thumbnail_url);
         r.text(gl, batch, &item.title, 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let sub = if item.kind == 1 {
+        let is_dup = dup_ids.contains(&item.id);
+        let mut sub = if item.kind == 1 {
             let eps = counted_tr(st, item.total_chapters as i64, true);
             let left = interpolate(st.tr("{n} unwatched"), &[("n", &item.unread_count.to_string())]);
             format!("{eps}{SEP}{left}")
@@ -201,13 +229,41 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
             let left = interpolate(st.tr("{n} unread"), &[("n", &item.unread_count.to_string())]);
             format!("{chs}{SEP}{left}")
         };
-        r.text(gl, batch, &sub, 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if is_dup {
+            sub.push_str(SEP);
+            sub.push_str(st.tr("Duplicate"));
+        }
+        r.text(
+            gl,
+            batch,
+            &sub,
+            62.0 * d + sh,
+            y + 50.0 * d,
+            pal.px(Role::RowDesc, d),
+            st.width - 140.0 * d - 2.0 * sh,
+            Rgba::hex(if is_dup { pal.accent } else { pal.sub }),
+            pal.weight(Role::RowDesc),
+        );
         let ticked = st.migrate_selected.contains(&item.id);
         crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d - sh, y + row_h * 0.5, d, ticked as i32);
     }
     if picked > 0 {
-        let lbl = interpolate(st.tr("Migrate {titles}"), &[("titles", &st.titles_label_tr(picked))]);
-        draw_bottom_action_bar(gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, false, (&lbl, ButtonKind::Primary), None);
+        let rm_lbl = format!("{} ({picked})", st.tr("Remove"));
+        let mig_lbl = format!("{} ({picked})", st.tr("Migrate"));
+        draw_bottom_action_bar_ex(
+            gl,
+            r,
+            batch,
+            st,
+            pal,
+            0.0,
+            st.width,
+            bar_top,
+            st.height,
+            true,
+            (&mig_lbl, ButtonKind::Primary),
+            Some((&rm_lbl, ButtonKind::Quiet, true)),
+        );
     }
 }
 

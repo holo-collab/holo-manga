@@ -718,17 +718,22 @@ impl AppState {
                 }
             }
             Screen::MigrateSource => {
-                // "Select all" line, then one row per manga: the tick box on the
-                // right selects it, the rest migrates just that one. With any
-                // ticked, a bar at the bottom starts the bulk migration.
+                // "Select all" line (plus optional "Select duplicates" chip when copies already
+                // exist on another source), then one row per manga. With any ticked, the bottom
+                // bar offers Remove (left) and Migrate (right).
                 if !self.migrate_selected.is_empty() && y >= self.bulk_bar_top() {
-                    self.prepare_bulk_migrate();
+                    if x < self.width * 0.5 {
+                        self.ask_remove_migrate_selected();
+                    } else {
+                        self.prepare_bulk_migrate();
+                    }
                     return;
                 }
                 let list = self.migrate_source_mangas();
                 let row_h = 68.0 * d;
                 let rel_y = y - hb + self.scroll_y;
                 let all_h = MIGRATE_ALL_ROW_H * d;
+                let hdr_h = self.migrate_source_header_h();
                 if rel_y < 0.0 {
                     return;
                 }
@@ -736,7 +741,11 @@ impl AppState {
                     self.select_all_for_migrate();
                     return;
                 }
-                let idx = ((rel_y - all_h) / row_h) as usize;
+                if rel_y < hdr_h {
+                    self.select_duplicates_for_migrate();
+                    return;
+                }
+                let idx = ((rel_y - hdr_h) / row_h) as usize;
                 if let Some(m) = list.get(idx).cloned() {
                     if x > self.width - 82.0 * d {
                         self.toggle_migrate_select(m.id);
