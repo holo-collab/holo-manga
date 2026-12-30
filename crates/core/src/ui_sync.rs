@@ -1170,7 +1170,7 @@ impl AppState {
                     // Persist before apply_sync_result advances head_seq so a failed upload
                     // (e.g. 413/timeout/offline) retries automatically on the next sync.
                     db.set_sync_needs_snapshot(true);
-                } else if !uploaded_snapshot && (is_restore || (snapshot.is_some() && !had_local_before)) {
+                } else if !uploaded_snapshot && (is_restore || ((snapshot.is_some() || head_seq > 0) && !had_local_before)) {
                     db.set_sync_snapshot_uploaded(true);
                 }
                 let follow_up_snapshot = !uploaded_snapshot
@@ -1213,9 +1213,12 @@ impl AppState {
                             refreshed = true;
                         }
                         let (installing_ext, guided_toast) =
-                            if report.titles_touched > 0 || report.repos_added > 0 || is_restore {
+                            if (manual || is_restore) && (report.titles_touched > 0 || report.repos_added > 0 || is_restore) {
                                 if !refreshed {
                                     self.refresh_after_sync(db);
+                                }
+                                if is_restore {
+                                    self.sync_warned_missing_sources.clear();
                                 }
                                 self.reconcile_synced_sources(
                                     db,
@@ -1520,6 +1523,7 @@ impl AppState {
         }
 
         self.refresh_after_sync(db);
+        self.sync_warned_missing_sources.clear();
 
         let (installing, guided_toast) = self.reconcile_synced_sources(
             db,
@@ -1532,7 +1536,8 @@ impl AppState {
             self.settings.setup_done = true;
             let _ = db.save_settings(&self.settings);
         }
-        if applied_sync {
+        if applied_sync || self.sync_configured() {
+            let _ = db.set_sync_needs_snapshot(true);
             self.maybe_auto_sync(db);
         }
         if !guided_toast {
@@ -1986,8 +1991,10 @@ impl AppState {
         let mut push_missing = |sid: i64| {
             if sid != 0
                 && sid != LOCAL_SOURCE_ID
+                && sid != crate::model::LOCAL_NOVEL_SOURCE_ID
                 && !is_torrentio_source(sid)
                 && !installed_ids.contains(&sid)
+                && (force_refresh_repos || ensure_official || !self.sync_warned_missing_sources.contains(&sid))
                 && seen.insert(sid)
             {
                 missing.push(sid);
@@ -2038,7 +2045,7 @@ impl AppState {
 
         let installing = self.try_install_lan_pending_sources();
         if !self.lan_pending_sources.is_empty() || force_refresh_repos || added_official {
-            self.refresh_repo_lists(Self::repo_now(), true);
+            self.refresh_repo_lists(Self::repo_now(), force_refresh_repos || added_official || ensure_official);
         }
         let guided_toast = self.maybe_report_pending_sources_done();
         (installing, guided_toast)
@@ -2047,6 +2054,9 @@ impl AppState {
     /// Prompts to add a compatible repo or lists unmatched sources once repo refreshes settle.
     pub fn maybe_report_pending_sources_done(&mut self) -> bool {
         if self.lan_pending_sources.is_empty() || self.any_repo_loading() {
+            return false;
+        }
+        if matches!(self.screen, Screen::Reader | Screen::NovelReader | Screen::Player) {
             return false;
         }
         let installed: std::collections::HashSet<i64> =
@@ -2070,6 +2080,7 @@ impl AppState {
         let mut names = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for &sid in &self.lan_pending_sources {
+            self.sync_warned_missing_sources.insert(sid);
             if let Some(name) = self.backup_source_names.get(&sid) {
                 let trimmed = name.trim();
                 if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {

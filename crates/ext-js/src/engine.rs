@@ -1024,7 +1024,8 @@ impl Engine {
     pub fn stop_idle(&self) -> usize {
         let mut map = self.running.lock().unwrap();
         map.retain(|pkg, r| {
-            let keep = r.inst.alive() && r.last_used.lock().unwrap().elapsed() < self.opts.idle_limit;
+            let busy = r.in_use.load(std::sync::atomic::Ordering::Acquire) > 0;
+            let keep = r.inst.alive() && (busy || r.last_used.lock().unwrap().elapsed() < self.opts.idle_limit);
             if !keep {
                 log::info!("extension {pkg} stopped (unused)");
             }

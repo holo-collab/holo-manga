@@ -130,6 +130,7 @@ pub(crate) fn draw_statistics(
     let d = st.density;
     let hb = st.header_bottom();
     st.max_scroll = st.statistics_max_scroll();
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let lay = st.statistics_layout();
     let snap = st.stats_ui.snapshot.clone();
     let filter = st.stats_ui.filter;
@@ -524,7 +525,8 @@ pub(crate) fn draw_statistics(
             StatsSort::Time => st.tr("Most time spent"),
             StatsSort::Count => st.tr("Most completed"),
         };
-        r.text(gl, batch, heading, c.x + pad, label_baseline(c.y + 16.0 * d, 24.0 * d, 15.0 * d), 15.0 * d, c.w - 200.0 * d, ink, Weight::Bold);
+        let max_head_w = (lay.titles_sort_pills[0].1.x - (c.x + pad) - 8.0 * d).max(40.0 * d);
+        r.text(gl, batch, heading, c.x + pad, label_baseline(c.y + 16.0 * d, 24.0 * d, 15.0 * d), 15.0 * d, max_head_w, ink, Weight::Bold);
 
         let sort_items = [
             (StatsSort::Time, lay.titles_sort_pills[0].1, st.tr("Time")),
@@ -1035,6 +1037,7 @@ pub(crate) fn draw_statistics_list(
     let d = st.density;
     let hb = st.header_bottom();
     st.max_scroll = st.statistics_max_scroll();
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let lay = st.statistics_list_layout(kind);
     let snap = st.stats_ui.snapshot.clone();
     let sort = st.stats_ui.filter.sort;

@@ -329,6 +329,7 @@ impl AppState {
                 let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
                 let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
                 self.reload_history(db, kind);
+                self.maybe_auto_sync(db);
                 self.toast(self.tr("Deleted {n} history entries").replace("{n}", &n.to_string()));
             }
             Confirm::ClearDownloads => {
@@ -409,6 +410,7 @@ impl AppState {
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         let titles = self.titles_label_tr(removed);
+        self.maybe_auto_sync(db);
         self.toast(crate::i18n::interpolate(self.tr("Removed {titles} from the private library"), &[("titles", &titles)]));
     }
 

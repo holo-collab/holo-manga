@@ -237,6 +237,7 @@ impl ServerEngine {
         let db = MangaDb::open(&data_dir.join("manga.db"))
             .map_err(|e| format!("open manga.db: {e}"))?;
         let _ = db.set_local_device_name(&config.device_name);
+        db.set_sync_active(!config.external_sync_url.trim().is_empty() || config.embedded_sync_enabled);
 
         let embedded_sync = EmbeddedSyncServer::open(
             &data_dir,
@@ -906,90 +907,139 @@ impl ServerEngine {
             .map(|d| d.pkg)
             .collect();
 
-        let (mut sync_cfg, since, outbox, snapshot) = {
-            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.prepare_sync_push(cfg.include_private, installed_pkgs, force_snapshot)
-        };
-        sync_cfg.url = if use_external {
-            cfg.external_sync_url.trim().trim_end_matches('/').to_string()
-        } else {
-            "http://127.0.0.1/embedded".to_string()
-        };
+        let mut next_force_snapshot = force_snapshot;
+        let mut seed_tried = false;
+        let mut total_deltas = 0usize;
+        let mut total_touched = 0usize;
+        let mut total_repos = 0usize;
+        let mut final_head_seq = 0i64;
+        let mut res: Result<String, String> = Err("No sync response received".into());
 
-        let mut ws = self.sync_worker_state.lock().unwrap_or_else(|e| e.into_inner());
-        let out_event: RefCell<Option<SyncEvent>> = RefCell::new(None);
-        let job = SyncJob::Sync {
-            config: sync_cfg,
-            since,
-            outbox,
-            snapshot,
-            manual: true,
-        };
-        if use_external {
-            let http = UreqTransport::new();
-            handle_job(&self.data_dir, &mut ws, job, &http, &|ev| *out_event.borrow_mut() = Some(ev));
-        } else {
-            let local = self.embedded_sync.local_transport();
-            handle_job(&self.data_dir, &mut ws, job, &local, &|ev| *out_event.borrow_mut() = Some(ev));
-        }
-        drop(ws);
+        for _pass in 0..8 {
+            let (mut sync_cfg, since, outbox, snapshot) = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                db.prepare_sync_push(cfg.include_private, installed_pkgs.clone(), next_force_snapshot)
+            };
+            sync_cfg.url = if use_external {
+                cfg.external_sync_url.trim().trim_end_matches('/').to_string()
+            } else {
+                "http://127.0.0.1/embedded".to_string()
+            };
 
-        let res = match out_event.into_inner() {
-            Some(SyncEvent::Synced {
-                ok: true,
-                head_seq,
-                acked_outbox_ids,
-                uploaded_snapshot,
+            let mut ws = self.sync_worker_state.lock().unwrap_or_else(|e| e.into_inner());
+            let out_event: RefCell<Option<SyncEvent>> = RefCell::new(None);
+            let job = SyncJob::Sync {
+                config: sync_cfg,
+                since,
+                outbox,
                 snapshot,
-                deltas,
-                ..
-            }) => {
-                let snap_ref = if uploaded_snapshot { None } else { snapshot.as_ref().map(|(_, s)| s) };
-                let apply = {
-                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                    db.apply_sync_result(
-                        snap_ref,
-                        &deltas,
-                        cfg.include_private,
-                        &acked_outbox_ids,
-                        head_seq,
-                        uploaded_snapshot,
-                    )
-                    .map_err(|e| format!("apply sync: {e}"))
-                };
-                match apply {
-                    Ok(report) => {
-                        let summary = format!(
-                            "Synced (seq {}, {} delta(s), {} title(s) touched)",
-                            head_seq,
-                            deltas.len(),
-                            report.titles_touched
-                        );
-                        {
-                            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-                            rt.syncing = false;
-                            rt.current_task.clear();
-                            rt.last_sync_ms = now_ms();
-                            rt.last_sync_error.clear();
-                        }
-                        self.log_info(summary.clone());
-                        if report.titles_touched > 0 || report.repos_added > 0 {
-                            let _ = self.ensure_missing_extensions();
-                            let _ = self.prefetch_library_covers(cfg.include_private);
-                        }
-                        if cfg.delete_read_downloads {
-                            let _ = self.enforce_download_cap();
-                        }
-                        Ok(summary)
+                manual: true,
+            };
+            if use_external {
+                let http = UreqTransport::new();
+                handle_job(&self.data_dir, &mut ws, job, &http, &|ev| *out_event.borrow_mut() = Some(ev));
+            } else {
+                let local = self.embedded_sync.local_transport();
+                handle_job(&self.data_dir, &mut ws, job, &local, &|ev| *out_event.borrow_mut() = Some(ev));
+            }
+            drop(ws);
+
+            match out_event.into_inner() {
+                Some(SyncEvent::Synced {
+                    ok: true,
+                    head_seq,
+                    acked_outbox_ids,
+                    uploaded_snapshot,
+                    snapshot,
+                    deltas,
+                    ..
+                }) => {
+                    let (had_local_before, has_data, prev_head) = {
+                        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                        (db.has_sync_data(), db.has_sync_data(), db.sync_head_seq())
+                    };
+                    if !uploaded_snapshot && head_seq == 0 && snapshot.is_none() && !seed_tried && has_data {
+                        seed_tried = true;
+                        next_force_snapshot = true;
+                        continue;
                     }
-                    Err(e) => Err(e),
+                    let push_merged_after = !uploaded_snapshot && snapshot.is_some() && prev_head == 0 && had_local_before;
+                    let snap_ref = if uploaded_snapshot { None } else { snapshot.as_ref().map(|(_, s)| s) };
+                    let (apply, more_outbox, needs_snap) = {
+                        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                        if push_merged_after {
+                            db.set_sync_needs_snapshot(true);
+                        }
+                        let r = db
+                            .apply_sync_result(
+                                snap_ref,
+                                &deltas,
+                                cfg.include_private,
+                                &acked_outbox_ids,
+                                head_seq,
+                                uploaded_snapshot,
+                            )
+                            .map_err(|e| format!("apply sync: {e}"));
+                        let more = !acked_outbox_ids.is_empty() && db.sync_pending_count() > 0;
+                        let ns = !uploaded_snapshot
+                            && (push_merged_after
+                                || db.sync_needs_snapshot()
+                                || db.sync_dirty_ops() >= 25);
+                        (r, more, ns)
+                    };
+                    match apply {
+                        Ok(report) => {
+                            final_head_seq = head_seq;
+                            total_deltas += deltas.len();
+                            total_touched += report.titles_touched;
+                            total_repos += report.repos_added;
+                            if more_outbox {
+                                next_force_snapshot = false;
+                                continue;
+                            }
+                            if needs_snap && !seed_tried {
+                                seed_tried = true;
+                                next_force_snapshot = true;
+                                continue;
+                            }
+                            let summary = format!(
+                                "Synced (seq {}, {} delta(s), {} title(s) touched)",
+                                final_head_seq, total_deltas, total_touched
+                            );
+                            {
+                                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                                rt.syncing = false;
+                                rt.current_task.clear();
+                                rt.last_sync_ms = now_ms();
+                                rt.last_sync_error.clear();
+                            }
+                            self.log_info(summary.clone());
+                            if total_touched > 0 || total_repos > 0 {
+                                let _ = self.ensure_missing_extensions();
+                                let _ = self.prefetch_library_covers(cfg.include_private);
+                            }
+                            if cfg.delete_read_downloads {
+                                let _ = self.enforce_download_cap();
+                            }
+                            res = Ok(summary);
+                            break;
+                        }
+                        Err(e) => {
+                            res = Err(e);
+                            break;
+                        }
+                    }
+                }
+                Some(SyncEvent::Synced { ok: false, error, .. }) => {
+                    res = Err(error.unwrap_or_else(|| "Sync failed".into()));
+                    break;
+                }
+                _ => {
+                    res = Err("No sync response received".into());
+                    break;
                 }
             }
-            Some(SyncEvent::Synced { ok: false, error, .. }) => {
-                Err(error.unwrap_or_else(|| "Sync failed".into()))
-            }
-            _ => Err("No sync response received".into()),
-        };
+        }
 
         if let Err(ref e) = res {
             let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());

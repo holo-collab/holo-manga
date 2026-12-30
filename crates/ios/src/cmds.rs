@@ -19,6 +19,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | CancelGlobalSearch
             | CancelMigrateSearch
             | CancelReaderPages
+            | StopLibraryFetch
             | FetchMangaDetails { .. }
             | FetchChapters { .. }
             | FetchPageList { .. }
@@ -93,6 +94,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | AutoUpdateFinished { .. }
             | ScheduleAutoUpdate { .. }
             | ScheduleAutoBackup { .. }
+            | SyncAiringAlerts(_)
             | PickAutoBackupFolder
             // The private library's lock (privacy.rs).
             | EnrollPrivateBiometric { .. }

@@ -176,7 +176,10 @@ class MainActivity : Activity() {
     private val coverPool = java.util.concurrent.ThreadPoolExecutor(
         4, 4, 30L, java.util.concurrent.TimeUnit.SECONDS,
         object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
-            override fun offer(e: Runnable): Boolean = offerFirst(e)
+            override fun offer(e: Runnable): Boolean {
+                while (size >= 64) pollLast()
+                return offerFirst(e)
+            }
         },
         bgThreadFactory("cover"),
     )
@@ -1051,21 +1054,40 @@ class MainActivity : Activity() {
         val gen = if (page <= 1) sourceFeedGen.incrementAndGet() else sourceFeedGen.get()
         searchPool.execute {
             if (sourceFeedGen.get() != gen) return@execute
-            val (json, hasNext, err) = extHost.fetchSourceFeed(sourceId, feedKind, query, page, filters)
-            if (sourceFeedGen.get() != gen) return@execute
-            nativeSourceFeedLoaded(sourceId, page, json, hasNext, err)
+            try {
+                val (json, hasNext, err) = extHost.fetchSourceFeed(sourceId, feedKind, query, page, filters)
+                if (sourceFeedGen.get() != gen) return@execute
+                nativeSourceFeedLoaded(sourceId, page, json, hasNext, err)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onFetchSourceFeed($sourceId) crashed", t)
+                if (sourceFeedGen.get() == gen) {
+                    nativeSourceFeedLoaded(sourceId, page, "[]", false, t.message ?: t.javaClass.simpleName)
+                }
+            }
         }
     }
 
     fun onFetchSourceFilters(sourceId: Long) {
-        searchPool.execute { nativeSourceFiltersLoaded(sourceId, extHost.sourceFilters(sourceId)) }
+        searchPool.execute {
+            try {
+                nativeSourceFiltersLoaded(sourceId, extHost.sourceFilters(sourceId))
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onFetchSourceFilters($sourceId) crashed", t)
+                nativeSourceFiltersLoaded(sourceId, "[]")
+            }
+        }
     }
 
     fun onFetchMangaDetails(sourceId: Long, mangaUrl: String, mangaTitle: String) {
         extHost.markMangaDetailsRequested(sourceId, mangaUrl)
         updatePool.execute {
-            val (json, err) = extHost.fetchMangaDetails(sourceId, mangaUrl, mangaTitle)
-            nativeMangaDetailsLoaded(json, err)
+            try {
+                val (json, err) = extHost.fetchMangaDetails(sourceId, mangaUrl, mangaTitle)
+                nativeMangaDetailsLoaded(json, err)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onFetchMangaDetails($sourceId) crashed", t)
+                nativeMangaDetailsLoaded("{}", t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 
@@ -1078,6 +1100,7 @@ class MainActivity : Activity() {
             ExtensionHost.UPDATES_PER_SOURCE, ExtensionHost.UPDATES_PER_SOURCE,
             30L, java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.LinkedBlockingQueue(),
+            bgThreadFactory("update"),
         ).apply { allowCoreThreadTimeOut(true) }
     }
 
@@ -1085,8 +1108,13 @@ class MainActivity : Activity() {
         // A manga the user opened skips the update queue (the site cap still applies).
         val ticket = extHost.updateTicket()
         (if (background) updateLane(sourceId) else updatePool).execute {
-            val (json, err) = extHost.fetchChapters(sourceId, mangaUrl, mangaTitle, ticket, background)
-            nativeChaptersLoaded(sourceId, mangaUrl, json, err)
+            try {
+                val (json, err) = extHost.fetchChapters(sourceId, mangaUrl, mangaTitle, ticket, background)
+                nativeChaptersLoaded(sourceId, mangaUrl, json, err)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onFetchChapters($sourceId) crashed", t)
+                nativeChaptersLoaded(sourceId, mangaUrl, "[]", t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 
@@ -1403,7 +1431,10 @@ class MainActivity : Activity() {
 
     fun onSetSecureDns(mode: Int, provider: Int) = SecureDns.set(SecureDnsMode.of(mode), SecureDnsProvider.of(provider))
 
-    fun onStopLibraryFetch() = extHost.stopUpdates()
+    fun onStopLibraryFetch() {
+        extHost.stopUpdates()
+        updateLanes.values.forEach { it.queue.clear() }
+    }
 
     /** A sign-in page or an entry on a list site, in the real browser (never the in-app one, never logged). */
     fun onOpenInBrowser(url: String) {
@@ -1506,41 +1537,56 @@ class MainActivity : Activity() {
 
     fun onFetchRepoIndex(repoUrl: String) {
         ioPool.execute {
-            val (json, err) = extHost.fetchRepoIndex(repoUrl)
-            nativeRepoIndexLoaded(repoUrl, json, err)
-            // The list's own details (name, website, signing key), kept so backups restore in
-            // Mihon and Aniyomi.
-            extHost.fetchText(repoMetaUrl(repoUrl))?.let { nativeRepoMetaLoaded(repoUrl, it) }
+            try {
+                val (json, err) = extHost.fetchRepoIndex(repoUrl)
+                nativeRepoIndexLoaded(repoUrl, json, err)
+                // The list's own details (name, website, signing key), kept so backups restore in
+                // Mihon and Aniyomi.
+                extHost.fetchText(repoMetaUrl(repoUrl))?.let { nativeRepoMetaLoaded(repoUrl, it) }
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onFetchRepoIndex($repoUrl) crashed", t)
+                nativeRepoIndexLoaded(repoUrl, "[]", t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 
     fun onInstallExtension(apkUrl: String, pkgName: String) {
         ioPool.execute {
-            val (ok, msg) = extHost.installPrivateExtension(apkUrl, pkgName)
-            if (!ok) {
-                android.util.Log.w("HoloMangaExt", "install $pkgName failed: $msg")
-                nativeExtensionInstalled(pkgName, false, msg)
-                return@execute
-            }
-            // Say "installed" only once the reloaded list really carries the file's version.
-            val want = msg.toLongOrNull()
-            reloadAndReport()
-            val now = extHost.installedVersionOf(pkgName)
-            android.util.Log.i("HoloMangaExt", "install $pkgName: file carries $want, now in use $now")
-            if (now != null && want != null && now == want) {
-                nativeExtensionInstalled(pkgName, true, now.toString())
-            } else {
-                nativeExtensionInstalled(pkgName, false, "the new copy was saved but ${if (now == null) extHost.notLoadedWhy(pkgName) else "version code $now is still the one in use"}")
+            try {
+                val (ok, msg) = extHost.installPrivateExtension(apkUrl, pkgName)
+                if (!ok) {
+                    android.util.Log.w("HoloMangaExt", "install $pkgName failed: $msg")
+                    nativeExtensionInstalled(pkgName, false, msg)
+                    return@execute
+                }
+                // Say "installed" only once the reloaded list really carries the file's version.
+                val want = msg.toLongOrNull()
+                reloadAndReport()
+                val now = extHost.installedVersionOf(pkgName)
+                android.util.Log.i("HoloMangaExt", "install $pkgName: file carries $want, now in use $now")
+                if (now != null && want != null && now == want) {
+                    nativeExtensionInstalled(pkgName, true, now.toString())
+                } else {
+                    nativeExtensionInstalled(pkgName, false, "the new copy was saved but ${if (now == null) extHost.notLoadedWhy(pkgName) else "version code $now is still the one in use"}")
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onInstallExtension($pkgName) crashed", t)
+                nativeExtensionInstalled(pkgName, false, t.message ?: t.javaClass.simpleName)
             }
         }
     }
 
     fun onRemoveExtension(pkgName: String) {
         ioPool.execute {
-            val (ok, msg) = extHost.removePrivateExtension(pkgName)
-            android.util.Log.i("HoloMangaExt", "remove $pkgName: ok=$ok $msg")
-            if (ok) reloadAndReport()
-            nativeExtensionRemoved(pkgName, ok, msg)
+            try {
+                val (ok, msg) = extHost.removePrivateExtension(pkgName)
+                android.util.Log.i("HoloMangaExt", "remove $pkgName: ok=$ok $msg")
+                if (ok) reloadAndReport()
+                nativeExtensionRemoved(pkgName, ok, msg)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onRemoveExtension($pkgName) crashed", t)
+                nativeExtensionRemoved(pkgName, false, t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 
@@ -1595,19 +1641,29 @@ class MainActivity : Activity() {
 
     fun onFetchVideos(sourceId: Long, episodeUrl: String) {
         openPool.execute {
-            val (json, err) = withPatience("Loading the episode's servers", Pair("[]", uiText("The site did not answer. Try again.")), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
-                extHost.fetchVideos(sourceId, episodeUrl)
+            try {
+                val (json, err) = withPatience("Loading the episode's servers", Pair("[]", uiText("The site did not answer. Try again.")), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
+                    extHost.fetchVideos(sourceId, episodeUrl)
+                }
+                nativeVideosLoaded(json, err)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onFetchVideos($sourceId) crashed", t)
+                nativeVideosLoaded("[]", t.message ?: t.javaClass.simpleName)
             }
-            nativeVideosLoaded(json, err)
         }
     }
 
     fun onResolveVideo(token: String) {
         openPool.execute {
-            val (json, err) = withPatience("Getting the video address", Pair("{}", uiText("The site did not answer. Try again.")), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
-                extHost.resolveVideo(token)
+            try {
+                val (json, err) = withPatience("Getting the video address", Pair("{}", uiText("The site did not answer. Try again.")), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
+                    extHost.resolveVideo(token)
+                }
+                nativeVideoResolved(token, json, err)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onResolveVideo crashed", t)
+                nativeVideoResolved(token, "{}", t.message ?: t.javaClass.simpleName)
             }
-            nativeVideoResolved(token, json, err)
         }
     }
 
@@ -1891,8 +1947,13 @@ class MainActivity : Activity() {
 
     fun onLoadHoster(token: String) {
         openPool.execute {
-            val (json, err) = withPatience("Loading a server", Pair("[]", uiText("The site did not answer. Try again."))) { extHost.loadHoster(token) }
-            nativeHosterLoaded(token, json, err)
+            try {
+                val (json, err) = withPatience("Loading a server", Pair("[]", uiText("The site did not answer. Try again."))) { extHost.loadHoster(token) }
+                nativeHosterLoaded(token, json, err)
+            } catch (t: Throwable) {
+                android.util.Log.e("HoloMangaExt", "onLoadHoster crashed", t)
+                nativeHosterLoaded(token, "[]", t.message ?: t.javaClass.simpleName)
+            }
         }
     }
 
@@ -2541,7 +2602,7 @@ class MainActivity : Activity() {
         val epoch = globalSearchEpoch
         globalSearchPool.execute {
             if (epoch != globalSearchEpoch || query != latestGlobalSearch) return@execute
-            searchOneSource(sourceId, query)
+            searchOneSource(sourceId, query) { epoch == globalSearchEpoch && query == latestGlobalSearch }
         }
     }
 
@@ -2552,11 +2613,11 @@ class MainActivity : Activity() {
         val epoch = migrateSearchEpoch
         globalSearchPool.execute {
             if (epoch != migrateSearchEpoch) return@execute
-            searchOneSource(sourceId, query)
+            searchOneSource(sourceId, query) { epoch == migrateSearchEpoch }
         }
     }
 
-    private fun searchOneSource(sourceId: Long, query: String) {
+    private fun searchOneSource(sourceId: Long, query: String, stillValid: () -> Boolean) {
         run {
             val job = globalSearchWorkers.submit<Triple<String, Boolean, String>> {
                 extHost.fetchSourceFeed(sourceId, 2, query, 1)
@@ -2570,6 +2631,7 @@ class MainActivity : Activity() {
             } catch (t: Throwable) {
                 "[]" to (t.cause?.message ?: t.message ?: uiText("Search failed"))
             }
+            if (!stillValid()) return
             nativeGlobalSearchLoaded(sourceId, query, json, err)
         }
     }

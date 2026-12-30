@@ -74,9 +74,13 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     crate::grow::flat_lenses(|| draw_list(gl, r, batch, st, pal, ink, soft, &spec));
     // The waiting indicator stands at the end of its sentence's row.
     let ph = st.spin_phase();
+    let trk_scroll = st.tracking_scroll();
     for (i, row) in p.rows.iter().enumerate() {
         if row.waiting {
-            let rr = Rect::new(l.list.x, l.list.y + i as f32 * l.row_h, l.list.w, l.row_h);
+            let rr = Rect::new(l.list.x, l.list.y + i as f32 * l.row_h - trk_scroll, l.list.w, l.row_h);
+            if rr.y + rr.h <= l.list.y || rr.y >= l.list.y + l.list.h {
+                continue;
+            }
             let dia = crate::loading::REGULAR_DP * d;
             crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rr.x + rr.w - gp::SIDE_DP * d - dia * 0.5, rr.y + rr.h * 0.5, dia);
         }
@@ -120,6 +124,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let g = st.tracking_page_geo();
     let hb = st.header_bottom();
     st.max_scroll = st.tracking_page_max_scroll();
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let (ink, soft, err) = (Rgba::hex(pal.text), Rgba::hex(pal.sub), Rgba::hex(pal.error_text));
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));

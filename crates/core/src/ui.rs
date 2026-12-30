@@ -740,6 +740,12 @@ pub struct AppState {
     pub lan_sending: bool,
     /// Source IDs imported over LAN waiting for repo index fetches so matching extensions auto-install.
     pub lan_pending_sources: Vec<i64>,
+    /// Source IDs already reported as "Not in your repos" this session so sync never spams repeated toasts.
+    pub sync_warned_missing_sources: HashSet<i64>,
+    /// Exact drawn `(lang_chip, optional_sources_chip)` rects for `Screen::MigrateSearch` hit-testing.
+    pub migrate_search_chips: Option<(Rect, Option<Rect>)>,
+    /// Last measured minimum button widths (in dp) for extension rows: `[open, install, update, installing, removing]`.
+    pub ext_btn_min_w_dp: [f32; 5],
     /// The last visible Library list and the fingerprint of what it was made from.
     list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
     private_list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
@@ -1418,6 +1424,9 @@ impl AppState {
             lan_include_sync: true,
             lan_sending: false,
             lan_pending_sources: Vec::new(),
+            sync_warned_missing_sources: HashSet::new(),
+            migrate_search_chips: None,
+            ext_btn_min_w_dp: [0.0; 5],
             list_cache: Default::default(),
             private_list_cache: Default::default(),
             list_search_index: Default::default(),

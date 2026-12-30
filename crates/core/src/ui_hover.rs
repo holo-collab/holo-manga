@@ -112,6 +112,16 @@ impl AppState {
         self.hover.is_some_and(|(s, since)| !s.tip.is_empty() && now_ms.saturating_sub(since) < TIP_DELAY_MS + 50)
     }
 
+    /// Exact epoch-ms deadline when the hovered tooltip should appear, avoiding 60–120 Hz busy redraws.
+    pub fn hover_tip_wake_ms(&self, now_ms: u64) -> Option<u64> {
+        let (s, since) = self.hover?;
+        if s.tip.is_empty() {
+            return None;
+        }
+        let target = since.saturating_add(TIP_DELAY_MS);
+        (now_ms < target).then_some(target)
+    }
+
     /// This screen's clickable spots, in the page's own positions. Every rectangle comes from
     /// the same helper the click code uses (the header's parts, the row layouts, the sheets),
     /// so a wash sits exactly where a click acts. `probe` is the pointer, in page positions,

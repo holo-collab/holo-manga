@@ -565,12 +565,13 @@ fn run_sync(
         None => None,
     };
 
-    // Never push a compacted snapshot blindly when `since > 0`: another device may have already
-    // pushed migrations/deletions or a newer snapshot we haven't merged yet. Check/push deltas
-    // first without a snapshot; only upload our snapshot when the server confirms zero unseen
-    // remote changes. If remote changes exist, return them first so the client merges before
-    // uploading a compacted snapshot on the follow-up pass (works even against older servers).
-    if wire_snap.is_some() && since > 0 {
+    // Never push a compacted snapshot blindly: another device may have already pushed
+    // migrations/deletions or a newer snapshot we haven't merged yet (even when `since == 0`
+    // on a fresh/relinked device). Check/push deltas first without a snapshot; only upload our
+    // snapshot when the server confirms zero unseen remote changes. If remote changes exist,
+    // return them first so the client merges before uploading a compacted snapshot on the
+    // follow-up pass.
+    if let Some(snap_to_send) = wire_snap {
         let mut last_err = String::new();
         let mut pre_got = None;
         let mut chosen_endpoint: Option<(String, bool)> = None;
@@ -628,16 +629,23 @@ fn run_sync(
             };
         }
         let (url, is_lan) = chosen_endpoint.unwrap();
+        let sent_cipher = snap_to_send.cipher_b64.clone();
         let snap_req = PushSyncRequest {
             device_id: config.device_id.clone(),
             since: mid_head_seq,
             deltas: Vec::new(),
-            snapshot: wire_snap,
+            snapshot: Some(snap_to_send),
         };
         let wire = match transport.push_on(&url, &keys, access_key.as_deref(), &snap_req, is_lan) {
             Ok(w) => w,
             Err(e) => return fail(e),
         };
+        // If another device raced our snapshot upload and the server returned its newer snapshot
+        // instead of accepting ours, surface `uploaded_snapshot: false` so the client merges it.
+        let server_returned_different_snap = wire
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.cipher_b64 != sent_cipher);
         return match decode_wire(&keys, wire) {
             Ok((snap, deltas, head_seq)) => Event::Synced {
                 ok: true,
@@ -645,7 +653,7 @@ fn run_sync(
                 is_restore: false,
                 head_seq,
                 acked_outbox_ids: acked_ids,
-                uploaded_snapshot: true,
+                uploaded_snapshot: !server_returned_different_snap,
                 snapshot: snap,
                 deltas,
                 synced_at_ms: now_ms(),
@@ -659,7 +667,7 @@ fn run_sync(
         device_id: config.device_id.clone(),
         since,
         deltas: wire_deltas,
-        snapshot: wire_snap,
+        snapshot: None,
     };
     let mut last_err = String::new();
     let mut got = None;

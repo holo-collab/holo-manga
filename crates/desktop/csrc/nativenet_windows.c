@@ -350,7 +350,14 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
         uint8_t *data = NULL;
         size_t len = 0;
         size_t cap = 0;
+        ULONGLONG read_start_ms = GetTickCount64();
+        ULONGLONG max_read_ms = (ULONGLONG)((timeout_s > 0 ? timeout_s : 30) + 15) * 1000ULL;
         for (;;) {
+            if (GetTickCount64() - read_start_ms >= max_read_ms) {
+                free(data);
+                out->error = dup_cstr("timed out");
+                goto cleanup;
+            }
             DWORD avail = 0;
             if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
                 free(data);

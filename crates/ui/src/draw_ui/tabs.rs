@@ -1168,17 +1168,26 @@ fn draw_manga_list(
         let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
         let key = item.cover_key();
         draw_cover_thumb_or_request(r, batch, st, pal, thumb, thumb_r(pal, d, thumb.w), item.source_id, &key, &item.thumbnail_url);
-        r.text(gl, batch, &item.title, cx + 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), cw - 120.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let sub = format!("{}{SEP}{} ch", st.source_display_name(item.source_id), item.total_chapters);
-        r.text(gl, batch, &sub, cx + 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), cw - 120.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        if st.settings.show_unread_badges && item.unread_count > 0 {
-            let badge = item.unread_count.to_string();
-            let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(26.0 * d);
-            let badge_rect = Rect::new(st.width - bw - 14.0 * d - sh, y + 22.0 * d, bw, 22.0 * d);
+        let mut bbuf = [0u8; 4];
+        let badge_rect = if st.settings.show_unread_badges && item.unread_count > 0 {
+            let badge = manga_core::ui::badge_str(item.unread_count, &mut bbuf);
+            let bw = (r.measure(badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(26.0 * d);
+            let br = Rect::new(cx + cw - bw - 14.0 * d - sh, y + 22.0 * d, bw, 22.0 * d);
             draw_pill_badge(
-                gl, r, batch, badge_rect, pill(pal, 22.0 * d), Some(Rgba::hex(pal.main)), None,
-                &badge, y + 37.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge),
+                gl, r, batch, br, pill(pal, 22.0 * d), Some(Rgba::hex(pal.main)), None,
+                badge, y + 37.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge),
             );
-        }
+            Some(br)
+        } else {
+            None
+        };
+        let text_x = cx + 62.0 * d + sh;
+        let text_w = match badge_rect {
+            Some(br) => (br.x - 10.0 * d - text_x).max(40.0 * d),
+            None => (cx + cw - 14.0 * d - sh - text_x).max(40.0 * d),
+        };
+        r.text(gl, batch, &item.title, text_x, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let sub = format!("{}{SEP}{} ch", st.source_display_name(item.source_id), item.total_chapters);
+        r.text(gl, batch, &sub, text_x, y + 50.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     }
 }

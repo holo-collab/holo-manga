@@ -48,8 +48,8 @@ pub use proto::{
 pub use store::{
     ApplyReport, apply_remote, create_tables, enqueue_op, ensure_device_id, export_snapshot,
     get_dirty_ops, get_head_seq, get_needs_snapshot, get_private_synced, get_snapshot_uploaded,
-    load_outbox, pending_outbox_count, reset_sync_cursor, set_dirty_ops, set_head_seq,
-    set_needs_snapshot, set_private_synced, set_snapshot_uploaded,
+    load_outbox, pending_outbox_count, record_tombstone_for_op, reset_sync_cursor, set_dirty_ops,
+    set_head_seq, set_needs_snapshot, set_private_synced, set_snapshot_uploaded,
 };
 pub use qr_fountain::{
     DEFAULT_BLOCK_SIZE, MAX_QR_PAYLOAD_BYTES, QR_PREFIX, QrDecodeStatus, QrFountainDecoder,

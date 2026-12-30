@@ -73,7 +73,10 @@ impl AppState {
         let now_ms = now_s.saturating_mul(1000);
         let manual = self.settings.manual_sync_resume_ms > 0
             && now_ms.saturating_sub(self.settings.manual_sync_resume_ms) < 6 * 3_600_000;
-        let auto = self.settings.auto_update_hours > 0 && self.settings.auto_update_cycle_ms > 0;
+        let period_ms = (self.settings.auto_update_hours.max(1) as i64).saturating_mul(3_600_000);
+        let auto = self.settings.auto_update_hours > 0
+            && self.settings.auto_update_cycle_ms > 0
+            && now_ms.saturating_sub(self.settings.auto_update_cycle_ms) < period_ms;
         manual || auto
     }
 
@@ -97,7 +100,8 @@ impl AppState {
         let novel_all = db.list_library(None, "", 2).unwrap_or_default();
         let has_any = !manga_all.is_empty() || !anime_all.is_empty() || !novel_all.is_empty();
         manga_all.extend(novel_all);
-        if has_any && !self.sources_loaded && self.sources.is_empty() {
+        let waiting_sources = !self.sources_loaded && (self.hybrid_extensions || self.sources.is_empty());
+        if has_any && waiting_sources {
             self.pending_auto_update = true;
             return 0;
         }
@@ -258,7 +262,8 @@ impl AppState {
 
     /// Runs an automatic update that was deferred until installed extensions finished loading.
     pub fn flush_pending_auto_update(&mut self, now_s: i64, db: &MangaDb) -> usize {
-        if self.pending_auto_update && (self.sources_loaded || !self.sources.is_empty()) {
+        let ready = self.sources_loaded || (!self.hybrid_extensions && !self.sources.is_empty());
+        if self.pending_auto_update && ready {
             self.pending_auto_update = false;
             return self.start_auto_update(now_s, db);
         }

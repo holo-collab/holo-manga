@@ -45,13 +45,18 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let hb = st.header_bottom();
     let g = st.appearance_geom();
     st.max_scroll = (g.total_h + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let top = hb - st.scroll_y;
     let (left, width) = (0.0, st.width);
     let label_w = width - 2.0 * gp::LABEL_X_DP * d;
     let hide_look = st.big_on() || st.platform_lacks.contains(&manga_core::ui::Lacks::ModernLook);
     // Big-screen or Lite mode fixes the look: no Look label and no cards then.
     if !hide_look {
-        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, st.tr("Look"));
+        let ly = top + g.look_label_y;
+        if ly + gp::LABEL_H_DP * d >= cull && ly <= st.height {
+            crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, ly, label_w, st.tr("Look"));
+        }
     }
     // The two look cards: a preview of the page in that look, the name and what it is.
     let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
@@ -60,8 +65,11 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let looks = [(st.tr("Classic"), Look::Classic), (st.tr("Modern"), Look::Modern)];
     let _ = modern_pal;
     for (c, (name, look)) in cards.iter().take(shown_cards).zip(looks) {
+        if c.y + c.h < cull || c.y > st.height {
+            continue;
+        }
         let on = st.settings.look == look;
-        crate::parts::draw_card(batch, pal, d, *c);
+        crate::parts::draw_card_clipped(batch, pal, d, *c, (cull, st.height));
         let round = look == Look::Modern;
         let inner = Rect::new(c.x + 16.0 * d, c.y + 16.0 * d, c.w - 32.0 * d, 96.0 * d);
         // Each tile shows its own look: on Classic's flat page the Modern tile still draws its rounded corners.
@@ -81,29 +89,34 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         }
     }
     if st.look_rows_shown() {
-        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.theme_label_y, label_w, st.tr("Theme"));
+        let ty = top + g.theme_label_y;
+        if ty + gp::LABEL_H_DP * d >= cull && ty <= st.height {
+            crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, ty, label_w, st.tr("Theme"));
+        }
         let modes = [(st.tr("Dark"), ThemeMode::Dark), (st.tr("Light"), ThemeMode::Light), (st.tr("System"), ThemeMode::System)];
         let opts = st.theme_option_rects();
         let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
-        if pal.round {
-            let track = Rect::new(opts[0].x, opts[0].y, (opts[2].x + opts[2].w) - opts[0].x, opts[0].h);
-            let seg = gp::segmented(track.x, track.y, track.w, 3, d);
-            let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::ThemeMode);
-            glass::draw_segmented_interactive(
-                gl,
-                r,
-                batch,
-                pal,
-                d,
-                &seg,
-                &[modes[0].0, modes[1].0, modes[2].0],
-                Some(drag_place.unwrap_or(active as f32)),
-                1.0,
-                drag_held,
-                Some((crate::draw_ui::bar_glass(st), bg(st))),
-            );
-        } else {
-            crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+        if opts[0].y + opts[0].h >= cull && opts[0].y <= st.height {
+            if pal.round {
+                let track = Rect::new(opts[0].x, opts[0].y, (opts[2].x + opts[2].w) - opts[0].x, opts[0].h);
+                let seg = gp::segmented(track.x, track.y, track.w, 3, d);
+                let (drag_place, drag_held) = st.seg_drag_state(manga_core::ui::SegDragKind::ThemeMode);
+                glass::draw_segmented_interactive(
+                    gl,
+                    r,
+                    batch,
+                    pal,
+                    d,
+                    &seg,
+                    &[modes[0].0, modes[1].0, modes[2].0],
+                    Some(drag_place.unwrap_or(active as f32)),
+                    1.0,
+                    drag_held,
+                    Some((crate::draw_ui::bar_glass(st), bg(st))),
+                );
+            } else {
+                crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+            }
         }
     }
     // Frosted glass, optional Glass quality, and Reduce motion: rows of one grouped card.
@@ -131,10 +144,13 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     // Grouped rows share one card with rules between them.
     if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
         let (ra, rb) = (a.rect(), b.rect());
-        crate::parts::draw_card(batch, pal, d, Rect::new(ra.x, ra.y, ra.w, rb.y + rb.h - ra.y));
+        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(ra.x, ra.y, ra.w, rb.y + rb.h - ra.y), (cull, st.height));
     }
     for (n, row) in rows.into_iter().enumerate() {
         let f = row.rect();
+        if f.y + f.h < cull || f.y > st.height {
+            continue;
+        }
         if n > 0 {
             crate::parts::draw_card_divider(batch, pal, d, f, f.y);
         }
@@ -156,22 +172,28 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             }
         }
     }
-    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, st.tr("Library"));
+    let lib_ly = top + g.library_label_y;
+    if lib_ly + gp::LABEL_H_DP * d >= cull && lib_ly <= st.height {
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, lib_ly, label_w, st.tr("Library"));
+    }
     use manga_core::ui::{AppearanceRow, SettingsSection::Appearance};
     let list = st.appearance_rows();
     let row_at = |i: usize| st.card_row_rect(st.settings_row_rect(Appearance, i));
     // The Library card holds the rows before Size and Big-screen mode, which have cards of their own.
     let in_library = list.iter().take_while(|r| !matches!(r, AppearanceRow::Language | AppearanceRow::Size | AppearanceRow::BigScreen)).count();
     let (first, last) = (st.settings_row_rect(Appearance, 0), st.settings_row_rect(Appearance, in_library - 1));
-    crate::parts::draw_card(batch, pal, d, st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y)));
+    crate::parts::draw_card_clipped(batch, pal, d, st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y)), (cull, st.height));
     for (i, kind) in list.iter().enumerate().skip(in_library) {
         let (label, y) = if *kind == AppearanceRow::Language { (st.tr("Language"), g.language_label_y) } else if *kind == AppearanceRow::Size { (st.tr("Size"), g.size_label_y) } else { (st.tr("Big screen"), g.big_label_y) };
-        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + y, label_w, label);
-        crate::parts::draw_card(batch, pal, d, row_at(i));
+        let ly = top + y;
+        if ly + gp::LABEL_H_DP * d >= cull && ly <= st.height {
+            crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, ly, label_w, label);
+        }
+        crate::parts::draw_card_clipped(batch, pal, d, row_at(i), (cull, st.height));
     }
     for (i, kind) in list.iter().enumerate() {
         let row = row_at(i);
-        if row.y + row.h < hb || row.y > st.height {
+        if row.y + row.h < cull || row.y > st.height {
             continue;
         }
         let (title, value) = st.appearance_row_words(i);
@@ -216,6 +238,8 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         return;
     }
     st.max_scroll = st.downloads_max_scroll_of(&view);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let top = hb - st.scroll_y;
     let (card_x, card_w) = (left + gp::SIDE_DP * d, (cw - 2.0 * gp::SIDE_DP * d).max(1.0));
     // The cards behind each run of rows.
@@ -223,27 +247,27 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
     for at in view.rows.iter() {
         if let (DlRow::Job(_), Some((x, w))) = (&at.row, at.cell) {
             // Side by side, each job is a card of its own.
-            if top + at.y + at.h >= hb && top + at.y <= st.height {
-                crate::parts::draw_card(batch, pal, d, Rect::new(x, top + at.y, w, at.h));
+            if top + at.y + at.h >= cull && top + at.y <= st.height {
+                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(x, top + at.y, w, at.h), (cull, st.height));
             }
         } else if matches!(at.row, DlRow::Job(_)) {
             open = Some((open.map_or(at.y, |(a, _)| a), at.y + at.h));
         } else if let Some((a, b)) = open.take() {
-            if top + b >= hb && top + a <= st.height {
-                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (hb, st.height));
+            if top + b >= cull && top + a <= st.height {
+                crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (cull, st.height));
             }
         }
     }
     if let Some((a, b)) = open {
-        if top + b >= hb && top + a <= st.height {
-            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (hb, st.height));
+        if top + b >= cull && top + a <= st.height {
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a), (cull, st.height));
         }
     }
     let mut desc = std::mem::take(&mut st.note_buf);
     let mut prev_job = false;
     for at in view.rows.iter() {
         let y = top + at.y;
-        let on_screen = y + at.h >= hb && y <= st.height;
+        let on_screen = y + at.h >= cull && y <= st.height;
         let is_job = matches!(at.row, DlRow::Job(_));
         let after_job = std::mem::replace(&mut prev_job, is_job);
         if !on_screen {
@@ -252,21 +276,26 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         match &at.row {
             DlRow::Note => glass::draw_note(gl, r, batch, pal, d, left, y, cw, &view.note, None),
             DlRow::Header(label) => {
-                crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, st.tr(label));
                 if *label == "Didn't finish" {
-                    // Clear unfinished and Retry all, right-aligned on the label's line.
-                    // The links are the small meta size, so a clear gap stands between them and the label.
+                    // Measure and place Clear unfinished / Retry all first so the heading never overlaps them on narrow phones.
                     let em = pal.px(Role::Meta, d);
                     let (clear, retry) = (st.tr("Clear unfinished"), st.tr("Retry all"));
                     let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Meta)));
                     let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Meta)));
                     st.set_dl_action_widths(cwid, rwid);
-                    if let Some((c, rt)) = st.downloads_header_actions() {
+                    let actions = st.downloads_header_actions();
+                    let max_lbl_w = actions.map_or(cw - 2.0 * gp::LABEL_X_DP * d, |(c, _)| {
+                        (c.x - left - gp::LABEL_X_DP * d - 8.0 * d).max(40.0 * d)
+                    });
+                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, max_lbl_w, st.tr(label));
+                    if let Some((c, rt)) = actions {
                         let base = label_baseline(y, gp::LABEL_H_DP * d, pal.px(Role::SectionLabel, d));
                         let (rx, cx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
                         r.text(gl, batch, clear, cx, base, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
                         r.text(gl, batch, retry, rx, base, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
                     }
+                } else {
+                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, st.tr(label));
                 }
             }
             DlRow::Job(i) => {

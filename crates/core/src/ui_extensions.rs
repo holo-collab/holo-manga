@@ -79,7 +79,7 @@ impl AppState {
                 continue;
             }
             let fresh = self.repo_fetched_at.get(&repo.url).is_some_and(|at| now.saturating_sub(*at) < interval);
-            if !force && previous.is_some() && fresh {
+            if !force && fresh {
                 continue;
             }
             due.push(repo.url.clone());
@@ -542,11 +542,32 @@ impl AppState {
         (main, more)
     }
 
+    /// Row button rects matching the measured width of the button label shown for `ext`.
+    pub fn ext_row_buttons_for_ext(&self, cx: f32, cw: f32, row_top: f32, ext: &RepoExtension) -> (Rect, Option<Rect>) {
+        let installed = ext.installed_code > 0;
+        let removing = self.ext_removing.contains(&ext.pkg);
+        let installing = self.ext_installing.contains(&ext.pkg);
+        let min_w_dp = if removing {
+            self.ext_btn_min_w_dp[4]
+        } else if installing {
+            self.ext_btn_min_w_dp[3]
+        } else if installed && !ext.has_update() {
+            self.ext_btn_min_w_dp[0]
+        } else if installed {
+            self.ext_btn_min_w_dp[2]
+        } else {
+            self.ext_btn_min_w_dp[1]
+        };
+        self.ext_row_buttons_for_w(cx, cw, row_top, installed, min_w_dp)
+    }
+
     /// Where the right edge of the menu that grows from an installed row's three dots (`dots`,
     /// in page positions) is: the right edge of the row's text button, the row's right inset.
     pub fn ext_menu_right(&self, dots: Rect) -> f32 {
         let d = self.density;
-        let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
+        let base_w: f32 = if self.glass_page() { 68.0 } else { 80.0 };
+        let measured = self.ext_btn_min_w_dp[0].max(self.ext_btn_min_w_dp[2]);
+        let w = base_w.max(measured) * d;
         dots.x + dots.w + EXT_ROW_MORE_GAP_DP * d + w
     }
 

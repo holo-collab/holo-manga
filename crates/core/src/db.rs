@@ -872,14 +872,15 @@ impl MangaDb {
                 target.reader_mode = om.reader_mode.clone();
             }
             let saved = self.upsert_manga(&target)?;
-            self.set_in_library(saved.id, true, target.category_id)?;
-            if is_priv {
-                self.set_manga_private(saved.id, true, true)?;
-            }
             if let Some(ref om) = old_manga {
                 if om.date_added > 0 {
                     self.conn.execute("UPDATE manga SET date_added = ?1 WHERE id = ?2", params![om.date_added, saved.id])?;
                 }
+            }
+            if is_priv {
+                self.set_manga_private(saved.id, true, true)?;
+            } else {
+                self.set_in_library(saved.id, true, target.category_id)?;
             }
             let old_fetch_dates = self.chapter_fetch_dates(old_manga_id)?;
             // Historical chapters of a newly migrated title must not all look newly fetched at `now_ms`,
@@ -894,17 +895,21 @@ impl MangaDb {
             };
 
             if migrate_chapters && !old_chapters.is_empty() {
+                let mut read_ids = Vec::new();
                 for (old, result) in progress_plan(&old_chapters, new_chapters) {
                     let ProgressMatch::Matched(i) = result else { continue };
                     let Some(next) = synced.get(&new_chapters[i].url).filter(|c| !c.read) else { continue };
                     if old.read {
-                        self.set_chapter_read(next.id, true)?;
+                        read_ids.push(next.id);
                     } else if old.last_page_read > next.last_page_read {
                         self.update_chapter_progress(next.id, saved.id, old.last_page_read, 0, false, now_ms, false)?;
                     }
                     if old.position_ms > next.position_ms {
                         self.set_episode_position(next.id, old.position_ms, old.duration_ms)?;
                     }
+                }
+                if !read_ids.is_empty() {
+                    self.set_chapters_read(&read_ids, true)?;
                 }
             }
 
@@ -924,6 +929,7 @@ impl MangaDb {
             // Every tracking link goes along (the old title's own stay too). Nothing is sent.
             if saved.id != old_manga_id {
                 holo_track::store::copy_links(&self.conn, old_manga_id, saved.id)?;
+                self.queue_tracks_sync(saved.id);
             }
 
             if delete_old {

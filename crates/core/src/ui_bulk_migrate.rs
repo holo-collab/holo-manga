@@ -848,16 +848,31 @@ impl AppState {
             items.push((self.tr("SFW").to_string(), nsfw == MigrateNsfwFilter::Sfw));
             items.push((self.tr("NSFW").to_string(), nsfw == MigrateNsfwFilter::Nsfw));
         }
-        items
-            .into_iter()
-            .map(|(lbl, chosen)| {
+        let gap = super::glass_parts::CHIP_GAP_DP * d;
+        let mut widths: Vec<f32> = items
+            .iter()
+            .map(|(lbl, _)| {
                 let text_dp: f32 = lbl
                     .chars()
                     .map(|c| if c.is_ascii_uppercase() { upper } else { per })
                     .sum();
-                let w = ((text_dp + 2.0 * super::glass_parts::CHIP_PAD_DP + 4.0).max(50.0)) * d;
+                ((text_dp + 2.0 * super::glass_parts::CHIP_PAD_DP + 4.0).max(50.0)) * d
+            })
+            .collect();
+        let avail = (self.content_width() - 32.0 * d - gap * widths.len().saturating_sub(1) as f32).max(40.0 * d);
+        let total: f32 = widths.iter().sum();
+        if total > avail && total > 0.0 {
+            let scale = avail / total;
+            for w in &mut widths {
+                *w *= scale;
+            }
+        }
+        items
+            .into_iter()
+            .zip(widths)
+            .map(|((lbl, chosen), w)| {
                 let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
-                x += w + super::glass_parts::CHIP_GAP_DP * d;
+                x += w + gap;
                 (r, lbl, chosen)
             })
             .collect()
@@ -904,12 +919,23 @@ impl AppState {
             + MIGRATE_TARGET_FILTER_H * d
             + (MIGRATE_TARGET_QUICK_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
         let mut x = self.content_left() + 16.0 * d;
-        std::array::from_fn(|i| {
+        let mut widths: [f32; 4] = std::array::from_fn(|i| {
             let text_dp: f32 = labels[i]
                 .chars()
                 .map(|c| if c.is_ascii_uppercase() { upper } else { per })
                 .sum();
-            let w = (text_dp + 2.0 * super::glass_parts::CHIP_PAD_DP).max(66.0) * d;
+            (text_dp + 2.0 * super::glass_parts::CHIP_PAD_DP).max(66.0) * d
+        });
+        let avail = (self.content_width() - 32.0 * d - gap * 3.0).max(40.0 * d);
+        let total: f32 = widths.iter().sum();
+        if total > avail && total > 0.0 {
+            let scale = avail / total;
+            for w in &mut widths {
+                *w *= scale;
+            }
+        }
+        std::array::from_fn(|i| {
+            let w = widths[i];
             let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
             x += w + gap;
             r
@@ -1801,6 +1827,7 @@ impl AppState {
             self.reload_library(db);
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             self.updates_generation += 1;
+            self.maybe_auto_sync(db);
             self.toast(msg);
         }
         if let Some(id) = moved {

@@ -1543,7 +1543,7 @@ impl AppState {
     }
 
     /// The "Show all" button when filters or the search hide every title.
-    fn filtered_empty_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+    pub(crate) fn filtered_empty_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let Some(p) = self.library_filtered_empty_page() else { return };
         if p.layout.open.contains(x, y) {
             self.library_query.clear();

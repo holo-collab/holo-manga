@@ -751,6 +751,7 @@ impl AppState {
             self.refresh_secure_screen();
             self.sync_airing_alerts(db);
             self.toast(if next { self.tr("Added to Library") } else { self.tr("Removed from Library") });
+            self.maybe_auto_sync(db);
             if next {
                 self.tracking_after_library_add(id, db);
             }

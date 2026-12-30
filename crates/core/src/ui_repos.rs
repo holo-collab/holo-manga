@@ -612,6 +612,7 @@ impl AppState {
         for m in self.library.iter().chain(self.private_library.iter()) {
             if m.source_id != 0
                 && m.source_id != LOCAL_SOURCE_ID
+                && m.source_id != crate::model::LOCAL_NOVEL_SOURCE_ID
                 && !is_torrentio_source(m.source_id)
                 && !installed.contains(&m.source_id)
                 && !covered.contains(&m.source_id)
@@ -958,7 +959,7 @@ impl AppState {
         let row_h = glass_parts::ROW_MIN_ONE_DP * d;
         let sh = if self.modern() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
         let (fx, fw, ry) = self.deep_cell(i, row_h);
-        let y = self.header_bottom() + ry - self.scroll_y;
+        let y = self.subpage_list_top() + ry - self.scroll_y;
         let (cx, cy) = (fx + fw - 28.0 * d - sh, y + row_h * 0.5);
         Rect::new(cx - 11.0 * d, cy - 11.0 * d, 22.0 * d, 22.0 * d)
     }
@@ -994,6 +995,7 @@ impl AppState {
             self.active_category = None;
         }
         self.toast(self.tr("Deleted category \"{name}\"").replace("{name}", &name));
+        self.maybe_auto_sync(db);
     }
 
     pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
@@ -1274,6 +1276,7 @@ impl AppState {
                         self.request_repo_list(r.url);
                     }
                     self.toast(self.tr("Removed {name}").replace("{name}", &name));
+                    self.maybe_auto_sync(db);
                 } else {
                     self.repo_remove_armed = Some((repo.id, self.clock_ms + 4_000));
                     self.toast(crate::i18n::interpolate(self.tr("{action} again to remove {name}"), &[("action", self.click_word()), ("name", &name)]));

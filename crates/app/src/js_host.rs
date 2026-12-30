@@ -51,6 +51,7 @@ impl AndroidJsHost {
         let qjs = Arc::new(holo_ext_js::js::quickjs::QuickJsEngine);
         let opts = Options {
             idle_limit: Duration::from_secs(5 * 60),
+            max_running: Some(4),
             ..Options::default()
         };
         let engine = Engine::new(data.join("js-extensions"), net, opts)
@@ -279,6 +280,7 @@ impl AndroidJsHost {
             | AppCmd::CancelMigrateSearch
             | AppCmd::CancelReaderPages
             | AppCmd::StopLibraryFetch
+            | AppCmd::LibraryUpdateProgress { done: 0, .. }
             | AppCmd::CancelDownload { .. }
             | AppCmd::ClearCoverCache
             | AppCmd::UpdateCachePolicy { .. }

@@ -438,6 +438,17 @@ impl AppState {
         // What the tab being left has open is set aside; what the tab being entered had comes back.
         let mut restored = false;
         if same_tab || entry == ui_tabs::TabEntry::Fresh {
+            if matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch)
+                || self.back_stack.iter().any(|(s, _)| matches!(s, Screen::GlobalSearch | Screen::MigrateSearch))
+            {
+                self.cmds.push(AppCmd::CancelGlobalSearch);
+            }
+            if self.screen == Screen::BulkMigrate
+                || self.back_stack.iter().any(|(s, _)| *s == Screen::BulkMigrate)
+            {
+                self.bulk = None;
+                self.cmds.push(AppCmd::CancelMigrateSearch);
+            }
             self.tab_forget(tab);
             if !same_tab {
                 self.tab_stash_current();
@@ -703,6 +714,9 @@ impl AppState {
         if error.is_some() && page <= 1 && self.browse_stale > 0 {
             self.browse_stale -= 1;
             return;
+        }
+        if page <= 1 {
+            self.browse_stale = 0;
         }
         if let Some(raw) = error.as_deref() {
             self.note_cloudflare_error(source_id, raw);

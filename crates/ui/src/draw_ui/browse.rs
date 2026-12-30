@@ -203,16 +203,19 @@ pub(super) fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let bar_top = st.filters_bar_top();
     let view_h = (bar_top - hb).max(1.0);
-    let top = hb - st.scroll_y;
     let filters = st.browse_filters.clone();
     let rows = st.filter_rows();
-    let mut bottom = 0.0f32;
+    let bottom = rows.last().map_or(0.0, |(ry, rh, _)| ry + rh);
+    st.max_scroll = (bottom + 16.0 * d - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let top = hb - st.scroll_y;
+    let list_from = batch.len();
     for (ry, rh, row) in rows {
-        bottom = ry + rh;
         let y = top + ry;
-        if y + rh < hb || y > bar_top {
+        if y + rh < cull || y > bar_top {
             continue;
         }
         match row {
@@ -272,10 +275,9 @@ pub(super) fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, bat
             draw_centered_text(gl, r, batch, st.tr("This source has no filters"), 0.0, st.width, hb + view_h * 0.4, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
         }
     }
-    st.max_scroll = (bottom + 16.0 * d - view_h).max(0.0);
-
+    batch.clip_y(list_from, cull, bar_top);
     draw_bottom_action_bar(
-        gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, !pal.round,
+        gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, true,
         (st.tr("Filter"), ButtonKind::Primary),
         Some((st.tr("Reset"), ButtonKind::Tinted)),
     );
@@ -288,12 +290,12 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let view_h = (st.page_bottom() - hb).max(1.0);
     let group_idxs = st.shown_search_group_indices(is_migrate);
     let query = if is_migrate { st.migrate_query.clone() } else { st.global_query.clone() };
-    let top = hb - st.scroll_y;
-
     let layout = st.search_page_layout(is_migrate);
-    let mut bottom = 0.0f32;
+    let bottom = layout.last().map_or(0.0, |(ry, rh, _)| ry + rh);
+    st.max_scroll = (bottom + st.scroll_bottom_gap() - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let top = hb - st.scroll_y;
     for (ry, rh, row) in layout {
-        bottom = ry + rh;
         let y = top + ry;
         if y + rh < hb || y > st.height {
             continue;
@@ -309,18 +311,25 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
             SearchRow::Chips => {
                 let lbl = st.lang_chip_text();
                 let em = pal.px(Role::Chip, d);
+                let max_row_right = st.width - 16.0 * d;
                 let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
-                let chip = Rect::new(16.0 * d, y + 8.0 * d, lw + 2.0 * gp::CHIP_PAD_DP * d + 2.0 * d, 28.0 * d);
+                let chip_w = (lw + 2.0 * gp::CHIP_PAD_DP * d + 2.0 * d).min((max_row_right - 16.0 * d).max(60.0 * d));
+                let chip = Rect::new(16.0 * d, y + 8.0 * d, chip_w, 28.0 * d);
                 crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &lbl, true, false);
                 let mut sx = chip.x + chip.w + 12.0 * d;
+                let mut drawn_src = None;
                 if is_migrate {
                     let src_lbl = st.migrate_sources_chip_label();
-                    let src_w = r.measure(&src_lbl, em, st.width * 0.5, pal.weight(Role::Chip)) + 2.0 * gp::CHIP_PAD_DP * d + 2.0 * d;
-                    let src_chip = Rect::new(chip.x + chip.w + gp::CHIP_GAP_DP * d, y + 8.0 * d, src_w, 28.0 * d);
+                    let src_x = chip.x + chip.w + gp::CHIP_GAP_DP * d;
+                    let max_src_w = (max_row_right - src_x).max(60.0 * d);
+                    let src_w = (r.measure(&src_lbl, em, max_src_w, pal.weight(Role::Chip)) + 2.0 * gp::CHIP_PAD_DP * d + 2.0 * d).min(max_src_w);
+                    let src_chip = Rect::new(src_x, y + 8.0 * d, src_w, 28.0 * d);
                     let custom = !st.active_migrate_target_ids().is_empty();
                     crate::parts::draw_row_chip(gl, r, batch, pal, d, src_chip, &src_lbl, custom, st.settings.frosted_glass);
                     sx = src_chip.x + src_chip.w + 12.0 * d;
+                    drawn_src = Some(src_chip);
                 }
+                st.migrate_search_chips = Some((chip, drawn_src));
                 if !group_idxs.is_empty() {
                     let sum = st.search_summary(is_migrate);
                     let avail_w = (st.width - 16.0 * d - sx).max(0.0);
@@ -426,7 +435,6 @@ pub(super) fn draw_grouped_search(gl: &manga_platform::Gl, r: &mut Renderer, bat
         };
         draw_centered_text(gl, r, batch, msg, 0.0, st.width, hb + view_h * 0.4, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }
-    st.max_scroll = (bottom + st.scroll_bottom_gap() - view_h).max(0.0);
 }
 
 /// Repositories page: one card with a row per list and grey Edit, Refresh and Remove buttons.
@@ -434,10 +442,15 @@ pub(super) fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let pal = palette(st);
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
+    st.max_scroll = (st.repos_content_h() - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull_top = if st.rows_under_header() { 0.0 } else { top };
+    let clip_bot = (top + view_h).min(st.height - st.bot_ins);
     let list = st.repo_list_rect();
     let label_y = st.repo_label_y();
+    let list_from = batch.len();
     if st.repos.is_empty() {
-        crate::parts::draw_card(batch, pal, d, list);
+        crate::parts::draw_card_clipped(batch, pal, d, list, (cull_top, clip_bot));
         let suggest = st.official_repo_rect().is_some();
         let role = if suggest { Role::Button } else { Role::RowDesc };
         r.text(
@@ -448,12 +461,14 @@ pub(super) fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
             Rgba::hex(if suggest { pal.accent } else { pal.sub }), pal.weight(role),
         );
     } else {
-        crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, st.tr("Your lists"));
-        crate::parts::draw_card(batch, pal, d, list);
+        if label_y + gp::LABEL_H_DP * d >= cull_top && label_y <= clip_bot {
+            crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, st.tr("Your lists"));
+        }
+        crate::parts::draw_card_clipped(batch, pal, d, list, (cull_top, clip_bot));
     }
     for i in 0..st.repos.len() {
         let c = st.repo_card_rect(i);
-        if c.y + c.h < top || c.y > top + view_h {
+        if c.y + c.h < cull_top || c.y > clip_bot {
             continue;
         }
         let repo = st.repos[i].clone();
@@ -497,9 +512,9 @@ pub(super) fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
             batch.outline(rm, Rgba::hex(pal.error_text), pill(pal, rm.h), 1.5 * d);
         }
     }
-    st.max_scroll = (st.repos_content_h() - view_h).max(0.0);
-    if st.repo_remove_armed.is_some_and(|(id, _)| st.repo_remove_pending(id)) {
-        st.spinner_drawn = true;
+    batch.clip_y(list_from, cull_top, clip_bot);
+    if st.bot_ins > 0.0 && clip_bot < st.height {
+        batch.rect(Rect::new(cx, clip_bot, cw, st.height - clip_bot), Rgba::hex(bg(st)), 0.0);
     }
 }
 
@@ -765,6 +780,13 @@ pub(super) fn draw_extensions_body(
     }
 
     let btn_w = ExtBtnWidths::measure(r, st, pal, d);
+    st.ext_btn_min_w_dp = [
+        ((btn_w.open / d) + 12.0).ceil(),
+        ((btn_w.install / d) + 12.0).ceil(),
+        ((btn_w.update / d) + 12.0).ceil(),
+        ((btn_w.installing / d) + 12.0).ceil(),
+        ((btn_w.removing / d) + 12.0).ceil(),
+    ];
     if glass {
         draw_ext_groups(gl, r, batch, st, filtered, snap.group_counts, y, (cull, bot), &btn_w);
     }
@@ -971,16 +993,18 @@ pub(super) fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let row_h = manga_core::ui::LANG_ROW_H * d;
     let rows = st.language_rows();
     st.max_scroll = (st.deep_total_h(rows.len(), row_h) + (top - hb) + st.scroll_bottom_gap() - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let wide = st.deep_columns().0 > 1;
     let modern = pal.round;
     if modern && !wide {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET, (hb, st.height));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET, (cull, st.height));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, row) in rows.iter().enumerate() {
         let (fx, fw, ry) = st.deep_cell(i, row_h);
         let y = top + ry - st.scroll_y;
-        if y + row_h < hb || y > st.height {
+        if y + row_h < cull || y > st.height {
             continue;
         }
         if modern && wide {

@@ -240,3 +240,174 @@ fn torture_reader_paging_background_retain_and_exit_vram_cleanup() {
         assert!(!st.needs_scroll_frame(), "{mode:?}: stationary screen after Reader exit must settle");
     }
 }
+
+/// Torture 3: Safe-area bleed guard (MigrateList, MigrateSource, Repos on iPhone with 34dp bot_ins),
+/// narrow-phone (360dp) chip overflow guard (MigrateTargets, GlobalSearch), and exact MigrateSearch
+/// chip hit-testing guard.
+#[test]
+fn torture_safe_area_clip_narrow_chips_and_migrate_search_hit_test() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let mut b = Batch::new();
+
+    // --- 1. iPhone 15/18 safe-area bleed guard (393x852@3x, top=59dp, bot=34dp) ---
+    let db = manga_core::db::MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.set_base_density(3.0);
+    st.width = 393.0 * 3.0;
+    st.height = 852.0 * 3.0;
+    st.top_ins = 59.0 * 3.0;
+    st.bot_ins = 34.0 * 3.0;
+    st.set_window_width(st.width);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::Dark;
+    st.settings.setup_done = true;
+    st.settings.frosted_glass = true;
+    st.keyboard_shows_page = true;
+    st.bands_to_screen_edges = true;
+
+    for sid in 1..=18i64 {
+        let m = db
+            .upsert_manga(&manga_core::model::MangaItem {
+                source_id: sid,
+                url: format!("/m/{sid}"),
+                title: format!("Source {sid} Title"),
+                in_library: true,
+                total_chapters: 24,
+                unread_count: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        let _ = db.set_in_library(m.id, true, 0);
+        st.sources.push(manga_core::model::SourceInfo {
+            id: sid,
+            name: format!("Site {sid}"),
+            lang: "en".into(),
+            ..Default::default()
+        });
+    }
+    for i in 0..8 {
+        let _ = db.add_repo(&format!("https://repo{i}.example/index.min.json"), &format!("Repo {i}"));
+    }
+    st.load_from_db(&db);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::Dark;
+
+    let (w, h) = (st.width as u32, st.height as u32);
+    let safe_y0 = st.height - st.bot_ins + 4.0;
+    let safe_y1 = st.height - 2.0;
+
+    // 1a. MigrateList with 0 selected, scrolled so a row straddles `st.height - st.bot_ins`.
+    st.screen = Screen::MigrateList;
+    st.migrate_sources_selected.clear();
+    st.scroll_y = 37.0 * 3.0;
+    draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    let px = gl.capture((w, h));
+    let bleed = content_spread(&px, w, h, 8.0, safe_y0, st.width - 8.0, safe_y1);
+    assert_eq!(bleed, 0, "MigrateList (0 selected) leaked pixels into bottom safe area (spread={bleed})");
+
+    // 1b. MigrateList with 1 selected (bottom action bar visible), scrolled mid-list.
+    st.migrate_sources_selected.insert(4);
+    st.scroll_y = 120.0 * 3.0;
+    draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    let bar_top = st.migrate_sources_bar_top();
+    let px = gl.capture((w, h));
+    let under_btn = content_spread(&px, w, h, 8.0, bar_top + 60.0 * 3.0, st.width - 8.0, safe_y1);
+    assert_eq!(under_btn, 0, "MigrateList (1 selected) leaked list row beneath bottom action button (spread={under_btn})");
+
+    // 1c. MigrateSource with 20 titles and 0 selected, scrolled mid-list.
+    for j in 0..20 {
+        let m = db
+            .upsert_manga(&manga_core::model::MangaItem {
+                source_id: 1,
+                url: format!("/s1/{j}"),
+                title: format!("Series One Item {j}"),
+                in_library: true,
+                total_chapters: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        let _ = db.set_in_library(m.id, true, 0);
+    }
+    st.load_from_db(&db);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::Dark;
+    st.migrate_source_id = 1;
+    st.screen = Screen::MigrateSource;
+    st.migrate_selected.clear();
+    st.scroll_y = 43.0 * 3.0;
+    draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    let px = gl.capture((w, h));
+    let bleed_src = content_spread(&px, w, h, 8.0, safe_y0, st.width - 8.0, safe_y1);
+    assert_eq!(bleed_src, 0, "MigrateSource (0 selected) leaked pixels into bottom safe area (spread={bleed_src})");
+
+    // 1d. Extension Repositories with 8 repos, scrolled mid-list + armed remove button doesn't spin 120 Hz.
+    st.screen = Screen::Extensions;
+    st.scroll_y = 51.0 * 3.0;
+    if let Some(first_repo) = st.repos.first() {
+        st.repo_remove_armed = Some((first_repo.id, st.clock_ms + 4_000));
+    }
+    draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    assert!(!st.spinner_drawn, "Repos armed Remove must use one-shot deadline wake, not spinner_drawn 120Hz spin");
+    let px = gl.capture((w, h));
+    let bleed_repos = content_spread(&px, w, h, 8.0, safe_y0, st.width - 8.0, safe_y1);
+    assert_eq!(bleed_repos, 0, "Repos leaked card/buttons into bottom safe area (spread={bleed_repos})");
+    st.repo_remove_armed = None;
+
+    // --- 2. Narrow phone (360dp) chip overflow & MigrateSearch hit-test ---
+    st.width = 360.0 * 3.0;
+    st.height = 720.0 * 3.0;
+    st.set_window_width(st.width);
+    st.settings.show_nsfw_sources = true;
+    st.sources.push(manga_core::model::SourceInfo {
+        id: 99,
+        name: "Long Lang Source".into(),
+        lang: "zh-hans".into(),
+        is_nsfw: true,
+        ..Default::default()
+    });
+    st.open_migrate_targets(manga_core::ui::MigrateTargetsNext::Configure);
+    if let Some(mt) = st.migrate_targets.as_mut() {
+        mt.lang_filter = Some("zh-hans".into());
+        mt.selected = vec![1, 2];
+    }
+    let right_edge = st.width - 15.5 * 3.0;
+    for (r_chip, lbl, _) in st.migrate_targets_filter_chips() {
+        assert!(
+            r_chip.x + r_chip.w <= right_edge,
+            "MigrateTargets filter chip '{lbl}' overflows 360dp phone: right={} > {right_edge}",
+            r_chip.x + r_chip.w
+        );
+    }
+    for (idx, r_chip) in st.migrate_targets_quick_chips().into_iter().enumerate() {
+        assert!(
+            r_chip.x + r_chip.w <= right_edge,
+            "MigrateTargets quick chip #{idx} overflows 360dp phone: right={} > {right_edge}",
+            r_chip.x + r_chip.w
+        );
+    }
+    st.settings.source_langs = vec!["zh-hans".into(), "en".into(), "ja".into()];
+    for (idx, r_chip) in st.search_scope_chips().into_iter().enumerate() {
+        assert!(
+            r_chip.x + r_chip.w <= right_edge,
+            "GlobalSearch scope chip #{idx} overflows 360dp phone: right={} > {right_edge}",
+            r_chip.x + r_chip.w
+        );
+    }
+
+    // 2b. MigrateSearch: tapping the drawn "Sources (N)" chip MUST open MigrateTargets, NOT Languages.
+    st.screen = Screen::MigrateSearch;
+    st.scroll_y = 0.0;
+    st.migrate_query = "Damedol".into();
+    draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    let (_, src_chip) = st.migrate_search_chips.expect("MigrateSearch must cache exact chip rects");
+    let sc = src_chip.expect("MigrateSearch must draw Sources chip");
+    // Tap the LEFT QUARTER of the visible Sources chip (previously mis-routed to Languages!).
+    let (tx, ty) = (sc.x + sc.w * 0.25, sc.y + sc.h * 0.5);
+    st.on_touch(0, tx, ty, 10, &db);
+    st.on_touch(2, tx, ty, 20, &db);
+    assert_eq!(
+        st.screen,
+        Screen::MigrateTargets,
+        "Tapping left quarter of MigrateSearch 'Sources (3)' chip must open MigrateTargets, not Languages"
+    );
+}

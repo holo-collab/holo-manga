@@ -340,7 +340,7 @@ impl Host {
             prefer_native: !rust_only,
         });
         let net: Arc<dyn Net> = route.clone();
-        let opts = Options { idle_limit, ..Options::default() };
+        let opts = Options { idle_limit, max_running: Some(8), ..Options::default() };
         let (js, js_module) = desktop_js_engines();
         let engine = Engine::new(data.join("extensions"), net.clone(), opts)
             .with_js(js)
@@ -774,14 +774,29 @@ impl Host {
                 })
             }
             #[cfg(not(feature = "appstore"))]
-            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } if is_torrentio_source(source_id) => {
+            AppCmd::FetchGlobalSearch { source_id, query } if is_torrentio_source(source_id) => {
                 let epoch = s.core.search_epoch.load(Ordering::Acquire);
-                self.core.search.run(move || {
+                self.core.search.run_interactive(move || {
                     if s.core.search_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let got = s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i);
                     if s.core.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let err = some_err(&got);
+                    s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
+                })
+            }
+            #[cfg(not(feature = "appstore"))]
+            AppCmd::FetchMigrateMatch { source_id, query } if is_torrentio_source(source_id) => {
+                let epoch = s.core.migrate_epoch.load(Ordering::Acquire);
+                self.core.search.run_migrate(move || {
+                    if s.core.migrate_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let got = s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i);
+                    if s.core.migrate_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let err = some_err(&got);

@@ -2133,9 +2133,19 @@ impl AppState {
             return;
         }
         let Some(p) = self.player.as_mut() else { return };
-        p.loading = false;
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            p.loading = false;
+            p.error = Some("The server gave an unreadable video response".into());
+            p.osd_visible = true;
+            return;
+        };
         let video = crate::player::parse_video(&v);
+        // A version that was picked and then left for another: drop the stale answer without
+        // clobbering the current video's loading or playing state.
+        if !video.token.is_empty() && p.current_video().is_some_and(|c| c.token != video.token) {
+            return;
+        }
+        p.loading = false;
         // An external extension resolved to a magnet: URI (`parse_video` rewrote it to a `tio|`
         // token with empty URL): hand it to the built-in Torrentio add-on to stream.
         if Self::is_addon_token(&video.token) && video.url.is_empty() {
@@ -2148,11 +2158,6 @@ impl AppState {
             p.torrent_line.clear();
             p.torrent_poll_at = 0;
             self.cmds.push(AppCmd::ResolveVideo { token: video.token });
-            return;
-        }
-        // A version that was picked and then left for another: its answer is not wanted.
-        if !video.token.is_empty() && p.current_video().is_some_and(|c| c.token != video.token) {
-            p.loading = true;
             return;
         }
         self.start_video(video);
@@ -2343,7 +2348,8 @@ impl AppState {
         }
         // Persist any in-flight manual library update checkpoint so an OS background kill/jetsam
         // resumes only the remaining unchecked titles instead of losing progress.
-        if let Some(sync) = self.lib_sync.as_ref()
+        if !self.desktop
+            && let Some(sync) = self.lib_sync.as_ref()
             && self.auto_update.is_none()
             && !sync.retry
             && !sync.pending.is_empty()

@@ -36,7 +36,8 @@ unsafe extern "C" {
     fn hdn_free(r: *mut NativeResult);
 }
 
-const TIMEOUT_S: c_int = 30;
+const TIMEOUT_S: c_int = 20;
+const TOTAL_BUDGET_S: c_int = 28;
 const MAX_BODY: usize = 48 << 20;
 
 fn secure_proxy_port(url: &str) -> c_int {
@@ -52,7 +53,7 @@ fn secure_proxy_port(url: &str) -> c_int {
     *PORT.get_or_init(|| holo_securedns::start_proxy().map(|p| p as c_int).unwrap_or(0))
 }
 
-fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, proxy: c_int, strip_decoded_encoding: bool) -> Result<Response, String> {
+fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, timeout_s: c_int, proxy: c_int, strip_decoded_encoding: bool) -> Result<Response, String> {
     let sent_ms = holo_ext_js::net::now_ms();
     let mut out = NativeResult {
         status: 0,
@@ -63,7 +64,7 @@ fn send_once(m: &CString, u: &CString, h: &CString, body: &[u8], host: &str, pro
         error: std::ptr::null_mut(),
     };
     unsafe {
-        hdn_send(m.as_ptr(), u.as_ptr(), h.as_ptr(), body.as_ptr(), body.len(), TIMEOUT_S, MAX_BODY, proxy, &mut out);
+        hdn_send(m.as_ptr(), u.as_ptr(), h.as_ptr(), body.as_ptr(), body.len(), timeout_s, MAX_BODY, proxy, &mut out);
     }
     let received_ms = holo_ext_js::net::now_ms();
     let res = if !out.error.is_null() {
@@ -220,13 +221,17 @@ impl Net for Native {
             return Err("bad request".into());
         };
 
+        let started = std::time::Instant::now();
         let mode = holo_securedns::mode();
         let initial_proxy = if mode == holo_securedns::Mode::Always { secure_proxy_port(&req.url) } else { 0 };
-        let res = send_once(&m, &u, &h, &req.body, &host, initial_proxy, strip_decoded);
+        let res = send_once(&m, &u, &h, &req.body, &host, TIMEOUT_S, initial_proxy, strip_decoded);
         if res.is_err() && mode == holo_securedns::Mode::Fallback {
-            let fallback_proxy = secure_proxy_port(&req.url);
-            if fallback_proxy > 0 {
-                return send_once(&m, &u, &h, &req.body, &host, fallback_proxy, strip_decoded);
+            let rem_s = TOTAL_BUDGET_S.saturating_sub(started.elapsed().as_secs() as c_int);
+            if rem_s >= 4 {
+                let fallback_proxy = secure_proxy_port(&req.url);
+                if fallback_proxy > 0 {
+                    return send_once(&m, &u, &h, &req.body, &host, rem_s.min(TIMEOUT_S), fallback_proxy, strip_decoded);
+                }
             }
         }
         res

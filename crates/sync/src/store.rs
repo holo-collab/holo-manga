@@ -170,8 +170,9 @@ fn has_library_updated_col(conn: &Connection) -> bool {
         != 0
 }
 
-pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Result<()> {
-    let device_id = ensure_device_id(conn);
+/// Records or clears the local sync tombstone for `op` even when sync is currently offline/disabled,
+/// so offline deletions/migrations are preserved when sync is enabled or reconnected later.
+pub fn record_tombstone_for_op(conn: &Connection, op: &SyncOp) {
     match op {
         SyncOp::MangaLibrary { source_id, url, in_library, updated_ms, .. } => {
             let k = manga_key(*source_id, url);
@@ -206,6 +207,14 @@ pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Resu
         SyncOp::StatsReset { reset_ms } => {
             let _ = upsert_tombstone(conn, "stats", "reset", *reset_ms);
         }
+        _ => {}
+    }
+}
+
+pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Result<()> {
+    let device_id = ensure_device_id(conn);
+    record_tombstone_for_op(conn, op);
+    match op {
         SyncOp::UsageDaily { device_id, day_id, source_id, manga_url, .. } => {
             // Coalesce pending UsageDaily ops for the exact same (device, day, source, url) so
             // sync_outbox holds at most one tiny op per title read per day.
@@ -643,8 +652,8 @@ fn ensure_category(conn: &Connection, name: &str, sort_order: i32) -> rusqlite::
 
 fn category_id_opt(conn: &Connection, name: Option<&str>) -> i64 {
     match name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(n) => ensure_category(conn, n, 0).unwrap_or(0),
-        None => 0,
+        Some(n) if tombstone_time(conn, "category", n) == 0 => ensure_category(conn, n, 0).unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -868,6 +877,30 @@ fn apply_snapshot(
             "repo" => {
                 let _ = conn.execute("DELETE FROM repos WHERE url = ?1", params![key]);
             }
+            "private" if key == "all" => {
+                let sql = if has_lib_updated {
+                    "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0, airing_notify = 0
+                     WHERE is_private != 0 AND MAX(date_added, library_updated_ms) <= ?1"
+                } else {
+                    "UPDATE manga SET in_library = 0, is_private = 0, category_id = 0, airing_notify = 0
+                     WHERE is_private != 0 AND date_added <= ?1"
+                };
+                if let Ok(changed) = conn.execute(sql, params![del_ts])
+                    && changed > 0
+                {
+                    report.titles_touched += changed;
+                }
+            }
+            "history" => {
+                if key == "all" {
+                    let _ = conn.execute("DELETE FROM history WHERE last_read_ms <= ?1", params![del_ts]);
+                } else if let Some(k) = key.strip_prefix("kind:").and_then(|s| s.parse::<i32>().ok()) {
+                    let _ = conn.execute(
+                        "DELETE FROM history WHERE last_read_ms <= ?1 AND manga_id IN (SELECT id FROM manga WHERE kind = ?2)",
+                        params![del_ts, k],
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -922,7 +955,8 @@ fn apply_snapshot(
     }
 
     for m in &snap.manga {
-        if m.is_private && (!include_private || priv_cleared >= snap.created_ms) {
+        let manga_added_ts = m.library_updated_ms.max(m.date_added);
+        if m.is_private && (!include_private || (priv_cleared > 0 && priv_cleared >= manga_added_ts)) {
             continue;
         }
         let mk = manga_key(m.source_id, &m.url);
@@ -930,7 +964,6 @@ fn apply_snapshot(
         // Compare tombstones ONLY against actual library add/re-add time (`library_updated_ms` /
         // `date_added`). Never use `snap.created_ms` or `m.last_updated` (background chapter checks),
         // or any newer snapshot/update from another device will resurrect migrated/deleted titles.
-        let manga_added_ts = m.library_updated_ms.max(m.date_added);
         let allow_in_library = m.in_library && (del_ts == 0 || manga_added_ts > del_ts);
         let manga_id = upsert_manga_row(
             conn,
@@ -1261,10 +1294,17 @@ fn apply_op(
             {
                 for url in chapter_urls {
                     if *read {
-                        conn.execute(
+                        let changed = conn.execute(
                             "UPDATE chapters SET read = 1 WHERE manga_id = ?1 AND url = ?2",
                             params![manga_id, url],
                         )?;
+                        if changed == 0 {
+                            conn.execute(
+                                "INSERT OR IGNORE INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, read, last_page_read, total_pages, source_order, position_ms, duration_ms)
+                                 VALUES (?1, ?2, '', '', 0, 0, 0, 1, 0, 0, 0, 0, 0)",
+                                params![manga_id, url],
+                            )?;
+                        }
                     } else {
                         conn.execute(
                             "UPDATE chapters SET read = 0, last_page_read = 0, position_ms = 0 WHERE manga_id = ?1 AND url = ?2",

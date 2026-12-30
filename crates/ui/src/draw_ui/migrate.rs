@@ -103,22 +103,26 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
         crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(cx, top, cw, view_h), st.tr("Nothing in your library to move"), st.tr("Add titles or restore a backup first"));
         return;
     }
+    let cull = if st.rows_under_header() { 0.0 } else { top };
     let sec_y = top - st.scroll_y;
-    r.text(
-        gl, batch,
-        &interpolate(st.tr("Sources ({n}) · open to choose titles"), &[("n", &list.len().to_string())]),
-        cx + 16.0 * d, sec_y + 23.0 * d,
-        pal.px(Role::SectionLabel, d), cw - 32.0 * d,
-        Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }), pal.weight(Role::SectionLabel),
-    );
+    let list_from = batch.len();
+    if sec_y + sec_h >= cull && sec_y <= bar_top {
+        r.text(
+            gl, batch,
+            &interpolate(st.tr("Sources ({n}) · open to choose titles"), &[("n", &list.len().to_string())]),
+            cx + 16.0 * d, sec_y + 23.0 * d,
+            pal.px(Role::SectionLabel, d), cw - 32.0 * d,
+            Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }), pal.weight(Role::SectionLabel),
+        );
+    }
     let modern = pal.round;
     if modern {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET, (top, bar_top));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET, (cull, bar_top));
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, ms) in list.iter().enumerate() {
         let y = top + sec_h + i as f32 * row_h - st.scroll_y;
-        if y + row_h < top || y > bar_top {
+        if y + row_h < cull || y > bar_top {
             continue;
         }
         crate::parts::draw_list_row_chrome(batch, pal, d, cx, cw, y, row_h, i > 0, 26.0, CARD_INSET);
@@ -139,6 +143,7 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
         let ticked = st.migrate_sources_selected.contains(&ms.source_id);
         crate::parts::draw_tri_tick(batch, pal, cx + cw - 47.0 * d - sh, y + 31.0 * d, d, ticked as i32);
     }
+    batch.clip_y(list_from, cull, bar_top);
     if !picked.is_empty() {
         let manga: usize = picked.iter().map(|m| m.manga_count).sum();
         let n = picked.len();
@@ -149,6 +154,8 @@ pub(super) fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch
             interpolate(st.tr("Review {n} sources · {titles}"), &[("n", &n.to_string()), ("titles", &titles)])
         };
         draw_bottom_action_bar(gl, r, batch, st, pal, cx, cw, bar_top, st.height, true, (&lbl, ButtonKind::Primary), None);
+    } else if st.bot_ins > 0.0 {
+        batch.rect(Rect::new(cx, bar_top, cw, st.height - bar_top), Rgba::hex(bg(st)), 0.0);
     }
 }
 
@@ -167,8 +174,10 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
     st.max_scroll = (hdr_h + items.len() as f32 * row_h - view_h).max(0.0);
     st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
 
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
+    let list_from = batch.len();
     let y = hb - st.scroll_y;
-    if y + all_h >= hb {
+    if y + all_h >= cull && y <= bar_top {
         let all = !items.is_empty() && items.iter().all(|m| st.migrate_selected.contains(&m.id));
         crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d, y + all_h * 0.5, d, all as i32);
         let lbl = if picked > 0 {
@@ -181,7 +190,7 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
     if !dup_ids.is_empty() {
         let chip_y = y + all_h + 4.0 * d;
-        if chip_y + 32.0 * d >= hb && chip_y <= bar_top {
+        if chip_y + 32.0 * d >= cull && chip_y <= bar_top {
             let dups_selected = st.migrate_selected == dup_ids;
             let chip_lbl = if dups_selected {
                 format!("Duplicates selected ({})", dup_ids.len())
@@ -206,11 +215,11 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
     let modern = pal.round;
     if modern {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb + hdr_h - st.scroll_y, items.len(), row_h, CARD_INSET, (hb, bar_top));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb + hdr_h - st.scroll_y, items.len(), row_h, CARD_INSET, (cull, bar_top));
     }
     for (i, item) in items.iter().enumerate() {
         let y = hb + hdr_h + i as f32 * row_h - st.scroll_y;
-        if y + row_h < hb || y > bar_top {
+        if y + row_h < cull || y > bar_top {
             continue;
         }
         crate::parts::draw_list_row_chrome(batch, pal, d, 0.0, st.width, y, row_h, i > 0, 56.0, CARD_INSET);
@@ -247,6 +256,7 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
         let ticked = st.migrate_selected.contains(&item.id);
         crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d - sh, y + row_h * 0.5, d, ticked as i32);
     }
+    batch.clip_y(list_from, cull, bar_top);
     if picked > 0 {
         let rm_lbl = format!("{} ({picked})", st.tr("Remove"));
         let mig_lbl = format!("{} ({picked})", st.tr("Migrate"));
@@ -264,6 +274,8 @@ pub(super) fn draw_migrate_source(gl: &manga_platform::Gl, r: &mut Renderer, bat
             (&mig_lbl, ButtonKind::Primary),
             Some((&rm_lbl, ButtonKind::Quiet, true)),
         );
+    } else if st.bot_ins > 0.0 {
+        batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(bg(st)), 0.0);
     }
 }
 
@@ -280,12 +292,14 @@ pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let modern = pal.round;
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     let half = (st.width - 72.0 * d - 2.0 * sh) * 0.5;
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
+    let list_from = batch.len();
     if modern {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, bulk.items.len(), row_h, CARD_INSET, (hb, bar_top));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, bulk.items.len(), row_h, CARD_INSET, (cull, bar_top));
     }
     for (i, it) in bulk.items.iter().enumerate() {
         let y = hb + i as f32 * row_h - st.scroll_y;
-        if y + row_h < hb || y > bar_top {
+        if y + row_h < cull || y > bar_top {
             continue;
         }
         crate::parts::draw_list_row_chrome(batch, pal, d, 0.0, st.width, y, row_h, i > 0, 46.0, CARD_INSET);
@@ -327,6 +341,7 @@ pub(super) fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch
         }
     }
     st.bulk = Some(bulk);
+    batch.clip_y(list_from, cull, bar_top);
 
     draw_bottom_action_bar(
         gl, r, batch, st, pal, 0.0, st.width, bar_top, st.height, true,
@@ -355,6 +370,8 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
         .filter_map(|(_, _, r)| if let MigrateTargetRow::Selected { rank, .. } = r { Some(*rank) } else { None })
         .collect();
 
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
+    let list_from = batch.len();
     if modern {
         let mut i = 0usize;
         while i < layout.len() {
@@ -370,7 +387,7 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 {
                     count += 1;
                 }
-                crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, start_y, count, row_h, CARD_INSET, (hb, bar_top));
+                crate::parts::draw_list_card_clipped_at(batch, pal, d, cx, cw, start_y, count, row_h, CARD_INSET, (cull, bar_top));
                 i += count;
             } else {
                 i += 1;
@@ -381,7 +398,7 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let mut prev_group_row = false;
     for (ry, rh, row) in &layout {
         let y = top + *ry;
-        let visible = y + *rh >= hb && y <= bar_top;
+        let visible = y + *rh >= cull && y <= bar_top;
         match row {
             MigrateTargetRow::SearchBar => {
                 prev_group_row = false;
@@ -634,5 +651,6 @@ pub(super) fn draw_migrate_targets(gl: &manga_platform::Gl, r: &mut Renderer, ba
             }
         }
     };
+    batch.clip_y(list_from, cull, bar_top);
     draw_bottom_action_bar(gl, r, batch, st, pal, cx, cw, bar_top, st.height, true, (&btn_lbl, ButtonKind::Primary), None);
 }

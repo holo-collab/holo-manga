@@ -140,7 +140,10 @@ impl AppState {
         let check = self.browser_check.take().unwrap();
         match self.screen {
             Screen::SourceBrowse => { self.browse_error = None; self.browse_loading = true; }
-            Screen::MangaDetail => { self.detail_error = None; self.detail_loading = true; }
+            Screen::MangaDetail => {
+                self.detail_error = None;
+                self.detail_loading = check.requests.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. }));
+            }
             Screen::Reader => if let Some(r) = self.reader.as_mut() {
                 r.error = None;
                 let has_list = check.requests.iter().any(|c| matches!(c, AppCmd::FetchPageList { .. }));

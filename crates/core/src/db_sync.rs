@@ -94,6 +94,7 @@ impl MangaDb {
     }
 
     pub(crate) fn queue_sync_op(&self, op: SyncOp) {
+        holo_sync_client::record_tombstone_for_op(self.conn(), &op);
         if !self.sync_active() {
             return;
         }
@@ -106,6 +107,33 @@ impl MangaDb {
 
     pub(crate) fn queue_manga_sync_at(&self, manga_id: i64, ts: i64) {
         if !self.sync_active() {
+            if let Ok(Some((source_id, url, in_library))) = self.conn().query_row(
+                "SELECT source_id, url, in_library != 0 FROM manga WHERE id = ?1",
+                params![manga_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+            ).optional() {
+                holo_sync_client::record_tombstone_for_op(
+                    self.conn(),
+                    &SyncOp::MangaLibrary {
+                        source_id,
+                        url,
+                        title: String::new(),
+                        author: String::new(),
+                        artist: String::new(),
+                        description: String::new(),
+                        genre: String::new(),
+                        status: 0,
+                        thumbnail_url: String::new(),
+                        in_library,
+                        is_private: false,
+                        kind: 0,
+                        category_name: None,
+                        reader_mode: None,
+                        date_added: 0,
+                        updated_ms: ts,
+                    },
+                );
+            }
             return;
         }
         let row: Option<SyncOp> = self
@@ -314,9 +342,14 @@ impl MangaDb {
             include_private,
         };
         let since = get_head_seq(self.conn());
-        let outbox = load_outbox(self.conn(), 200).unwrap_or_default();
+        let mut outbox = load_outbox(self.conn(), 201).unwrap_or_default();
+        let has_more_outbox = outbox.len() > 200;
+        if has_more_outbox {
+            outbox.truncate(200);
+        }
         let dirty = get_dirty_ops(self.conn());
-        let want_snapshot = force_snapshot || dirty >= 25;
+        // Never upload a compacted snapshot on an intermediate batch while more outbox deltas remain.
+        let want_snapshot = !has_more_outbox && (force_snapshot || dirty >= 25);
         let snapshot = if want_snapshot {
             export_snapshot(self.conn(), include_private, installed_pkgs, now_ms()).ok()
         } else {

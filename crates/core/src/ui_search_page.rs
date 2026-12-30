@@ -302,8 +302,12 @@ impl AppState {
         let y = self.header_bottom() - self.scroll_y + (CHIPS_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
         let mut x = self.content_left() + ROW_PAD * d;
         let labels = [self.tr("All sources").to_string(), self.tr("Pinned").to_string(), self.lang_chip_text()];
+        let right_lim = self.content_left() + self.content_width() - ROW_PAD * d;
         std::array::from_fn(|i| {
-            let w = est(&labels[i]);
+            let mut w = est(&labels[i]);
+            if i == 2 && x + w > right_lim {
+                w = (right_lim - x).max(64.0 * d);
+            }
             let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
             x += w + super::glass_parts::CHIP_GAP_DP * d;
             r
@@ -558,14 +562,26 @@ impl AppState {
                 }
             }
             SearchRow::Chips => {
-                let lang_right = self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d;
-                if x < lang_right {
-                    self.open_language_picker();
-                } else if migrate {
-                    let src_chip = self.migrate_sources_chip_rect(lang_right, self.header_bottom() - self.scroll_y);
-                    let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
-                    if x >= src_chip.x - half && x <= src_chip.x + src_chip.w + half {
-                        self.open_migrate_targets(MigrateTargetsNext::Research);
+                let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
+                if let Some((lang_chip, src_chip)) = self.migrate_search_chips {
+                    if x >= lang_chip.x - half && x < lang_chip.x + lang_chip.w + half {
+                        self.open_language_picker();
+                    } else if migrate {
+                        if let Some(sc) = src_chip {
+                            if x >= sc.x - half && x <= sc.x + sc.w + half {
+                                self.open_migrate_targets(MigrateTargetsNext::Research);
+                            }
+                        }
+                    }
+                } else {
+                    let lang_right = self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d;
+                    if x < lang_right {
+                        self.open_language_picker();
+                    } else if migrate {
+                        let src_chip = self.migrate_sources_chip_rect(lang_right, self.header_bottom() - self.scroll_y);
+                        if x >= src_chip.x - half && x <= src_chip.x + src_chip.w + half {
+                            self.open_migrate_targets(MigrateTargetsNext::Research);
+                        }
                     }
                 }
             }

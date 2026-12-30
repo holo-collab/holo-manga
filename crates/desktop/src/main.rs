@@ -3235,11 +3235,8 @@ impl ApplicationHandler<Msg> for App {
         if self.state.check_sync_stall(now, &self.db) {
             self.dirty = true;
         }
-        // The automatic library check (and any interrupted manual check), when due.
+        // The automatic library check, when due.
         let checking = self.state.lib_sync.is_some();
-        if !checking && (self.state.sources_loaded || !self.state.sources.is_empty()) && self.state.settings.manual_sync_resume_ms > 0 {
-            self.state.resume_interrupted_manual_sync((now / 1000) as i64, &self.db);
-        }
         self.state.tick_auto_update((now / 1000) as i64, &self.db);
         // And the automatic backup.
         let toasts = self.state.active_toast().is_some();
@@ -3556,6 +3553,7 @@ fn main() {
     }
     tracking::start_up(&mut state, &data, &db);
     sync::start_up(&mut state, &db);
+    state.clear_abandoned_manual_sync_resume(&db);
     state.show_setup_if_needed();
     if let Some(url) = startup_link {
         state.on_deep_link(&url, false, &db);

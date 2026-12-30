@@ -437,7 +437,7 @@ pub fn on_background_wake(ui: &Ui) {
             .flatten()
             .min();
             ui.schedule_deadline_ms(next_deadline, now);
-            let need_fast_idle = app.state.indicator_drawn || app.state.ble_nearby.is_some();
+            let need_fast_idle = app.state.indicator_drawn;
             ui.set_idle_timer(need_fast_idle);
         }
     });
@@ -2410,8 +2410,7 @@ impl App {
         .flatten()
         .min();
         ui.schedule_deadline_ms(if moving { None } else { next_deadline }, now);
-        let need_fast_idle = !moving
-            && (self.state.indicator_drawn || self.state.ble_nearby.is_some());
+        let need_fast_idle = !moving && self.state.indicator_drawn;
         ui.set_idle_timer(need_fast_idle);
         ui.set_running(moving);
         if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
@@ -2717,13 +2716,21 @@ impl App {
                 (rem, rem.max(15.0 * 60.0))
             };
             let r_proc = crate::bg::schedule_in_secs(crate::bg::UPDATE, proc_secs, charging);
-            let r_ref = crate::bg::schedule_in_secs(crate::bg::REFRESH, refresh_secs, false);
+            let r_ref = if charging {
+                crate::bg::cancel(crate::bg::REFRESH);
+                0
+            } else {
+                crate::bg::schedule_in_secs(crate::bg::REFRESH, refresh_secs, false)
+            };
             log::info!(
-                "background update scheduled (resume={needs_resume}): processing in {:.0}s ({}), refresh in {:.0}s ({})",
+                "background update scheduled (resume={needs_resume}, charging={charging}): processing in {:.0}s ({}), refresh {}",
                 proc_secs,
                 if r_proc == 0 { "taken".to_string() } else { format!("refused ({r_proc})") },
-                refresh_secs,
-                if r_ref == 0 { "taken".to_string() } else { format!("refused ({r_ref})") },
+                if charging {
+                    "cancelled (charging-only)".to_string()
+                } else {
+                    format!("in {:.0}s ({})", refresh_secs, if r_ref == 0 { "taken".to_string() } else { format!("refused ({r_ref})") })
+                },
             );
             return;
         }
@@ -2849,8 +2856,13 @@ impl App {
                     return;
                 }
             }
-            if self.state.settings.auto_update_hours == 0 {
-                log::info!("background update: skipped (off)");
+            if self.state.settings.auto_update_hours == 0 || !self.state.auto_update_due(now) {
+                log::info!("background update: skipped (off or not due yet)");
+                self.bg_end(true);
+                return;
+            }
+            if kind == crate::bg::REFRESH && self.state.settings.auto_update_charging {
+                log::info!("background refresh: skipped (charging-only enabled)");
                 self.bg_end(true);
                 return;
             }
@@ -2868,7 +2880,12 @@ impl App {
             // Nothing to wait for (an empty library): the answer is already in the queue.
             self.headless_step();
         } else {
-            let ok = self.auto_backup_now();
+            let now = crate::bg::now_s();
+            let s = &self.state.settings;
+            let due = s.auto_backup_hours > 0
+                && !s.auto_backup_folder.is_empty()
+                && now - s.last_auto_backup >= s.auto_backup_hours as i64 * 3600;
+            let ok = if due { self.auto_backup_now() } else { true };
             self.bg_end(ok);
         }
     }
@@ -2967,6 +2984,11 @@ impl App {
                 true
             }
             Err(e) => {
+                // Avoid hammering disk on every foreground resume if the backup folder is temporarily
+                // unwritable; back off for 1 hour before trying again.
+                let period = (self.state.settings.auto_backup_hours.max(1) as i64) * 3600;
+                self.state.settings.last_auto_backup = now.saturating_sub(period.saturating_sub(3600));
+                let _ = self.db.save_settings(&self.state.settings);
                 log::info!("automatic backup failed: {e}");
                 false
             }

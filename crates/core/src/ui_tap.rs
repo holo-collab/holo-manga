@@ -572,19 +572,7 @@ impl AppState {
                     return;
                 }
                 if visible.is_empty() {
-                    let view_h = (self.bottom_bar_top() - content_top).max(1.0);
-                    let btn_y = content_top + view_h * 0.42 + 44.0 * d;
-                    if y >= btn_y && y <= btn_y + 42.0 * d {
-                        self.library_query.clear();
-                        self.close_inline_search();
-                        self.clear_library_filters(db);
-                        let msg = match self.kind() {
-                            1 => self.tr("Showing all library anime"),
-                            2 => self.tr("Showing all library novels"),
-                            _ => self.tr("Showing all library manga"),
-                        };
-                        self.toast(msg);
-                    }
+                    self.filtered_empty_tap(x, y, db);
                     return;
                 }
 
@@ -1136,6 +1124,7 @@ impl AppState {
                         }
                         self.private_count = db.count_private_library(self.kind());
                         self.toast(crate::i18n::interpolate(self.tr("Migrated \"{title}\" ({n} chapters)"), &[("title", &migrated.title), ("n", &chapters.len().to_string())]));
+                        self.maybe_auto_sync(db);
                         self.handle_back(db);
                         // The page behind the search was the old title's: it shows the one that is there now.
                         if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|d| d.id == mc.old_manga.id) {
@@ -1241,7 +1230,7 @@ impl AppState {
             if ext.installed_code > 0 {
                 let (fx, fw) = self.ext_item_frame(idx, counts);
                 let row_top = list_start + self.ext_item_y(idx, counts);
-                let (_, more) = self.ext_row_buttons(fx, fw, row_top, true);
+                let (_, more) = self.ext_row_buttons_for_ext(fx, fw, row_top, &ext);
                 // A thumb's room round the small button (44 dp at least).
                 let hit = more.map(|m| {
                     let (px, py) = (((44.0 * self.density - m.w) * 0.5).max(0.0), ((44.0 * self.density - m.h) * 0.5).max(0.0));
@@ -1264,7 +1253,7 @@ impl AppState {
                     Rect::new(b.x - px, b.y - py, b.w + 2.0 * px, b.h + 2.0 * py)
                 };
                 let (fx, fw) = self.ext_item_frame(idx, counts);
-                let (main, _) = self.ext_row_buttons(fx, fw, list_start + self.ext_item_y(idx, counts), true);
+                let (main, _) = self.ext_row_buttons_for_ext(fx, fw, list_start + self.ext_item_y(idx, counts), &ext);
                 if !room(main).contains(x, rel_y) {
                     self.open_repo_extension(&ext);
                     return;
@@ -1275,7 +1264,7 @@ impl AppState {
             // download from an incidental tap.
             if ext.installed_code == 0 {
                 let (fx, fw) = self.ext_item_frame(idx, counts);
-                let (main, _) = self.ext_row_buttons(fx, fw, list_start + self.ext_item_y(idx, counts), false);
+                let (main, _) = self.ext_row_buttons_for_ext(fx, fw, list_start + self.ext_item_y(idx, counts), &ext);
                 let (px, py) = (((44.0 * self.density - main.w) * 0.5).max(0.0), ((44.0 * self.density - main.h) * 0.5).max(0.0));
                 let hit = Rect::new(main.x - px, main.y - py, main.w + 2.0 * px, main.h + 2.0 * py);
                 if hit.contains(x, rel_y) {

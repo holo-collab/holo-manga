@@ -213,7 +213,9 @@ impl MangaDb {
             }
         }
         crate::disk_cache::set_cache_policy_from_settings(s.cache_pool_mb, s.cache_ttl_days);
-        self.set_sync_active(!s.sync_url.trim().is_empty());
+        if !s.sync_url.trim().is_empty() {
+            self.set_sync_active(true);
+        }
         if old_anime4k && !saw_upscaler {
             s.player_upscaler = "anime4k".into();
         }

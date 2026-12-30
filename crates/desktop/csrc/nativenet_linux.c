@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
+#include <time.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -327,7 +328,24 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
         size_t len = 0;
         size_t cap = 0;
         uint8_t chunk[16384];
+        struct timespec read_start;
+        clock_gettime(CLOCK_MONOTONIC, &read_start);
+        long max_read_s = (timeout_s > 0 ? timeout_s : 30) + 15;
         for (;;) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if ((now.tv_sec - read_start.tv_sec) >= max_read_s) {
+                free(data);
+                out->error = dup_cstr("timed out");
+                g_api.g_input_stream_close(stream, NULL, NULL);
+                g_api.g_object_unref(stream);
+                if (owned_sess) {
+                    g_api.soup_session_abort(sess);
+                    g_api.g_object_unref(sess);
+                }
+                g_api.g_object_unref(msg);
+                return;
+            }
             hdn_gerror *rerr = NULL;
             ssize_t n = g_api.g_input_stream_read(stream, chunk, sizeof(chunk), NULL, &rerr);
             if (n < 0) {

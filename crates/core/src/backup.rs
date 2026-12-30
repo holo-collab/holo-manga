@@ -442,6 +442,7 @@ fn apply_backup_tx(db: &mut MangaDb, parsed: &ParsedBackup, to_private: bool) ->
                 params![cat.name, cat.order as i32],
             )
             .map_err(|e| e.to_string())?;
+            let _ = tx.execute("DELETE FROM sync_tombstones WHERE kind = 'category' AND key = ?1", params![cat.name]);
             if let Ok(id) = tx.query_row("SELECT id FROM categories WHERE name = ?1", params![cat.name], |r| r.get::<_, i64>(0)) {
                 if cat.anime { &mut anime_cat_order_to_id } else { &mut cat_order_to_id }.insert(cat.order, id);
                 stats.category_count += 1;
@@ -471,6 +472,7 @@ fn apply_backup_tx(db: &mut MangaDb, parsed: &ParsedBackup, to_private: bool) ->
         let base = crate::model::repo_base(clean).to_string();
         if bases.insert(base.clone()) {
             let _ = tx.execute("INSERT OR REPLACE INTO repos (url, name, sides) VALUES (?1, ?2, ?3)", params![clean, repo.name, repo.sides]);
+            let _ = tx.execute("DELETE FROM sync_tombstones WHERE kind = 'repo' AND key = ?1", params![clean]);
             stats.repo_count += 1;
         } else if repo.sides != 0 {
             let _ = tx.execute("UPDATE repos SET sides = sides | ?1 WHERE url = ?2 AND sides = 0", params![repo.sides, clean]);
@@ -510,10 +512,11 @@ fn apply_manga_and_chapters(
     collect_mihon_dur: bool,
     stats: &mut BackupStats,
 ) -> Result<HashMap<(i64, i64), i64>, String> {
+    let restore_now_ms = crate::db_sync::now_ms();
     let mut upsert_manga = tx
         .prepare_cached(
-            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added, kind, last_updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added, kind, last_updated, library_updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(source_id, url) DO UPDATE SET
                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
@@ -526,7 +529,8 @@ fn apply_manga_and_chapters(
                is_private = CASE WHEN excluded.is_private != 0 THEN 1 ELSE manga.is_private END,
                category_id = CASE WHEN excluded.category_id != 0 THEN excluded.category_id ELSE manga.category_id END,
                date_added = CASE WHEN excluded.date_added != 0 THEN excluded.date_added ELSE manga.date_added END,
-               last_updated = MAX(manga.last_updated, excluded.last_updated)",
+               last_updated = MAX(manga.last_updated, excluded.last_updated),
+               library_updated_ms = CASE WHEN excluded.in_library != 0 THEN MAX(manga.library_updated_ms, excluded.library_updated_ms) ELSE manga.library_updated_ms END",
         )
         .map_err(|e| e.to_string())?;
     let mut get_manga_id = tx
@@ -604,8 +608,13 @@ fn apply_manga_and_chapters(
                 m.date_added,
                 m.kind,
                 restored_last_updated,
+                if m.favorite { restore_now_ms } else { 0 },
             ])
             .map_err(|e| e.to_string())?;
+        if m.favorite {
+            let mk = format!("{}:{}", m.source_id, m.url);
+            let _ = tx.execute("DELETE FROM sync_tombstones WHERE kind = 'manga' AND key = ?1", params![mk]);
+        }
         let manga_id: i64 = get_manga_id
             .query_row(params![m.source_id, m.url], |r| r.get(0))
             .map_err(|e| e.to_string())?;

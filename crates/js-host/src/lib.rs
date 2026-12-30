@@ -65,8 +65,35 @@ impl LifoPool {
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
         let mut g = self.state.0.lock().unwrap();
         if !g.1 {
+            // Bound queued work (e.g. cover thumbnails during fast library scrolling) so scrolled-past
+            // items never build an unbounded fetch/decode backlog.
+            while g.0.len() >= 64 {
+                g.0.pop_front();
+            }
             g.0.push_back(Box::new(job));
             self.state.1.notify_one();
+        }
+    }
+}
+
+/// Sends a fallback error message if a worker closure unwinds before sending its real reply,
+/// guaranteeing UI spinners can never wedge forever after an unexpected panic.
+struct ReplyGuard<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> ReplyGuard<F> {
+    fn new(on_panic: F) -> Self {
+        Self(Some(on_panic))
+    }
+
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for ReplyGuard<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
         }
     }
 }
@@ -1961,12 +1988,23 @@ impl HostCore {
                     s.send(HostMsg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
                 })
             }
-            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query }
-            | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } => {
                 let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
                 let epoch = s.search_epoch.load(Ordering::Acquire);
-                self.search.run(move || {
+                self.search.run_interactive(move || {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let mut items = manga_core::local::scan_local_manga(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.send(HostMsg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
+                });
+            }
+            AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
+                let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
+                let epoch = s.migrate_epoch.load(Ordering::Acquire);
+                self.search.run_migrate(move || {
+                    if s.migrate_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let mut items = manga_core::local::scan_local_manga(&root);
@@ -2003,12 +2041,23 @@ impl HostCore {
                     s.send(HostMsg::Feed { source_id: LOCAL_NOVEL_SOURCE_ID, page, items, more: false, err: None });
                 })
             }
-            AppCmd::FetchGlobalSearch { source_id: LOCAL_NOVEL_SOURCE_ID, query }
-            | AppCmd::FetchMigrateMatch { source_id: LOCAL_NOVEL_SOURCE_ID, query } => {
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_NOVEL_SOURCE_ID, query } => {
                 let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
                 let epoch = s.search_epoch.load(Ordering::Acquire);
-                self.search.run(move || {
+                self.search.run_interactive(move || {
                     if s.search_epoch.load(Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let mut items = manga_core::novel::scan_local_novels(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.send(HostMsg::GlobalSearch { source_id: LOCAL_NOVEL_SOURCE_ID, query, items, err: None });
+                });
+            }
+            AppCmd::FetchMigrateMatch { source_id: LOCAL_NOVEL_SOURCE_ID, query } => {
+                let (root, q) = (root.to_path_buf(), query.trim().to_lowercase());
+                let epoch = s.migrate_epoch.load(Ordering::Acquire);
+                self.search.run_migrate(move || {
+                    if s.migrate_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
                     let mut items = manga_core::novel::scan_local_novels(&root);
@@ -2038,9 +2087,33 @@ impl HostCore {
         let s = self.shared.clone();
         match cmd {
             AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
-            AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
-            AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
-            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
+            AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let u = repo_url.clone();
+                    move || s.send(HostMsg::Repo(u, Err("Repository fetch crashed".into())))
+                });
+                s.repo(&repo_url);
+                g.disarm();
+            }),
+            AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let p = pkg_name.clone();
+                    move || s.send(HostMsg::Installed { pkg: p, ok: false, msg: "Install failed".into() })
+                });
+                s.install(&apk_url, &pkg_name);
+                g.disarm();
+            }),
+            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let p = pkg_name.clone();
+                    move || s.send(HostMsg::Removed { pkg: p, ok: false, msg: "Remove failed".into() })
+                });
+                s.remove(&pkg_name);
+                g.disarm();
+            }),
             AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => {
                 let epoch = if page <= 1 {
                     s.feed_epoch.fetch_add(1, Ordering::SeqCst) + 1
@@ -2051,6 +2124,10 @@ impl HostCore {
                     if s.feed_epoch.load(Ordering::Acquire) != epoch {
                         return;
                     }
+                    let g = ReplyGuard::new({
+                        let s = s.clone();
+                        move || s.send(HostMsg::Feed { source_id, page, items: Vec::new(), more: false, err: Some("Feed request failed".into()) })
+                    });
                     let f = match feed {
                         BrowseFeed::Popular => Feed::Popular,
                         BrowseFeed::Latest => Feed::Latest,
@@ -2060,6 +2137,7 @@ impl HostCore {
                     let kind = s.engine.source_kind(source_id);
                     let got = s.engine.feed(source_id, f, page.max(1) as u32);
                     if s.feed_epoch.load(Ordering::Acquire) != epoch {
+                        g.disarm();
                         return;
                     }
                     log::info!(
@@ -2070,6 +2148,7 @@ impl HostCore {
                     let err = got.as_ref().err().cloned();
                     let (items, more) = got.unwrap_or_default();
                     let items = items.iter().map(|t| convert::manga_item(source_id, kind, t)).collect();
+                    g.disarm();
                     s.send(HostMsg::Feed { source_id, page, items, more, err });
                 })
             }
@@ -2153,6 +2232,16 @@ impl HostCore {
             AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => {
                 let updates_state = self.updates.state.clone();
                 self.lists.run(move || {
+                    let g = ReplyGuard::new({
+                        let s = s.clone();
+                        let u = manga_url.clone();
+                        move || {
+                            s.send(HostMsg::Details {
+                                item: Box::new(MangaItem { source_id, url: u, ..Default::default() }),
+                                err: Some("Details request failed".into()),
+                            })
+                        }
+                    });
                     let t = Instant::now();
                     let kind = s.engine.source_kind(source_id);
                     let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
@@ -2165,11 +2254,13 @@ impl HostCore {
                         Ok(t) => convert::manga_item(source_id, kind, &t),
                         Err(_) => MangaItem { source_id, kind, url: manga_url, ..Default::default() },
                     };
+                    g.disarm();
                     s.send(HostMsg::Details { item: Box::new(item), err });
                 });
             }
             AppCmd::LibraryUpdateProgress { done: 0, total, .. } if total > 0 => {
                 self.updates.reset_failures();
+                return Some(cmd);
             }
             AppCmd::StopLibraryFetch => {
                 let next = s.update_epoch.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2182,6 +2273,11 @@ impl HostCore {
                 } else {
                     let updates_state = self.updates.state.clone();
                     self.lists.run(move || {
+                        let g = ReplyGuard::new({
+                            let s = s.clone();
+                            let u = manga_url.clone();
+                            move || s.send(HostMsg::Chapters { source_id, url: u, chapters: Vec::new(), err: Some("Chapters request failed".into()) })
+                        });
                         let t = Instant::now();
                         let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
                         if got.is_ok() {
@@ -2194,11 +2290,17 @@ impl HostCore {
                         );
                         let err = got.as_ref().err().cloned();
                         let chapters = got.unwrap_or_default().iter().map(convert::chapter_item).collect();
+                        g.disarm();
                         s.send(HostMsg::Chapters { source_id, url: manga_url, chapters, err });
                     });
                 }
             }
             AppCmd::FetchPageList { source_id, chapter_url } => self.lists.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let u = chapter_url.clone();
+                    move || s.send(HostMsg::PageList { source_id, url: u, pages: Vec::new(), err: Some("Page list failed".into()) })
+                });
                 let t = Instant::now();
                 let got = s.engine.pages(source_id, &chapter_url);
                 log::info!(
@@ -2208,9 +2310,15 @@ impl HostCore {
                 );
                 let err = got.as_ref().err().cloned();
                 let pages = got.unwrap_or_default().iter().map(convert::page_info).collect();
+                g.disarm();
                 s.send(HostMsg::PageList { source_id, url: chapter_url, pages, err });
             }),
             AppCmd::FetchNovelChapter { source_id, chapter_url } => self.lists.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let u = chapter_url.clone();
+                    move || s.send(HostMsg::NovelChapter { source_id, url: u, doc: None, err: Some("Chapter fetch failed".into()) })
+                });
                 let t = Instant::now();
                 let res = s.engine.chapter_html(source_id, &chapter_url);
                 log::info!(
@@ -2222,6 +2330,7 @@ impl HostCore {
                     Ok(html) => {
                         let base = s.engine.source_site(source_id);
                         let doc = manga_core::novel::parse_chapter_html(&html, base.as_deref());
+                        g.disarm();
                         if doc.blocks.is_empty() {
                             s.send(HostMsg::NovelChapter {
                                 source_id,
@@ -2234,6 +2343,7 @@ impl HostCore {
                         }
                     }
                     Err(e) => {
+                        g.disarm();
                         s.send(HostMsg::NovelChapter { source_id, url: chapter_url, doc: None, err: Some(e) });
                     }
                 }
@@ -2331,11 +2441,19 @@ impl HostCore {
             AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, .. } => {
                 s.cancelled.lock().unwrap().remove(&chapter_id);
                 self.downloads.run(move || {
+                    let g = ReplyGuard::new({
+                        let s = s.clone();
+                        move || {
+                            s.cancelled.lock().unwrap().remove(&chapter_id);
+                            s.send(HostMsg::DownloadDone { chapter_id, dir: String::new(), err: Some("Download failed".into()) });
+                        }
+                    });
                     let (dir, err) = match s.download_chapter(source_id, manga_id, chapter_id, &chapter_url) {
                         Ok(d) => (d.display().to_string(), None),
                         Err(e) => (String::new(), Some(e)),
                     };
                     s.cancelled.lock().unwrap().remove(&chapter_id);
+                    g.disarm();
                     s.send(HostMsg::DownloadDone { chapter_id, dir, err });
                 })
             }
@@ -2349,6 +2467,10 @@ impl HostCore {
                 })
             }
             AppCmd::FetchVideos { source_id, episode_url } => self.playback.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    move || s.send(HostMsg::Videos { json: "[]".into(), err: "Video lookup failed".into() })
+                });
                 let t = Instant::now();
                 let lan_hit = s
                     .lan_cache
@@ -2375,6 +2497,7 @@ impl HostCore {
                         }]
                     })
                 });
+                g.disarm();
                 s.send(match (got, lan_server) {
                     (Ok(json), Some(lan_srv)) => {
                         let wrapped = anime::wrap_servers(source_id, &json);
@@ -2388,26 +2511,45 @@ impl HostCore {
                 });
             }),
             AppCmd::LoadHoster { token } => self.playback.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let t = token.clone();
+                    move || s.send(HostMsg::Hoster { token: t, json: "[]".into(), err: "Server lookup failed".into() })
+                });
                 let got = anime::unwrap(&token)
                     .ok_or_else(|| "the server isn't known".to_string())
                     .and_then(|(src, t)| s.engine.hoster(src, t).map(|j| anime::wrap_videos(src, &j)));
+                g.disarm();
                 s.send(match got {
                     Ok(json) => HostMsg::Hoster { token, json, err: String::new() },
                     Err(err) => HostMsg::Hoster { token, json: "[]".into(), err },
                 });
             }),
             AppCmd::ResolveVideo { token } => self.playback.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let t = token.clone();
+                    move || s.send(HostMsg::Resolved { token: t, json: String::new(), err: "Video resolve failed".into() })
+                });
                 let got = anime::unwrap(&token)
                     .ok_or_else(|| "the video isn't known".to_string())
                     .and_then(|(src, t)| s.engine.resolve(src, t).map(|j| anime::wrap_one(src, &j)));
+                g.disarm();
                 s.send(match got {
                     Ok(json) => HostMsg::Resolved { token, json, err: String::new() },
                     Err(err) => HostMsg::Resolved { token, json: String::new(), err },
                 });
             }),
             AppCmd::FetchSubtitle { url, headers } if !url.starts_with("file://") => self.playback.run(move || {
+                let g = ReplyGuard::new({
+                    let s = s.clone();
+                    let u = url.clone();
+                    move || s.send(HostMsg::Subtitle { url: u, text: String::new(), err: "Subtitle fetch failed".into() })
+                });
                 let req = Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() };
-                s.send(match s.fetch(&req) {
+                let res = s.fetch(&req);
+                g.disarm();
+                s.send(match res {
                     Ok(b) => HostMsg::Subtitle { url, text: String::from_utf8_lossy(&b).into_owned(), err: String::new() },
                     Err(err) => HostMsg::Subtitle { url, text: String::new(), err },
                 });

@@ -571,9 +571,10 @@ impl Instance {
                 if !claimed.swap(true, Ordering::AcqRel) {
                     return Err(format!("the extension was busy for {} s", limit.as_secs()));
                 }
-                // It is actively running on the VM and hung: end it at its next host call so it
-                // does not block commands that follow.
+                // It is actively running on the VM and hung: end it at its next host call and
+                // drain any callers waiting behind it so they fail immediately instead of stalling.
                 self.status.abandoned.store(true, Ordering::SeqCst);
+                self.jobs.close_and_drain("the extension was restarted after a timeout");
                 Err(format!("the extension didn't answer within {} s", limit.as_secs()))
             }
             Err(RecvTimeoutError::Disconnected) => Err(self.why()),
@@ -595,7 +596,7 @@ impl Drop for Instance {
     /// ends at its next call to the app; the thread is not waited for.
     fn drop(&mut self) {
         self.status.abandoned.store(true, Ordering::SeqCst);
-        self.jobs.close();
+        self.jobs.close_and_drain("the extension stopped");
         drop(self.thread.take());
     }
 }

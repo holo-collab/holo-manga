@@ -416,13 +416,15 @@ class ExtensionHost(private val context: Context) {
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
         return try {
             val mp = kotlinx.coroutines.runBlocking {
-                when (feedKind) {
-                    0 -> cat.getPopularManga(page)
-                    1 -> cat.getLatestUpdates(page)
-                    else -> {
-                        val filters = cat.getFilterList()
-                        if (filtersJson.isNotEmpty()) SourceFilters.apply(filters, filtersJson)
-                        cat.getSearchManga(page, query, filters)
+                kotlinx.coroutines.withTimeout(30_000L) {
+                    when (feedKind) {
+                        0 -> cat.getPopularManga(page)
+                        1 -> cat.getLatestUpdates(page)
+                        else -> {
+                            val filters = cat.getFilterList()
+                            if (filtersJson.isNotEmpty()) SourceFilters.apply(filters, filtersJson)
+                            cat.getSearchManga(page, query, filters)
+                        }
                     }
                 }
             }
@@ -481,13 +483,15 @@ class ExtensionHost(private val context: Context) {
     private fun fetchAnimeFeed(sourceId: Long, la: LoadedAnime, feedKind: Int, query: String, page: Int, filtersJson: String): Triple<String, Boolean, String> {
         return try {
             val ap = kotlinx.coroutines.runBlocking {
-                when (feedKind) {
-                    0 -> la.source.getPopularAnime(page)
-                    1 -> la.source.getLatestUpdates(page)
-                    else -> {
-                        val filters = la.source.getFilterList()
-                        if (filtersJson.isNotEmpty()) SourceFilters.animeApply(filters, filtersJson)
-                        la.source.getSearchAnime(page, query, filters)
+                kotlinx.coroutines.withTimeout(30_000L) {
+                    when (feedKind) {
+                        0 -> la.source.getPopularAnime(page)
+                        1 -> la.source.getLatestUpdates(page)
+                        else -> {
+                            val filters = la.source.getFilterList()
+                            if (filtersJson.isNotEmpty()) SourceFilters.animeApply(filters, filtersJson)
+                            la.source.getSearchAnime(page, query, filters)
+                        }
                     }
                 }
             }
@@ -504,7 +508,9 @@ class ExtensionHost(private val context: Context) {
         withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, url)) {
                 try {
-                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.animeDetails(la.source, url, title = title) }
+                    val details = kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeout(30_000L) { ExtensionCalls.animeDetails(la.source, url, title = title) }
+                    }
                     Pair(animeToJson(sourceId, details).toString(), "")
                 } catch (t: Throwable) {
                     Log.e(TAG, "fetchAnimeDetails($sourceId) failed", t)
@@ -517,7 +523,9 @@ class ExtensionHost(private val context: Context) {
         guarded(sourceId, ticket, background, "fetchEpisodes", "[]") {
             synchronized(mangaLock(sourceId, url)) {
                 val req = SAnime.create().apply { MemoUrl.decode(url).let { (u, m) -> this.url = u; this.memo = m }; this.title = title }
-                val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
+                val list = kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeout(30_000L) { la.source.getEpisodeList(req) }
+                }
                 val arr = JSONArray()
                 for (e in list) arr.put(episodeToJson(e))
                 arr.toString()

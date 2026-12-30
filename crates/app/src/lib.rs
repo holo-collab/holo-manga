@@ -800,8 +800,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     q = cvar.wait(q).unwrap();
                 }
             } else {
-                let animating = state.spinner_drawn
-                    || state.ble_nearby.is_some();
+                let animating = state.spinner_drawn;
                 let moving = state.needs_scroll_frame();
                 WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Release);
                 if moving && !vsync_requested {
@@ -1034,8 +1033,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         host.load_installed();
                         js_host = Some(host);
                     }
-                    state.sync_startup_probe(&opened);
                     if !background {
+                        state.sync_startup_probe(&opened);
                         state.emit_lan_cache_config(None);
                         state.cmds.push(AppCmd::UpdateCachePolicy {
                             pool_mb: state.settings.cache_pool_mb,
@@ -3705,6 +3704,29 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState, activity: Option<&Global<JOb
             });
             true
         }
+        AppCmd::FetchMangaDetails { source_id, .. } if *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID => true,
+        AppCmd::FetchGlobalSearch { source_id, query }
+        | AppCmd::FetchMigrateMatch { source_id, query }
+            if *source_id == manga_core::model::LOCAL_NOVEL_SOURCE_ID =>
+        {
+            let dir = state.settings.local_dir.clone();
+            let q = query.clone();
+            let ql = q.trim().to_ascii_lowercase();
+            spawn_bg(move || {
+                let mut items = manga_core::novel::scan_local_novels(Path::new(&dir));
+                if !ql.is_empty() {
+                    items.retain(|m| m.title.to_ascii_lowercase().contains(&ql));
+                }
+                let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+                send(Msg::GlobalSearchLoaded {
+                    source_id: manga_core::model::LOCAL_NOVEL_SOURCE_ID,
+                    query: q,
+                    items_json: json,
+                    error: String::new(),
+                });
+            });
+            true
+        }
         AppCmd::LoadDownloadedEpisode { path } => {
             let dir = path.clone();
             spawn_bg(move || {
@@ -4213,7 +4235,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd, allow_dire
                     ],
                 )?;
             }
-            AppCmd::LoadDownloadedEpisode { .. } | AppCmd::FetchNovelChapter { .. } => {}
+            AppCmd::LoadDownloadedEpisode { .. } => {}
+            AppCmd::FetchNovelChapter { source_id, chapter_url } => {
+                send(Msg::NovelChapterLoaded {
+                    source_id,
+                    chapter_url,
+                    doc: None,
+                    error: Some("This novel extension isn't installed or loaded".into()),
+                });
+            }
             AppCmd::CancelDownload { chapter_id } => {
                 env.call_method(obj, jni_str!("onCancelDownload"), jni_sig!("(J)V"), &[JValue::Long(chapter_id)])?;
             }

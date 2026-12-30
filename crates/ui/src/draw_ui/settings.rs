@@ -35,13 +35,15 @@ pub(super) fn draw_private_settings(gl: &manga_platform::Gl, r: &mut Renderer, b
     let head = st.private_settings_head();
     let tail = if pal.round { 16.0 * d } else { 0.0 };
     st.max_scroll = (head + rows_h + tail - (st.page_bottom() - hb)).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     if pal.round {
-        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(PAGE_INSET * d, hb + head - st.scroll_y, st.width - 2.0 * PAGE_INSET * d, rows_h), (hb, st.height));
+        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(PAGE_INSET * d, hb + head - st.scroll_y, st.width - 2.0 * PAGE_INSET * d, rows_h), (cull, st.height));
     }
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
-        if y + row_h < hb || y > st.height {
+        if y + row_h < cull || y > st.height {
             continue;
         }
         let loading = st.private_bio_busy && title == st.tr("Biometric");
@@ -74,15 +76,17 @@ fn draw_pick_row_frame(batch: &mut Batch, pal: &Palette, d: f32, width: f32, y: 
 fn pick_list_init(batch: &mut Batch, pal: &Palette, st: &mut AppState, len: usize, row_h: f32) -> (f32, f32, f32, f32, f32) {
     let d = st.density;
     let hb = st.header_bottom();
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let top = st.subpage_list_top();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     st.max_scroll = (len as f32 * row_h + (top - hb) + 16.0 * d - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let tx = if pal.round { PICK_TEXT_DP * d } else { 16.0 * d };
     let w = st.width - 2.0 * tx;
     if pal.round {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, len, row_h, CARD_INSET, (hb, st.height));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, len, row_h, CARD_INSET, (cull, st.height));
     }
-    (d, hb, top, tx, w)
+    (d, cull, top, tx, w)
 }
 
 pub(super) fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
@@ -156,15 +160,16 @@ pub(super) fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let row_h = TL_RUN_ROW_H * d;
     st.max_scroll = st.tl_runs_max_scroll();
     st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let modern = pal.round;
     let cards = st.tl_run_cols().is_some();
     if modern && !cards {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, st.translate_runs.len(), row_h, CARD_INSET, (hb, st.height));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, st.translate_runs.len(), row_h, CARD_INSET, (cull, st.height));
     }
     for (i, run) in st.translate_runs.iter().enumerate() {
         let row = st.tl_run_rect(i);
         let y = row.y;
-        if y + row_h < hb || y > st.height {
+        if y + row_h < cull || y > st.height {
             continue;
         }
         if cards {
@@ -193,35 +198,59 @@ pub(super) fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.page_bottom() - hb).max(1.0);
+    let clip_bot = st.page_bottom();
+    let view_h = (clip_bot - hb).max(1.0);
     let Some(run) = st.translate_log_run.clone() else { return };
     for (rect, _, label) in st.translate_log_buttons() {
         crate::parts::draw_button(gl, r, batch, pal, d, rect, label, ButtonKind::Tinted, false);
     }
     let w = st.width - 32.0 * d;
+    let clip_top = hb + 60.0 * d;
+    let from = batch.len();
     let mut y = hb + 64.0 * d - st.scroll_y;
     let title = format!("{} · {}", run.manga_title, run.chapter_name);
-    let n = draw_wrapped_text(gl, r, batch, &title, 16.0 * d, y + 18.0 * d, pal.px(Role::RowTitle, d), 20.0 * d, w, 3, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    y += n as f32 * 20.0 * d + 10.0 * d;
+    let title_lines = wrap_all(r, &title, pal.px(Role::RowTitle, d), w, pal.weight(Role::RowTitle));
+    let n = title_lines.len().min(3).max(1);
+    let title_h = n as f32 * 20.0 * d + 10.0 * d;
+    if y + title_h >= clip_top && y <= clip_bot {
+        draw_wrapped_text(gl, r, batch, &title, 16.0 * d, y + 18.0 * d, pal.px(Role::RowTitle, d), 20.0 * d, w, 3, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    }
+    y += title_h;
     let line = run_status_line(st, &run, st.translating.get(&run.chapter_id).copied());
-    let n = draw_wrapped_text(gl, r, batch, &line, 16.0 * d, y + 14.0 * d, pal.px(Role::Chip, d), 18.0 * d, w, 8, Rgba::hex(tl_status_colour(pal, &run.status)), pal.weight(Role::Chip));
-    y += n as f32 * 18.0 * d + 14.0 * d;
-    crate::parts::draw_divider(batch, pal, d, 16.0 * d, 16.0 * d + w, y);
+    let status_lines = wrap_all(r, &line, pal.px(Role::Chip, d), w, pal.weight(Role::Chip));
+    let n = status_lines.len().min(8).max(1);
+    let status_h = n as f32 * 18.0 * d + 14.0 * d;
+    if y + status_h >= clip_top && y <= clip_bot {
+        draw_wrapped_text(gl, r, batch, &line, 16.0 * d, y + 14.0 * d, pal.px(Role::Chip, d), 18.0 * d, w, 8, Rgba::hex(tl_status_colour(pal, &run.status)), pal.weight(Role::Chip));
+    }
+    y += status_h;
+    if y >= clip_top && y <= clip_bot {
+        crate::parts::draw_divider(batch, pal, d, 16.0 * d, 16.0 * d + w, y);
+    }
     y += 10.0 * d;
     if run.log.trim().is_empty() {
-        r.text(gl, batch, st.tr("Nothing has happened yet."), 16.0 * d, y + 16.0 * d, pal.px(Role::RowDesc, d), w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if y + 24.0 * d >= clip_top && y <= clip_bot {
+            r.text(gl, batch, st.tr("Nothing has happened yet."), 16.0 * d, y + 16.0 * d, pal.px(Role::RowDesc, d), w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        }
         y += 24.0 * d;
     }
+    let sw = 62.0 * d;
     for entry in run.log.lines().filter(|l| !l.trim().is_empty()) {
         let (stamp, text) = entry.split_once("  ").unwrap_or(("", entry));
-        let sw = 62.0 * d;
-        let col = if text.starts_with("Failed") || text.contains("refus") || text.starts_with("No reply") { pal.error_text } else { pal.sub };
-        r.text(gl, batch, stamp, 16.0 * d, y + 15.0 * d, pal.px(Role::Meta, d), sw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-        let n = draw_wrapped_text(gl, r, batch, text, 16.0 * d + sw, y + 15.0 * d, pal.px(Role::RowDesc, d), 17.0 * d, w - sw, 40, Rgba::hex(col), pal.weight(Role::RowDesc));
-        y += n.max(1) as f32 * 17.0 * d + 6.0 * d;
+        let wrapped = wrap_all(r, text, pal.px(Role::RowDesc, d), w - sw, pal.weight(Role::RowDesc));
+        let n = wrapped.len().min(40).max(1);
+        let entry_h = n as f32 * 17.0 * d + 6.0 * d;
+        if y + entry_h >= clip_top && y <= clip_bot {
+            let col = if text.starts_with("Failed") || text.contains("refus") || text.starts_with("No reply") { pal.error_text } else { pal.sub };
+            r.text(gl, batch, stamp, 16.0 * d, y + 15.0 * d, pal.px(Role::Meta, d), sw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+            draw_wrapped_text(gl, r, batch, text, 16.0 * d + sw, y + 15.0 * d, pal.px(Role::RowDesc, d), 17.0 * d, w - sw, 40, Rgba::hex(col), pal.weight(Role::RowDesc));
+        }
+        y += entry_h;
     }
+    batch.clip_y(from, clip_top, clip_bot);
     let content_h = y + st.scroll_y - hb + 24.0 * d;
     st.max_scroll = (content_h - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
 }
 
 // --- Update Errors ---
@@ -265,30 +294,38 @@ pub(super) fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let groups = st.update_error_groups();
     let cards = st.update_error_cards();
     st.max_scroll = (st.update_error_content_h() - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let accent = Rgba::hex(if pal.round { pal.main } else { pal.accent });
     let grey = crate::parts::row_mark_colour(pal);
     let (tw, bw) = (g.head_text_w, g.body_text_w);
+    let from = batch.len();
     for card in &cards {
         let top = hb + card.y - st.scroll_y;
-        if top + card.h < hb || top > st.height {
+        if top + card.h < cull || top > st.height {
             continue;
         }
         let grp = &groups[card.gi];
-        crate::parts::draw_card(batch, pal, d, Rect::new(g.x, top, g.w, card.h));
+        crate::parts::draw_card_clipped(batch, pal, d, Rect::new(g.x, top, g.w, card.h), (cull, st.height));
         let (wt, wd) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
-        let mut ly = top + g.pad;
-        for line in wrap_all(r, grp.cause.title(), UE_EM_TITLE * d, tw, wt) {
-            r.text(gl, batch, &line, g.x + g.pad, ly + UE_EM_TITLE * d * 0.82, UE_EM_TITLE * d, tw * 1.2, Rgba::hex(pal.text), wt);
-            ly += 21.0 * d;
+        if top + card.head_h >= cull && top <= st.height {
+            let mut ly = top + g.pad;
+            for line in wrap_all(r, grp.cause.title(), UE_EM_TITLE * d, tw, wt) {
+                r.text(gl, batch, &line, g.x + g.pad, ly + UE_EM_TITLE * d * 0.82, UE_EM_TITLE * d, tw * 1.2, Rgba::hex(pal.text), wt);
+                ly += 21.0 * d;
+            }
+            ly += 3.0 * d;
+            for line in wrap_all(r, &grp.site_line(), UE_EM_SMALL * d, tw, wd) {
+                r.text(gl, batch, &line, g.x + g.pad, ly + UE_EM_SMALL * d * 0.82, UE_EM_SMALL * d, tw * 1.2, Rgba::hex(pal.sub), wd);
+                ly += 17.0 * d;
+            }
+            draw_chevron_v(batch, g.x + g.w - g.pad - 6.0 * d, top + card.head_h * 0.5, 5.0 * d, 2.5 * d, 1.8 * d, card.open, grey);
         }
-        ly += 3.0 * d;
-        for line in wrap_all(r, &grp.site_line(), UE_EM_SMALL * d, tw, wd) {
-            r.text(gl, batch, &line, g.x + g.pad, ly + UE_EM_SMALL * d * 0.82, UE_EM_SMALL * d, tw * 1.2, Rgba::hex(pal.sub), wd);
-            ly += 17.0 * d;
-        }
-        draw_chevron_v(batch, g.x + g.w - g.pad - 6.0 * d, top + card.head_h * 0.5, 5.0 * d, 2.5 * d, 1.8 * d, card.open, grey);
         for part in &card.parts {
             let py = hb + part.y - st.scroll_y;
+            if py + part.h < cull || py > st.height {
+                continue;
+            }
             let divider = |batch: &mut Batch| crate::parts::draw_divider(batch, pal, d, g.x + g.pad, g.x + g.w - g.pad, py - d * 0.5);
             match part.kind {
                 UeKind::Hint => {}
@@ -343,6 +380,7 @@ pub(super) fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batc
             }
         }
     }
+    batch.clip_y(from, cull, st.height);
 }
 
 // --- Categories ---
@@ -361,15 +399,17 @@ pub(super) fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     }
     let row_h = gp::ROW_MIN_ONE_DP * d;
     st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) + (top - hb) + st.scroll_bottom_gap() - view_h).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let modern = pal.round;
     let wide = st.deep_columns().0 > 1;
     if modern && !wide {
-        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, st.categories.len(), row_h, PAGE_INSET, (hb, st.height));
+        crate::parts::draw_list_card_clipped_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, st.categories.len(), row_h, PAGE_INSET, (cull, st.height));
     }
     for (i, cat) in st.categories.iter().enumerate() {
         let (fx, fw, ry) = st.deep_cell(i, row_h);
         let y = top + ry - st.scroll_y;
-        if y + row_h < hb || y > st.height {
+        if y + row_h < cull || y > st.height {
             continue;
         }
         if modern && wide {
@@ -394,14 +434,16 @@ pub(super) fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let hb = st.header_bottom();
     let hub = st.hub_info();
     st.max_scroll = (hub.tops[st.hub_sections().len()] + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
 
     let inset = PAGE_INSET * d;
     let (a, b) = (hub.tops[0], hub.tops[st.hub_sections().len()]);
-    crate::parts::draw_card_clipped(batch, pal, d, Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a), (hb, st.height));
+    crate::parts::draw_card_clipped(batch, pal, d, Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a), (cull, st.height));
     let dy = hb - st.scroll_y;
     for (i, sec) in st.hub_sections().iter().enumerate() {
         let (row_h, y) = (hub.tops[i + 1] - hub.tops[i], hb + hub.tops[i] - st.scroll_y);
-        if y + row_h < hb || y > st.height {
+        if y + row_h < cull || y > st.height {
             continue;
         }
         if i > 0 {
@@ -453,6 +495,8 @@ pub(super) fn draw_settings_sub(
     };
     let tail = if pal.round { 16.0 * d } else { 0.0 };
     st.max_scroll = (head + rows_h + tail - (st.page_bottom() - hb)).max(0.0);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     if sec == SettingsSection::Appearance && !modern {
         draw_appearance_head(gl, r, batch, st, pal);
     }
@@ -472,7 +516,7 @@ pub(super) fn draw_settings_sub(
                 i += 1;
             }
             let (top, bottom) = (layout[a].0, layout[i - 1].0 + layout[i - 1].1);
-            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(inset, hb + head + top - st.scroll_y, st.width - 2.0 * inset, bottom - top), (hb, st.height));
+            crate::parts::draw_card_clipped(batch, pal, d, Rect::new(inset, hb + head + top - st.scroll_y, st.width - 2.0 * inset, bottom - top), (cull, st.height));
         }
     }
     let kinds: Vec<SetRowKind> = rows.iter().map(|r| r.2.clone()).collect();
@@ -480,7 +524,7 @@ pub(super) fn draw_settings_sub(
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
-        if y + row_h < hb || y > st.height {
+        if y + row_h < cull || y > st.height {
             continue;
         }
         if matches!(kind, SetRowKind::Heading) {

@@ -2045,3 +2045,131 @@ fn stale_unpatched_snapshot_cannot_resurrect_tombstones_but_genuine_readd_wins()
         "genuine re-add after deletion must supersede older tombstone"
     );
 }
+
+#[test]
+fn background_auto_sync_never_spams_missing_repo_toast_over_player_or_repeats() {
+    let db = MangaDb::open_in_memory().unwrap();
+    db.add_repo(crate::ui::OFFICIAL_LIST, "Official Holo JS").unwrap();
+    db.upsert_source_name(666, "E-Hentai").unwrap();
+    let m = db.upsert_manga(&sample_manga(666, "/eh/1", "Missing Site Title", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+
+    let mut st = AppState::new(1.0);
+    st.converted_extensions = true;
+    st.load_from_db(&db);
+    st.on_repo_list_loaded(crate::ui::OFFICIAL_LIST, Vec::new(), &db, 100);
+    st.take_cmds();
+    st.screen = Screen::Player;
+
+    // 1. Background auto-sync touching a title must NOT force repo refresh or pop "Not in your repos".
+    let snap = db.export_sync_snapshot(false, Vec::new()).unwrap();
+    st.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: false,
+            is_restore: false,
+            head_seq: 1,
+            acked_outbox_ids: Vec::new(),
+            uploaded_snapshot: false,
+            snapshot: Some((1, snap.clone())),
+            deltas: Vec::new(),
+            synced_at_ms: 2_000,
+            error: None,
+        },
+        &db,
+    );
+    assert!(st.active_toast().is_none(), "background auto-sync must never spam toast over Player: {:?}", st.active_toast());
+    assert!(
+        !st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { .. })),
+        "background auto-sync must not force repo index refetch"
+    );
+
+    // 2. Even if pending sources settle while watching video, never interrupt Screen::Player.
+    st.lan_pending_sources = vec![666];
+    assert!(!st.maybe_report_pending_sources_done());
+    assert!(st.active_toast().is_none());
+
+    // 3. Back on Library, reporting happens at most ONCE per session for the same missing source.
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(st.maybe_report_pending_sources_done());
+    assert!(st.active_toast().unwrap().contains("E-Hentai"));
+    assert!(st.sync_warned_missing_sources.contains(&666));
+
+    // A second manual sync does NOT repeat the same "Not in your repos: E-Hentai" toast.
+    st.toast_until = None;
+    st.toast_msg.clear();
+    st.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: true,
+            is_restore: false,
+            head_seq: 2,
+            acked_outbox_ids: Vec::new(),
+            uploaded_snapshot: false,
+            snapshot: Some((2, snap)),
+            deltas: Vec::new(),
+            synced_at_ms: 3_000,
+            error: None,
+        },
+        &db,
+    );
+    assert!(
+        !st.active_toast().unwrap_or("").contains("E-Hentai"),
+        "already-warned missing source must not repeat on subsequent manual syncs"
+    );
+}
+
+#[test]
+fn offline_deletions_record_tombstones_and_migrated_read_chapters_upsert_on_peer() {
+    // 1. Offline deletion (sync_active == false) still records tombstone so a later snapshot cannot resurrect it.
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let m = db_a.upsert_manga(&sample_manga(777, "/wc/off", "Offline Removed", 0)).unwrap();
+    db_a.set_in_library(m.id, true, 0).unwrap();
+    let stale = db_a.export_sync_snapshot(false, vec![]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db_a.set_in_library(m.id, false, 0).unwrap(); // sync_active is FALSE!
+    db_a.apply_sync_result(Some(&stale), &[], false, &[], 1, false).unwrap();
+    assert!(
+        db_a.list_library(None, "", 0).unwrap().is_empty(),
+        "offline deletion must record tombstone so later sync does not resurrect title"
+    );
+
+    // 2. Migration batches read chapters into 1 MarkChapters op and upserts missing chapter rows on peer.
+    db_a.set_sync_active(true);
+    let old = db_a.upsert_manga(&sample_manga(100, "/old/1", "Migrated Series", 0)).unwrap();
+    db_a.set_in_library(old.id, true, 0).unwrap();
+    let old_chs: Vec<ChapterItem> = (1..=10)
+        .map(|i| sample_chapter(&format!("/old/c{i}"), &format!("Chapter {i}"), i as f32))
+        .collect();
+    db_a.sync_chapters(old.id, &old_chs, 1000).unwrap();
+    let old_ids: Vec<i64> = db_a.list_chapters(old.id).unwrap().into_iter().map(|c| c.id).collect();
+    db_a.set_chapters_read(&old_ids, true).unwrap();
+    let _ = db_a.prepare_sync_push(false, vec![], false);
+    // Clear pre-migration outbox to count ONLY migration ops.
+    let pre_ids: Vec<i64> = db_a.prepare_sync_push(false, vec![], false).2.into_iter().map(|r| r.id).collect();
+    db_a.apply_sync_result(None, &[], false, &pre_ids, 2, false).unwrap();
+
+    let new_m = sample_manga(200, "/new/1", "Migrated Series", 0);
+    let new_chs: Vec<ChapterItem> = (1..=10)
+        .map(|i| sample_chapter(&format!("/new/c{i}"), &format!("Chapter {i}"), i as f32))
+        .collect();
+    db_a.migrate_manga(old.id, &new_m, &new_chs, true, true, true, 2000).unwrap();
+
+    let (_, _, outbox, _) = db_a.prepare_sync_push(false, vec![], false);
+    let mark_ops: Vec<_> = outbox
+        .iter()
+        .filter(|r| matches!(r.op, holo_sync_client::SyncOp::MarkChapters { .. }))
+        .collect();
+    assert_eq!(mark_ops.len(), 1, "10 migrated read chapters must batch into 1 MarkChapters op, not 10");
+
+    // Peer B applies ONLY the migration deltas without ever fetching /new/1 chapters locally.
+    let db_b = MangaDb::open_in_memory().unwrap();
+    db_b.set_sync_active(true);
+    let deltas: Vec<_> = outbox.into_iter().map(|r| r.op).collect();
+    db_b.apply_sync_result(None, &deltas, false, &[], 3, false).unwrap();
+    let peer_lib = db_b.list_library(None, "", 0).unwrap();
+    assert_eq!(peer_lib.len(), 1);
+    assert_eq!(peer_lib[0].source_id, 200);
+    let peer_chs = db_b.list_chapters(peer_lib[0].id).unwrap();
+    assert_eq!(peer_chs.iter().filter(|c| c.read).count(), 10, "Peer B must upsert all 10 migrated read chapter marks");
+}

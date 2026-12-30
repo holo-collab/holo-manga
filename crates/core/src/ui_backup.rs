@@ -170,6 +170,10 @@ impl AppState {
         }
         self.load_from_db(db);
         self.setup_after_restore(&stats, db);
+        if stats.manga_count + stats.anime_count + stats.category_count + stats.repo_count > 0 {
+            db.set_sync_needs_snapshot(true);
+            self.maybe_auto_sync(db);
+        }
         self.requested_covers.clear();
         self.cover_failures.clear();
         self.unplaced_covers.clear();

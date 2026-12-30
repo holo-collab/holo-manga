@@ -799,9 +799,6 @@ pub(super) fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
-    if st.hover_tip_pending(now) {
-        st.spinner_drawn = true;
-    }
     let Some((tip, at)) = st.hover_tip(now) else { return };
     let ww = st.window_w();
     let em = pal.px(Role::Meta, d);

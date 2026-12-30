@@ -139,8 +139,10 @@ pub fn reset_sessions() {
     ffi::reset_sessions();
 }
 
-/// What the extension is allowed to ask for from the phone's own client, as from the default one.
-const TIMEOUT_S: i32 = 20;
+/// Per-attempt timeout and total wall-clock budget (across direct + SecureDNS fallback retries)
+/// so a single network call never exceeds `feed_with_limit(20s)` and abandons a healthy JSC VM.
+const TIMEOUT_S: i32 = 16;
+const TOTAL_BUDGET_S: i32 = 18;
 const MAX_BODY: usize = 48 << 20;
 
 /// Whether `url` should ever be routed through our HTTPS CONNECT lookup proxy.
@@ -166,12 +168,10 @@ pub(crate) fn looks_like_proxy_failure(err: &str) -> bool {
         "308",
         "-1004",
         "-1005",
-        "-1001",
         "cannot connect",
         "could not connect",
         "connection refused",
         "connection lost",
-        "timed out",
         "no answer",
     ];
     PATS.iter().any(|p| low.contains(p))
@@ -280,6 +280,8 @@ impl Net for Native {
         let sent_ms = holo_ext_js::net::now_ms();
         #[cfg(target_os = "ios")]
         {
+            let started = std::time::Instant::now();
+            let mut tries = 0usize;
             let (status, mut headers, body) = send_with_mode(
                 &req.url,
                 holo_securedns::mode(),
@@ -289,7 +291,14 @@ impl Net for Native {
                     holo_securedns::shared().distrust(h);
                 },
                 |port| {
-                    ffi::send(&req.method, &req.url, &hdrs, &req.body, TIMEOUT_S, MAX_BODY, port)
+                    let elapsed_s = started.elapsed().as_secs() as i32;
+                    let rem_s = TOTAL_BUDGET_S.saturating_sub(elapsed_s);
+                    if tries > 0 && rem_s < 3 {
+                        return Err(format!("couldn't reach {host}: timed out"));
+                    }
+                    tries += 1;
+                    let per_try = rem_s.clamp(2, TIMEOUT_S);
+                    ffi::send(&req.method, &req.url, &hdrs, &req.body, per_try, MAX_BODY, port)
                         .map_err(|e| format!("couldn't reach {host}: {e}"))
                 },
             )?;

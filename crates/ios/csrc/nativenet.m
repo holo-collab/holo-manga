@@ -86,6 +86,10 @@ static NSLock *g_send_lock = nil;
 static NSMutableDictionary<NSNumber *, NSURLSession *> *g_send_sessions = nil;
 static NSMutableDictionary<NSNumber *, HoloNet *> *g_send_delegates = nil;
 
+static NSLock *g_stream_lock = nil;
+static NSMutableDictionary<NSNumber *, NSURLSession *> *g_stream_sessions = nil;
+static NSMutableDictionary<NSNumber *, id> *g_stream_muxes = nil;
+
 static void init_send_pool(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -95,19 +99,36 @@ static void init_send_pool(void) {
     });
 }
 
-// Invalidates all pooled HTTP/2 sessions after iOS background suspension so any zombie
-// kernel-reclaimed sockets immediately unblock with NSURLErrorCancelled instead of stalling
-// for 20-60s waiting on dead TCP connections.
+static void init_stream_pool(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        g_stream_lock = [NSLock new];
+        g_stream_sessions = [NSMutableDictionary new];
+        g_stream_muxes = [NSMutableDictionary new];
+    });
+}
+
+// Invalidates all pooled HTTP/2 sessions (both short send and pull stream pools) after iOS
+// background suspension so any zombie kernel-reclaimed sockets immediately unblock with
+// NSURLErrorCancelled instead of stalling for 20-60s waiting on dead TCP connections.
 void hn_reset_sessions(void) {
     init_send_pool();
-    NSArray<NSURLSession *> *to_cancel = nil;
+    init_stream_pool();
+    NSMutableArray<NSURLSession *> *to_cancel = [NSMutableArray new];
     [g_send_lock lock];
     if (g_send_sessions.count > 0) {
-        to_cancel = [g_send_sessions.allValues copy];
+        [to_cancel addObjectsFromArray:g_send_sessions.allValues];
         [g_send_sessions removeAllObjects];
         [g_send_delegates removeAllObjects];
     }
     [g_send_lock unlock];
+    [g_stream_lock lock];
+    if (g_stream_sessions.count > 0) {
+        [to_cancel addObjectsFromArray:g_stream_sessions.allValues];
+        [g_stream_sessions removeAllObjects];
+        [g_stream_muxes removeAllObjects];
+    }
+    [g_stream_lock unlock];
     for (NSURLSession *s in to_cancel) {
         [s invalidateAndCancel];
     }
@@ -189,7 +210,7 @@ void hn_send(const char *method, const char *url, const char *hdrs, const uint8_
         [t resume];
         // Use wall-clock time so time spent suspended by iOS immediately expires dead pre-suspend
         // requests instead of blocking for another full timeout interval after resume.
-        if (dispatch_semaphore_wait(h.done, dispatch_walltime(NULL, (int64_t)(timeout_s + 5) * NSEC_PER_SEC)) != 0) {
+        if (dispatch_semaphore_wait(h.done, dispatch_walltime(NULL, (int64_t)(timeout_s + 2) * NSEC_PER_SEC)) != 0) {
             [delegate takeTaskFor:t];
             [t cancel];
             out->error = dupstr(@"timed out");
@@ -329,26 +350,18 @@ void hn_free(hn_result *r) {
 @end
 
 static NSURLSession *shared_stream_session(int proxy_port, HoloStreamMux **mux_out) {
-    static NSLock *lock = nil;
-    static NSMutableDictionary<NSNumber *, NSURLSession *> *sessions = nil;
-    static NSMutableDictionary<NSNumber *, HoloStreamMux *> *muxes = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        lock = [NSLock new];
-        sessions = [NSMutableDictionary new];
-        muxes = [NSMutableDictionary new];
-    });
+    init_stream_pool();
     NSNumber *key = @(proxy_port > 0 ? proxy_port : 0);
-    [lock lock];
-    NSURLSession *s = sessions[key];
-    HoloStreamMux *m = muxes[key];
+    [g_stream_lock lock];
+    NSURLSession *s = g_stream_sessions[key];
+    HoloStreamMux *m = (HoloStreamMux *)g_stream_muxes[key];
     if (!s || !m) {
-        if (sessions.count >= 4) {
-            for (NSNumber *oldKey in sessions.allKeys) {
+        if (g_stream_sessions.count >= 4) {
+            for (NSNumber *oldKey in g_stream_sessions.allKeys) {
                 if (![oldKey isEqual:@0]) {
-                    [sessions[oldKey] finishTasksAndInvalidate];
-                    [sessions removeObjectForKey:oldKey];
-                    [muxes removeObjectForKey:oldKey];
+                    [g_stream_sessions[oldKey] finishTasksAndInvalidate];
+                    [g_stream_sessions removeObjectForKey:oldKey];
+                    [g_stream_muxes removeObjectForKey:oldKey];
                     break;
                 }
             }
@@ -368,10 +381,10 @@ static NSURLSession *shared_stream_session(int proxy_port, HoloStreamMux **mux_o
         q.qualityOfService = NSQualityOfServiceUtility;
         q.maxConcurrentOperationCount = 1;
         s = [NSURLSession sessionWithConfiguration:cfg delegate:m delegateQueue:q];
-        sessions[key] = s;
-        muxes[key] = m;
+        g_stream_sessions[key] = s;
+        g_stream_muxes[key] = m;
     }
-    [lock unlock];
+    [g_stream_lock unlock];
     *mux_out = m;
     return s;
 }
