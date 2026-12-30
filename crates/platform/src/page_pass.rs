@@ -453,6 +453,45 @@ impl PagePass {
         }
         self.protected_pages.clear();
         self.priority_pages.clear();
+        self.pending_upload_keys.clear();
+        #[cfg(feature = "wgpu")]
+        {
+            self.video.up = None;
+            self.video.made = None;
+            self.hdr = None;
+            self.hdr_at = None;
+            for tile in self.video_ring_cache.drain(..) {
+                gpu::delete_tile(gl, tile);
+            }
+        }
+        #[cfg(feature = "gl-fallback")]
+        if let Some((_, old)) = self.yuv.take() {
+            gpu::delete_yuv_tile(gl, old);
+        }
+    }
+
+    /// Evicts every cached page texture not in `keep` (plus any transient video/HDR tiles) so
+    /// mobile background transitions release lookahead/history VRAM for OS memory safety while
+    /// keeping the currently visible reader page(s) resident for instant zero-reload resume.
+    pub fn retain_pages(&mut self, gl: &Gl, keep: &[String]) {
+        if keep.is_empty() {
+            self.clear_all(gl);
+            return;
+        }
+        let drop_keys: Vec<String> = self
+            .pages
+            .keys()
+            .filter(|k| !keep.iter().any(|w| w == *k))
+            .cloned()
+            .collect();
+        for k in drop_keys {
+            if let Some(p) = self.pages.remove(&k) {
+                Self::delete(gl, p);
+            }
+        }
+        self.protected_pages.retain(|k| keep.iter().any(|w| w == k));
+        self.priority_pages.retain(|k| keep.iter().any(|w| w == k));
+        self.pending_upload_keys.retain(|k| keep.iter().any(|w| w == k));
         #[cfg(feature = "wgpu")]
         {
             self.video.up = None;
@@ -665,6 +704,12 @@ mod tests {
         fn has(&self, key: &str) -> bool {
             self.pages.contains_key(key)
         }
+
+        fn retain_pages(&mut self, keep: &[String]) {
+            self.pages.retain(|k, _| keep.iter().any(|w| w == k));
+            self.protected.retain(|k| keep.iter().any(|w| w == k));
+            self.priority.retain(|k| keep.iter().any(|w| w == k));
+        }
     }
 
     fn keys(nums: &[usize]) -> Vec<String> {
@@ -742,5 +787,22 @@ mod tests {
         assert!(c.upload("d", 10));
         assert!(!c.has("b"), "oldest entry b should be evicted under pure LRU");
         assert!(c.has("a") && c.has("c") && c.has("d"));
+    }
+
+    #[test]
+    fn background_retain_keeps_visible_pages_and_frees_lookahead() {
+        const MB: usize = 1 << 20;
+        let mut c = SimCache::new(10, 96 * MB);
+        c.protected = keys(&[2]);
+        c.priority = keys(&[2, 3, 4, 1, 5, 0]);
+        for k in ["p0", "p1", "p2", "p3", "p4", "p5"] {
+            assert!(c.upload(k, 12 * MB));
+        }
+        let keep = keys(&[2]);
+        c.retain_pages(&keep);
+        assert!(c.has("p2"), "currently visible page must stay resident across backgrounding");
+        for evicted in ["p0", "p1", "p3", "p4", "p5"] {
+            assert!(!c.has(evicted), "off-screen page {evicted} should be released for OS memory");
+        }
     }
 }

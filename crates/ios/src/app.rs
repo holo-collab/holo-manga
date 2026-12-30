@@ -446,15 +446,32 @@ pub fn on_background_wake(ui: &Ui) {
 pub fn memory_warning() {
     with_app(|app| {
         let before = crate::probe::footprint_mb();
-        app.pending_pages.clear();
+        // While backgrounded (or outside Reader), drop all GPU page textures to prevent Jetsam kills.
+        // While actively reading in the foreground, keep the currently visible page(s) so memory
+        // trimming doesn't blank the screen mid-read.
+        let keep = if !app.housekeeping.in_background() && app.state.reader.is_some() {
+            app.state.protected_page_keys()
+        } else {
+            Vec::new()
+        };
+        if keep.is_empty() {
+            app.pending_pages.clear();
+        } else {
+            app.pending_pages.retain(|(k, _, _, _, _)| keep.iter().any(|w| w == k));
+        }
         app.pending_covers.clear();
         if let Some(g) = app.gfx.as_mut() {
-            g.pages.clear_all(&g.gl);
+            if keep.is_empty() {
+                g.pages.clear_all(&g.gl);
+            } else {
+                g.pages.retain_pages(&g.gl, &keep);
+            }
             g.gl.clear_frost_targets();
         }
         app.dirty = true;
         log::warn!(
-            "memory warning: released transient GPU textures & frost targets (footprint {:.1} -> {:.1} MB)",
+            "memory warning: released transient GPU textures & frost targets (kept={}, footprint {:.1} -> {:.1} MB)",
+            keep.len(),
             before,
             crate::probe::footprint_mb()
         );
@@ -569,12 +586,24 @@ pub fn background() {
         if app.state.close_lan_qr_if_listening(&app.db) {
             app.state.cmds.retain(|c| !crate::sync::handle(c));
         }
-        // Release transient Metal page textures & offscreen frost scratch targets while backgrounded
-        // so iOS Jetsam keeps the app alive during background library updates / switching.
-        app.pending_pages.clear();
+        // Trim off-screen lookahead/history Metal page textures & offscreen frost scratch targets
+        // while backgrounded so iOS Jetsam keeps the app alive, while keeping the currently visible
+        // reader page(s) resident so returning from another app renders immediately without reloading.
+        // Note: Private Vault readers were already closed above by `lock_private_library`, so
+        // private pages always hit `clear_all`.
+        let keep = if app.state.reader.is_some() { app.state.protected_page_keys() } else { Vec::new() };
+        if keep.is_empty() {
+            app.pending_pages.clear();
+        } else {
+            app.pending_pages.retain(|(k, _, _, _, _)| keep.iter().any(|w| w == k));
+        }
         app.pending_covers.clear();
         if let Some(g) = app.gfx.as_mut() {
-            g.pages.clear_all(&g.gl);
+            if keep.is_empty() {
+                g.pages.clear_all(&g.gl);
+            } else {
+                g.pages.retain_pages(&g.gl, &keep);
+            }
             g.gl.clear_frost_targets();
         }
         app.host.set_lan_background(true);
@@ -606,6 +635,14 @@ pub fn foreground() {
             log::info!("foreground: reset pooled NSURLSession connections after background suspension");
         }
         app.state.touch_sync_progress(now_ms());
+        // Re-warm lookahead pages from local disk cache that were trimmed on backgrounding so
+        // turning to the next page after returning from another app is instant too.
+        if app.state.reader.is_some()
+            && let Some(g) = app.gfx.as_ref()
+        {
+            let pending = &app.pending_pages;
+            app.state.warm_reader_next_pages(|k| g.pages.has(k) || pending.iter().any(|(pk, _, _, _, _)| pk == k));
+        }
         app.refresh_biometrics(false);
         app.log_next_draw = true;
         app.dirty = true;
