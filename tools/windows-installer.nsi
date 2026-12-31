@@ -11,10 +11,10 @@ SetCompressor /SOLID lzma
 !include "x64.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.4.6"
+  !define APP_VERSION "0.4.7"
 !endif
 !ifndef APP_VI_VERSION
-  !define APP_VI_VERSION "0.4.6.0"
+  !define APP_VI_VERSION "0.4.7.0"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"
