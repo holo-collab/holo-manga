@@ -1801,6 +1801,7 @@ impl AppState {
             (false, n) => crate::i18n::interpolate(self.tr("Marked {n} chapters read"), &[("n", &n.to_string())]),
         };
         self.toast(msg);
+        self.maybe_auto_sync(db);
     }
 
     /// Search every source for this title's name.

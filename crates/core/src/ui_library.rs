@@ -1037,6 +1037,7 @@ impl AppState {
         let titles = self.titles_label_tr(titles.len());
         let tpl = if anime { self.tr("Marked {titles} as watched") } else { self.tr("Marked {titles} as read") };
         self.toast(crate::i18n::interpolate(tpl, &[("titles", &titles)]));
+        self.maybe_auto_sync(db);
     }
 
     /// Asks the host for the unread chapters of one title. Returns how many.
@@ -1085,6 +1086,7 @@ impl AppState {
         self.private_count = db.count_private_library(self.kind());
         let titles = self.titles_label_tr(titles.len());
         self.toast(crate::i18n::interpolate(self.tr("Took {titles} out of your library"), &[("titles", &titles)]));
+        self.maybe_auto_sync(db);
     }
 
     fn move_titles_to(&mut self, titles: &[MangaItem], category: i64, db: &MangaDb) {
@@ -1095,6 +1097,7 @@ impl AppState {
         let name = if category == 0 { self.tr("Default").to_string() } else { self.categories.iter().find(|c| c.id == category).map(|c| c.name.clone()).unwrap_or_default() };
         let titles = self.titles_label_tr(titles.len());
         self.toast(crate::i18n::interpolate(self.tr("Moved {titles} to {name}"), &[("titles", &titles), ("name", &name)]));
+        self.maybe_auto_sync(db);
     }
 
     pub(crate) fn move_titles_private(&mut self, ids: &[i64], to_private: bool, db: &MangaDb) {
@@ -1117,6 +1120,7 @@ impl AppState {
         self.updates_generation += 1;
         self.clear_title_selection();
         self.refresh_secure_screen();
+        self.maybe_auto_sync(db);
         let titles = self.titles_label_tr(moved);
         let tpl = if to_private {
             self.tr("Moved {titles} to Private Library")

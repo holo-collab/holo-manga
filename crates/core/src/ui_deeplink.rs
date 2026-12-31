@@ -91,6 +91,7 @@ impl AppState {
         self.repo_failed.remove(&norm);
         self.repo_incompatible.remove(&norm);
         self.request_repo_list(repo_url);
+        self.maybe_auto_sync(db);
         if !matches!(self.screen, Screen::Setup(_)) {
             self.open_extension_repos();
         }
@@ -111,6 +112,7 @@ impl AppState {
             if !self.repos.iter().any(|r| ui_setup::norm_repo_url(&r.url) == norm) {
                 let _ = db.add_repo(url, &repo_label(url));
                 self.repos = db.list_repos().unwrap_or_default();
+                self.maybe_auto_sync(db);
             }
             self.repo_failed.remove(&norm);
             self.repo_incompatible.remove(&norm);

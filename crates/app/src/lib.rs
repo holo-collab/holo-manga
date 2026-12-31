@@ -826,9 +826,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         q = cvar.wait_timeout(q, left).unwrap().0;
                     }
                 } else {
-                    // A shown indicator, tap/hold deadline, or player timer wakes the loop at its exact
-                    // deadline instead of forcing 30–120 FPS full-screen redraws while stationary.
-                    let spin_wake = [state.indicator_wake_ms(), state.player_tick_wake_ms(), state.tap_wake_ms()].into_iter().flatten().min();
+                    // A shown indicator, tap/hold deadline, player timer, or foreground auto-sync wakes
+                    // the loop at its exact deadline instead of forcing 30–120 FPS redraws while stationary.
+                    let spin_wake = [
+                        state.indicator_wake_ms(),
+                        state.player_tick_wake_ms(),
+                        state.tap_wake_ms(),
+                        state.auto_sync_wake_ms(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .min();
                     while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && pending_covers.is_empty() && pending_pages.is_empty() {
                         if asked_hz > 0.0 && asked_compat == 0 {
                             let rem = IDLE_RATE_DROP.saturating_sub(last_activity.elapsed());
@@ -929,7 +937,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             let mut wait = if animating {
                                 33
                             } else if let Some(at) = spin_wake {
-                                at.saturating_sub(now_ms().max(0) as u64).clamp(1, 5000)
+                                at.saturating_sub(now_ms().max(0) as u64).clamp(1, 60_000)
                             } else {
                                 120
                             };
@@ -961,6 +969,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             && state.check_sync_stall(state.clock_ms, d)
         {
             dirty = true;
+        }
+        if gfx.as_ref().is_some_and(|g| g.has_surface())
+            && let Some(d) = db.as_ref()
+        {
+            state.tick_auto_sync(state.clock_ms, d);
         }
         if state.tick_taps(state.clock_ms) {
             dirty = true;
@@ -1104,10 +1117,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::Sync(ev) => {
+                    let is_auto_noop_candidate = matches!(
+                        ev,
+                        holo_sync_client::Event::Synced { manual: false, is_restore: false, .. }
+                    );
+                    state.needs_redraw = false;
                     if let Some(d) = db.as_ref() {
                         state.on_sync_event(ev, d);
                     }
-                    dirty = true;
+                    if !is_auto_noop_candidate || state.needs_redraw {
+                        dirty = true;
+                    }
                 }
                 Msg::TrackerReturn(url) => {
                     state.on_tracking_return(url);
@@ -1151,6 +1171,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         continue;
                     }
                     state.touch_sync_progress(now_ms().max(0) as u64);
+                    if let Some(d) = db.as_ref() {
+                        state.on_app_foreground(now_ms().max(0) as u64, d);
+                    }
                     let ptr = win_ptr as *mut ANativeWindow;
                     asked_hz = -1.0;
                     asked_compat = -1;

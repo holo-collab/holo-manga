@@ -15,6 +15,7 @@ pub struct ApplyReport {
     pub deltas_applied: usize,
     pub repos_added: usize,
     pub history_touched: usize,
+    pub updates_touched: usize,
 }
 
 pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
@@ -214,7 +215,8 @@ pub fn record_tombstone_for_op(conn: &Connection, op: &SyncOp) {
 pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Result<()> {
     let device_id = ensure_device_id(conn);
     record_tombstone_for_op(conn, op);
-    match op {
+    let mut coalesced = op.clone();
+    match &mut coalesced {
         SyncOp::UsageDaily { device_id, day_id, source_id, manga_url, .. } => {
             // Coalesce pending UsageDaily ops for the exact same (device, day, source, url) so
             // sync_outbox holds at most one tiny op per title read per day.
@@ -243,10 +245,86 @@ pub fn enqueue_op(conn: &Connection, op: &SyncOp, now_ms: i64) -> rusqlite::Resu
                 }
             }
         }
+        SyncOp::ChapterProgress {
+            source_id,
+            manga_url,
+            chapter_url,
+            date_upload,
+            date_fetch,
+            read,
+            last_page_read,
+            total_pages,
+            position_ms,
+            duration_ms,
+            last_read_ms,
+            ..
+        } => {
+            // Coalesce rapid page turns and 5s video progress ticks for the same chapter into one
+            // compact op so sync_outbox never explodes with hundreds of duplicate rows.
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, op_json FROM sync_outbox WHERE op_json LIKE '%\"chapter_progress\"%'",
+            ) {
+                let mut to_del = Vec::new();
+                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                    for (oid, raw) in rows.flatten() {
+                        if let Ok(SyncOp::ChapterProgress {
+                            source_id: sid,
+                            manga_url: mu,
+                            chapter_url: cu,
+                            date_upload: du,
+                            date_fetch: df,
+                            read: r,
+                            last_page_read: lpr,
+                            total_pages: tp,
+                            position_ms: pm,
+                            duration_ms: dm,
+                            last_read_ms: lrm,
+                            ..
+                        }) = serde_json::from_str::<SyncOp>(&raw)
+                        {
+                            if sid == *source_id && mu == *manga_url && cu == *chapter_url {
+                                *read |= r;
+                                *last_page_read = (*last_page_read).max(lpr);
+                                *total_pages = (*total_pages).max(tp);
+                                *position_ms = (*position_ms).max(pm);
+                                *duration_ms = (*duration_ms).max(dm);
+                                *last_read_ms = (*last_read_ms).max(lrm);
+                                *date_upload = (*date_upload).max(du);
+                                *date_fetch = (*date_fetch).max(df);
+                                to_del.push(oid);
+                            }
+                        }
+                    }
+                }
+                for oid in to_del {
+                    let _ = conn.execute("DELETE FROM sync_outbox WHERE id = ?1", params![oid]);
+                }
+            }
+        }
+        SyncOp::MangaLibrary { source_id, url, .. } => {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, op_json FROM sync_outbox WHERE op_json LIKE '%\"manga_library\"%'",
+            ) {
+                let mut to_del = Vec::new();
+                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                    for (oid, raw) in rows.flatten() {
+                        if let Ok(SyncOp::MangaLibrary { source_id: sid, url: u, .. }) = serde_json::from_str::<SyncOp>(&raw)
+                            && sid == *source_id
+                            && u == *url
+                        {
+                            to_del.push(oid);
+                        }
+                    }
+                }
+                for oid in to_del {
+                    let _ = conn.execute("DELETE FROM sync_outbox WHERE id = ?1", params![oid]);
+                }
+            }
+        }
         _ => {}
     }
 
-    let json = serde_json::to_string(op).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let json = serde_json::to_string(&coalesced).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let client_id = next_client_id(&device_id, now_ms);
     conn.execute(
         "INSERT INTO sync_outbox (client_id, op_json, created_ms) VALUES (?1, ?2, ?3)",
@@ -481,6 +559,9 @@ pub fn export_snapshot(
         }
     }
 
+    // Include recent unread Updates (fetched within the last 14 days) for in-library titles so
+    // newly discovered chapters appear in the Updates feed across all synced devices.
+    let recent_updates_cutoff = now_ms.saturating_sub(14 * 86_400_000).max(1);
     let mut ch_stmt = conn.prepare(
         "SELECT c.url, c.name, c.scanlator, c.chapter_number, c.date_upload, c.date_fetch,
                 c.read, c.last_page_read, c.total_pages, c.source_order, c.position_ms, c.duration_ms,
@@ -488,7 +569,8 @@ pub fn export_snapshot(
          FROM chapters c
          LEFT JOIN history h ON h.chapter_id = c.id
          WHERE c.manga_id = ?1
-           AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0 OR h.last_read_ms IS NOT NULL)
+           AND (c.read != 0 OR c.last_page_read > 0 OR c.position_ms > 0 OR h.last_read_ms IS NOT NULL
+                OR (?2 != 0 AND c.date_fetch >= ?3))
          ORDER BY c.source_order ASC, c.id ASC",
     )?;
     let mut tr_stmt = conn.prepare(
@@ -500,8 +582,9 @@ pub fn export_snapshot(
     let mut manga = Vec::with_capacity(manga_rows.len());
     for m in manga_rows {
         let manga_id = m.0;
+        let include_recent_updates = i32::from(m.10 && !m.11);
         let chapters: Vec<SnapshotChapter> = ch_stmt
-            .query_map(params![manga_id], |c| {
+            .query_map(params![manga_id, include_recent_updates, recent_updates_cutoff], |c| {
                 Ok(SnapshotChapter {
                     url: c.get(0)?,
                     name: c.get(1)?,
@@ -712,6 +795,9 @@ fn upsert_chapter_progress_row(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(manga_id, url) DO UPDATE SET
             name = CASE WHEN chapters.name = '' THEN excluded.name ELSE chapters.name END,
+            scanlator = CASE WHEN chapters.scanlator = '' THEN excluded.scanlator ELSE chapters.scanlator END,
+            date_upload = CASE WHEN chapters.date_upload = 0 THEN excluded.date_upload ELSE chapters.date_upload END,
+            date_fetch = CASE WHEN chapters.date_fetch = 0 THEN excluded.date_fetch ELSE chapters.date_fetch END,
             read = MAX(chapters.read, excluded.read),
             last_page_read = CASE
                 WHEN chapters.read = 0 AND excluded.read != 0 THEN MAX(chapters.last_page_read, excluded.last_page_read)
@@ -737,6 +823,9 @@ fn upsert_chapter_progress_row(
             c.duration_ms
         ],
     )?;
+    if clean_date_fetch > 0 {
+        report.updates_touched += 1;
+    }
 
     if !is_private && c.last_read_ms > 0 && c.last_read_ms > history_cleared_ms {
         let ch_id: i64 = conn.query_row(
@@ -1226,6 +1315,8 @@ fn apply_op(
             scanlator,
             chapter_number,
             source_order,
+            date_upload,
+            date_fetch,
             read,
             last_page_read,
             total_pages,
@@ -1270,8 +1361,8 @@ fn apply_op(
                 name: chapter_name.clone(),
                 scanlator: scanlator.clone(),
                 chapter_number: *chapter_number,
-                date_upload: 0,
-                date_fetch: 0,
+                date_upload: *date_upload,
+                date_fetch: *date_fetch,
                 read: *read,
                 last_page_read: *last_page_read,
                 total_pages: *total_pages,
@@ -1311,6 +1402,9 @@ fn apply_op(
                             params![manga_id, url],
                         )?;
                     }
+                }
+                if !chapter_urls.is_empty() {
+                    report.updates_touched += 1;
                 }
             }
         }

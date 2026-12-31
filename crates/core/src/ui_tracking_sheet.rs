@@ -823,6 +823,7 @@ impl AppState {
         self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
         self.reload_library(db);
         self.rebuild_tracking_sheet(db);
+        self.maybe_auto_sync(db);
     }
 
     /// Takes the link away from the title here (the entry stays on the site).

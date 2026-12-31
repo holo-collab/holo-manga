@@ -1018,8 +1018,11 @@ impl AppState {
         let (config, since, outbox, snapshot) =
             db.prepare_sync_push(self.settings.sync_include_private, pkgs, force_snapshot);
         self.sync_busy = true;
+        self.sync_last_auto_ms = crate::db_sync::now_ms().max(0) as u64;
         if manual {
             self.settings.sync_last_err.clear();
+            self.sync_last_err_ms = 0;
+            self.sync_drain_passes = 0;
         }
         self.cmds.push(AppCmd::Sync(Job::Sync {
             config,
@@ -1050,10 +1053,70 @@ impl AppState {
     }
 
     /// Fires one non-blocking background sync if configured and auto-sync is enabled.
+    /// If another sync is already in flight, marks `sync_rerun_after` so newly queued local
+    /// edits (migrations, read marks, history, updates) are flushed immediately when it finishes.
     pub fn maybe_auto_sync(&mut self, db: &MangaDb) {
-        if self.sync_configured() && self.settings.sync_auto && !self.sync_busy {
-            self.trigger_sync(db, false, false);
+        if !self.sync_configured() || !self.settings.sync_auto {
+            return;
         }
+        if self.sync_busy {
+            self.sync_rerun_after = true;
+            return;
+        }
+        self.sync_drain_passes = 0;
+        self.trigger_sync(db, false, false);
+    }
+
+    /// Fires a lightweight auto-sync if at least `min_gap_ms` has elapsed since the previous one.
+    pub fn maybe_auto_sync_if_stale(&mut self, now_ms: u64, min_gap_ms: u64, db: &MangaDb) -> bool {
+        if !self.sync_configured() || !self.settings.sync_auto || !self.sync_startup_done || self.sync_busy {
+            return false;
+        }
+        if self.sync_last_auto_ms > 0 && now_ms.saturating_sub(self.sync_last_auto_ms) < min_gap_ms {
+            return false;
+        }
+        self.sync_drain_passes = 0;
+        self.trigger_sync(db, false, false);
+        true
+    }
+
+    /// Called by Android, iOS, and Desktop whenever the app returns to the foreground / window focus.
+    /// Pulls fresh remote deltas from other devices immediately (3 s cooldown).
+    pub fn on_app_foreground(&mut self, now_ms: u64, db: &MangaDb) -> bool {
+        self.maybe_auto_sync_if_stale(now_ms, 3_000, db)
+    }
+
+    /// Foreground-only periodic sync interval (ms): 15 s on interactive screens so open devices
+    /// stay mirrored in near-real-time, 60 s during uninterrupted video playback or offline backoff.
+    fn foreground_sync_interval_ms(&self) -> u64 {
+        if self.sync_last_err_ms > 0 && self.sync_last_err_ms >= self.sync_last_auto_ms {
+            60_000
+        } else if self.screen == Screen::Player {
+            60_000
+        } else {
+            15_000
+        }
+    }
+
+    /// Next wall-clock ms when the foreground loop should wake to check for remote sync deltas.
+    /// Returns `None` when sync is not configured/enabled or already in flight (zero idle wakes).
+    pub fn auto_sync_wake_ms(&self) -> Option<u64> {
+        if !self.sync_configured() || !self.settings.sync_auto || !self.sync_startup_done || self.sync_busy {
+            return None;
+        }
+        let interval = self.foreground_sync_interval_ms();
+        let base = self.sync_last_auto_ms.max(self.clock_ms);
+        Some(if self.sync_last_auto_ms == 0 { base + 2_000 } else { self.sync_last_auto_ms.saturating_add(interval) })
+    }
+
+    /// Foreground-only tick: triggers one lightweight background delta pull when due, without
+    /// touching the GPU or interrupting active scrolling.
+    pub fn tick_auto_sync(&mut self, now_ms: u64, db: &MangaDb) -> bool {
+        if self.is_actively_scrolling() {
+            return false;
+        }
+        let interval = self.foreground_sync_interval_ms();
+        self.maybe_auto_sync_if_stale(now_ms, interval, db)
     }
 
     pub fn sync_startup_probe(&mut self, db: &MangaDb) {
@@ -1132,15 +1195,23 @@ impl AppState {
                 error,
             } => {
                 self.sync_busy = false;
+                self.sync_last_auto_ms = crate::db_sync::now_ms().max(0) as u64;
                 if !ok {
                     let msg = error.unwrap_or_else(|| "Sync failed".into());
+                    self.sync_rerun_after = false;
+                    self.sync_drain_passes = 0;
+                    self.sync_last_err_ms = self.sync_last_auto_ms;
                     self.settings.sync_last_err = msg.clone();
                     let _ = db.save_settings(&self.settings);
                     if manual || is_restore {
                         self.toast(msg);
                     }
+                    if manual || is_restore || self.screen == Screen::SettingsSub(SettingsSection::DiySync) {
+                        self.needs_redraw = true;
+                    }
                     return;
                 }
+                self.sync_last_err_ms = 0;
 
                 // If server vault is completely empty (head_seq == 0, no snapshot) and we haven't
                 // seeded it yet during a normal pull/sync, upload our local snapshot once only if
@@ -1198,19 +1269,37 @@ impl AppState {
                 );
                 match apply {
                     Ok(report) => {
+                        let had_err = !self.settings.sync_last_err.is_empty();
                         self.settings.sync_last_err.clear();
                         self.settings.sync_last_ok_ms = synced_at_ms;
-                        let _ = db.save_settings(&self.settings);
+                        let changed_anything = report.titles_touched > 0
+                            || report.deltas_applied > 0
+                            || report.repos_added > 0
+                            || report.history_touched > 0
+                            || report.updates_touched > 0
+                            || !acked_outbox_ids.is_empty()
+                            || uploaded_snapshot
+                            || is_restore
+                            || manual
+                            || had_err;
+                        // Avoid rewriting SQLite settings or redrawing GPU frames on no-op foreground
+                        // polls when head_seq hasn't moved and no local outbox ops were pushed.
+                        if changed_anything {
+                            let _ = db.save_settings(&self.settings);
+                        }
 
                         let mut refreshed = false;
                         if report.titles_touched > 0
                             || report.deltas_applied > 0
                             || report.repos_added > 0
                             || report.history_touched > 0
+                            || report.updates_touched > 0
                             || is_restore
                         {
                             self.refresh_after_sync(db);
                             refreshed = true;
+                        } else if manual || self.screen == Screen::SettingsSub(SettingsSection::DiySync) {
+                            self.needs_redraw = true;
                         }
                         let (installing_ext, guided_toast) =
                             if (manual || is_restore) && (report.titles_touched > 0 || report.repos_added > 0 || is_restore) {
@@ -1230,10 +1319,16 @@ impl AppState {
                             } else {
                                 (0, false)
                             };
-                        if !is_restore && !acked_outbox_ids.is_empty() && db.sync_pending_count() > 0 {
+                        let rerun_requested = std::mem::take(&mut self.sync_rerun_after);
+                        if !is_restore
+                            && (rerun_requested || db.sync_pending_count() > 0)
+                            && self.sync_drain_passes < 6
+                        {
+                            self.sync_drain_passes += 1;
                             self.trigger_sync(db, manual, false);
                             return;
                         }
+                        self.sync_drain_passes = 0;
                         if follow_up_snapshot && !self.sync_seed_tried {
                             self.sync_seed_tried = true;
                             self.trigger_sync(db, manual, true);
@@ -2109,6 +2204,8 @@ impl AppState {
         self.repos = db.list_repos().unwrap_or_default();
         self.backup_source_names = db.list_source_names();
         self.reload_library_after_marks(db);
+        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.updates_generation += 1;
         if self.private_unlocked {
             self.reload_private_library(db);
         }
@@ -2121,6 +2218,7 @@ impl AppState {
         if self.screen == Screen::SettingsSub(SettingsSection::DiySync) {
             self.save_settings_if_changed(db);
         }
+        self.needs_redraw = true;
     }
 
     pub fn set_cache_pool_mb(&mut self, mb: u32, db: &MangaDb) {

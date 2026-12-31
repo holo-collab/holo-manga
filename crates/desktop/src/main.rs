@@ -1991,7 +1991,17 @@ impl App {
                     return;
                 }
             }
-            Msg::Sync(ev) => st.on_sync_event(ev, db),
+            Msg::Sync(ev) => {
+                let is_auto_noop_candidate = matches!(
+                    ev,
+                    holo_sync_client::Event::Synced { manual: false, is_restore: false, .. }
+                );
+                st.needs_redraw = false;
+                st.on_sync_event(ev, db);
+                if is_auto_noop_candidate && !st.needs_redraw {
+                    return;
+                }
+            }
             Msg::DesktopServer(status) => st.on_desktop_server_status(status, db),
             Msg::Ble(ev) => match ev {
                 ble::BleEvent::PeerFound { id, name, rssi } => st.on_ble_peer_found(id, name, rssi),
@@ -2972,14 +2982,17 @@ impl ApplicationHandler<Msg> for App {
             }
             WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => {
                 self.focus_changed(false);
+                self.state.on_closing(&self.db);
                 self.lock_private()
             }
             // Focus gone while a direction is held (Steam's overlay, Alt+Tab): stop moving.
             WindowEvent::Focused(false) => {
                 self.focus_changed(false);
+                self.state.on_closing(&self.db);
             }
             WindowEvent::Focused(true) => {
                 self.focus_changed(true);
+                self.state.on_app_foreground(now_ms(), &self.db);
                 // The system's Reduce motion may have been changed while the app was behind.
                 if self.reduce_checked.elapsed() > Duration::from_secs(5) {
                     self.reduce_checked = Instant::now();
@@ -3283,6 +3296,10 @@ impl ApplicationHandler<Msg> for App {
             g.window.set_cursor_visible(!hide);
             self.cursor_hidden = hide;
         }
+        let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true);
+        if !minimized {
+            self.state.tick_auto_sync(now, &self.db);
+        }
         self.flush();
         if self.quit {
             if self.state.can_host_server && self.state.desktop_server.running && !self.state.desktop_server.autostart {
@@ -3307,7 +3324,8 @@ impl ApplicationHandler<Msg> for App {
             g.window.request_redraw();
         }
         let waiting_on_time = animating || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
-        let next_wake = [hud_wake, self.state.indicator_wake_ms(), self.state.player_tick_wake_ms(), self.state.tap_wake_ms()]
+        let auto_sync_wake = if minimized { None } else { self.state.auto_sync_wake_ms() };
+        let next_wake = [hud_wake, self.state.indicator_wake_ms(), self.state.player_tick_wake_ms(), self.state.tap_wake_ms(), auto_sync_wake]
             .into_iter()
             .flatten()
             .min();

@@ -593,6 +593,7 @@ impl AppState {
         r.strip_anchor = (mode == ReaderMode::Webtoon && r.current_page > 0).then_some(r.current_page);
         let manga_id = r.manga.id;
         let _ = db.set_manga_reader_mode(manga_id, Some(mode));
+        self.maybe_auto_sync(db);
         if mode == ReaderMode::Webtoon {
             self.queue_reader_preloads();
         }

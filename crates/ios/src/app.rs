@@ -431,6 +431,7 @@ pub fn on_background_wake(ui: &Ui) {
                 app.state.tap_wake_ms(),
                 app.state.indicator_wake_ms(),
                 app.state.player_tick_wake_ms(),
+                app.state.auto_sync_wake_ms(),
                 runner_wait_ms.map(|d| now.saturating_add(d)),
             ]
             .into_iter()
@@ -570,6 +571,7 @@ pub fn background() {
             app.state.on_playback_state(false, st.buffering, pos_ms, st.dur_ms, st.w, st.h, &app.db);
         }
         app.state.on_closing(&app.db);
+        app.state.cmds.retain(|c| !crate::sync::handle(c));
         app.awake_set = false;
         log::info!("video: background progress saved and brightness restored");
         // As on Android, leaving the app locks the private library again and closes any open Wi-Fi import port.
@@ -611,12 +613,12 @@ pub fn background() {
         // Downloads and a library check go on for the ~30s grace window iOS allows: pump
         // `headless_step()` so completed chapters save immediately and hand unfinished updates
         // off to `BGProcessingTask` when iOS expires the grace window.
-        if app.state.long_work_running() {
+        if app.state.long_work_running() || app.state.sync_busy {
             app.bg_grace = true;
             app.sync_bg_pump();
             crate::probe::background_time_with_expire(true, Some(on_bg_grace_expired));
             start_headless_loop();
-            log::info!("background: pumping long work during iOS background grace window");
+            log::info!("background: pumping pending work/sync during iOS background grace window");
         }
     });
 }
@@ -636,6 +638,9 @@ pub fn foreground() {
             log::info!("foreground: reset pooled NSURLSession connections after background suspension");
         }
         app.state.touch_sync_progress(now_ms());
+        if app.state.on_app_foreground(now_ms(), &app.db) {
+            app.state.cmds.retain(|c| !crate::sync::handle(c));
+        }
         // Re-warm lookahead pages from local disk cache that were trimmed on backgrounding so
         // turning to the next page after returning from another app is instant too.
         if app.state.reader.is_some()
@@ -1619,8 +1624,15 @@ impl App {
             }
         }
         for ev in crate::sync::reports() {
+            let is_auto_noop_candidate = matches!(
+                ev,
+                holo_sync_client::Event::Synced { manual: false, is_restore: false, .. }
+            );
+            self.state.needs_redraw = false;
             self.state.on_sync_event(ev, &self.db);
-            self.dirty = true;
+            if !is_auto_noop_candidate || self.state.needs_redraw {
+                self.dirty = true;
+            }
         }
         for ev in crate::ble::reports() {
             use holo_sync_client::ble_apple::BleAppleEvent;
@@ -2281,6 +2293,9 @@ impl App {
         if self.state.check_sync_stall(now, &self.db) {
             self.dirty = true;
         }
+        if uikit::is_active() {
+            self.state.tick_auto_sync(now, &self.db);
+        }
         // The player's own clock: its bars and labels go away when their time is up, a held
         // finger turns into the fast-forward hold.
         if self.state.player_wants_tick() {
@@ -2408,6 +2423,7 @@ impl App {
             self.state.tap_wake_ms(),
             self.state.indicator_wake_ms(),
             self.state.player_tick_wake_ms(),
+            self.state.auto_sync_wake_ms(),
             cue_wake_ms,
             runner_wait_ms.map(|d| now.saturating_add(d)),
         ]
@@ -2929,11 +2945,11 @@ impl App {
         }
         // If foreground-initiated work finished within iOS's ~30s grace window, release the
         // background assertion immediately instead of holding it until expiration.
-        if self.bg_grace && !self.state.long_work_running() {
+        if self.bg_grace && !self.state.long_work_running() && !self.state.sync_busy {
             self.bg_grace = false;
             self.sync_bg_pump();
             crate::probe::background_time(false);
-            log::info!("background grace: long work finished cleanly in background");
+            log::info!("background grace: pending work/sync finished cleanly in background");
         }
     }
 

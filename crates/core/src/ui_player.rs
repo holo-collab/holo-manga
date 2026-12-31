@@ -1746,6 +1746,7 @@ impl AppState {
         }
         if crossed {
             self.mark_update_rows_read(watched_id);
+            self.maybe_auto_sync(db);
         }
     }
 
@@ -2345,6 +2346,12 @@ impl AppState {
         self.player_progress(db, true);
         if self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
             self.save_reader_progress(now, db);
+        }
+        if self.screen == Screen::NovelReader {
+            self.save_novel_progress(now, db);
+        }
+        if db.sync_pending_count() > 0 {
+            self.maybe_auto_sync(db);
         }
         // Persist any in-flight manual library update checkpoint so an OS background kill/jetsam
         // resumes only the remaining unchecked titles instead of losing progress.

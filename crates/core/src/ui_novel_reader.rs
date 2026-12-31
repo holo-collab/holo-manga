@@ -1570,6 +1570,7 @@ impl AppState {
             nr.progress_dirty = false;
         }
         self.note_novel_reader_usage(now_ms, db);
+        let had_finished = finished_info.is_some();
         if let Some((manga_id, ch_id)) = finished_info {
             self.usage_tracker.record_unit_completed(
                 now_ms,
@@ -1584,6 +1585,9 @@ impl AppState {
         }
         if let Some((manga, num)) = tracked {
             self.tracking_read(&manga, num, db);
+        }
+        if had_finished {
+            self.maybe_auto_sync(db);
         }
     }
 

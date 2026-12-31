@@ -317,6 +317,9 @@ impl AppState {
                 self.reload_private_library(db);
             }
         }
+        if done.new_chapters > 0 || db.sync_pending_count() > 0 {
+            self.maybe_auto_sync(db);
+        }
         self.cmds.push(AppCmd::LibraryUpdateDone {
             new_chapters: done.new_chapters,
             updated_manga: done.updated_titles.len(),

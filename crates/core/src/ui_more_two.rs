@@ -356,7 +356,10 @@ impl AppState {
                 self.categories = db.list_categories().unwrap_or_default();
                 self.open_in_more_col(|st| st.push_screen(Screen::Categories));
             }
-            MoreRow::SwitchSources => self.open_in_more_col(|st| st.open_migrate_list()),
+            MoreRow::SwitchSources => {
+                self.open_in_more_col(|st| st.open_migrate_list());
+                self.maybe_auto_sync_if_stale(crate::db_sync::now_ms().max(0) as u64, 3_000, db);
+            }
             MoreRow::Downloads => self.open_in_more_col(|st| st.open_downloads()),
             MoreRow::Addons => self.open_in_more_col(|st| st.open_addons()),
             MoreRow::Translations => self.open_in_more_col(|st| st.open_translations(db)),

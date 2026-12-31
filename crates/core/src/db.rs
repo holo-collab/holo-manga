@@ -1084,7 +1084,11 @@ impl MangaDb {
                     self.conn.execute("DELETE FROM chapters WHERE id = ?1", params![old.id])?;
                 }
             }
-            Ok(if initial_fetch { 0 } else { inserted_updates.saturating_sub(replaced_updates.len()) })
+            let new_count = if initial_fetch { 0 } else { inserted_updates.saturating_sub(replaced_updates.len()) };
+            if new_count > 0 {
+                self.queue_new_updates_sync(manga_id, now_ms);
+            }
+            Ok(new_count)
         })
     }
 

@@ -1115,6 +1115,7 @@ impl AppState {
         }
         self.note_reader_usage(now_ms, db);
         let incognito = self.settings.incognito_mode;
+        let had_newly_completed = !newly_completed.is_empty();
         for (mid, cid) in newly_completed {
             self.usage_tracker.record_unit_completed(now_ms, self.tz_offset_ms, mid, 0, Some(cid), reader_is_private, incognito, db);
         }
@@ -1123,6 +1124,9 @@ impl AppState {
         }
         for id in read_ids {
             self.mark_update_rows_read(id);
+        }
+        if had_newly_completed {
+            self.maybe_auto_sync(db);
         }
     }
 

@@ -685,6 +685,15 @@ pub struct AppState {
     pub sync_health_note: String,
     pub sync_startup_done: bool,
     pub sync_seed_tried: bool,
+    /// Set when `maybe_auto_sync` is requested while another sync is in flight so queued edits
+    /// are pushed immediately once the active request finishes.
+    pub sync_rerun_after: bool,
+    /// Wall-clock ms of the last auto-sync attempt (for foreground resume cooldown & live polling).
+    pub sync_last_auto_ms: u64,
+    /// Wall-clock ms of the last failed auto-sync (backs off polling while offline/unreachable).
+    pub sync_last_err_ms: u64,
+    /// Guard against infinite drain loops if the server rejects an outbox op without erroring.
+    pub sync_drain_passes: u8,
     /// Persistent cache pool + direct LAN cache peer live status (reported by host).
     pub cache_pool_used_bytes: u64,
     pub cache_pool_files: usize,
@@ -1383,6 +1392,10 @@ impl AppState {
             sync_health_note: String::new(),
             sync_startup_done: false,
             sync_seed_tried: false,
+            sync_rerun_after: false,
+            sync_last_auto_ms: 0,
+            sync_last_err_ms: 0,
+            sync_drain_passes: 0,
             cache_pool_used_bytes: 0,
             cache_pool_files: 0,
             lan_cache_key_set: false,

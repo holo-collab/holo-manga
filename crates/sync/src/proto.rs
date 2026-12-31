@@ -546,6 +546,10 @@ pub enum SyncOp {
         chapter_number: f32,
         #[serde(default)]
         source_order: i32,
+        #[serde(default)]
+        date_upload: i64,
+        #[serde(default)]
+        date_fetch: i64,
         read: bool,
         last_page_read: i32,
         total_pages: i32,

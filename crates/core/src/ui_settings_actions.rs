@@ -724,6 +724,7 @@ impl AppState {
                 let _ = db.add_repo(&trimmed, &name);
                 self.repos = db.list_repos().unwrap_or_default();
                 self.request_repo_list(trimmed);
+                self.maybe_auto_sync(db);
                 self.toast(self.tr("Repo added — fetching index..."));
             }
             PROMPT_EDIT_REPO => {
@@ -749,6 +750,7 @@ impl AppState {
                         self.repo_extensions.retain(|e| !e.belongs_to_repo(&old_url));
                         self.repos = db.list_repos().unwrap_or_default();
                         self.request_repo_list(clean);
+                        self.maybe_auto_sync(db);
                         self.toast(self.tr("Repo updated — fetching index..."));
                     }
                     _ => self.toast(self.tr("That list is already added")),
@@ -772,6 +774,7 @@ impl AppState {
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {
                     self.categories = db.list_categories().unwrap_or_default();
+                    self.maybe_auto_sync(db);
                     self.toast(self.tr("Added category \"{trimmed}\"").replace("{trimmed}", &trimmed));
                 }
             }
@@ -783,6 +786,7 @@ impl AppState {
                 match db.rename_category(id, &trimmed) {
                     Ok(true) => {
                         self.categories = db.list_categories().unwrap_or_default();
+                        self.maybe_auto_sync(db);
                         self.toast(self.tr("Renamed to \"{trimmed}\"").replace("{trimmed}", &trimmed));
                     }
                     _ => self.toast(self.tr("\"{trimmed}\" is taken").replace("{trimmed}", &trimmed)),

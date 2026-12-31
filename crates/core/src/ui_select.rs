@@ -438,5 +438,8 @@ impl AppState {
         }
         self.reload_library_after_marks(db);
         self.clear_chapter_selection();
+        if matches!(action, SelAction::MarkRead | SelAction::MarkUnread | SelAction::EarlierRead) {
+            self.maybe_auto_sync(db);
+        }
     }
 }

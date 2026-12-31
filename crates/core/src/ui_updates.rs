@@ -467,6 +467,7 @@ impl AppState {
         self.tracking_marked_updates(&ids, hold_ms, db);
         self.toast_with(msg, ToastAction::UndoMarkRead);
         self.read_undo = ids;
+        self.maybe_auto_sync(db);
     }
 
     /// Undo on that message: only the read mark goes back; the page reached stays as it was.
@@ -481,6 +482,7 @@ impl AppState {
             u.read = false;
         }
         self.updates_generation += 1;
+        self.maybe_auto_sync(db);
     }
 
     /// True when the typed search (if any) is in the update's title or chapter name.

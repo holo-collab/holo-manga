@@ -352,6 +352,7 @@ impl AppState {
                     self.detail_chapters = db.list_chapters(manga_id).unwrap_or_else(|_| self.detail_chapters.clone());
                 }
                 self.reload_library(db);
+                self.maybe_auto_sync(db);
                 let tmpl = if m.kind == 1 {
                     self.tr("Synced up to Ep. {n} from {tracker}")
                 } else {
@@ -419,6 +420,7 @@ impl AppState {
                         self.detail_chapters = db.list_chapters(manga_id).unwrap_or_else(|_| self.detail_chapters.clone());
                     }
                     self.reload_library(db);
+                    self.maybe_auto_sync(db);
                 }
                 let tmpl = if item.media == 1 {
                     self.tr("Linked & synced up to Ep. {n}")

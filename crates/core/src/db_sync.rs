@@ -183,15 +183,16 @@ impl MangaDb {
             .conn()
             .query_row(
                 "SELECT m.source_id, m.url, m.title, m.kind, c.url, c.name, c.scanlator,
-                        c.chapter_number, c.source_order, c.read != 0, c.last_page_read,
-                        c.total_pages, c.position_ms, c.duration_ms, COALESCE(h.last_read_ms, 0)
+                        c.chapter_number, c.source_order, c.date_upload, c.date_fetch,
+                        c.read != 0, c.last_page_read, c.total_pages, c.position_ms,
+                        c.duration_ms, COALESCE(h.last_read_ms, 0)
                  FROM chapters c
                  JOIN manga m ON m.id = c.manga_id
                  LEFT JOIN history h ON h.chapter_id = c.id
                  WHERE c.id = ?1",
                 params![chapter_id],
                 |r| {
-                    let h_ms: i64 = r.get(14)?;
+                    let h_ms: i64 = r.get(16)?;
                     Ok(SyncOp::ChapterProgress {
                         source_id: r.get(0)?,
                         manga_url: r.get(1)?,
@@ -202,11 +203,13 @@ impl MangaDb {
                         scanlator: r.get(6)?,
                         chapter_number: r.get::<_, f64>(7)? as f32,
                         source_order: r.get(8)?,
-                        read: r.get(9)?,
-                        last_page_read: r.get(10)?,
-                        total_pages: r.get(11)?,
-                        position_ms: r.get(12)?,
-                        duration_ms: r.get(13)?,
+                        date_upload: r.get(9)?,
+                        date_fetch: r.get(10)?,
+                        read: r.get(11)?,
+                        last_page_read: r.get(12)?,
+                        total_pages: r.get(13)?,
+                        position_ms: r.get(14)?,
+                        duration_ms: r.get(15)?,
                         last_read_ms: if read_at_ms > 0 { read_at_ms } else { h_ms },
                         updated_ms: ts,
                     })
@@ -216,6 +219,59 @@ impl MangaDb {
             .ok()
             .flatten();
         if let Some(op) = row {
+            self.queue_sync_op(op);
+        }
+    }
+
+    /// Queues newly fetched update chapters (`date_fetch == fetch_ms`) for an in-library non-private
+    /// title so other devices receive the same Updates feed and unread badges without re-scraping.
+    pub(crate) fn queue_new_updates_sync(&self, manga_id: i64, fetch_ms: i64) {
+        if !self.sync_active() || fetch_ms <= 0 {
+            return;
+        }
+        let ts = now_ms();
+        let Ok(mut stmt) = self.conn().prepare_cached(
+            "SELECT m.source_id, m.url, m.title, m.kind, c.url, c.name, c.scanlator,
+                    c.chapter_number, c.source_order, c.date_upload, c.date_fetch,
+                    c.read != 0, c.last_page_read, c.total_pages, c.position_ms, c.duration_ms
+             FROM chapters c
+             JOIN manga m ON m.id = c.manga_id
+             WHERE c.manga_id = ?1 AND m.in_library != 0 AND m.is_private = 0
+               AND c.date_fetch = ?2
+             ORDER BY c.source_order ASC, c.id DESC
+             LIMIT 20",
+        ) else {
+            return;
+        };
+        let ops: Vec<SyncOp> = stmt
+            .query_map(params![manga_id, fetch_ms], |r| {
+                Ok(SyncOp::ChapterProgress {
+                    source_id: r.get(0)?,
+                    manga_url: r.get(1)?,
+                    manga_title: r.get(2)?,
+                    kind: r.get(3)?,
+                    chapter_url: r.get(4)?,
+                    chapter_name: r.get(5)?,
+                    scanlator: r.get(6)?,
+                    chapter_number: r.get::<_, f64>(7)? as f32,
+                    source_order: r.get(8)?,
+                    date_upload: r.get(9)?,
+                    date_fetch: r.get(10)?,
+                    read: r.get(11)?,
+                    last_page_read: r.get(12)?,
+                    total_pages: r.get(13)?,
+                    position_ms: r.get(14)?,
+                    duration_ms: r.get(15)?,
+                    last_read_ms: 0,
+                    updated_ms: ts,
+                })
+            })
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        for op in ops {
             self.queue_sync_op(op);
         }
     }

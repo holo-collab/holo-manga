@@ -2173,3 +2173,97 @@ fn offline_deletions_record_tombstones_and_migrated_read_chapters_upsert_on_peer
     let peer_chs = db_b.list_chapters(peer_lib[0].id).unwrap();
     assert_eq!(peer_chs.iter().filter(|c| c.read).count(), 10, "Peer B must upsert all 10 migrated read chapter marks");
 }
+
+#[test]
+fn live_sync_coalesces_progress_flushes_during_busy_sync_and_mirrors_updates_and_migrations() {
+    let dir_a = temp_dir_for("live_a");
+    let dir_b = temp_dir_for("live_b");
+    let srv = FakeSyncServer::new(None);
+    let mut worker_a = WorkerStateRef::default();
+    let mut worker_b = WorkerStateRef::default();
+
+    let configure = |dir: &PathBuf, worker: &mut WorkerStateRef| -> (MangaDb, AppState) {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(1.0);
+        st.load_from_db(&db);
+        st.on_prompt_result(PROMPT_SYNC_URL, "https://sync.example.com".into(), &db);
+        st.on_prompt_result(PROMPT_SYNC_PASSPHRASE, "super-secret-passphrase-123".into(), &db);
+        pump_cmds(&mut st, &db, dir, worker, &srv);
+        st.sync_startup_done = true;
+        (db, st)
+    };
+    let (db_a, mut st_a) = configure(&dir_a, &mut worker_a);
+    let (db_b, mut st_b) = configure(&dir_b, &mut worker_b);
+
+    // 1. Seed a title on Device A and sync both devices.
+    let m = db_a.upsert_manga(&sample_manga(100, "/hd/s1", "Hiperdex Series", 0)).unwrap();
+    db_a.set_in_library(m.id, true, 0).unwrap();
+    let init_chs = vec![sample_chapter("/hd/s1/c1", "Chapter 1", 1.0)];
+    db_a.refresh_chapters(m.id, &init_chs, 100_000).unwrap();
+    st_a.trigger_sync(&db_a, false, false);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut worker_a, &srv);
+    st_b.trigger_sync(&db_b, false, false);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut worker_b, &srv);
+    assert_eq!(st_b.migrate_sources().len(), 1);
+    assert_eq!(st_b.migrate_sources()[0].source_id, 100);
+
+    // 2. Coalescing: 15 rapid page turns on the same chapter produce ONLY 1 outbox op.
+    let ch1 = db_a.list_chapters(m.id).unwrap()[0].id;
+    for page in 1..=15 {
+        db_a.update_chapter_progress(ch1, m.id, page, 20, page == 15, 200_000 + page as i64, true).unwrap();
+    }
+    assert_eq!(db_a.sync_pending_count(), 1, "15 rapid progress ticks on one chapter must coalesce to 1 outbox op");
+
+    // 3. Library Update discovers 2 genuinely new chapters -> queued with date_fetch > 0.
+    let now_upd = crate::db_sync::now_ms();
+    let mut c3 = sample_chapter("/hd/s1/c3", "Chapter 3", 3.0);
+    c3.date_upload = now_upd;
+    let mut c2 = sample_chapter("/hd/s1/c2", "Chapter 2", 2.0);
+    c2.date_upload = now_upd;
+    let refreshed_chs = vec![c3, c2, sample_chapter("/hd/s1/c1", "Chapter 1", 1.0)];
+    let added = db_a.refresh_chapters(m.id, &refreshed_chs, now_upd).unwrap();
+    assert_eq!(added, 2);
+
+    // 4. Simulate an in-flight pull-only sync (`sync_busy = true`, `acked_outbox_ids = []`) while
+    //    `maybe_auto_sync` is called: finishing the in-flight pull MUST auto-rerun and flush all queued ops!
+    st_a.sync_busy = true;
+    st_a.maybe_auto_sync(&db_a);
+    assert!(st_a.sync_rerun_after, "maybe_auto_sync during sync_busy must arm sync_rerun_after");
+    st_a.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: false,
+            is_restore: false,
+            head_seq: db_a.sync_head_seq(),
+            acked_outbox_ids: vec![],
+            uploaded_snapshot: false,
+            snapshot: None,
+            deltas: vec![],
+            synced_at_ms: now_upd,
+            error: None,
+        },
+        &db_a,
+    );
+    assert!(st_a.sync_busy, "completion of in-flight pull must immediately launch follow-up push");
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut worker_a, &srv);
+    assert_eq!(db_a.sync_pending_count(), 0, "all queued progress + update ops must be flushed");
+
+    // 5. Device B foreground resume pulls updates + history live and refreshes Updates tab + needs_redraw!
+    st_b.sync_last_auto_ms = 0;
+    st_b.needs_redraw = false;
+    assert!(st_b.on_app_foreground(now_upd as u64 + 10_000, &db_b));
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut worker_b, &srv);
+    assert!(st_b.needs_redraw, "Device B must redraw when remote updates & history arrive");
+    assert_eq!(st_b.updates.len(), 2, "Device B Updates tab must immediately show the 2 newly discovered chapters");
+    assert_eq!(st_b.history.len(), 1, "Device B History tab must immediately show the synced reading history");
+
+    // 6. No-op foreground live poll leaves needs_redraw = false (zero GPU redraws when nothing changed).
+    st_b.needs_redraw = false;
+    st_b.sync_last_auto_ms = now_upd as u64;
+    assert!(st_b.tick_auto_sync(now_upd as u64 + 20_000, &db_b));
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut worker_b, &srv);
+    assert!(!st_b.needs_redraw, "no-op foreground sync poll must NOT trigger GPU redraw");
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}

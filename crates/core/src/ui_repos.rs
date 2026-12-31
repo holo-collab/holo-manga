@@ -1248,6 +1248,7 @@ impl AppState {
                     let _ = db.add_repo(ui_setup::OFFICIAL_ADULT_LIST, "Official Holo JS (18+)");
                     self.repos = db.list_repos().unwrap_or_default();
                     self.request_repo_list(ui_setup::OFFICIAL_ADULT_LIST.into());
+                    self.maybe_auto_sync(db);
                 }
             }
             return;
