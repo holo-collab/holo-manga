@@ -72,7 +72,7 @@ pub const DASHBOARD_HTML: &str = r##"<!doctype html>
   <header>
     <div class="brand">
       <h1>Holo Server</h1>
-      <span id="verPill" class="pill">v0.4.5</span>
+      <span id="verPill" class="pill">v0.4.6</span>
       <span id="taskPill" class="pill ok">Idle</span>
     </div>
     <div class="actions">

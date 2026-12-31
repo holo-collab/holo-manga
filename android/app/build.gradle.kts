@@ -66,9 +66,9 @@ android {
     defaultConfig {
         applicationId = "dev.mangareader.app"
         targetSdk = 36
-        versionCode = 33
+        versionCode = 34
         val buildStamp = System.getenv("HOLO_BUILD_STAMP")?.trim()?.takeIf { it.isNotEmpty() }
-        versionName = if (buildStamp != null) "0.4.5+$buildStamp" else "0.4.5"
+        versionName = if (buildStamp != null) "0.4.6+$buildStamp" else "0.4.6"
     }
 
     flavorDimensions += "tier"
