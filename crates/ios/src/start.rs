@@ -37,6 +37,18 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
         st.settings.auto_backup_folder = "Documents/backups".into();
         let _ = db.save_settings(&st.settings);
     }
+    // Scheduled background library updates are disabled on iOS (Apple's ~30s background limits
+    // cannot finish large libraries reliably; manual updates continue in background via iOS 26+
+    // BGContinuedProcessingTask). Migrate any previously saved auto-update schedule to Off.
+    if st.settings.auto_update_hours != 0
+        || st.settings.auto_update_cycle_ms != 0
+        || st.settings.manual_sync_resume_ms != 0
+    {
+        st.settings.auto_update_hours = 0;
+        st.settings.auto_update_cycle_ms = 0;
+        st.settings.manual_sync_resume_ms = 0;
+        let _ = db.save_settings(&st.settings);
+    }
     apply_platform(&mut st);
     st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
     st
@@ -48,9 +60,18 @@ pub fn apply_platform(st: &mut AppState) {
     // The torrent program does not run on iPhone: nothing about it shows. The translation pack
     // does (its models run on the graphics chip, see translator.rs).
     st.addons_unavailable = vec![manga_core::addons::Addon::Torrentio];
-    // The screen does not unfold. (Timed checks and backups are asked of the system, bg.rs.)
+    // The screen does not unfold, and scheduled background library updates are disabled on iOS
+    // (manual updates keep running in background via iOS 26+ BGContinuedProcessingTask).
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::PhoneVideoShaders, Lacks::SmoothMotion, Lacks::AppSelfInstall];
+    st.platform_lacks = vec![
+        Lacks::SetupStorage,
+        Lacks::AutoUpdate,
+        Lacks::QualcommChip,
+        Lacks::Unfolding,
+        Lacks::PhoneVideoShaders,
+        Lacks::SmoothMotion,
+        Lacks::AppSelfInstall,
+    ];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
     st.converted_extensions = true;
@@ -192,14 +213,34 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let mut st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
         let names: Vec<String> = st.settings_rows(SettingsSection::Library).into_iter().map(|r| r.0).collect();
-        for kept in ["Secure address lookup", "Secure lookup service", "Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
-            assert!(names.contains(&kept.to_string()), "{kept} is there");
+        for kept in ["Secure address lookup", "Secure lookup service", "Update: skip completed titles"] {
+            assert!(names.contains(&kept.to_string()), "{kept} is there: {names:?}");
         }
-        assert!(names.contains(&"Update: skip completed titles".to_string()), "the manual update choices stay");
+        for gone in ["Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
+            assert!(!names.contains(&gone.to_string()), "{gone} must be hidden on iOS: {names:?}");
+        }
         // An unlocked private library has the Face ID row.
         st.private_vault_exists = true;
         st.private_unlocked = true;
         assert!(st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Biometric));
+    }
+
+    #[test]
+    fn ios_startup_migrates_previous_auto_update_schedule_to_off() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut s = db.load_settings();
+        s.auto_update_hours = 12;
+        s.auto_update_cycle_ms = 1_700_000_000_000;
+        s.manual_sync_resume_ms = 1_700_000_000_123;
+        db.save_settings(&s).unwrap();
+
+        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        assert!(st.platform_lacks.contains(&manga_core::ui::Lacks::AutoUpdate));
+        assert_eq!(st.settings.auto_update_hours, 0);
+        assert_eq!(st.settings.auto_update_cycle_ms, 0);
+        assert_eq!(st.settings.manual_sync_resume_ms, 0);
+        let reloaded = db.load_settings();
+        assert_eq!((reloaded.auto_update_hours, reloaded.auto_update_cycle_ms, reloaded.manual_sync_resume_ms), (0, 0, 0));
     }
 
     #[test]

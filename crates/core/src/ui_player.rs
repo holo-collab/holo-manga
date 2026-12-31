@@ -2354,8 +2354,10 @@ impl AppState {
             self.maybe_auto_sync(db);
         }
         // Persist any in-flight manual library update checkpoint so an OS background kill/jetsam
-        // resumes only the remaining unchecked titles instead of losing progress.
+        // resumes only the remaining unchecked titles instead of losing progress (skipped on
+        // platforms without scheduled background auto-updates, such as iOS).
         if !self.desktop
+            && !self.platform_lacks.contains(&crate::ui::Lacks::AutoUpdate)
             && let Some(sync) = self.lib_sync.as_ref()
             && self.auto_update.is_none()
             && !sync.retry

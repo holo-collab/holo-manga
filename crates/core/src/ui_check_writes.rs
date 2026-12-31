@@ -74,7 +74,14 @@ pub fn save_check_answer(db: &MangaDb, a: CheckAnswer) -> CheckSaved {
     let found = db.get_manga_id_title(a.source_id, &a.manga_url).ok().flatten();
     let (manga_id, title) = found.clone().unwrap_or_default();
     let result = match a.error {
-        Some(e) => Err(e),
+        Some(e) => {
+            if let Some((id, _)) = found.as_ref()
+                && super::ui_update_errors::ErrorCause::classify(&e) != super::ui_update_errors::ErrorCause::NoConnection
+            {
+                let _ = db.touch_last_updated_if_checked(*id, a.now_ms);
+            }
+            Err(e)
+        }
         None => match found.as_ref() {
             // A save that failed is a failed title (listed and tried again), not "nothing new".
             Some((id, _)) if a.chapters.is_empty() => {

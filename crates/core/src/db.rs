@@ -1005,6 +1005,18 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Stamps `manga.last_updated = now_ms` only when the title was already fetched at least once
+    /// (`last_updated > 0`). Used on non-network source errors so broken/Cloudflare titles do not
+    /// stay stuck at the front of resumable update queues, while preserving `last_updated == 0`
+    /// so never-fetched titles still populate back-catalog silently on their first successful fetch.
+    pub fn touch_last_updated_if_checked(&self, manga_id: i64, now_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE manga SET last_updated = ?1 WHERE id = ?2 AND last_updated > 0",
+            params![now_ms, manga_id],
+        )?;
+        Ok(())
+    }
+
     pub fn refresh_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
         if chapters.is_empty() {
             return Ok(0);

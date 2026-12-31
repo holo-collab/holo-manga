@@ -459,3 +459,52 @@ fn failing_source_or_interrupted_update_never_loops_on_foreground_open() {
     assert!(!st.foreground_auto_update_due(10 * DAY + 60));
     assert!(st.foreground_auto_update_due(11 * DAY));
 }
+
+#[test]
+fn lacks_auto_update_disables_scheduled_updates_and_manual_check_advances_clock() {
+    let (db, mut st) = state();
+    st.sources_loaded = true;
+    st.settings.auto_update_hours = 12;
+    st.settings.last_auto_update = 0;
+    st.platform_lacks.push(Lacks::AutoUpdate);
+    assert!(!st.auto_update_due(10 * DAY));
+    assert!(!st.foreground_auto_update_due(10 * DAY));
+    assert!(!st.has_pending_update_resume(10 * DAY));
+    assert_eq!(st.start_auto_update(10 * DAY, &db), 0);
+
+    // On platforms that DO support auto-update (Android / Desktop), enabling auto-update seeds
+    // `last_auto_update` so it waits for the chosen interval, and a clean manual check advances it.
+    st.platform_lacks.clear();
+    st.settings.auto_update_hours = 0;
+    st.settings.last_auto_update = 0;
+    st.set_auto_update_hours(12, &db);
+    assert!(db.load_settings().last_auto_update > 0, "enabling auto-update seeds last_auto_update");
+
+    // Failed previously-checked titles advance last_updated on non-connection errors so they
+    // don't wedge resumable cycles, while never-fetched titles stay at 0 for silent initial_fetch.
+    let m_id = db.get_manga_by_source_url(5, "/m").unwrap().unwrap().id;
+    db.refresh_chapters(m_id, &[ChapterItem { url: "/m/1".into(), name: "Ch 1".into(), ..Default::default() }], 1_000).unwrap();
+    db.upsert_manga(&MangaItem { source_id: 5, url: "/never".into(), title: "Never".into(), in_library: true, ..Default::default() }).unwrap();
+    let never_id = db.get_manga_by_source_url(5, "/never").unwrap().unwrap().id;
+
+    st.check_writes_elsewhere = true;
+    let saved_checked = save_check_answer(&db, CheckAnswer {
+        source_id: 5,
+        manga_url: "/m".into(),
+        chapters: vec![],
+        error: Some("HTTP error 403".into()),
+        now_ms: 9_000,
+    });
+    assert!(saved_checked.result.is_err());
+    assert_eq!(db.last_checked().get(&m_id).copied(), Some(9_000), "previously checked title advances on HTTP error");
+
+    let saved_never = save_check_answer(&db, CheckAnswer {
+        source_id: 5,
+        manga_url: "/never".into(),
+        chapters: vec![],
+        error: Some("HTTP error 403".into()),
+        now_ms: 9_000,
+    });
+    assert!(saved_never.result.is_err());
+    assert_eq!(db.last_checked().get(&never_id).copied(), Some(0), "never-fetched title stays 0 so first success is silent");
+}

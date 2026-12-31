@@ -302,6 +302,9 @@ impl AppState {
             } else {
                 self.settings.last_checked_manga = now;
             }
+            if self.auto_update.is_none() && self.settings.auto_update_hours > 0 {
+                self.settings.last_auto_update = self.settings.last_auto_update.max(now / 1000);
+            }
             if self.settings.manual_sync_resume_ms > 0 && self.settings.manual_sync_resume_anime == done.anime {
                 self.settings.manual_sync_resume_ms = 0;
             }
@@ -610,6 +613,9 @@ impl AppState {
             }
             let (id, title) =
                 db.get_manga_by_source_url(source_id, manga_url).ok().flatten().map(|m| (m.id, m.title)).unwrap_or_default();
+            if id > 0 && self.lib_sync.is_some() && ErrorCause::classify(&err) != ErrorCause::NoConnection {
+                let _ = db.touch_last_updated_if_checked(id, now_ms);
+            }
             self.note_library_sync(source_id, manga_url, id, title, Err(err), db);
             return;
         }

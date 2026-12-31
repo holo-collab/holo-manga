@@ -37,6 +37,9 @@ impl AppState {
     /// The interval has passed since the last automatic check (`now_s` in seconds), or an
     /// earlier automatic check cycle was interrupted mid-run and still has unchecked titles.
     pub fn auto_update_due(&self, now_s: i64) -> bool {
+        if self.platform_lacks.contains(&crate::ui::Lacks::AutoUpdate) {
+            return false;
+        }
         let h = self.settings.auto_update_hours;
         if h == 0 {
             return false;
@@ -51,6 +54,9 @@ impl AppState {
     /// seconds). Used on foreground open / desktop ticks so an interrupted or partially-failing
     /// update never restarts every single time the user opens the app.
     pub fn foreground_auto_update_due(&self, now_s: i64) -> bool {
+        if self.platform_lacks.contains(&crate::ui::Lacks::AutoUpdate) {
+            return false;
+        }
         let h = self.settings.auto_update_hours;
         if h == 0 {
             return false;
@@ -70,6 +76,9 @@ impl AppState {
     /// True when either a scheduled auto-update cycle or an interrupted foreground manual update
     /// still has unchecked titles waiting to resume in background or on next open.
     pub fn has_pending_update_resume(&self, now_s: i64) -> bool {
+        if self.platform_lacks.contains(&crate::ui::Lacks::AutoUpdate) {
+            return false;
+        }
         let now_ms = now_s.saturating_mul(1000);
         let manual = self.settings.manual_sync_resume_ms > 0
             && now_ms.saturating_sub(self.settings.manual_sync_resume_ms) < 6 * 3_600_000;
@@ -85,6 +94,11 @@ impl AppState {
     /// (`auto_update_cycle_ms > 0`), skips titles already updated during this cycle so
     /// time-bounded mobile background runs always make forward progress to 100%.
     pub fn start_auto_update(&mut self, now_s: i64, db: &MangaDb) -> usize {
+        if self.platform_lacks.contains(&crate::ui::Lacks::AutoUpdate) {
+            self.pending_auto_update = false;
+            self.cmds.push(AppCmd::AutoUpdateFinished { retry: false });
+            return 0;
+        }
         if self.lib_sync.is_some() || self.auto_update.is_some() {
             {
                 let retry = std::mem::take(&mut self.auto_update_retry);
@@ -333,8 +347,16 @@ impl AppState {
     }
 
     /// Sets the automatic update interval, saves it, and announces the schedule.
+    /// When enabling automatic updates for the first time (`last_auto_update == 0`), seeds
+    /// `last_auto_update = now` so the first scheduled run waits for the chosen interval instead
+    /// of firing an immediate surprise check.
     pub(crate) fn set_auto_update_hours(&mut self, hours: u32, db: &MangaDb) {
         self.settings.auto_update_hours = hours;
+        if hours > 0 && self.settings.last_auto_update == 0 {
+            self.settings.last_auto_update = crate::time::now_ms() / 1000;
+        } else if hours == 0 {
+            self.settings.auto_update_cycle_ms = 0;
+        }
         let _ = db.save_settings(&self.settings);
         self.announce_auto_update();
     }

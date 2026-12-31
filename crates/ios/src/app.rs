@@ -300,8 +300,6 @@ struct App {
     /// Test aid `--queue-translate`: a chapter to queue once the pack and the key are known.
     queue_after: Option<(manga_core::model::ChapterItem, manga_core::model::MangaItem)>,
     always_awake: bool,
-    /// `catch_up()` ran on cold launch before installed extensions finished loading; retry once `Msg::Sources` arrives.
-    pending_catch_up: bool,
     /// A stream being made ready for its separate sound (its address), and the result once it is.
     play_pending: Option<String>,
     /// Test aid (`--no-fallback`): Apple's player only, to see what it says about a file.
@@ -342,8 +340,6 @@ struct App {
     bg_continued_requested: bool,
     /// True once iOS expired the background window (so pooled HTTP/2 sockets must be reset on resume).
     bg_suspended: bool,
-    /// Background wake arrived for an interrupted manual update before installed extensions finished loading.
-    pending_bg_manual_resume: bool,
     /// When the system's notification question may come (see `bg::AskGate`).
     ask_gate: crate::bg::AskGate,
     /// Throttle for in-place progress notifications so iOS Notification Center updates smoothly.
@@ -1699,25 +1695,6 @@ impl App {
                 Msg::Sources(list) => {
                     self.state.on_sources_loaded(list);
                     self.state.save_settings_if_changed(&self.db);
-                    if self.state.pending_auto_update {
-                        let n = self.state.flush_pending_auto_update(crate::bg::now_s(), &self.db);
-                        if n > 0 {
-                            self.ask_gate.check_by_itself();
-                        }
-                        log::info!("deferred background update started once sources loaded: {n} titles queued");
-                    }
-                    if self.pending_bg_manual_resume {
-                        self.pending_bg_manual_resume = false;
-                        let n = self.state.resume_interrupted_manual_sync(crate::bg::now_s(), &self.db);
-                        log::info!("deferred background manual-update resume started once sources loaded: {n} titles queued");
-                        if n == 0 && matches!(self.bg_running, Some(crate::bg::UPDATE | crate::bg::REFRESH)) && self.state.lib_sync.is_none() {
-                            self.bg_end(true);
-                        }
-                    }
-                    if self.pending_catch_up {
-                        self.pending_catch_up = false;
-                        self.catch_up();
-                    }
                 }
                 Msg::Versions(codes, names, checksums) => {
                     self.state.on_installed_versions(codes);
@@ -2563,11 +2540,13 @@ fn bg_active() -> bool {
 
 impl App {
     /// Tells the system the automatic schedules the person set (at start, like the other platforms).
+    /// Scheduled library updates are disabled on iOS, so any pre-upgrade update/refresh background
+    /// task requests are explicitly cancelled on launch.
     fn announce_schedules(&mut self) {
-        let s = &self.state.settings;
-        let (uh, uw, uc) = (s.auto_update_hours, s.auto_update_wifi_only, s.auto_update_charging);
         self.ask_gate.announcing();
-        self.state.cmds.push(AppCmd::ScheduleAutoUpdate { hours: uh, wifi_only: uw, charging: uc });
+        crate::bg::cancel(crate::bg::UPDATE);
+        crate::bg::cancel(crate::bg::REFRESH);
+        self.state.announce_secure_dns();
         self.state.announce_auto_backup();
     }
 
@@ -2712,48 +2691,14 @@ impl App {
     }
 
     /// Asks the system for the next run of a task (or takes the request back when the setting is off).
-    /// For library updates, schedules BOTH `BGProcessingTask` (long idle/charging sweep) AND
-    /// `BGAppRefreshTask` (frequent daytime chunks on battery), using a short continuation cadence
-    /// whenever an interrupted update cycle still has unchecked titles.
+    /// Scheduled background library updates (`UPDATE` / `REFRESH`) are disabled on iOS and always
+    /// cancelled; manual updates continue in background via iOS 26+ `BGContinuedProcessingTask`.
     fn reschedule(&mut self, kind: i32) {
         let now = crate::bg::now_s();
         let s = &self.state.settings;
         if kind == crate::bg::UPDATE || kind == crate::bg::REFRESH {
-            let needs_resume = self.state.has_pending_update_resume(now) || self.state.lib_sync.is_some();
-            if s.auto_update_hours == 0 && !needs_resume {
-                crate::bg::cancel(crate::bg::UPDATE);
-                crate::bg::cancel(crate::bg::REFRESH);
-                return;
-            }
-            let charging = s.auto_update_charging;
-            let (proc_secs, refresh_secs) = if needs_resume {
-                (60.0, 15.0 * 60.0)
-            } else {
-                let period = s.auto_update_hours as i64 * 3600;
-                let rem = if s.last_auto_update > 0 {
-                    (s.last_auto_update + period - now).max(60) as f64
-                } else {
-                    period as f64
-                };
-                (rem, rem.max(15.0 * 60.0))
-            };
-            let r_proc = crate::bg::schedule_in_secs(crate::bg::UPDATE, proc_secs, charging);
-            let r_ref = if charging {
-                crate::bg::cancel(crate::bg::REFRESH);
-                0
-            } else {
-                crate::bg::schedule_in_secs(crate::bg::REFRESH, refresh_secs, false)
-            };
-            log::info!(
-                "background update scheduled (resume={needs_resume}, charging={charging}): processing in {:.0}s ({}), refresh {}",
-                proc_secs,
-                if r_proc == 0 { "taken".to_string() } else { format!("refused ({r_proc})") },
-                if charging {
-                    "cancelled (charging-only)".to_string()
-                } else {
-                    format!("in {:.0}s ({})", refresh_secs, if r_ref == 0 { "taken".to_string() } else { format!("refused ({r_ref})") })
-                },
-            );
+            crate::bg::cancel(crate::bg::UPDATE);
+            crate::bg::cancel(crate::bg::REFRESH);
             return;
         }
         let (hours, last, on) = (s.auto_backup_hours, s.last_auto_backup, s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty());
@@ -2780,16 +2725,16 @@ impl App {
     }
 
     /// Called on the main thread right before iOS ends the ~30s `beginBackgroundTask` grace window.
-    /// If iOS 26's `BGContinuedProcessingTask` is active, keeps pumping cleanly; otherwise flushes
-    /// progress to SQLite, marks sockets for reset on next foreground, and schedules both
-    /// `BGAppRefreshTask` + `BGProcessingTask` handoffs to finish the remaining unchecked titles.
+    /// If iOS 26's `BGContinuedProcessingTask` is active, keeps pumping the manual update cleanly;
+    /// otherwise saves everything already fetched and lets iOS suspend without scheduling any
+    /// background auto-update wakeups.
     fn bg_grace_expired(&mut self) {
         self.headless_step();
         self.bg_grace = false;
         if self.bg_continued || crate::bg::continue_active() {
             self.bg_continued = true;
             self.sync_bg_pump();
-            log::info!("background grace ended; iOS 26 BGContinuedProcessingTask keeps library update running");
+            log::info!("background grace ended; iOS 26 BGContinuedProcessingTask keeps manual library update running");
             return;
         }
         self.bg_suspended = true;
@@ -2797,14 +2742,15 @@ impl App {
         if let Some(sync) = self.state.lib_sync.as_ref() {
             let remaining = sync.pending.len();
             self.state.on_closing(&self.db);
-            self.reschedule(crate::bg::UPDATE);
             log::info!(
-                "background grace expired with library update still running ({remaining} remaining); saved resume checkpoint and scheduled BGProcessingTask + BGAppRefreshTask"
+                "background grace expired with manual library update still in memory ({remaining} remaining); kept saved progress for foreground resume"
             );
         }
     }
 
     /// Called when iOS 26 expires (or the user cancels from Live Activity) a `BGContinuedProcessingTask`.
+    /// Stops in-flight fetches cleanly while keeping all chapters already saved to SQLite, without
+    /// scheduling any future background wakeups.
     fn bg_continued_expired(&mut self) {
         self.headless_step();
         self.bg_continued = false;
@@ -2814,93 +2760,42 @@ impl App {
         self.bg_grace = false;
         self.bg_suspended = true;
         self.sync_bg_pump();
-        let remaining = self.state.pause_library_sync_for_background(now_ms() as i64, &self.db);
-        self.headless_step();
+        if self.state.lib_sync.is_some() {
+            self.state.stop_library_check(&self.db);
+            self.headless_step();
+        }
         crate::native_net::reset_sessions();
-        self.reschedule(crate::bg::UPDATE);
         crate::bg::continue_end(false);
-        log::info!("BGContinuedProcessingTask expired ({remaining} titles remaining); checkpointed and rescheduled");
+        log::info!("BGContinuedProcessingTask expired or cancelled; stopped cleanly with saved progress intact");
     }
 
     /// Called when iOS expires a `BGProcessingTask` (`UPDATE`/`BACKUP`) or `BGAppRefreshTask` (`REFRESH`).
     fn bg_expired(&mut self, kind: i32) {
         self.headless_step();
         if kind == crate::bg::UPDATE || kind == crate::bg::REFRESH {
-            let remaining = self.state.pause_library_sync_for_background(now_ms() as i64, &self.db);
-            self.headless_step();
+            if self.state.lib_sync.is_some() {
+                self.state.stop_library_check(&self.db);
+                self.headless_step();
+            }
             crate::native_net::reset_sessions();
-            log::info!("background task {kind} expired ({remaining} titles remaining); saved resumable checkpoint");
         }
         self.bg_suspended = true;
         self.bg_end(false);
     }
 
     /// A background task starts (the system's, or a test's).
+    /// Scheduled library updates (`UPDATE` / `REFRESH`) are disabled on iOS and complete immediately
+    /// as a clean no-op in case an older OS-scheduled request fires after upgrading.
     fn bg_begin(&mut self, kind: i32) {
         log::info!("background task {kind}: begins");
         self.bg_running = Some(kind);
         self.sync_bg_pump();
         if kind == crate::bg::UPDATE || kind == crate::bg::REFRESH {
-            if std::mem::take(&mut self.bg_suspended) {
-                crate::native_net::reset_sessions();
-            }
-            if self.state.settings.auto_update_wifi_only && crate::bg::metered() == 1 {
-                log::info!("background update: skipped (mobile data)");
-                self.bg_end(true);
-                return;
-            }
-            // If a manual or earlier library update is already in progress in memory, keep pumping it.
-            if let Some(sync) = self.state.lib_sync.as_ref() {
-                log::info!("background update: resuming in-memory library update ({} remaining)", sync.pending.len());
-                self.state.touch_sync_progress(now_ms());
-                start_headless_loop();
-                self.headless_step();
-                return;
-            }
-            let now = crate::bg::now_s();
-            // First check if a foreground manual update was interrupted by OS suspend/kill.
-            if self.state.settings.manual_sync_resume_ms > 0 {
-                if !self.state.sources_loaded && self.state.sources.is_empty() {
-                    self.pending_bg_manual_resume = true;
-                    if !self.state.cmds.iter().any(|c| matches!(c, AppCmd::ReloadExtensions)) {
-                        self.state.cmds.push(AppCmd::ReloadExtensions);
-                    }
-                    log::info!("background update: waiting for extensions to resume interrupted manual update");
-                    start_headless_loop();
-                    self.headless_step();
-                    return;
-                }
-                let n = self.state.resume_interrupted_manual_sync(now, &self.db);
-                if n > 0 {
-                    log::info!("background update: resumed interrupted manual update ({n} remaining titles)");
-                    start_headless_loop();
-                    self.headless_step();
-                    return;
-                }
-            }
-            if self.state.settings.auto_update_hours == 0 || !self.state.auto_update_due(now) {
-                log::info!("background update: skipped (off or not due yet)");
-                self.bg_end(true);
-                return;
-            }
-            if kind == crate::bg::REFRESH && self.state.settings.auto_update_charging {
-                log::info!("background refresh: skipped (charging-only enabled)");
-                self.bg_end(true);
-                return;
-            }
-            let n = self.state.start_auto_update(now, &self.db);
-            if self.state.pending_auto_update
-                && !self.state.cmds.iter().any(|c| matches!(c, AppCmd::ReloadExtensions))
-            {
-                self.state.cmds.push(AppCmd::ReloadExtensions);
-            }
-            if n > 0 {
-                self.ask_gate.check_by_itself();
-            }
-            log::info!("background update (kind={kind}): {n} titles queued (pending={})", self.state.pending_auto_update);
-            start_headless_loop();
-            // Nothing to wait for (an empty library): the answer is already in the queue.
-            self.headless_step();
+            log::info!("background update (kind={kind}): disabled on iOS; cancelling and finishing");
+            crate::bg::cancel(crate::bg::UPDATE);
+            crate::bg::cancel(crate::bg::REFRESH);
+            self.bg_end(true);
+            return;
         } else {
             let now = crate::bg::now_s();
             let s = &self.state.settings;
@@ -2954,33 +2849,14 @@ impl App {
         }
     }
 
-    /// The app came to the front: a check or a backup that came due while it was away runs now (the system
-    /// may not have woken the app for it).
+    /// The app came to the front: run an automatic backup if one came due while away.
+    /// Scheduled library updates are disabled on iOS so opening the app never auto-updates.
     fn catch_up(&mut self) {
         if self.always_awake || !self.state.settings.setup_done {
             return;
         }
-        if !self.state.sources_loaded {
-            self.pending_catch_up = true;
-            return;
-        }
         let now = crate::bg::now_s();
-        // Never unexpectedly resume an abandoned manual update when the user opens the app fresh;
-        // manual continuation is only for active OS background grace windows.
         self.state.clear_abandoned_manual_sync_resume(&self.db);
-        let s = &self.state.settings;
-        if self.state.foreground_auto_update_due(now)
-            && self.state.lib_sync.is_none()
-            && !s.auto_update_charging
-            && !(s.auto_update_wifi_only && crate::bg::metered() == 1)
-        {
-            let n = self.state.start_auto_update(now, &self.db);
-            if n > 0 {
-                self.ask_gate.check_by_itself();
-            }
-            self.reschedule(crate::bg::UPDATE);
-            log::info!("automatic update came due: {n} titles queued");
-        }
         let s = &self.state.settings;
         if s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty() && now - s.last_auto_backup >= s.auto_backup_hours as i64 * 3600 {
             self.auto_backup_now();
@@ -3121,7 +2997,6 @@ impl App {
             play_ready: None,
             awake_until_video: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--awake-until-video"),
             always_awake: !cfg!(feature = "appstore") && args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
-            pending_catch_up: false,
             shots: if cfg!(feature = "appstore") { Vec::new() } else { arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default() },
             shots_dir: paths.documents.join("shots"),
             video: None,
@@ -3134,7 +3009,6 @@ impl App {
             bg_continued: false,
             bg_continued_requested: false,
             bg_suspended: false,
-            pending_bg_manual_resume: false,
             ask_gate: Default::default(),
             last_progress_note: None,
             last_continued_note: None,
