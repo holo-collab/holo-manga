@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::crypto::{
     VaultKeys, access_key_path, derive_vault_keys, open_delta_json, open_snapshot_json,
@@ -18,15 +18,51 @@ use crate::proto::{
     SetupVerifyReport, SnapshotPayload, SyncConfig, SyncOp, SyncResponseWire,
 };
 
+struct WatchControl {
+    active: AtomicBool,
+    running: AtomicBool,
+    target: Mutex<Option<(SyncConfig, i64)>>,
+}
+
+impl WatchControl {
+    fn new() -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            target: Mutex::new(None),
+        }
+    }
+}
+
+fn set_bg_thread_qos() {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    {
+        unsafe extern "C" { fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32; }
+        unsafe { let _ = pthread_set_qos_class_self_np(0x09, 0); }
+    }
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" { fn setpriority(which: i32, who: u32, prio: i32) -> i32; }
+        unsafe { let _ = setpriority(0, 0, 10); }
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" { fn GetCurrentThread() -> isize; fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32; }
+        unsafe { let _ = SetThreadPriority(GetCurrentThread(), -1); }
+    }
+}
+
 pub struct Lazy {
     data_dir: PathBuf,
     emit: Arc<dyn Fn(Event) + Send + Sync>,
     tx: Mutex<Option<Sender<Job>>>,
     lan_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    watch: Arc<WatchControl>,
 }
 
 impl Drop for Lazy {
     fn drop(&mut self) {
+        self.watch.active.store(false, Ordering::Release);
         if let Some(cancel) = self.lan_cancel.lock().unwrap_or_else(|p| p.into_inner()).take() {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -35,10 +71,50 @@ impl Drop for Lazy {
 
 impl Lazy {
     pub fn new(data_dir: PathBuf, emit: Arc<dyn Fn(Event) + Send + Sync>) -> Self {
-        Self { data_dir, emit, tx: Mutex::new(None), lan_cancel: Arc::new(Mutex::new(None)) }
+        Self {
+            data_dir,
+            emit,
+            tx: Mutex::new(None),
+            lan_cancel: Arc::new(Mutex::new(None)),
+            watch: Arc::new(WatchControl::new()),
+        }
     }
 
     pub fn send(&self, job: Job) {
+        match job {
+            Job::WatchStop => {
+                self.watch.active.store(false, Ordering::Release);
+                return;
+            }
+            Job::WatchStart { config, since } => {
+                {
+                    let mut t = self.watch.target.lock().unwrap_or_else(|p| p.into_inner());
+                    *t = Some((config, since));
+                }
+                self.watch.active.store(true, Ordering::Release);
+                if self.watch.running.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    let data_dir = self.data_dir.clone();
+                    let emit = Arc::clone(&self.emit);
+                    let watch = Arc::clone(&self.watch);
+                    if std::thread::Builder::new()
+                        .name("holo-sync-watch".into())
+                        .spawn(move || {
+                            set_bg_thread_qos();
+                            run_watch_loop(data_dir, emit, watch);
+                        })
+                        .is_err()
+                    {
+                        self.watch.running.store(false, Ordering::Release);
+                    }
+                }
+                return;
+            }
+            Job::SetPassphrase(_) | Job::SetAccessKey(_) => {
+                // Force watcher to stop so next WatchStart picks up fresh credentials.
+                self.watch.active.store(false, Ordering::Release);
+            }
+            _ => {}
+        }
         let mut guard = self.tx.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(tx) = guard.as_ref()
             && tx.send(job.clone()).is_ok()
@@ -52,21 +128,7 @@ impl Lazy {
         if std::thread::Builder::new()
             .name("holo-sync".into())
             .spawn(move || {
-                #[cfg(any(target_os = "ios", target_os = "macos"))]
-                {
-                    unsafe extern "C" { fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32; }
-                    unsafe { let _ = pthread_set_qos_class_self_np(0x09, 0); }
-                }
-                #[cfg(target_os = "android")]
-                {
-                    unsafe extern "C" { fn setpriority(which: i32, who: u32, prio: i32) -> i32; }
-                    unsafe { let _ = setpriority(0, 0, 10); }
-                }
-                #[cfg(windows)]
-                {
-                    unsafe extern "system" { fn GetCurrentThread() -> isize; fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32; }
-                    unsafe { let _ = SetThreadPriority(GetCurrentThread(), -1); }
-                }
+                set_bg_thread_qos();
                 run_worker(data_dir, rx, emit, Arc::new(UreqTransport::new()), lan_cancel)
             })
             .is_ok()
@@ -77,9 +139,110 @@ impl Lazy {
     }
 }
 
+struct RunningGuard(Arc<WatchControl>);
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::Release);
+    }
+}
+
+fn run_watch_loop(
+    data_dir: PathBuf,
+    emit: Arc<dyn Fn(Event) + Send + Sync>,
+    watch: Arc<WatchControl>,
+) {
+    let _guard = RunningGuard(Arc::clone(&watch));
+    let transport = UreqTransport::new();
+    let mut state = WorkerState::default();
+    while watch.active.load(Ordering::Acquire) {
+        let Some((config, since)) = watch.target.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
+            break;
+        };
+        let primary = config.normalized_url();
+        let lan = config.normalized_lan_url();
+        state.endpoint.update(&primary, &lan);
+        let candidates = state.endpoint.candidates();
+        if candidates.is_empty() {
+            break;
+        }
+        let Ok(keys) = state.keys_for(&data_dir) else {
+            break;
+        };
+        let access_key = state.access_key_for(&data_dir);
+        let mut got = None;
+        let t0 = Instant::now();
+        for (url, is_lan) in candidates {
+            if !watch.active.load(Ordering::Acquire) {
+                return;
+            }
+            match transport.pull_wait_on(&url, &keys, access_key.as_deref(), since, &config.device_id, 25, is_lan) {
+                Ok(w) => {
+                    if is_lan {
+                        state.endpoint.mark_lan_up();
+                    }
+                    got = Some(w);
+                    break;
+                }
+                Err(e) => {
+                    if is_lan && (e.contains("reach") || e.contains("timed out")) {
+                        state.endpoint.mark_lan_down();
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        if !watch.active.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(wire) = got else {
+            // Back off cleanly for 15 s in 500 ms slices so WatchStop exits promptly.
+            for _ in 0..30 {
+                if !watch.active.load(Ordering::Acquire) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            continue;
+        };
+        let wire_long_poll = wire.long_poll;
+        let has_changes = wire.head_seq > since || wire.snapshot.is_some() || !wire.deltas.is_empty();
+        if has_changes {
+            if let Ok((snap, deltas, head_seq)) = decode_wire(&keys, wire) {
+                {
+                    let mut t = watch.target.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some((_, cur_since)) = t.as_mut() {
+                        *cur_since = (*cur_since).max(head_seq);
+                    }
+                }
+                emit(Event::Synced {
+                    ok: true,
+                    manual: false,
+                    is_restore: false,
+                    head_seq,
+                    acked_outbox_ids: Vec::new(),
+                    uploaded_snapshot: false,
+                    snapshot: snap,
+                    deltas,
+                    synced_at_ms: now_ms(),
+                    error: None,
+                    long_poll: wire_long_poll,
+                });
+            }
+            if !wire_long_poll {
+                break;
+            }
+        } else if !wire_long_poll || t0.elapsed() < Duration::from_secs(2) {
+            // Server does not hold long-poll requests open: exit cleanly so adaptive polling takes over.
+            break;
+        }
+    }
+}
+
 #[derive(Default)]
 struct WorkerState {
     cached_passphrase: Option<(String, VaultKeys)>,
+    cached_access_key: Option<Option<String>>,
     endpoint: EffectiveEndpoint,
 }
 
@@ -95,6 +258,15 @@ impl WorkerState {
         let derived = derive_vault_keys(&pass)?;
         self.cached_passphrase = Some((pass, derived.clone()));
         Ok(derived)
+    }
+
+    fn access_key_for(&mut self, data_dir: &PathBuf) -> Option<String> {
+        if let Some(ref cached) = self.cached_access_key {
+            return cached.clone();
+        }
+        let loaded = read_secret(&access_key_path(data_dir));
+        self.cached_access_key = Some(loaded.clone());
+        loaded
     }
 }
 
@@ -156,6 +328,7 @@ pub fn handle_job(
         }
         Job::SetAccessKey(secret) => {
             let _ = save_secret(&access_key_path(data_dir), &secret.0);
+            state.0.cached_access_key = None;
             emit(secrets_status(data_dir));
         }
         Job::ProbeSecrets => emit(secrets_status(data_dir)),
@@ -178,6 +351,7 @@ pub fn handle_job(
             let ev = run_sync(data_dir, &mut state.0, transport, &config, 0, Vec::new(), None, true, true);
             emit(ev);
         }
+        Job::WatchStart { .. } | Job::WatchStop => {}
         Job::LanReceiveStart => emit(Event::LanReceiveError("Pairing listener must start on worker".into())),
         Job::LanReceiveStop => emit(Event::LanReceiveStopped),
         Job::LanSend {
@@ -301,7 +475,7 @@ fn run_verify(
     };
 
     let eff_cache = health.effective_cache();
-    let access_key = read_secret(&access_key_path(data_dir));
+    let access_key = state.access_key_for(data_dir);
     let keys = if secret_exists(&passphrase_path(data_dir)) {
         state.keys_for(data_dir).ok()
     } else {
@@ -371,6 +545,7 @@ fn run_verify(
                 },
                 cache_error: v.cache_error,
                 episodes_remote: v.episodes_remote || health.episodes_remote,
+                long_poll: v.long_poll || health.long_poll,
                 message: msg,
             }
         }
@@ -427,6 +602,7 @@ fn run_verify(
                 cache_error: String::new(),
                 cache: eff_cache,
                 episodes_remote: health.episodes_remote,
+                long_poll: health.long_poll,
                 message: msg,
             }
         }
@@ -476,6 +652,7 @@ fn run_sync(
         deltas: Vec::new(),
         synced_at_ms: now_ms(),
         error: Some(err),
+        long_poll: false,
     };
 
     let primary = config.normalized_url();
@@ -489,7 +666,7 @@ fn run_sync(
         Ok(k) => k,
         Err(e) => return fail(e),
     };
-    let access_key = read_secret(&access_key_path(data_dir));
+    let access_key = state.access_key_for(data_dir);
 
     if is_restore || (outbox.is_empty() && snapshot.is_none()) {
         let mut last_err = String::new();
@@ -520,6 +697,7 @@ fn run_sync(
         if is_restore && wire.snapshot.is_none() && wire.deltas.is_empty() {
             return fail("Remote vault has no backup yet".into());
         }
+        let wire_long_poll = wire.long_poll;
         return match decode_wire(&keys, wire) {
             Ok((snap, deltas, head_seq)) => Event::Synced {
                 ok: true,
@@ -532,6 +710,7 @@ fn run_sync(
                 deltas,
                 synced_at_ms: now_ms(),
                 error: None,
+                long_poll: wire_long_poll,
             },
             Err(e) => fail(e),
         };
@@ -610,6 +789,7 @@ fn run_sync(
             Some(w) => w,
             None => return fail(last_err),
         };
+        let pre_long_poll = pre_wire.long_poll;
         let (pre_snap, pre_deltas, mid_head_seq) = match decode_wire(&keys, pre_wire) {
             Ok(v) => v,
             Err(e) => return fail(e),
@@ -626,6 +806,7 @@ fn run_sync(
                 deltas: pre_deltas,
                 synced_at_ms: now_ms(),
                 error: None,
+                long_poll: pre_long_poll,
             };
         }
         let (url, is_lan) = chosen_endpoint.unwrap();
@@ -646,6 +827,7 @@ fn run_sync(
             .snapshot
             .as_ref()
             .is_some_and(|s| s.cipher_b64 != sent_cipher);
+        let wire_long_poll = wire.long_poll;
         return match decode_wire(&keys, wire) {
             Ok((snap, deltas, head_seq)) => Event::Synced {
                 ok: true,
@@ -658,6 +840,7 @@ fn run_sync(
                 deltas,
                 synced_at_ms: now_ms(),
                 error: None,
+                long_poll: wire_long_poll,
             },
             Err(e) => fail(e),
         };
@@ -694,6 +877,7 @@ fn run_sync(
         Some(w) => w,
         None => return fail(last_err),
     };
+    let wire_long_poll = wire.long_poll;
     match decode_wire(&keys, wire) {
         Ok((snap, deltas, head_seq)) => Event::Synced {
             ok: true,
@@ -706,6 +890,7 @@ fn run_sync(
             deltas,
             synced_at_ms: now_ms(),
             error: None,
+            long_poll: wire_long_poll,
         },
         Err(e) => fail(e),
     }

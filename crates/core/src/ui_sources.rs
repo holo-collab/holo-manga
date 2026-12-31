@@ -253,6 +253,7 @@ impl AppState {
             }
         }
         let cells = std::sync::Arc::new(self.source_cells());
+        self.rebuild_cf_repo_index();
         self.source_cells_cache = Some((key, cells.clone()));
         cells
     }

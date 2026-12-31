@@ -11,8 +11,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use holo_sync_client::{
     HealthResponseWire, PushSyncRequest, RemoteDeltaWire, RemoteSnapshotWire, SyncResponseWire,
@@ -94,6 +95,8 @@ pub struct EmbeddedSyncServer {
     db: Arc<Mutex<Connection>>,
     policy: Arc<Mutex<EmbeddedSyncPolicy>>,
     auth_failures: Arc<Mutex<HashMap<String, (u32, i64)>>>,
+    vault_notify: Arc<(Mutex<HashMap<String, i64>>, Condvar)>,
+    shutdown: Arc<AtomicBool>,
     pub cache: Arc<E2eeCacheService>,
 }
 
@@ -183,8 +186,16 @@ impl EmbeddedSyncServer {
             db: Arc::new(Mutex::new(conn)),
             policy: Arc::new(Mutex::new(policy)),
             auth_failures: Arc::new(Mutex::new(HashMap::new())),
+            vault_notify: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
+            shutdown: Arc::new(AtomicBool::new(false)),
             cache: Arc::new(E2eeCacheService::new(E2eeBackend::None)),
         })
+    }
+
+    pub fn notify_shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _g = self.vault_notify.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.vault_notify.1.notify_all();
     }
 
     pub fn set_policy(&self, policy: EmbeddedSyncPolicy) {
@@ -270,6 +281,7 @@ impl EmbeddedSyncServer {
                 "cloud_cache": caps.enabled,
                 "cache": caps,
                 "episodes_remote": true,
+                "long_poll": true,
             }));
         }
         if method == "GET" && path == "/v1/verify" {
@@ -295,7 +307,11 @@ impl EmbeddedSyncServer {
                 .unwrap_or(0)
                 .max(0);
             let device = query_param(raw_url, "device").filter(|s| !s.is_empty());
-            return self.handle_get(&vault_id, &auth_hash, &ip, now, since, device.as_deref());
+            let wait_secs = query_param(raw_url, "wait")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+                .min(25);
+            return self.handle_get(&vault_id, &auth_hash, &ip, now, since, device.as_deref(), wait_secs);
         }
         if method != "POST" {
             return err_json(405, "Method not allowed");
@@ -414,6 +430,7 @@ impl EmbeddedSyncServer {
                 "cache_status": cache_status,
                 "cache_error": "",
                 "episodes_remote": true,
+                "long_poll": true,
             }),
         )
     }
@@ -499,28 +516,102 @@ impl EmbeddedSyncServer {
         now: i64,
         since: i64,
         device: Option<&str>,
+        wait_secs: u64,
     ) -> SyncHttpResponse {
-        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let vault: Option<(String, i64)> = conn
-            .query_row(
-                "SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1",
-                params![vault_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .unwrap_or(None);
-        let Some((stored_hash, head_seq)) = vault else {
-            return ok_json(&SyncGetWire { head_seq: 0, snapshot: None, deltas: Vec::new() });
+        let (head_seq, snapshot, deltas) = {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let vault: Option<(String, i64)> = conn
+                .query_row(
+                    "SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1",
+                    params![vault_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .unwrap_or(None);
+            let Some((stored_hash, head_seq)) = vault else {
+                drop(conn);
+                if wait_secs > 0 && !self.shutdown.load(Ordering::Acquire) {
+                    let deadline = Instant::now() + Duration::from_secs(wait_secs);
+                    let mut map = self.vault_notify.0.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if map.get(vault_id).copied().unwrap_or(0) > since || self.shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            return ok_sync_json(&SyncGetWire { head_seq: 0, snapshot: None, deltas: Vec::new() });
+                        }
+                        let (m, _) = self.vault_notify.1.wait_timeout(map, rem).unwrap_or_else(|e| e.into_inner());
+                        map = m;
+                    }
+                    drop(map);
+                    let conn2 = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    let v2: Option<(String, i64)> = conn2
+                        .query_row(
+                            "SELECT auth_hash, head_seq FROM vaults WHERE vault_id = ?1",
+                            params![vault_id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                        .unwrap_or(None);
+                    let Some((sh2, seq2)) = v2 else {
+                        return ok_sync_json(&SyncGetWire { head_seq: 0, snapshot: None, deltas: Vec::new() });
+                    };
+                    if !ct_eq_str(&sh2, auth_hash) {
+                        self.record_auth_failure(ip, now);
+                        return err_json(401, "Wrong sync passphrase for this vault");
+                    }
+                    return match load_snapshot_and_deltas(&conn2, vault_id, since, device) {
+                        Ok((snapshot, deltas)) => ok_sync_json(&SyncGetWire { head_seq: seq2, snapshot, deltas }),
+                        Err(_) => err_json(500, "Database read error"),
+                    };
+                }
+                return ok_sync_json(&SyncGetWire { head_seq: 0, snapshot: None, deltas: Vec::new() });
+            };
+            if !ct_eq_str(&stored_hash, auth_hash) {
+                self.record_auth_failure(ip, now);
+                return err_json(401, "Wrong sync passphrase for this vault");
+            }
+            self.clear_auth_failures(ip);
+            match load_snapshot_and_deltas(&conn, vault_id, since, device) {
+                Ok((snapshot, deltas)) => (head_seq, snapshot, deltas),
+                Err(_) => return err_json(500, "Database read error"),
+            }
         };
-        if !ct_eq_str(&stored_hash, auth_hash) {
-            self.record_auth_failure(ip, now);
-            return err_json(401, "Wrong sync passphrase for this vault");
+        if wait_secs > 0 && snapshot.is_none() && deltas.is_empty() && head_seq <= since && !self.shutdown.load(Ordering::Acquire) {
+            let deadline = Instant::now() + Duration::from_secs(wait_secs);
+            let mut woke = false;
+            {
+                let mut map = self.vault_notify.0.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if map.get(vault_id).copied().unwrap_or(0) > since {
+                        woke = true;
+                        break;
+                    }
+                    if self.shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let (m, _) = self.vault_notify.1.wait_timeout(map, rem).unwrap_or_else(|e| e.into_inner());
+                    map = m;
+                }
+            }
+            if woke {
+                let conn2 = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                let seq2: i64 = conn2
+                    .query_row("SELECT head_seq FROM vaults WHERE vault_id = ?1", params![vault_id], |r| r.get(0))
+                    .unwrap_or(head_seq);
+                return match load_snapshot_and_deltas(&conn2, vault_id, since, device) {
+                    Ok((snap2, deltas2)) => ok_sync_json(&SyncGetWire { head_seq: seq2, snapshot: snap2, deltas: deltas2 }),
+                    Err(_) => err_json(500, "Database read error"),
+                };
+            }
+            return ok_sync_json(&SyncGetWire { head_seq, snapshot: None, deltas: Vec::new() });
         }
-        self.clear_auth_failures(ip);
-        match load_snapshot_and_deltas(&conn, vault_id, since, device) {
-            Ok((snapshot, deltas)) => ok_json(&SyncGetWire { head_seq, snapshot, deltas }),
-            Err(_) => err_json(500, "Database read error"),
-        }
+        ok_sync_json(&SyncGetWire { head_seq, snapshot, deltas })
     }
 
     fn handle_post(
@@ -691,10 +782,18 @@ impl EmbeddedSyncServer {
             return err_json(500, "Commit failed");
         }
 
-        match load_snapshot_and_deltas(&conn, vault_id, since, Some(&device_id)) {
-            Ok((snapshot, deltas)) => ok_json(&SyncPostOutWire { head_seq, acked, snapshot, deltas }),
+        let resp = match load_snapshot_and_deltas(&conn, vault_id, since, Some(&device_id)) {
+            Ok((snapshot, deltas)) => ok_sync_json(&SyncPostOutWire { head_seq, acked, snapshot, deltas }),
             Err(_) => err_json(500, "Database read error"),
+        };
+        drop(conn);
+        if wrote {
+            let mut map = self.vault_notify.0.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.entry(vault_id.to_string()).or_insert(0);
+            *entry = (*entry).max(head_seq);
+            self.vault_notify.1.notify_all();
         }
+        resp
     }
 
     fn authorize(
@@ -860,7 +959,7 @@ fn parse_sync_wire(resp: SyncHttpResponse) -> Result<SyncResponseWire, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(SyncResponseWire { head_seq, acked, snapshot, deltas })
+    Ok(SyncResponseWire { head_seq, acked, snapshot, deltas, long_poll: true })
 }
 
 fn load_snapshot_and_deltas(
@@ -990,6 +1089,12 @@ fn ok_json<T: Serialize>(val: &T) -> SyncHttpResponse {
     json_status(200, val)
 }
 
+fn ok_sync_json<T: Serialize>(val: &T) -> SyncHttpResponse {
+    let mut resp = json_status(200, val);
+    resp.headers.push(("X-Holo-LongPoll".into(), "1".into()));
+    resp
+}
+
 fn err_json(status: u16, msg: &str) -> SyncHttpResponse {
     json_status(status, &ErrorBody { error: msg })
 }
@@ -1045,7 +1150,17 @@ mod tests {
             ..Default::default()
         };
         db_a.upsert_manga(&m).unwrap();
-        let (mut cfg_a, since_a, outbox_a, snap_a) = db_a.prepare_sync_push(false, vec![], true);
+        let (mut cfg_a, since_a, outbox_a, snap_a) = db_a.prepare_sync_push(
+            holo_sync_client::SyncConfig {
+                url: "http://local".into(),
+                lan_url: String::new(),
+                device_id: db_a.sync_device_id(),
+                include_private: false,
+            },
+            false,
+            Vec::new,
+            true,
+        );
         cfg_a.url = "http://local".into();
 
         let mut ws_a = WorkerStateRef::default();
@@ -1070,8 +1185,12 @@ mod tests {
 
         // Device B restores from the exact same embedded sync server!
         let db_b = MangaDb::open(&dev_b_dir.join("manga.db")).unwrap();
-        let mut cfg_b = db_b.prepare_sync_push(false, vec![], false).0;
-        cfg_b.url = "http://local".into();
+        let cfg_b = holo_sync_client::SyncConfig {
+            url: "http://local".into(),
+            lan_url: String::new(),
+            device_id: db_b.sync_device_id(),
+            include_private: false,
+        };
         let mut ws_b = WorkerStateRef::default();
         let ev_b = std::cell::RefCell::new(None);
         handle_job(&dev_b_dir, &mut ws_b, Job::Restore { config: cfg_b }, &transport, &|e| *ev_b.borrow_mut() = Some(e));
@@ -1141,6 +1260,72 @@ mod tests {
         assert_eq!(pull_c.snapshot.as_ref().map(|s| s.cipher_b64.as_str()), Some("SNAP_A_CLEAN"));
         assert_eq!(pull_c.deltas.len(), 1);
         assert_eq!(pull_c.deltas[0].cipher_b64, "DELTA_B");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn long_poll_wakes_immediately_on_push_and_shutdown() {
+        let base = std::env::temp_dir().join(format!("holo-srv-lp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let keys = derive_vault_keys("holo-server-long-poll-passphrase").unwrap();
+        let srv = Arc::new(EmbeddedSyncServer::open(&base, EmbeddedSyncPolicy::default()).unwrap());
+
+        // Seed seq=1.
+        let hdrs = vec![
+            ("X-Holo-Vault".into(), keys.vault_id.clone()),
+            ("Authorization".into(), format!("Bearer {}", keys.auth_token)),
+        ];
+        let body1 = serde_json::to_vec(&serde_json::json!({
+            "device_id": "devA",
+            "since": 0,
+            "deltas": [{ "client_id": "c1", "created_ms": 1, "cipher_b64": "D1" }]
+        }))
+        .unwrap();
+        let r1 = srv.handle_http("POST", "/v1/sync", &hdrs, &body1, Some("127.0.0.1"));
+        assert_eq!(r1.status, 200);
+        assert!(r1.headers.iter().any(|(k, v)| k == "X-Holo-LongPoll" && v == "1"));
+
+        // Waiting GET from devB wakes in < 500 ms when devA pushes seq=2.
+        let srv_w = Arc::clone(&srv);
+        let hdrs_w = hdrs.clone();
+        let t_start = Instant::now();
+        let waiter = std::thread::spawn(move || {
+            srv_w.handle_http("GET", "/v1/sync?since=1&device=devB&wait=5", &hdrs_w, &[], Some("127.0.0.1"))
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let body2 = serde_json::to_vec(&serde_json::json!({
+            "device_id": "devA",
+            "since": 1,
+            "deltas": [{ "client_id": "c2", "created_ms": 2, "cipher_b64": "D2" }]
+        }))
+        .unwrap();
+        let r2 = srv.handle_http("POST", "/v1/sync", &hdrs, &body2, Some("127.0.0.1"));
+        assert_eq!(r2.status, 200);
+        let wake_resp = waiter.join().unwrap();
+        let wake_ms = t_start.elapsed().as_millis();
+        assert_eq!(wake_resp.status, 200);
+        assert!(wake_ms < 500, "long-poll should wake immediately on push, took {wake_ms} ms");
+        assert!(wake_resp.headers.iter().any(|(k, v)| k == "X-Holo-LongPoll" && v == "1"));
+        let parsed: SyncResponseWire = serde_json::from_slice(&wake_resp.body).unwrap();
+        assert_eq!(parsed.head_seq, 2);
+        assert_eq!(parsed.deltas.len(), 1);
+        assert_eq!(parsed.deltas[0].cipher_b64, "D2");
+
+        // Shutdown immediately unblocks waiting GET in < 200 ms.
+        let srv_s = Arc::clone(&srv);
+        let hdrs_s = hdrs.clone();
+        let t_sd = Instant::now();
+        let waiter_s = std::thread::spawn(move || {
+            srv_s.handle_http("GET", "/v1/sync?since=2&device=devB&wait=5", &hdrs_s, &[], Some("127.0.0.1"))
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        srv.notify_shutdown();
+        let sd_resp = waiter_s.join().unwrap();
+        let sd_ms = t_sd.elapsed().as_millis();
+        assert_eq!(sd_resp.status, 200);
+        assert!(sd_ms < 200, "shutdown should unblock long-poll immediately, took {sd_ms} ms");
 
         let _ = std::fs::remove_dir_all(&base);
     }

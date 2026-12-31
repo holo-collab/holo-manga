@@ -571,6 +571,7 @@ pub fn background() {
             app.state.on_playback_state(false, st.buffering, pos_ms, st.dur_ms, st.w, st.h, &app.db);
         }
         app.state.on_closing(&app.db);
+        app.state.on_app_background();
         app.state.cmds.retain(|c| !crate::sync::handle(c));
         app.awake_set = false;
         log::info!("video: background progress saved and brightness restored");

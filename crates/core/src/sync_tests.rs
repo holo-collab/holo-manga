@@ -97,6 +97,7 @@ impl Transport for FakeSyncServer {
             acked: 0,
             snapshot: snap,
             deltas,
+            long_poll: false,
         })
     }
 
@@ -165,6 +166,7 @@ impl Transport for FakeSyncServer {
             acked,
             snapshot: snap,
             deltas,
+            long_poll: false,
         })
     }
 }
@@ -905,6 +907,7 @@ fn holo_sync_restore_auto_adds_official_js_and_adult_repos_and_installs_missing(
             deltas: Vec::new(),
             synced_at_ms: 1_700_000_100_000,
             error: None,
+            long_poll: false,
         },
         &db_rx,
     );
@@ -1029,6 +1032,7 @@ fn unmatched_source_reports_name_when_repos_settle_with_zero_installs() {
             deltas: Vec::new(),
             synced_at_ms: 1_700_000_100_000,
             error: None,
+            long_poll: false,
         },
         &db_rx,
     );
@@ -2075,6 +2079,7 @@ fn background_auto_sync_never_spams_missing_repo_toast_over_player_or_repeats() 
             deltas: Vec::new(),
             synced_at_ms: 2_000,
             error: None,
+            long_poll: false,
         },
         &db,
     );
@@ -2110,6 +2115,7 @@ fn background_auto_sync_never_spams_missing_repo_toast_over_player_or_repeats() 
             deltas: Vec::new(),
             synced_at_ms: 3_000,
             error: None,
+            long_poll: false,
         },
         &db,
     );
@@ -2144,9 +2150,15 @@ fn offline_deletions_record_tombstones_and_migrated_read_chapters_upsert_on_peer
     db_a.sync_chapters(old.id, &old_chs, 1000).unwrap();
     let old_ids: Vec<i64> = db_a.list_chapters(old.id).unwrap().into_iter().map(|c| c.id).collect();
     db_a.set_chapters_read(&old_ids, true).unwrap();
-    let _ = db_a.prepare_sync_push(false, vec![], false);
+    let mk_cfg = |d: &MangaDb| holo_sync_client::SyncConfig {
+        url: "https://sync.example".into(),
+        lan_url: String::new(),
+        device_id: d.sync_device_id(),
+        include_private: false,
+    };
+    let _ = db_a.prepare_sync_push(mk_cfg(&db_a), false, Vec::new, false);
     // Clear pre-migration outbox to count ONLY migration ops.
-    let pre_ids: Vec<i64> = db_a.prepare_sync_push(false, vec![], false).2.into_iter().map(|r| r.id).collect();
+    let pre_ids: Vec<i64> = db_a.prepare_sync_push(mk_cfg(&db_a), false, Vec::new, false).2.into_iter().map(|r| r.id).collect();
     db_a.apply_sync_result(None, &[], false, &pre_ids, 2, false).unwrap();
 
     let new_m = sample_manga(200, "/new/1", "Migrated Series", 0);
@@ -2155,7 +2167,7 @@ fn offline_deletions_record_tombstones_and_migrated_read_chapters_upsert_on_peer
         .collect();
     db_a.migrate_manga(old.id, &new_m, &new_chs, true, true, true, 2000).unwrap();
 
-    let (_, _, outbox, _) = db_a.prepare_sync_push(false, vec![], false);
+    let (_, _, outbox, _) = db_a.prepare_sync_push(mk_cfg(&db_a), false, Vec::new, false);
     let mark_ops: Vec<_> = outbox
         .iter()
         .filter(|r| matches!(r.op, holo_sync_client::SyncOp::MarkChapters { .. }))
@@ -2241,6 +2253,7 @@ fn live_sync_coalesces_progress_flushes_during_busy_sync_and_mirrors_updates_and
             deltas: vec![],
             synced_at_ms: now_upd,
             error: None,
+            long_poll: false,
         },
         &db_a,
     );
@@ -2266,4 +2279,52 @@ fn live_sync_coalesces_progress_flushes_during_busy_sync_and_mirrors_updates_and
 
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn sync_background_stops_watch_adaptive_intervals_and_cf_index_parity() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.settings.sync_url = "https://sync.example".into();
+    st.settings.sync_auto = true;
+    st.sync_passphrase_set = true;
+    st.sync_startup_done = true;
+    st.sync_long_poll = true;
+
+    // 1. Long-poll watcher suppresses UI timer wakeups completely.
+    st.sync_update_watch(&db);
+    assert!(st.sync_watching);
+    assert!(st.auto_sync_wake_ms().is_none(), "active long-poll must not wake UI timer");
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::WatchStart { .. }))));
+
+    // 2. Backgrounding clears wake timer and emits WatchStop immediately.
+    st.on_app_background();
+    assert!(!st.sync_foreground);
+    assert!(!st.sync_watching);
+    assert!(st.auto_sync_wake_ms().is_none());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::WatchStop))));
+
+    // 3. Stateless server adaptive polling: 5s -> 15s -> 30s.
+    st.sync_foreground = true;
+    st.sync_long_poll = false;
+    st.sync_last_change_ms = 100_000;
+    assert_eq!(st.foreground_sync_interval_ms(110_000), 5_000);
+    assert_eq!(st.foreground_sync_interval_ms(200_000), 15_000);
+    assert_eq!(st.foreground_sync_interval_ms(500_000), 30_000);
+
+    // 4. upsert_source_names_batch is idempotent.
+    db.upsert_source_names_batch(&[(10, "MangaDex"), (20, "Weeb Central")]).unwrap();
+    db.upsert_source_names_batch(&[(10, "MangaDex"), (20, "Weeb Central"), (30, "Toonily")]).unwrap();
+    let names = db.list_source_names();
+    assert_eq!(names.get(&10).map(String::as_str), Some("MangaDex"));
+    assert_eq!(names.get(&30).map(String::as_str), Some("Toonily"));
+
+    // 5. O(1) Cloudflare repo index matches full scan behavior.
+    st.sources.push(SourceInfo { id: 55, name: "CF Site".into(), pkg_name: "pkg.cf".into(), base_url: "https://cf.example".into(), ..Default::default() });
+    st.repo_extensions.push(RepoExtension { name: "CF Site".into(), pkg: "pkg.cf".into(), source_ids: vec![55], cloudflare: true, ..Default::default() });
+    assert!(st.source_is_cloudflare_at(&st.sources[0], 0)); // fallback before rebuild
+    st.rebuild_cf_repo_index();
+    assert_eq!(st.cf_repo_indexed_len, st.repo_extensions.len());
+    assert!(st.source_is_cloudflare_at(&st.sources[0], 0)); // O(1) hit
+    assert!(st.ext_is_cloudflare_at(&st.repo_extensions[0], 0));
 }

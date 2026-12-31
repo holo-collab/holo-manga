@@ -384,19 +384,16 @@ impl MangaDb {
         self.queue_sync_op(SyncOp::StatsReset { reset_ms });
     }
 
-    pub fn prepare_sync_push(
+    pub fn prepare_sync_push<F>(
         &self,
+        cfg: SyncConfig,
         include_private: bool,
-        installed_pkgs: Vec<String>,
+        installed_pkgs: F,
         force_snapshot: bool,
-    ) -> (SyncConfig, i64, Vec<OutboxRow>, Option<SnapshotPayload>) {
-        let s = self.load_settings();
-        let cfg = SyncConfig {
-            url: s.sync_url,
-            lan_url: s.sync_lan_url,
-            device_id: self.sync_device_id(),
-            include_private,
-        };
+    ) -> (SyncConfig, i64, Vec<OutboxRow>, Option<SnapshotPayload>)
+    where
+        F: FnOnce() -> Vec<String>,
+    {
         let since = get_head_seq(self.conn());
         let mut outbox = load_outbox(self.conn(), 201).unwrap_or_default();
         let has_more_outbox = outbox.len() > 200;
@@ -407,7 +404,7 @@ impl MangaDb {
         // Never upload a compacted snapshot on an intermediate batch while more outbox deltas remain.
         let want_snapshot = !has_more_outbox && (force_snapshot || dirty >= 25);
         let snapshot = if want_snapshot {
-            export_snapshot(self.conn(), include_private, installed_pkgs, now_ms()).ok()
+            export_snapshot(self.conn(), include_private, installed_pkgs(), now_ms()).ok()
         } else {
             None
         };

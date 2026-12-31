@@ -686,6 +686,14 @@ pub fn apply_remote(
     new_head_seq: i64,
     uploaded_snapshot: bool,
 ) -> rusqlite::Result<ApplyReport> {
+    if snapshot.is_none()
+        && deltas.is_empty()
+        && acked_outbox_ids.is_empty()
+        && !uploaded_snapshot
+        && new_head_seq <= get_head_seq(conn)
+    {
+        return Ok(ApplyReport::default());
+    }
     let tx = conn.unchecked_transaction()?;
     let mut report = ApplyReport::default();
 

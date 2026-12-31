@@ -2983,6 +2983,8 @@ impl ApplicationHandler<Msg> for App {
             WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => {
                 self.focus_changed(false);
                 self.state.on_closing(&self.db);
+                self.state.on_app_background();
+                self.flush();
                 self.lock_private()
             }
             // Focus gone while a direction is held (Steam's overlay, Alt+Tab): stop moving.

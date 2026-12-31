@@ -831,6 +831,26 @@ impl MangaDb {
         Ok(())
     }
 
+    pub fn upsert_source_names_batch(&self, pairs: &[(i64, &str)]) -> rusqlite::Result<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO backup_sources (source_id, name) VALUES (?1, ?2)
+                 ON CONFLICT(source_id) DO UPDATE SET name = excluded.name
+                 WHERE backup_sources.name != excluded.name",
+            )?;
+            for &(source_id, name) in pairs {
+                if !name.is_empty() {
+                    stmt.execute(params![source_id, name])?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
     pub fn list_source_names(&self) -> HashMap<i64, String> {
         let mut map = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare("SELECT source_id, name FROM backup_sources") {

@@ -324,6 +324,7 @@ impl ServerEngine {
 
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        self.embedded_sync.notify_shutdown();
         {
             let mut stopped = self.shutdown_mu.lock().unwrap_or_else(|e| e.into_inner());
             *stopped = true;
@@ -916,14 +917,19 @@ impl ServerEngine {
         let mut res: Result<String, String> = Err("No sync response received".into());
 
         for _pass in 0..8 {
-            let (mut sync_cfg, since, outbox, snapshot) = {
+            let (sync_cfg, since, outbox, snapshot) = {
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                db.prepare_sync_push(cfg.include_private, installed_pkgs.clone(), next_force_snapshot)
-            };
-            sync_cfg.url = if use_external {
-                cfg.external_sync_url.trim().trim_end_matches('/').to_string()
-            } else {
-                "http://127.0.0.1/embedded".to_string()
+                let base_cfg = holo_sync_client::SyncConfig {
+                    url: if use_external {
+                        cfg.external_sync_url.trim().trim_end_matches('/').to_string()
+                    } else {
+                        "http://127.0.0.1/embedded".to_string()
+                    },
+                    lan_url: String::new(),
+                    device_id: db.sync_device_id(),
+                    include_private: cfg.include_private,
+                };
+                db.prepare_sync_push(base_cfg, cfg.include_private, || installed_pkgs.clone(), next_force_snapshot)
             };
 
             let mut ws = self.sync_worker_state.lock().unwrap_or_else(|e| e.into_inner());

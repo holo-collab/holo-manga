@@ -199,14 +199,39 @@ impl AppState {
         self.source_is_cloudflare_at(s, Self::cf_now_secs())
     }
 
+    pub(crate) fn rebuild_cf_repo_index(&mut self) {
+        self.cf_repo_pkgs.clear();
+        self.cf_repo_source_ids.clear();
+        for e in &self.repo_extensions {
+            if e.cloudflare {
+                if !e.pkg.is_empty() {
+                    self.cf_repo_pkgs.insert(e.pkg.clone());
+                }
+                for &sid in &e.source_ids {
+                    self.cf_repo_source_ids.insert(sid);
+                }
+            }
+        }
+        self.cf_repo_indexed_len = self.repo_extensions.len();
+    }
+
     pub fn source_is_cloudflare_at(&self, s: &SourceInfo, now_secs: i64) -> bool {
         if s.is_local || is_torrentio_source(s.id) {
             return false;
         }
-        if self.repo_extensions.iter().any(|e| {
+        if self.cf_repo_indexed_len == self.repo_extensions.len() {
+            if (!s.pkg_name.is_empty() && self.cf_repo_pkgs.contains(&s.pkg_name))
+                || self.cf_repo_source_ids.contains(&s.id)
+            {
+                return true;
+            }
+        } else if self.repo_extensions.iter().any(|e| {
             e.cloudflare && ((!s.pkg_name.is_empty() && e.pkg == s.pkg_name) || e.source_ids.contains(&s.id))
         }) {
             return true;
+        }
+        if self.settings.cloudflare_hosts.is_empty() {
+            return false;
         }
         if !s.pkg_name.is_empty() && self.cf_key_active(&format!("pkg:{}", s.pkg_name), now_secs) {
             return true;
@@ -227,6 +252,15 @@ impl AppState {
     pub fn ext_is_cloudflare_at(&self, e: &RepoExtension, now_secs: i64) -> bool {
         if e.cloudflare {
             return true;
+        }
+        if self.cf_repo_indexed_len == self.repo_extensions.len()
+            && !e.pkg.is_empty()
+            && self.cf_repo_pkgs.contains(&e.pkg)
+        {
+            return true;
+        }
+        if self.settings.cloudflare_hosts.is_empty() {
+            return false;
         }
         if !e.pkg.is_empty() && self.cf_key_active(&format!("pkg:{}", e.pkg), now_secs) {
             return true;
@@ -776,6 +810,7 @@ impl AppState {
             kind_count,
             installed_count,
         });
+        self.rebuild_cf_repo_index();
         self.ext_meta_cache = Some((key, snap.clone()));
         snap
     }

@@ -717,6 +717,7 @@ impl AppState {
             SYNC_AUTO_ROW => {
                 self.settings.sync_auto = !self.settings.sync_auto;
                 let _ = db.save_settings(&self.settings);
+                self.sync_update_watch(db);
             }
             SYNC_CHECK_ROW => {
                 let url = self.settings.sync_url.trim();
@@ -924,6 +925,7 @@ impl AppState {
                         self.emit_lan_cache_config(None);
                     }
                     self.toast(self.tr("Sync server disabled"));
+                    self.sync_update_watch(db);
                 } else {
                     self.toast(self.tr("Sync server saved"));
                     self.maybe_auto_verify_sync(db);
@@ -978,6 +980,7 @@ impl AppState {
                     self.maybe_auto_verify_sync(db);
                 } else {
                     self.toast(self.tr("Sync passphrase cleared"));
+                    self.sync_update_watch(db);
                 }
             }
             PROMPT_SYNC_ACCESS_KEY => {
@@ -1014,9 +1017,19 @@ impl AppState {
         if self.sync_busy {
             return;
         }
-        let pkgs = self.collect_installed_pkgs(db);
-        let (config, since, outbox, snapshot) =
-            db.prepare_sync_push(self.settings.sync_include_private, pkgs, force_snapshot);
+        let cfg = self.sync_config(db);
+        let include_private = self.settings.sync_include_private;
+        let mut did_snapshot = false;
+        let (config, since, outbox, snapshot) = db.prepare_sync_push(
+            cfg,
+            include_private,
+            || {
+                did_snapshot = true;
+                self.collect_installed_pkgs(db)
+            },
+            force_snapshot,
+        );
+        let _ = did_snapshot;
         self.sync_busy = true;
         self.sync_last_auto_ms = crate::db_sync::now_ms().max(0) as u64;
         if manual {
@@ -1080,31 +1093,82 @@ impl AppState {
         true
     }
 
-    /// Called by Android, iOS, and Desktop whenever the app returns to the foreground / window focus.
-    /// Pulls fresh remote deltas from other devices immediately (3 s cooldown).
-    pub fn on_app_foreground(&mut self, now_ms: u64, db: &MangaDb) -> bool {
-        self.maybe_auto_sync_if_stale(now_ms, 3_000, db)
+    /// Starts or stops the foreground long-poll `holo-sync-watch` stream to mirror server state.
+    pub fn sync_update_watch(&mut self, db: &MangaDb) {
+        let want = self.sync_foreground
+            && self.sync_configured()
+            && self.settings.sync_auto
+            && self.sync_startup_done
+            && self.sync_long_poll
+            && self.screen != Screen::Player;
+        if want {
+            self.sync_watching = true;
+            self.cmds.push(AppCmd::Sync(Job::WatchStart {
+                config: self.sync_config(db),
+                since: db.sync_head_seq(),
+            }));
+        } else if self.sync_watching {
+            self.sync_watching = false;
+            self.cmds.push(AppCmd::Sync(Job::WatchStop));
+        }
     }
 
-    /// Foreground-only periodic sync interval (ms): 15 s on interactive screens so open devices
-    /// stay mirrored in near-real-time, 60 s during uninterrupted video playback or offline backoff.
-    fn foreground_sync_interval_ms(&self) -> u64 {
+    /// Called by Android, iOS, and Desktop when moving to the background / minimized.
+    /// Stops all live sync timers and long-poll sockets immediately so background CPU & radio stay at 0.
+    pub fn on_app_background(&mut self) {
+        self.sync_foreground = false;
+        if self.sync_watching {
+            self.sync_watching = false;
+            self.cmds.push(AppCmd::Sync(Job::WatchStop));
+        }
+    }
+
+    /// Called by Android, iOS, and Desktop whenever the app returns to the foreground / window focus.
+    /// Pulls fresh remote deltas from other devices immediately (2 s cooldown) and resumes long-poll.
+    pub fn on_app_foreground(&mut self, now_ms: u64, db: &MangaDb) -> bool {
+        self.sync_foreground = true;
+        self.sync_last_change_ms = now_ms;
+        let fired = self.maybe_auto_sync_if_stale(now_ms, 2_000, db);
+        self.sync_update_watch(db);
+        fired
+    }
+
+    /// Foreground-only periodic sync interval (ms):
+    /// - Offline error backoff or uninterrupted video playback: `60 s`
+    /// - Long-poll server (`holo-server`): `60 s` safety fallback only when watcher isn't active
+    /// - Stateless server (e.g. Cloudflare Worker): adaptive `5 s -> 15 s -> 30 s` after activity
+    pub(crate) fn foreground_sync_interval_ms(&self, now_ms: u64) -> u64 {
         if self.sync_last_err_ms > 0 && self.sync_last_err_ms >= self.sync_last_auto_ms {
             60_000
         } else if self.screen == Screen::Player {
             60_000
+        } else if self.sync_long_poll {
+            60_000
         } else {
-            15_000
+            let idle_ms = now_ms.saturating_sub(self.sync_last_change_ms);
+            if self.sync_last_change_ms > 0 && idle_ms < 45_000 {
+                5_000
+            } else if self.sync_last_change_ms > 0 && idle_ms < 300_000 {
+                15_000
+            } else {
+                30_000
+            }
         }
     }
 
     /// Next wall-clock ms when the foreground loop should wake to check for remote sync deltas.
-    /// Returns `None` when sync is not configured/enabled or already in flight (zero idle wakes).
+    /// Returns `None` when backgrounded, watching via long-poll, unconfigured, disabled, or busy (zero idle wakes).
     pub fn auto_sync_wake_ms(&self) -> Option<u64> {
-        if !self.sync_configured() || !self.settings.sync_auto || !self.sync_startup_done || self.sync_busy {
+        if !self.sync_foreground
+            || !self.sync_configured()
+            || !self.settings.sync_auto
+            || !self.sync_startup_done
+            || self.sync_busy
+            || self.sync_watching
+        {
             return None;
         }
-        let interval = self.foreground_sync_interval_ms();
+        let interval = self.foreground_sync_interval_ms(self.clock_ms);
         let base = self.sync_last_auto_ms.max(self.clock_ms);
         Some(if self.sync_last_auto_ms == 0 { base + 2_000 } else { self.sync_last_auto_ms.saturating_add(interval) })
     }
@@ -1112,10 +1176,10 @@ impl AppState {
     /// Foreground-only tick: triggers one lightweight background delta pull when due, without
     /// touching the GPU or interrupting active scrolling.
     pub fn tick_auto_sync(&mut self, now_ms: u64, db: &MangaDb) -> bool {
-        if self.is_actively_scrolling() {
+        if !self.sync_foreground || self.sync_watching || self.is_actively_scrolling() {
             return false;
         }
-        let interval = self.foreground_sync_interval_ms();
+        let interval = self.foreground_sync_interval_ms(now_ms);
         self.maybe_auto_sync_if_stale(now_ms, interval, db)
     }
 
@@ -1145,12 +1209,14 @@ impl AppState {
                 self.server_episodes_remote = report.episodes_remote;
                 self.cloud_cache_via_lan = report.via_lan;
                 self.server_cache_caps = report.cache.clone();
+                self.sync_long_poll = report.long_poll;
                 let manual = report.manual;
                 let ok = report.ok;
                 let msg = report.message.clone();
                 let cache_enabled = report.cache.enabled;
                 let hls_supported = report.cache.hls_enabled;
                 self.sync_verify_report = Some(report);
+                self.sync_update_watch(db);
 
                 // Auto-disable server media cache if switching to a server without cache configured.
                 let mut disabled_cache = false;
@@ -1193,6 +1259,7 @@ impl AppState {
                 deltas,
                 synced_at_ms,
                 error,
+                long_poll,
             } => {
                 self.sync_busy = false;
                 self.sync_last_auto_ms = crate::db_sync::now_ms().max(0) as u64;
@@ -1212,6 +1279,7 @@ impl AppState {
                     return;
                 }
                 self.sync_last_err_ms = 0;
+                self.sync_long_poll = long_poll;
 
                 // If server vault is completely empty (head_seq == 0, no snapshot) and we haven't
                 // seeded it yet during a normal pull/sync, upload our local snapshot once only if
@@ -1285,6 +1353,7 @@ impl AppState {
                         // Avoid rewriting SQLite settings or redrawing GPU frames on no-op foreground
                         // polls when head_seq hasn't moved and no local outbox ops were pushed.
                         if changed_anything {
+                            self.sync_last_change_ms = self.sync_last_auto_ms;
                             let _ = db.save_settings(&self.settings);
                         }
 
@@ -1335,6 +1404,7 @@ impl AppState {
                             return;
                         }
                         self.sync_seed_tried = false;
+                        self.sync_update_watch(db);
                         if !guided_toast {
                             if is_restore {
                                 let msg = if installing_ext > 0 {
@@ -1522,7 +1592,7 @@ impl AppState {
         });
     }
 
-    fn collect_installed_pkgs(&self, db: &MangaDb) -> Vec<String> {
+    fn collect_installed_pkgs(&mut self, db: &MangaDb) -> Vec<String> {
         self.persist_installed_source_names(db);
         self.sources
             .iter()
@@ -2059,15 +2129,23 @@ impl AppState {
         }
     }
 
-    fn persist_installed_source_names(&self, db: &MangaDb) {
-        for s in &self.sources {
-            if s.id != 0
-                && s.id != LOCAL_SOURCE_ID
-                && !is_torrentio_source(s.id)
-                && !s.name.trim().is_empty()
-            {
-                let _ = db.upsert_source_name(s.id, &s.name);
-            }
+    fn persist_installed_source_names(&mut self, db: &MangaDb) {
+        if self.sync_sources_persisted_gen == self.sources_gen && self.sources_gen > 0 {
+            return;
+        }
+        let pairs: Vec<(i64, &str)> = self
+            .sources
+            .iter()
+            .filter(|s| {
+                s.id != 0
+                    && s.id != LOCAL_SOURCE_ID
+                    && !is_torrentio_source(s.id)
+                    && !s.name.trim().is_empty()
+            })
+            .map(|s| (s.id, s.name.as_str()))
+            .collect();
+        if db.upsert_source_names_batch(&pairs).is_ok() {
+            self.sync_sources_persisted_gen = self.sources_gen;
         }
     }
 

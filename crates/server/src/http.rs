@@ -19,7 +19,7 @@ use crate::engine::{ConfigPatch, ServerEngine};
 use crate::sync_srv::EmbeddedSyncServer;
 use crate::web::DASHBOARD_HTML;
 
-const MAX_CONCURRENT_CONNS: usize = 32;
+const MAX_CONCURRENT_CONNS: usize = 64;
 const MAX_RESTORE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 1024 * 1024;
 
@@ -811,8 +811,13 @@ mod tests {
 
         let pass = "holo-server-http-live-e2ee-pass";
         save_secret(&passphrase_path(&dev_dir), pass).unwrap();
-        let (mut sync_cfg, since, outbox, snap) = src_db.prepare_sync_push(false, vec![], true);
-        sync_cfg.url = sync_url.clone();
+        let sync_cfg = holo_sync_client::SyncConfig {
+            url: sync_url.clone(),
+            lan_url: String::new(),
+            device_id: src_db.sync_device_id(),
+            include_private: false,
+        };
+        let (sync_cfg, since, outbox, snap) = src_db.prepare_sync_push(sync_cfg, false, Vec::new, true);
         let mut ws = WorkerStateRef::default();
         let ev = std::cell::RefCell::new(None);
         handle_job(

@@ -828,11 +828,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 } else {
                     // A shown indicator, tap/hold deadline, player timer, or foreground auto-sync wakes
                     // the loop at its exact deadline instead of forcing 30–120 FPS redraws while stationary.
+                    let auto_sync_wake = if gfx.as_ref().is_some_and(|g| g.has_surface()) {
+                        state.auto_sync_wake_ms()
+                    } else {
+                        None
+                    };
                     let spin_wake = [
                         state.indicator_wake_ms(),
                         state.player_tick_wake_ms(),
                         state.tap_wake_ms(),
-                        state.auto_sync_wake_ms(),
+                        auto_sync_wake,
                     ]
                     .into_iter()
                     .flatten()
@@ -1998,6 +2003,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(d) = db.as_ref() {
                         state.on_closing(d);
                     }
+                    state.on_app_background();
+                    state.cmds.retain(|c| !sync::handle(c));
                     if let Some(hv) = holo_video.as_ref() {
                         hv.pause(true);
                         hv.set_background(true);

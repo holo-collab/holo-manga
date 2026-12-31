@@ -166,6 +166,18 @@ pub trait Transport: Send + Sync {
     ) -> Result<SyncResponseWire, String> {
         self.pull(url, keys, access_key, since, device_id)
     }
+    fn pull_wait_on(
+        &self,
+        url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        since: i64,
+        device_id: &str,
+        _wait_secs: u64,
+        is_lan: bool,
+    ) -> Result<SyncResponseWire, String> {
+        self.pull_on(url, keys, access_key, since, device_id, is_lan)
+    }
     fn push(
         &self,
         url: &str,
@@ -188,6 +200,7 @@ pub trait Transport: Send + Sync {
 pub struct UreqTransport {
     agent: ureq::Agent,
     lan_agent: ureq::Agent,
+    watch_agent: ureq::Agent,
 }
 
 impl Default for UreqTransport {
@@ -209,7 +222,13 @@ impl UreqTransport {
             .timeout_global(Some(LAN_FAST_GLOBAL_TIMEOUT))
             .build()
             .into();
-        Self { agent, lan_agent }
+        let watch_agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(40)))
+            .build()
+            .into();
+        Self { agent, lan_agent, watch_agent }
     }
 
     pub fn health_fast(&self, url: &str, is_lan: bool) -> Result<HealthResponseWire, String> {
@@ -410,9 +429,32 @@ impl Transport for UreqTransport {
         device_id: &str,
         is_lan: bool,
     ) -> Result<SyncResponseWire, String> {
+        self.pull_wait_on(url, keys, access_key, since, device_id, 0, is_lan)
+    }
+
+    fn pull_wait_on(
+        &self,
+        url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        since: i64,
+        device_id: &str,
+        wait_secs: u64,
+        is_lan: bool,
+    ) -> Result<SyncResponseWire, String> {
         let base = validate_url(url)?;
-        let agent = if is_lan { &self.lan_agent } else { &self.agent };
-        let full = format!("{base}/v1/sync?since={since}&device={}", pct_encode(device_id));
+        let agent = if wait_secs > 0 {
+            &self.watch_agent
+        } else if is_lan {
+            &self.lan_agent
+        } else {
+            &self.agent
+        };
+        let full = if wait_secs > 0 {
+            format!("{base}/v1/sync?since={since}&device={}&wait={wait_secs}", pct_encode(device_id))
+        } else {
+            format!("{base}/v1/sync?since={since}&device={}", pct_encode(device_id))
+        };
         let mut q = agent
             .get(&full)
             .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
@@ -423,6 +465,11 @@ impl Transport for UreqTransport {
         }
         let mut resp = q.call().map_err(map_ureq_err)?;
         let status = resp.status().as_u16();
+        let long_poll = resp
+            .headers()
+            .get("x-holo-longpoll")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "1");
         let body = resp
             .body_mut()
             .with_config()
@@ -432,7 +479,12 @@ impl Transport for UreqTransport {
         if !(200..300).contains(&status) {
             return Err(parse_error_status(status, &body));
         }
-        serde_json::from_str(&body).map_err(|e| format!("Invalid sync pull response: {e}"))
+        let mut parsed: SyncResponseWire =
+            serde_json::from_str(&body).map_err(|e| format!("Invalid sync pull response: {e}"))?;
+        if long_poll {
+            parsed.long_poll = true;
+        }
+        Ok(parsed)
     }
 
     fn push(
@@ -467,6 +519,11 @@ impl Transport for UreqTransport {
         }
         let mut resp = q.send(json.as_str()).map_err(map_ureq_err)?;
         let status = resp.status().as_u16();
+        let long_poll = resp
+            .headers()
+            .get("x-holo-longpoll")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "1");
         let body = resp
             .body_mut()
             .with_config()
@@ -476,7 +533,12 @@ impl Transport for UreqTransport {
         if !(200..300).contains(&status) {
             return Err(parse_error_status(status, &body));
         }
-        serde_json::from_str(&body).map_err(|e| format!("Invalid sync push response: {e}"))
+        let mut parsed: SyncResponseWire =
+            serde_json::from_str(&body).map_err(|e| format!("Invalid sync push response: {e}"))?;
+        if long_poll {
+            parsed.long_poll = true;
+        }
+        Ok(parsed)
     }
 }
 

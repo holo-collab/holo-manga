@@ -804,7 +804,7 @@ pub(super) fn draw_extensions_body(
             break;
         }
         let (cx, cw) = st.ext_item_frame(row_no, (0, 0));
-        draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), row_no, row_no, ext, *need_cnt, false, &btn_w);
+        draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), row_no, row_no, ext, *need_cnt, false, false, &btn_w);
     }
 
     if manage_y < bot && manage_y + manga_core::ui::EXT_MANAGE_H * d > cull {
@@ -843,6 +843,7 @@ fn draw_ext_row_body(
     ext: &manga_core::model::RepoExtension,
     need_cnt: usize,
     grouped_glass: bool,
+    tile_bg_drawn: bool,
     btn_w: &ExtBtnWidths,
 ) {
     let modern = grouped_glass || pal.round;
@@ -863,7 +864,12 @@ fn draw_ext_row_body(
     let lcol = if !grouped_glass && need_cnt > 0 && !modern { pal.orange } else { pal.accent };
     if modern {
         let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
-        draw_letter_tile(gl, r, batch, pal, d, tile, gp::INNER_R_DP * d, lcol, &ext.name);
+        if tile_bg_drawn {
+            let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            draw_centered_text(gl, r, batch, &letter, tile.x, tile.w, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(lcol), pal.weight(Role::Heading));
+        } else {
+            draw_letter_tile(gl, r, batch, pal, d, tile, gp::INNER_R_DP * d, lcol, &ext.name);
+        }
     } else {
         let lang = ext.lang.to_ascii_uppercase();
         batch.rect(Rect::new(cx + 14.0 * d + sh, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), pill(pal, 26.0 * d));
@@ -966,6 +972,21 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let last_row = ((bot - card_y) / pitch).ceil().max(0.0) as usize + 1;
         let k_start = (first_row * cols).min(group_len);
         let k_end = (last_row * cols).min(group_len);
+        let tile_bg_drawn = !wide;
+        if tile_bg_drawn {
+            let sh = INSET_SHIFT * d;
+            let fill = Rgba::hex(pal.accent).with_alpha(0.18);
+            let rad = gp::INNER_R_DP * d;
+            for k in k_start..k_end {
+                let global_idx = a + k;
+                let (fx, _fw) = st.ext_item_frame(global_idx, counts);
+                let y = y0 + st.ext_item_y(global_idx, counts);
+                if y + row_h < cull || y > bot {
+                    continue;
+                }
+                batch.rect(Rect::new(fx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d), fill, rad);
+            }
+        }
         for k in k_start..k_end {
             let global_idx = a + k;
             let (ext, need) = &list[global_idx];
@@ -974,7 +995,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             if y + row_h < cull || y > bot {
                 continue;
             }
-            draw_ext_row_body(gl, r, batch, st, pal, d, (fx, fw, y, row_h), k, global_idx, ext, *need, true, btn_w);
+            draw_ext_row_body(gl, r, batch, st, pal, d, (fx, fw, y, row_h), k, global_idx, ext, *need, true, tile_bg_drawn, btn_w);
         }
     }
 }

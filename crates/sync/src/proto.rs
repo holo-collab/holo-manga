@@ -97,6 +97,8 @@ pub struct VerifyResponseWire {
     pub cache_error: String,
     #[serde(default)]
     pub episodes_remote: bool,
+    #[serde(default)]
+    pub long_poll: bool,
 }
 
 /// Structured result emitted to the UI after running `Job::VerifySetup`.
@@ -115,6 +117,7 @@ pub struct SetupVerifyReport {
     pub cache_status: String,
     pub cache_error: String,
     pub episodes_remote: bool,
+    pub long_poll: bool,
     pub message: String,
 }
 
@@ -679,6 +682,8 @@ pub struct SyncResponseWire {
     pub snapshot: Option<RemoteSnapshotWire>,
     #[serde(default)]
     pub deltas: Vec<RemoteDeltaWire>,
+    #[serde(default)]
+    pub long_poll: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -699,6 +704,8 @@ pub struct HealthResponseWire {
     pub cache: CacheCapabilitiesWire,
     #[serde(default)]
     pub episodes_remote: bool,
+    #[serde(default)]
+    pub long_poll: bool,
 }
 
 impl HealthResponseWire {
@@ -746,6 +753,11 @@ pub enum Job {
     Restore {
         config: SyncConfig,
     },
+    WatchStart {
+        config: SyncConfig,
+        since: i64,
+    },
+    WatchStop,
     LanReceiveStart,
     LanReceiveStop,
     LanSend {
@@ -785,6 +797,7 @@ pub enum Event {
         deltas: Vec<SyncOp>,
         synced_at_ms: i64,
         error: Option<String>,
+        long_poll: bool,
     },
     LanReceiveReady(crate::lan::LanSessionInfo),
     LanReceiveStopped,

@@ -525,6 +525,10 @@ impl AppState {
         self.settings_pane_sync();
         self.refresh_secure_screen();
         self.sync_inline_search();
+        if !same_tab && matches!(tab, MainTab::Library | MainTab::Updates | MainTab::History) {
+            self.sync_last_change_ms = self.clock_ms;
+            self.maybe_auto_sync_if_stale(self.clock_ms, 3_000, db);
+        }
         if !same_tab {
             self.enter_tab_motion(from_tab, tab);
         }

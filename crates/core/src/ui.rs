@@ -635,6 +635,13 @@ pub struct AppState {
     pub ext_sub_cache: (u64, HashMap<(usize, u32), String>),
     /// Cached Browse -> Sources row cells (avoids sorting/grouping all sources 20x per scroll frame).
     pub source_cells_cache: Option<(u64, std::sync::Arc<Vec<ui_sources::SrcCell>>)>,
+    /// Precomputed O(1) index of Cloudflare-tagged packages and source IDs from `repo_extensions`.
+    pub cf_repo_pkgs: HashSet<String>,
+    pub cf_repo_source_ids: HashSet<i64>,
+    pub cf_repo_indexed_len: usize,
+    /// Monotonic generation bumped whenever `sources` reloads so sync only writes changed names.
+    pub sources_gen: u64,
+    pub sync_sources_persisted_gen: u64,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
     pub downloading_chapters: HashMap<i64, (i32, i32)>,
     /// Downloaded chapters whose pages are being sharpened; they read online meanwhile.
@@ -694,6 +701,14 @@ pub struct AppState {
     pub sync_last_err_ms: u64,
     /// Guard against infinite drain loops if the server rejects an outbox op without erroring.
     pub sync_drain_passes: u8,
+    /// Foreground/background lifecycle gate for live sync polling & long-poll watcher.
+    pub sync_foreground: bool,
+    /// True once the connected server advertises `X-Holo-LongPoll: 1` / `"long_poll": true`.
+    pub sync_long_poll: bool,
+    /// True while a foreground `Job::WatchStart` long-poll stream is active (suppresses UI poll wakes).
+    pub sync_watching: bool,
+    /// Wall-clock ms of last user/sync activity (drives adaptive stateless polling `5s -> 15s -> 30s`).
+    pub sync_last_change_ms: u64,
     /// Persistent cache pool + direct LAN cache peer live status (reported by host).
     pub cache_pool_used_bytes: u64,
     pub cache_pool_files: usize,
@@ -1365,6 +1380,11 @@ impl AppState {
             ext_meta_cache: None,
             ext_sub_cache: (0, HashMap::new()),
             source_cells_cache: None,
+            cf_repo_pkgs: HashSet::new(),
+            cf_repo_source_ids: HashSet::new(),
+            cf_repo_indexed_len: usize::MAX,
+            sources_gen: 0,
+            sync_sources_persisted_gen: 0,
             downloading_chapters: HashMap::new(),
             sharpening_chapters: HashSet::new(),
             download_cancel_armed: None,
@@ -1396,6 +1416,10 @@ impl AppState {
             sync_last_auto_ms: 0,
             sync_last_err_ms: 0,
             sync_drain_passes: 0,
+            sync_foreground: true,
+            sync_long_poll: false,
+            sync_watching: false,
+            sync_last_change_ms: 0,
             cache_pool_used_bytes: 0,
             cache_pool_files: 0,
             lan_cache_key_set: false,
@@ -2528,6 +2552,7 @@ impl AppState {
     /// The installed extensions' sources, with the local folder's in front when one is chosen.
     pub fn on_sources_loaded(&mut self, list: Vec<SourceInfo>) {
         self.sources_loaded = true;
+        self.sources_gen = self.sources_gen.wrapping_add(1);
         let prev_ids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         // The add-on's sources are ours to add, only while it is here: never taken from the host's list.
         self.sources = list

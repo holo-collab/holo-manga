@@ -140,6 +140,7 @@ fn main_key(st: &AppState, r: &Renderer, pal: &Palette, tab: MainTab) -> Option<
         MainTab::Updates => 2,
         MainTab::History => 3,
         MainTab::Browse if st.browse_subtab == BrowseSubTab::Sources => 4,
+        MainTab::Browse if st.browse_subtab == BrowseSubTab::Extensions => 6,
         _ => return None,
     };
     let mut dh = 0xcbf2_9ce4_8422_2325u64;
@@ -198,6 +199,26 @@ fn main_key(st: &AppState, r: &Renderer, pal: &Palette, tab: MainTab) -> Option<
                 hash_val(&mut dh, &e.chapter_id);
                 hash_val(&mut dh, &e.last_read_ms);
             }
+        }
+        MainTab::Browse if st.browse_subtab == BrowseSubTab::Extensions => {
+            if !st.ext_installing.is_empty() || !st.ext_removing.is_empty() {
+                return None;
+            }
+            hash_val(&mut dh, &st.repo_extensions.len());
+            hash_val(&mut dh, &st.repos.len());
+            hash_val(&mut dh, &st.sources.len());
+            hash_val(&mut dh, &st.library.len());
+            hash_val(&mut dh, &st.private_library.len());
+            hash_val(&mut dh, &st.ext_query);
+            hash_val(&mut dh, &st.ext_lang_filter);
+            hash_val(&mut dh, &st.settings.show_nsfw_sources);
+            hash_val(&mut dh, &st.settings.source_langs.len());
+            hash_val(&mut dh, &st.settings.cloudflare_hosts.len());
+            hash_val(&mut dh, &st.ext_meta_cache.as_ref().map(|(k, _)| *k));
+            hash_val(&mut dh, &st.ext_sub_cache.0);
+            hash_val(&mut dh, &st.ext_meta_cache.as_ref().map(|(_, s)| (s.filtered.len(), s.updates.len(), s.missing.len(), s.installed_count)));
+            hash_val(&mut dh, &st.ext_installing.len());
+            hash_val(&mut dh, &st.ext_removing.len());
         }
         MainTab::Browse => {
             hash_val(&mut dh, &st.sources.len());
